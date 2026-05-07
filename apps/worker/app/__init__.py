@@ -1,0 +1,2 @@
+"""Stakes worker package."""
+

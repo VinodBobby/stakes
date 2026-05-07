@@ -1,0 +1,22 @@
+{
+  "name": "stakes",
+  "private": true,
+  "packageManager": "pnpm@10.23.0",
+  "scripts": {
+    "build": "pnpm -r build",
+    "dev": "pnpm --filter @stakes/web dev",
+    "dev:doppler": "doppler run -- pnpm dev",
+    "lint": "pnpm -r lint && make lint-python",
+    "test": "pnpm -r test && make test-python",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "prettier": "^3.3.3",
+    "typescript": "^5.6.3"
+  },
+  "pnpm": {
+    "overrides": {
+      "postcss": "8.5.10"
+    }
+  }
+}

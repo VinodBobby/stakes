@@ -1,0 +1,79 @@
+# Secrets
+
+Doppler is the source of truth for application secrets. Application code reads normal environment variables; Doppler injects those variables at runtime with `doppler run`.
+
+Do not store real values in `.env`, `.env.local`, GitHub Actions secrets, Docker Compose files, or committed examples. GitHub Actions should only keep deployment mechanics such as `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, and narrowly scoped `DOPPLER_TOKEN` values.
+
+## Doppler Configs
+
+Use separate Doppler configs:
+
+- `dev`
+- `preview`
+- `staging`
+- `prod`
+
+## Secret Inventory
+
+Browser-safe values:
+
+| Name | Used by | Notes |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SUPABASE_URL` | Web | Public Supabase project URL. |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Web | Public Supabase anon key. |
+| `NEXT_PUBLIC_API_BASE_URL` | Web | Public API base URL. |
+
+Server-only values:
+
+| Name | Used by | Notes |
+| --- | --- | --- |
+| `DATABASE_URL` | API, worker, migrations | Use local default only for local Docker Postgres. |
+| `REDIS_URL` | API, worker | Use local default only for local Docker Redis. |
+| `SUPABASE_JWT_SECRET` | API | Validates Supabase-issued JWTs. |
+| `SUPABASE_SERVICE_ROLE_KEY` | API | Backend only. Never expose to the browser. |
+| `ALPACA_PAPER_API_KEY` | API, worker | Backend only. Paper Trading API key. |
+| `ALPACA_PAPER_API_SECRET` | API, worker | Backend only. Paper Trading API secret. |
+| `ALPACA_PAPER_API_URL` | API, worker | Paper Trading API URL, usually `https://paper-api.alpaca.markets`. |
+| `ALPACA_REAL_API_KEY` | API, worker | Backend only. Live Trading API key. |
+| `ALPACA_REAL_API_SECRET` | API, worker | Backend only. Live Trading API secret. |
+| `ALPACA_REAL_API_URL` | API, worker | Live Trading API URL, usually `https://api.alpaca.markets`. |
+| `ALPACA_MARKET_DATA_API_URL` | API, worker | Market Data API URL, usually `https://data.alpaca.markets`. |
+| `OPENAI_API_KEY` | API, worker | Backend only. |
+| `OBJECT_STORAGE_ENDPOINT` | API, worker | R2/S3/MinIO endpoint. |
+| `OBJECT_STORAGE_BUCKET` | API, worker | Usually non-secret. |
+| `OBJECT_STORAGE_ACCESS_KEY_ID` | API, worker | Backend only. |
+| `OBJECT_STORAGE_SECRET_ACCESS_KEY` | API, worker | Backend only. |
+| `CREDENTIAL_ENCRYPTION_KEY` | API, worker | Backend only. Required before storing broker credentials. |
+
+## Local Commands
+
+```sh
+doppler setup
+doppler run -- pnpm dev
+doppler run -- docker compose -f infra/docker-compose.yml up api worker
+```
+
+For local work that does not touch integrations, the defaults in application config and `.env.example` are enough.
+
+## Alpaca Notes
+
+Alpaca paper and live accounts have separate credentials. Do not use live credentials against the paper API or paper credentials against the live API.
+
+The API and worker use these Doppler names:
+
+```text
+ALPACA_PAPER_API_KEY
+ALPACA_PAPER_API_SECRET
+ALPACA_PAPER_API_URL
+ALPACA_REAL_API_KEY
+ALPACA_REAL_API_SECRET
+ALPACA_REAL_API_URL
+ALPACA_MARKET_DATA_API_URL
+```
+
+Requests are authenticated with Alpaca's documented legacy headers:
+
+```text
+APCA-API-KEY-ID
+APCA-API-SECRET-KEY
+```
