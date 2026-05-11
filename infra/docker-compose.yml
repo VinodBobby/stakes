@@ -2,11 +2,11 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: stakes
-      POSTGRES_USER: stakes
-      POSTGRES_PASSWORD: stakes
+      POSTGRES_DB: ${POSTGRES_DB:-stakes}
+      POSTGRES_USER: ${POSTGRES_USER:-stakes}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-stakes}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U stakes -d stakes"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -34,8 +34,9 @@ services:
       context: ..
       dockerfile: apps/api/Dockerfile
     environment:
-      DATABASE_URL: postgresql://stakes:stakes@postgres:5432/stakes
-      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://stakes:stakes@postgres:5432/stakes}
+      DATABASE_MIGRATION_URL: ${DOCKER_DATABASE_MIGRATION_URL:-}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     depends_on:
       postgres:
         condition: service_healthy
@@ -50,8 +51,8 @@ services:
       context: ..
       dockerfile: apps/worker/Dockerfile
     environment:
-      DATABASE_URL: postgresql://stakes:stakes@postgres:5432/stakes
-      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://stakes:stakes@postgres:5432/stakes}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     depends_on:
       redis:
         condition: service_healthy

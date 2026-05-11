@@ -86,6 +86,8 @@ jobs:
     needs: publish
     runs-on: self-hosted
     environment: production
+    env:
+      COMPOSE_PROJECT_NAME: stakes
     steps:
       - uses: actions/checkout@v4
 
@@ -112,14 +114,18 @@ jobs:
           WORKER_IMAGE: ghcr.io/vinodbobby/stakes/worker:${{ github.sha }}
         shell: cmd
         run: |
+          set "COMPOSE=docker compose -f infra/docker-compose.yml"
           where doppler >nul 2>nul
-          if not errorlevel 1 (
-            doppler run -- docker compose -f infra/docker-compose.yml pull api worker || exit /b 1
-            doppler run -- docker compose -f infra/docker-compose.yml up -d postgres redis api worker || exit /b 1
-          ) else (
-            docker compose -f infra/docker-compose.yml pull api worker || exit /b 1
-            docker compose -f infra/docker-compose.yml up -d postgres redis api worker || exit /b 1
-          )
+          if not errorlevel 1 set "COMPOSE=doppler run -- docker compose -f infra/docker-compose.yml"
+          if "%POSTGRES_BACKUP_DIR%"=="" set "POSTGRES_BACKUP_DIR=C:\stakes\backups\postgres"
+          if not exist "%POSTGRES_BACKUP_DIR%" mkdir "%POSTGRES_BACKUP_DIR%"
+          for /f %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Date -AsUTC -Format yyyyMMddTHHmmssZ"') do set "POSTGRES_BACKUP_STAMP=%%i"
+          set "POSTGRES_BACKUP_FILE=%POSTGRES_BACKUP_DIR%\stakes_%POSTGRES_BACKUP_STAMP%.dump"
+          %COMPOSE% pull api worker || exit /b 1
+          %COMPOSE% up -d postgres redis || exit /b 1
+          %COMPOSE% exec -T postgres sh -c "pg_dump -U ""$POSTGRES_USER"" -d ""$POSTGRES_DB"" --format=custom --no-owner --no-privileges" > "%POSTGRES_BACKUP_FILE%" || exit /b 1
+          %COMPOSE% run --rm --no-deps api alembic upgrade head || exit /b 1
+          %COMPOSE% up -d api worker || exit /b 1
           docker image prune -f || exit /b 1
           if "%API_BASE_URL%"=="" set "API_BASE_URL=http://localhost:8000"
           curl.exe -fsS "%API_BASE_URL%/health" || exit /b 1

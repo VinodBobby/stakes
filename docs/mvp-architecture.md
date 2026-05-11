@@ -193,7 +193,9 @@ Use GitHub Actions for repeatable builds and deployments:
    - Run on the repo's self-hosted GitHub Actions runner installed on the VPS.
    - Authenticate Docker to GitHub Container Registry with the workflow `GITHUB_TOKEN`.
    - Pull the newly built images.
-   - Run database migrations as a one-off command.
+   - Start Postgres and Redis without replacing their data volumes.
+   - Take a Postgres backup before schema changes.
+   - Run database migrations as a one-off API container command.
    - Restart API and worker containers.
    - Run a smoke check against `/health`.
 
@@ -301,7 +303,7 @@ packages/
 infra/
   docker-compose.yml
   caddy/
-  scripts/
+  scripts/              # deploy, smoke check, Postgres backup, Postgres restore
 
 .github/
   workflows/
@@ -309,6 +311,8 @@ infra/
 
 docs/
   mvp-architecture.md
+  database-operations.md
+  secrets.md
 ```
 
 Keep frontend and backend independently deployable, but share contracts and deterministic business logic through packages.

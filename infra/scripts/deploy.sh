@@ -13,14 +13,28 @@ fi
 
 export API_IMAGE="${IMAGE_PREFIX}/api:${IMAGE_TAG}"
 export WORKER_IMAGE="${IMAGE_PREFIX}/worker:${IMAGE_TAG}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-stakes}"
+export POSTGRES_BACKUP_DIR="${POSTGRES_BACKUP_DIR:-/var/backups/stakes/postgres}"
 
-if command -v doppler >/dev/null 2>&1; then
-  doppler run -- docker compose -f infra/docker-compose.yml pull api worker
-  doppler run -- docker compose -f infra/docker-compose.yml up -d postgres redis api worker
-else
+run_with_env() {
+  if command -v doppler >/dev/null 2>&1; then
+    doppler run -- "$@"
+  else
+    "$@"
+  fi
+}
+
+compose() {
+  run_with_env docker compose -f infra/docker-compose.yml "$@"
+}
+
+if ! command -v doppler >/dev/null 2>&1; then
   echo "doppler CLI not found; falling back to current process environment" >&2
-  docker compose -f infra/docker-compose.yml pull api worker
-  docker compose -f infra/docker-compose.yml up -d postgres redis api worker
 fi
 
+compose pull api worker
+compose up -d postgres redis
+run_with_env bash ./infra/scripts/backup-postgres.sh
+compose run --rm --no-deps api alembic upgrade head
+compose up -d api worker
 docker image prune -f

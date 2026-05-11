@@ -1,4 +1,4 @@
-.PHONY: setup-python lint-python test-python
+.PHONY: setup-python lint-python test-python db-migrate db-backup db-restore
 
 PYTHON ?= python3.12
 VENV ?= .venv
@@ -16,3 +16,12 @@ lint-python:
 test-python:
 	cd apps/api && ../../$(PYTHON_BIN) -m unittest discover -s tests
 	cd apps/worker && ../../$(PYTHON_BIN) -m unittest discover -s tests
+
+db-migrate:
+	cd apps/api && ../../$(PYTHON_BIN) -m alembic upgrade head
+
+db-backup:
+	bash infra/scripts/backup-postgres.sh
+
+db-restore:
+	bash infra/scripts/restore-postgres.sh $(BACKUP_FILE)
