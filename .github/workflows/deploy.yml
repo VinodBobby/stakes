@@ -24,10 +24,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Prepare image prefix
+        id: image
+        run: echo "prefix=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
       - name: Deploy locally
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
-          IMAGE_PREFIX: ghcr.io/${{ github.repository }}
+          IMAGE_PREFIX: ${{ steps.image.outputs.prefix }}
         run: |
           ./infra/scripts/deploy.sh
           ./infra/scripts/smoke-check.sh

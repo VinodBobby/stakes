@@ -305,9 +305,8 @@ infra/
 
 .github/
   workflows/
-    ci.yml              # lint, test, and build validation
-    docker-images.yml   # API and worker image build/publish
-    deploy.yml          # VPS deployment and smoke checks
+    ci.yml              # lint, test, build validation, and backend image publish
+    deploy.yml          # self-hosted runner deployment and smoke checks
 
 docs/
   mvp-architecture.md
