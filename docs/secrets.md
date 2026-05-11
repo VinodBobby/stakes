@@ -2,7 +2,9 @@
 
 Doppler is the source of truth for application secrets. Application code reads normal environment variables; Doppler injects those variables at runtime with `doppler run`.
 
-Do not store real values in `.env`, `.env.local`, GitHub Actions secrets, Docker Compose files, or committed examples. GitHub Actions should only keep deployment mechanics such as `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, and narrowly scoped `DOPPLER_TOKEN` values.
+Do not store real values in `.env`, `.env.local`, GitHub Actions secrets, Docker Compose files, or committed examples. GitHub Actions should only keep narrowly scoped `DOPPLER_TOKEN` values when CI or deployment needs Doppler access.
+
+The production deploy workflow runs on the repo's self-hosted runner on the target server, so it does not require SSH deployment secrets such as `DEPLOY_HOST`, `DEPLOY_USER`, or `DEPLOY_SSH_KEY`.
 
 ## Doppler Configs
 

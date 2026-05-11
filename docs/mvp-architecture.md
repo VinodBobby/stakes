@@ -190,7 +190,8 @@ Use GitHub Actions for repeatable builds and deployments:
    - Push images to GitHub Container Registry.
    - Trigger deployment to the VPS.
 3. Deployment workflow:
-   - SSH into the VPS using a GitHub Actions secret or, preferably, an environment-protected deploy key.
+   - Run on the repo's self-hosted GitHub Actions runner installed on the VPS.
+   - Authenticate Docker to GitHub Container Registry with the workflow `GITHUB_TOKEN`.
    - Pull the newly built images.
    - Run database migrations as a one-off command.
    - Restart API and worker containers.
@@ -199,8 +200,9 @@ Use GitHub Actions for repeatable builds and deployments:
 Keep GitHub Actions secrets minimal:
 
 - `DOPPLER_TOKEN` for CI-only secrets, scoped to the CI environment.
-- `DEPLOY_SSH_KEY`, `DEPLOY_HOST`, and `DEPLOY_USER` for deployment.
 - GitHub-provided `GITHUB_TOKEN` for publishing images to GitHub Container Registry where possible.
+
+The self-hosted runner deployment path does not require `DEPLOY_HOST`, `DEPLOY_USER`, or `DEPLOY_SSH_KEY` because deploy commands execute directly on the target server.
 
 Do not store Alpaca keys, AI-provider keys, database passwords, encryption keys, or Supabase service-role keys directly in GitHub Actions secrets unless there is no practical alternative. Store those in Doppler and fetch them at build/deploy/runtime with least-privilege service tokens. Alpaca paper and live credentials must stay separate.
 
