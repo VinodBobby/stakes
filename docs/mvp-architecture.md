@@ -188,8 +188,8 @@ Use GitHub Actions for repeatable builds and deployments:
    - Build Docker images for `apps/api` and `apps/worker`.
    - Tag images with commit SHA and optionally `latest`.
    - Push images to GitHub Container Registry.
-   - Trigger deployment to the VPS.
-3. Deployment workflow:
+   - Deploy the published images to the VPS from the same workflow.
+3. Deployment job:
    - Run on the repo's self-hosted GitHub Actions runner installed on the VPS.
    - Authenticate Docker to GitHub Container Registry with the workflow `GITHUB_TOKEN`.
    - Pull the newly built images.
@@ -305,8 +305,7 @@ infra/
 
 .github/
   workflows/
-    ci.yml              # lint, test, build validation, and backend image publish
-    deploy.yml          # self-hosted runner deployment and smoke checks
+    ci.yml              # lint, test, build, backend image publish, and deploy
 
 docs/
   mvp-architecture.md

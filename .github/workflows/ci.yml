@@ -77,3 +77,34 @@ jobs:
           tags: |
             ${{ steps.image.outputs.prefix }}/${{ matrix.app.name }}:${{ github.sha }}
             ${{ steps.image.outputs.prefix }}/${{ matrix.app.name }}:latest
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: publish
+    runs-on: self-hosted
+    environment: production
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare image prefix
+        id: image
+        run: |
+          repository="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "prefix=ghcr.io/${repository}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy locally
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+          IMAGE_PREFIX: ${{ steps.image.outputs.prefix }}
+        run: |
+          bash ./infra/scripts/deploy.sh
+          bash ./infra/scripts/smoke-check.sh
