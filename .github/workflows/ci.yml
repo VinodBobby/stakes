@@ -119,7 +119,8 @@ jobs:
           if not errorlevel 1 set "COMPOSE=doppler run -- docker compose -f infra/docker-compose.yml"
           if "%POSTGRES_BACKUP_DIR%"=="" set "POSTGRES_BACKUP_DIR=C:\stakes\backups\postgres"
           if not exist "%POSTGRES_BACKUP_DIR%" mkdir "%POSTGRES_BACKUP_DIR%"
-          for /f %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Date -AsUTC -Format yyyyMMddTHHmmssZ"') do set "POSTGRES_BACKUP_STAMP=%%i"
+          for /f %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "[DateTime]::UtcNow.ToString(''yyyyMMddTHHmmssZ'')"') do set "POSTGRES_BACKUP_STAMP=%%i"
+          if "%POSTGRES_BACKUP_STAMP%"=="" exit /b 1
           set "POSTGRES_BACKUP_FILE=%POSTGRES_BACKUP_DIR%\stakes_%POSTGRES_BACKUP_STAMP%.dump"
           %COMPOSE% pull api worker || exit /b 1
           %COMPOSE% up -d postgres redis || exit /b 1
