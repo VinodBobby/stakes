@@ -1,82 +1,1662 @@
-import type { ProfileType } from "@stakes/contracts";
+"use client";
 
-type Surface = {
-  title: string;
-  description: string;
+import { useMemo, useState } from "react";
+import type {
+  ConnectedFinancialAccountKind,
+  JobStatus,
+  PlatformAccount,
+  ProfileType,
+} from "@stakes/contracts";
+
+type ScreenId =
+  | "admin-profile"
+  | "regular-profile"
+  | "account-dashboard"
+  | "connected-accounts"
+  | "ai-foundry"
+  | "strategy-registry"
+  | "backtest-lab"
+  | "leaderboard"
+  | "optimizer"
+  | "paper-deployments"
+  | "connector-lab"
+  | "audit-health";
+
+type ScreenTemplate = {
+  id: ScreenId;
+  label: string;
+  group: "Access" | "Portfolio" | "Research" | "Execution" | "Operations";
+  api: string[];
+  data: string[];
 };
 
-const profileType: ProfileType = "admin";
+type UserProfile = {
+  userId: string;
+  email: string;
+  displayName: string;
+  profileType: ProfileType;
+  status: "active" | "invited" | "disabled" | "archived";
+  assignedPlatformAccountId?: string;
+  accessibleAccountIds: string[];
+  lastLoginAt: string;
+};
 
-const surfaces: Surface[] = [
+type PlatformAccountView = PlatformAccount & {
+  adminUserId: string;
+  allowedAssetClasses: string[];
+  featureFlags: string[];
+  riskLimits: {
+    maxStrategyAllocation: string;
+    maxSinglePosition: string;
+    minCashBuffer: string;
+  };
+  memberCount: number;
+  killSwitch: "inactive" | "armed";
+};
+
+type ConnectedAccount = {
+  id: string;
+  platformAccountId: string;
+  provider: "Alpaca" | "Manual CSV";
+  nickname: string;
+  kind: ConnectedFinancialAccountKind;
+  equity: number;
+  cash: number;
+  buyingPower: number;
+  pnl: number;
+  freshness: "fresh" | "stale";
+  syncStatus: "synced" | "needs_sync";
+  positions: Position[];
+};
+
+type Position = {
+  symbol: string;
+  quantity: number;
+  marketValue: number;
+  weight: string;
+  dayChange: string;
+};
+
+type Strategy = {
+  id: string;
+  platformAccountId: string;
+  name: string;
+  version: string;
+  lifecycle:
+    | "draft"
+    | "validated"
+    | "backtested"
+    | "paper_approved"
+    | "paper_deployed"
+    | "paused"
+    | "retired";
+  source: "AI artifact" | "Manual";
+  owner: string;
+  backtests: number;
+  deployments: number;
+};
+
+type Backtest = {
+  id: string;
+  platformAccountId: string;
+  strategyId: string;
+  strategyName: string;
+  status: JobStatus;
+  totalReturn: string;
+  annualizedReturn: string;
+  sharpe: string;
+  maxDrawdown: string;
+  turnover: string;
+  benchmarkDelta: string;
+  warning: string;
+};
+
+type Deployment = {
+  id: string;
+  platformAccountId: string;
+  strategyName: string;
+  strategyVersion: string;
+  connectedAccountName: string;
+  allocation: string;
+  status: "running" | "paused" | "ready";
+  drift: string;
+  lastRun: string;
+  nextRun: string;
+};
+
+type AuditEvent = {
+  id: string;
+  platformAccountId: string;
+  actor: string;
+  action: string;
+  object: string;
+  timestamp: string;
+};
+
+type Job = {
+  id: string;
+  platformAccountId: string;
+  name: string;
+  status: JobStatus;
+  updatedAt: string;
+};
+
+type ConnectorRequest = {
+  id: string;
+  platformAccountId: string;
+  source: string;
+  status: "draft" | "sandboxed" | "validated";
+  permission: string;
+  outputSchema: string;
+};
+
+const screenTemplates: ScreenTemplate[] = [
   {
-    title: "Platform Account Context",
-    description:
-      "Admins select an explicit account context. Regular users stay scoped to their assigned platform account."
+    id: "admin-profile",
+    label: "Admin Profile",
+    group: "Access",
+    api: [
+      "GET /me",
+      "GET /me/profile",
+      "GET /me/accounts",
+      "POST /me/active-account",
+      "GET /platform-accounts/:accountId/users",
+    ],
+    data: [
+      "profile_type",
+      "accessible_account_ids",
+      "active_platform_account_id",
+      "account users",
+      "account settings",
+    ],
   },
   {
-    title: "Connected Financial Accounts",
-    description:
-      "Alpaca paper and live read-only accounts attach to a platform account and never expose raw credentials."
+    id: "regular-profile",
+    label: "Regular User Profile",
+    group: "Access",
+    api: ["GET /me", "GET /me/profile", "GET /platform-accounts/:accountId"],
+    data: [
+      "assigned_platform_account_id",
+      "allowed actions",
+      "personal profile",
+      "platform account summary",
+    ],
   },
   {
-    title: "AI Strategy Foundry",
-    description:
-      "Prompts, generated strategy specs, risk memos, and review state are stored as auditable artifacts."
+    id: "account-dashboard",
+    label: "Platform Dashboard",
+    group: "Portfolio",
+    api: [
+      "GET /platform-accounts/:accountId",
+      "GET /accounts/:platformAccountId/connected-accounts",
+      "GET /accounts/:platformAccountId/backtests",
+      "GET /accounts/:platformAccountId/deployments",
+      "GET /accounts/:platformAccountId/jobs",
+      "GET /accounts/:platformAccountId/alerts",
+    ],
+    data: [
+      "selected platform account",
+      "total equity",
+      "latest strategies",
+      "failed jobs",
+      "risk and kill switch state",
+    ],
   },
   {
-    title: "Backtesting Lab",
-    description:
-      "Backtests run in background workers using deterministic strategy code and account-scoped data."
+    id: "connected-accounts",
+    label: "Connected Accounts",
+    group: "Portfolio",
+    api: [
+      "GET /accounts/:platformAccountId/connected-accounts",
+      "POST /accounts/:platformAccountId/connected-accounts/alpaca/connect",
+      "POST /accounts/:platformAccountId/connected-accounts/:connectedAccountId/sync",
+      "GET /accounts/:platformAccountId/connected-accounts/:connectedAccountId/positions",
+      "GET /accounts/:platformAccountId/connected-accounts/:connectedAccountId/orders",
+    ],
+    data: [
+      "provider",
+      "account kind",
+      "equity",
+      "cash",
+      "buying power",
+      "positions",
+      "sync freshness",
+    ],
   },
   {
-    title: "Paper Deployment",
-    description:
-      "Approved strategy versions create order intents, pass risk checks, and submit only to Alpaca paper accounts."
+    id: "ai-foundry",
+    label: "AI Strategy Foundry",
+    group: "Research",
+    api: [
+      "POST /accounts/:platformAccountId/ai/strategy-proposals",
+      "POST /accounts/:platformAccountId/ai/strategy-specs",
+      "GET /accounts/:platformAccountId/ai/artifacts",
+      "POST /accounts/:platformAccountId/strategies",
+    ],
+    data: [
+      "prompt",
+      "proposal",
+      "strategy spec",
+      "risk memo",
+      "artifact lineage",
+      "save/reject state",
+    ],
   },
   {
-    title: "Audit And Health",
-    description:
-      "Jobs, alerts, access failures, account switches, and execution events are visible from one operations view."
-  }
+    id: "strategy-registry",
+    label: "Strategy Registry",
+    group: "Research",
+    api: [
+      "GET /accounts/:platformAccountId/strategies",
+      "GET /accounts/:platformAccountId/strategies/:strategyId",
+      "POST /accounts/:platformAccountId/strategies/:strategyId/versions",
+      "PATCH /accounts/:platformAccountId/strategy-versions/:versionId/state",
+    ],
+    data: [
+      "strategy parent",
+      "immutable versions",
+      "lifecycle state",
+      "source artifact",
+      "backtest count",
+      "deployment count",
+    ],
+  },
+  {
+    id: "backtest-lab",
+    label: "Backtest Lab",
+    group: "Research",
+    api: [
+      "POST /accounts/:platformAccountId/backtests",
+      "GET /accounts/:platformAccountId/backtests",
+      "GET /accounts/:platformAccountId/backtests/:backtestId",
+      "GET /accounts/:platformAccountId/backtests/:backtestId/trades",
+      "GET /accounts/:platformAccountId/backtests/:backtestId/equity-curve",
+    ],
+    data: [
+      "strategy version",
+      "date range",
+      "capital",
+      "fees",
+      "slippage",
+      "metrics",
+      "equity curve",
+      "warnings",
+    ],
+  },
+  {
+    id: "leaderboard",
+    label: "Experiment Leaderboard",
+    group: "Research",
+    api: [
+      "GET /accounts/:platformAccountId/backtests",
+      "GET /accounts/:platformAccountId/strategies",
+    ],
+    data: [
+      "strategy version",
+      "return",
+      "Sharpe",
+      "max drawdown",
+      "turnover",
+      "paper eligibility",
+    ],
+  },
+  {
+    id: "optimizer",
+    label: "Portfolio Optimizer",
+    group: "Portfolio",
+    api: [
+      "POST /accounts/:platformAccountId/optimization-runs",
+      "GET /accounts/:platformAccountId/optimization-runs",
+      "POST /accounts/:platformAccountId/risk/check-order-intents",
+    ],
+    data: [
+      "current allocation",
+      "recommended allocation",
+      "constraints",
+      "order intents",
+      "risk check results",
+    ],
+  },
+  {
+    id: "paper-deployments",
+    label: "Paper Deployment",
+    group: "Execution",
+    api: [
+      "POST /accounts/:platformAccountId/deployments/paper",
+      "GET /accounts/:platformAccountId/deployments",
+      "POST /accounts/:platformAccountId/deployments/:deploymentId/pause",
+      "POST /accounts/:platformAccountId/deployments/:deploymentId/resume",
+      "POST /accounts/:platformAccountId/deployments/:deploymentId/rebalance-preview",
+    ],
+    data: [
+      "strategy version",
+      "Alpaca paper account",
+      "capital allocation",
+      "target holdings",
+      "orders",
+      "fills",
+      "pause/resume state",
+    ],
+  },
+  {
+    id: "connector-lab",
+    label: "Connector Lab",
+    group: "Research",
+    api: [
+      "POST /accounts/:platformAccountId/connectors/proposals",
+      "POST /accounts/:platformAccountId/connectors/sandbox-runs",
+      "GET /accounts/:platformAccountId/connectors",
+      "GET /accounts/:platformAccountId/connectors/:connectorId/runs",
+    ],
+    data: [
+      "source request",
+      "permission notes",
+      "sandbox run",
+      "output schema",
+      "validation result",
+    ],
+  },
+  {
+    id: "audit-health",
+    label: "Audit & Health",
+    group: "Operations",
+    api: [
+      "GET /accounts/:platformAccountId/audit-events",
+      "GET /accounts/:platformAccountId/jobs",
+      "GET /accounts/:platformAccountId/alerts",
+      "GET /health",
+      "POST /kill-switch/activate",
+      "POST /kill-switch/deactivate",
+    ],
+    data: [
+      "actor",
+      "profile type",
+      "account context",
+      "action type",
+      "job state",
+      "data freshness",
+      "risk blocks",
+    ],
+  },
 ];
 
+const platformAccounts: PlatformAccountView[] = [
+  {
+    id: "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+    name: "Internal Strategy Lab",
+    status: "active",
+    defaultCurrency: "USD",
+    createdAt: "2026-01-18T14:30:00.000Z",
+    adminUserId: "usr-admin",
+    allowedAssetClasses: ["US equities", "ETFs", "cash"],
+    featureFlags: ["AI proposals", "Backtesting", "Paper deployment"],
+    riskLimits: {
+      maxStrategyAllocation: "25%",
+      maxSinglePosition: "10%",
+      minCashBuffer: "5%",
+    },
+    memberCount: 4,
+    killSwitch: "inactive",
+  },
+  {
+    id: "7e15af42-8e5c-471f-bb25-8ef38cdd6887",
+    name: "ETF Rotation Desk",
+    status: "active",
+    defaultCurrency: "USD",
+    createdAt: "2026-02-03T16:15:00.000Z",
+    adminUserId: "usr-admin",
+    allowedAssetClasses: ["ETFs", "treasury ETFs", "cash"],
+    featureFlags: ["AI proposals", "Backtesting"],
+    riskLimits: {
+      maxStrategyAllocation: "20%",
+      maxSinglePosition: "15%",
+      minCashBuffer: "8%",
+    },
+    memberCount: 2,
+    killSwitch: "armed",
+  },
+];
+
+const profiles: Record<ProfileType, UserProfile> = {
+  admin: {
+    userId: "usr-admin",
+    email: "admin@stakes.local",
+    displayName: "Admin Operator",
+    profileType: "admin",
+    status: "active",
+    accessibleAccountIds: platformAccounts.map((account) => account.id),
+    lastLoginAt: "2026-05-10T13:42:00.000Z",
+  },
+  regular_user: {
+    userId: "usr-analyst",
+    email: "analyst@stakes.local",
+    displayName: "Strategy Analyst",
+    profileType: "regular_user",
+    status: "active",
+    assignedPlatformAccountId: platformAccounts[0]?.id,
+    accessibleAccountIds: [platformAccounts[0]?.id ?? ""],
+    lastLoginAt: "2026-05-10T12:05:00.000Z",
+  },
+};
+
+const connectedAccounts: ConnectedAccount[] = [
+  {
+    id: "cfa-paper-lab",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    provider: "Alpaca",
+    nickname: "Lab Alpaca Paper",
+    kind: "paper",
+    equity: 248620,
+    cash: 53400,
+    buyingPower: 106800,
+    pnl: 4280,
+    freshness: "fresh",
+    syncStatus: "synced",
+    positions: [
+      {
+        symbol: "SPY",
+        quantity: 210,
+        marketValue: 105420,
+        weight: "42.4%",
+        dayChange: "+0.8%",
+      },
+      {
+        symbol: "TLT",
+        quantity: 540,
+        marketValue: 49260,
+        weight: "19.8%",
+        dayChange: "-0.3%",
+      },
+      {
+        symbol: "GLD",
+        quantity: 150,
+        marketValue: 40540,
+        weight: "16.3%",
+        dayChange: "+0.4%",
+      },
+    ],
+  },
+  {
+    id: "cfa-live-readonly",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    provider: "Alpaca",
+    nickname: "Read-only Live Mirror",
+    kind: "live_read_only",
+    equity: 124500,
+    cash: 32100,
+    buyingPower: 0,
+    pnl: -760,
+    freshness: "stale",
+    syncStatus: "needs_sync",
+    positions: [
+      {
+        symbol: "VTI",
+        quantity: 340,
+        marketValue: 83640,
+        weight: "67.2%",
+        dayChange: "-0.1%",
+      },
+      {
+        symbol: "BIL",
+        quantity: 410,
+        marketValue: 40860,
+        weight: "32.8%",
+        dayChange: "+0.0%",
+      },
+    ],
+  },
+  {
+    id: "cfa-etf-paper",
+    platformAccountId: platformAccounts[1]?.id ?? "",
+    provider: "Alpaca",
+    nickname: "ETF Desk Paper",
+    kind: "paper",
+    equity: 180250,
+    cash: 44750,
+    buyingPower: 89500,
+    pnl: 1930,
+    freshness: "fresh",
+    syncStatus: "synced",
+    positions: [
+      {
+        symbol: "QQQ",
+        quantity: 120,
+        marketValue: 56520,
+        weight: "31.4%",
+        dayChange: "+1.1%",
+      },
+      {
+        symbol: "IWM",
+        quantity: 230,
+        marketValue: 47720,
+        weight: "26.5%",
+        dayChange: "+0.5%",
+      },
+      {
+        symbol: "SHY",
+        quantity: 380,
+        marketValue: 31260,
+        weight: "17.3%",
+        dayChange: "+0.0%",
+      },
+    ],
+  },
+];
+
+const strategies: Strategy[] = [
+  {
+    id: "strat-momentum",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    name: "Risk-adjusted momentum",
+    version: "v3",
+    lifecycle: "backtested",
+    source: "AI artifact",
+    owner: "Strategy Analyst",
+    backtests: 7,
+    deployments: 0,
+  },
+  {
+    id: "strat-defensive",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    name: "Defensive drawdown guard",
+    version: "v1",
+    lifecycle: "paper_approved",
+    source: "Manual",
+    owner: "Admin Operator",
+    backtests: 4,
+    deployments: 1,
+  },
+  {
+    id: "strat-etf-rotation",
+    platformAccountId: platformAccounts[1]?.id ?? "",
+    name: "ETF trend rotation",
+    version: "v2",
+    lifecycle: "validated",
+    source: "AI artifact",
+    owner: "Admin Operator",
+    backtests: 3,
+    deployments: 0,
+  },
+];
+
+const backtests: Backtest[] = [
+  {
+    id: "bt-001",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    strategyId: "strat-momentum",
+    strategyName: "Risk-adjusted momentum v3",
+    status: "completed",
+    totalReturn: "+18.4%",
+    annualizedReturn: "+11.2%",
+    sharpe: "1.18",
+    maxDrawdown: "-8.7%",
+    turnover: "34%",
+    benchmarkDelta: "+3.2%",
+    warning: "Turnover within guardrail",
+  },
+  {
+    id: "bt-002",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    strategyId: "strat-defensive",
+    strategyName: "Defensive drawdown guard v1",
+    status: "completed",
+    totalReturn: "+9.6%",
+    annualizedReturn: "+6.7%",
+    sharpe: "0.94",
+    maxDrawdown: "-4.1%",
+    turnover: "12%",
+    benchmarkDelta: "-1.4%",
+    warning: "Paper eligible",
+  },
+  {
+    id: "bt-003",
+    platformAccountId: platformAccounts[1]?.id ?? "",
+    strategyId: "strat-etf-rotation",
+    strategyName: "ETF trend rotation v2",
+    status: "running",
+    totalReturn: "Pending",
+    annualizedReturn: "Pending",
+    sharpe: "Pending",
+    maxDrawdown: "Pending",
+    turnover: "Pending",
+    benchmarkDelta: "Pending",
+    warning: "Worker running",
+  },
+];
+
+const deployments: Deployment[] = [
+  {
+    id: "dep-001",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    strategyName: "Defensive drawdown guard",
+    strategyVersion: "v1",
+    connectedAccountName: "Lab Alpaca Paper",
+    allocation: "$50,000",
+    status: "running",
+    drift: "1.8%",
+    lastRun: "2026-05-10 08:00",
+    nextRun: "2026-05-11 08:00",
+  },
+];
+
+const auditEvents: AuditEvent[] = [
+  {
+    id: "aud-001",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    actor: "Admin Operator",
+    action: "selected_account_context",
+    object: "Internal Strategy Lab",
+    timestamp: "2026-05-10 13:43",
+  },
+  {
+    id: "aud-002",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    actor: "Strategy Analyst",
+    action: "created_ai_strategy_proposal",
+    object: "Risk-adjusted momentum",
+    timestamp: "2026-05-10 12:22",
+  },
+  {
+    id: "aud-003",
+    platformAccountId: platformAccounts[1]?.id ?? "",
+    actor: "Admin Operator",
+    action: "activated_kill_switch",
+    object: "ETF Rotation Desk",
+    timestamp: "2026-05-09 17:15",
+  },
+];
+
+const jobs: Job[] = [
+  {
+    id: "job-sync",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    name: "Alpaca account sync",
+    status: "completed",
+    updatedAt: "2026-05-10 13:35",
+  },
+  {
+    id: "job-backtest",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    name: "Backtest bt-001",
+    status: "completed",
+    updatedAt: "2026-05-10 12:48",
+  },
+  {
+    id: "job-etf-backtest",
+    platformAccountId: platformAccounts[1]?.id ?? "",
+    name: "Backtest bt-003",
+    status: "running",
+    updatedAt: "2026-05-10 13:39",
+  },
+];
+
+const connectorRequests: ConnectorRequest[] = [
+  {
+    id: "con-001",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    source: "SEC filings sentiment feed",
+    status: "sandboxed",
+    permission: "Public filings only",
+    outputSchema: "symbol, filing_date, sentiment_score",
+  },
+  {
+    id: "con-002",
+    platformAccountId: platformAccounts[1]?.id ?? "",
+    source: "ETF holdings CSV",
+    status: "draft",
+    permission: "Manual upload",
+    outputSchema: "fund, constituent, weight, as_of_date",
+  },
+];
+
+const screenOrder = screenTemplates.map((screen) => screen.id);
+
+const formatCurrency = (value: number) =>
+  new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 0,
+  }).format(value);
+
+const formatDate = (value: string) =>
+  new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(new Date(value));
+
 export default function Home() {
+  const [profileType, setProfileType] = useState<ProfileType>("admin");
+  const [selectedAdminAccountId, setSelectedAdminAccountId] = useState(
+    platformAccounts[0]?.id ?? "",
+  );
+  const [activeScreenId, setActiveScreenId] =
+    useState<ScreenId>("account-dashboard");
+
+  const profile = profiles[profileType];
+  const activeAccountId =
+    profileType === "admin"
+      ? selectedAdminAccountId
+      : profile.assignedPlatformAccountId;
+  const activeAccount =
+    platformAccounts.find((account) => account.id === activeAccountId) ??
+    platformAccounts[0];
+  const accountConnectedAccounts = connectedAccounts.filter(
+    (account) => account.platformAccountId === activeAccount?.id,
+  );
+  const accountStrategies = strategies.filter(
+    (strategy) => strategy.platformAccountId === activeAccount?.id,
+  );
+  const accountBacktests = backtests.filter(
+    (backtest) => backtest.platformAccountId === activeAccount?.id,
+  );
+  const accountDeployments = deployments.filter(
+    (deployment) => deployment.platformAccountId === activeAccount?.id,
+  );
+  const accountAuditEvents = auditEvents.filter(
+    (event) => event.platformAccountId === activeAccount?.id,
+  );
+  const accountJobs = jobs.filter(
+    (job) => job.platformAccountId === activeAccount?.id,
+  );
+  const accountConnectors = connectorRequests.filter(
+    (connector) => connector.platformAccountId === activeAccount?.id,
+  );
+  const activeTemplate =
+    screenTemplates.find((screen) => screen.id === activeScreenId) ??
+    screenTemplates[0];
+
+  const totalEquity = accountConnectedAccounts.reduce(
+    (total, account) => total + account.equity,
+    0,
+  );
+  const totalCash = accountConnectedAccounts.reduce(
+    (total, account) => total + account.cash,
+    0,
+  );
+  const latestBacktest = accountBacktests[0];
+  const visibleScreens = useMemo(
+    () =>
+      screenTemplates.filter((screen) => {
+        if (profileType === "admin") {
+          return screen.id !== "regular-profile";
+        }
+        return screen.id !== "admin-profile";
+      }),
+    [profileType],
+  );
+
+  function changeProfile(nextProfileType: ProfileType) {
+    setProfileType(nextProfileType);
+    if (
+      nextProfileType === "regular_user" &&
+      activeScreenId === "admin-profile"
+    ) {
+      setActiveScreenId("regular-profile");
+    }
+    if (nextProfileType === "admin" && activeScreenId === "regular-profile") {
+      setActiveScreenId("admin-profile");
+    }
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div className="brand">Stakes</div>
-        <div className="context">
-          Profile: {profileType} · Active account context required
+        <div className="brand-block">
+          <div className="brand">Stakes</div>
+          <div className="brand-subtitle">Internal strategy operations</div>
+        </div>
+        <div className="topbar-controls" aria-label="Workspace context">
+          <div className="segmented-control" aria-label="Profile type">
+            <button
+              className={profileType === "admin" ? "is-active" : ""}
+              onClick={() => changeProfile("admin")}
+              type="button"
+            >
+              Admin
+            </button>
+            <button
+              className={profileType === "regular_user" ? "is-active" : ""}
+              onClick={() => changeProfile("regular_user")}
+              type="button"
+            >
+              Regular
+            </button>
+          </div>
+          <label className="account-select">
+            <span>Platform Account</span>
+            <select
+              disabled={profileType === "regular_user"}
+              onChange={(event) =>
+                setSelectedAdminAccountId(event.target.value)
+              }
+              value={activeAccount?.id}
+            >
+              {platformAccounts
+                .filter((account) =>
+                  profile.accessibleAccountIds.includes(account.id),
+                )
+                .map((account) => (
+                  <option key={account.id} value={account.id}>
+                    {account.name}
+                  </option>
+                ))}
+            </select>
+          </label>
         </div>
       </header>
-      <main className="main">
-        <section className="hero">
-          <h1>Internal AI strategy operations</h1>
-          <p>
-            A monorepo foundation for account-scoped strategy research,
-            deterministic backtesting, Alpaca paper deployment, and auditable
-            internal workflows.
-          </p>
-        </section>
 
-        <div className="status-row" aria-label="System assumptions">
-          <span className="status-pill">Cloudflare edge</span>
-          <span className="status-pill">Vercel web</span>
-          <span className="status-pill">Docker API and worker</span>
-          <span className="status-pill">Doppler secrets</span>
-          <span className="status-pill warning">Live trading disabled</span>
-        </div>
+      <div className="workspace">
+        <aside className="sidebar" aria-label="MVP templates">
+          <div className="sidebar-section">
+            <div className="eyebrow">Required Templates</div>
+            <div className="deferred-row">
+              <span>Login</span>
+              <span className="status-chip muted">deferred</span>
+            </div>
+          </div>
+          <nav className="nav-list">
+            {visibleScreens.map((screen) => (
+              <button
+                className={
+                  screen.id === activeScreenId
+                    ? "nav-item is-active"
+                    : "nav-item"
+                }
+                key={screen.id}
+                onClick={() => setActiveScreenId(screen.id)}
+                type="button"
+              >
+                <span>{screen.label}</span>
+                <span>{screen.group}</span>
+              </button>
+            ))}
+          </nav>
+        </aside>
 
-        <section className="grid" aria-label="MVP surfaces">
-          {surfaces.map((surface) => (
-            <article className="card" key={surface.title}>
-              <h2>{surface.title}</h2>
-              <p>{surface.description}</p>
-            </article>
-          ))}
-        </section>
-      </main>
+        <main className="main">
+          <section className="context-band" aria-label="Active context">
+            <div>
+              <div className="eyebrow">Active Account Context</div>
+              <h1>{activeAccount?.name}</h1>
+            </div>
+            <div className="context-metrics">
+              <Metric label="Profile" value={profile.profileType} />
+              <Metric
+                label="Account status"
+                value={activeAccount?.status ?? "unknown"}
+              />
+              <Metric
+                label="Kill switch"
+                value={activeAccount?.killSwitch ?? "unknown"}
+              />
+            </div>
+          </section>
+
+          <section className="screen-layout">
+            <div className="screen-content">
+              <div className="screen-header">
+                <div>
+                  <div className="eyebrow">{activeTemplate?.group}</div>
+                  <h2>{activeTemplate?.label}</h2>
+                </div>
+                <div className="step-indicator">
+                  {screenOrder.indexOf(activeScreenId) + 1} /{" "}
+                  {screenOrder.length}
+                </div>
+              </div>
+
+              {activeScreenId === "admin-profile" && (
+                <AdminProfileScreen
+                  account={activeAccount}
+                  profile={profile}
+                  userProfiles={Object.values(profiles)}
+                />
+              )}
+              {activeScreenId === "regular-profile" && (
+                <RegularProfileScreen
+                  account={activeAccount}
+                  profile={profile}
+                />
+              )}
+              {activeScreenId === "account-dashboard" && (
+                <AccountDashboardScreen
+                  account={activeAccount}
+                  backtest={latestBacktest}
+                  connectedAccounts={accountConnectedAccounts}
+                  deployments={accountDeployments}
+                  jobs={accountJobs}
+                  strategies={accountStrategies}
+                  totalCash={totalCash}
+                  totalEquity={totalEquity}
+                />
+              )}
+              {activeScreenId === "connected-accounts" && (
+                <ConnectedAccountsScreen accounts={accountConnectedAccounts} />
+              )}
+              {activeScreenId === "ai-foundry" && (
+                <AiFoundryScreen account={activeAccount} profile={profile} />
+              )}
+              {activeScreenId === "strategy-registry" && (
+                <StrategyRegistryScreen strategies={accountStrategies} />
+              )}
+              {activeScreenId === "backtest-lab" && (
+                <BacktestLabScreen
+                  backtests={accountBacktests}
+                  strategies={accountStrategies}
+                />
+              )}
+              {activeScreenId === "leaderboard" && (
+                <LeaderboardScreen backtests={accountBacktests} />
+              )}
+              {activeScreenId === "optimizer" && (
+                <OptimizerScreen
+                  accounts={accountConnectedAccounts}
+                  account={activeAccount}
+                />
+              )}
+              {activeScreenId === "paper-deployments" && (
+                <PaperDeploymentsScreen deployments={accountDeployments} />
+              )}
+              {activeScreenId === "connector-lab" && (
+                <ConnectorLabScreen connectors={accountConnectors} />
+              )}
+              {activeScreenId === "audit-health" && (
+                <AuditHealthScreen
+                  account={activeAccount}
+                  auditEvents={accountAuditEvents}
+                  jobs={accountJobs}
+                />
+              )}
+            </div>
+
+            <aside className="api-panel" aria-label="API requirements">
+              <div className="panel-heading">
+                <div className="eyebrow">Service Needs</div>
+                <h3>{activeTemplate?.label}</h3>
+              </div>
+              <div className="api-list">
+                {activeTemplate?.api.map((endpoint) => (
+                  <code key={endpoint}>{endpoint}</code>
+                ))}
+              </div>
+              <div className="data-list">
+                {activeTemplate?.data.map((field) => (
+                  <span key={field}>{field}</span>
+                ))}
+              </div>
+            </aside>
+          </section>
+        </main>
+      </div>
     </div>
   );
 }
 
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="metric">
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+function EmptyState({ label }: { label: string }) {
+  return <div className="empty-state">{label}</div>;
+}
+
+function AdminProfileScreen({
+  account,
+  profile,
+  userProfiles,
+}: {
+  account?: PlatformAccountView;
+  profile: UserProfile;
+  userProfiles: UserProfile[];
+}) {
+  if (!account) {
+    return <EmptyState label="No platform account selected." />;
+  }
+
+  return (
+    <div className="stack">
+      <div className="summary-grid">
+        <Metric label="Admin" value={profile.displayName} />
+        <Metric
+          label="Managed accounts"
+          value={String(profile.accessibleAccountIds.length)}
+        />
+        <Metric label="Last login" value={formatDate(profile.lastLoginAt)} />
+      </div>
+      <div className="two-column">
+        <section className="surface">
+          <h3>Account Profile</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Platform account ID</dt>
+              <dd>{account.id}</dd>
+            </div>
+            <div>
+              <dt>Status</dt>
+              <dd>{account.status}</dd>
+            </div>
+            <div>
+              <dt>Default currency</dt>
+              <dd>{account.defaultCurrency}</dd>
+            </div>
+            <div>
+              <dt>Created</dt>
+              <dd>{formatDate(account.createdAt)}</dd>
+            </div>
+          </dl>
+        </section>
+        <section className="surface">
+          <h3>Account Settings</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Allowed asset classes</dt>
+              <dd>{account.allowedAssetClasses.join(", ")}</dd>
+            </div>
+            <div>
+              <dt>Feature flags</dt>
+              <dd>{account.featureFlags.join(", ")}</dd>
+            </div>
+            <div>
+              <dt>Risk limits</dt>
+              <dd>
+                {account.riskLimits.maxStrategyAllocation} allocation,{" "}
+                {account.riskLimits.maxSinglePosition} position,{" "}
+                {account.riskLimits.minCashBuffer} cash
+              </dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+      <section className="surface">
+        <h3>Users In Selected Account</h3>
+        <div className="table">
+          <div className="table-row table-head">
+            <span>Name</span>
+            <span>Email</span>
+            <span>Profile</span>
+            <span>Status</span>
+          </div>
+          {userProfiles
+            .filter((user) => user.accessibleAccountIds.includes(account.id))
+            .map((user) => (
+              <div className="table-row" key={user.userId}>
+                <span>{user.displayName}</span>
+                <span>{user.email}</span>
+                <span>{user.profileType}</span>
+                <span>
+                  <StatusChip label={user.status} />
+                </span>
+              </div>
+            ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function RegularProfileScreen({
+  account,
+  profile,
+}: {
+  account?: PlatformAccountView;
+  profile: UserProfile;
+}) {
+  if (!account) {
+    return <EmptyState label="No assigned platform account." />;
+  }
+
+  return (
+    <div className="stack">
+      <div className="summary-grid">
+        <Metric label="User" value={profile.displayName} />
+        <Metric label="Profile" value={profile.profileType} />
+        <Metric label="Assigned account" value={account.name} />
+      </div>
+      <section className="surface">
+        <h3>Personal Profile</h3>
+        <dl className="definition-list">
+          <div>
+            <dt>User ID</dt>
+            <dd>{profile.userId}</dd>
+          </div>
+          <div>
+            <dt>Email</dt>
+            <dd>{profile.email}</dd>
+          </div>
+          <div>
+            <dt>Status</dt>
+            <dd>{profile.status}</dd>
+          </div>
+          <div>
+            <dt>Last login</dt>
+            <dd>{formatDate(profile.lastLoginAt)}</dd>
+          </div>
+        </dl>
+      </section>
+      <section className="surface">
+        <h3>Allowed Actions</h3>
+        <div className="data-list wide">
+          <span>View account dashboard</span>
+          <span>Create AI strategy proposals</span>
+          <span>Run backtests</span>
+          <span>View account strategies</span>
+          <span>No account switching</span>
+          <span>No user management</span>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function AccountDashboardScreen({
+  account,
+  backtest,
+  connectedAccounts,
+  deployments,
+  jobs,
+  strategies,
+  totalCash,
+  totalEquity,
+}: {
+  account?: PlatformAccountView;
+  backtest?: Backtest;
+  connectedAccounts: ConnectedAccount[];
+  deployments: Deployment[];
+  jobs: Job[];
+  strategies: Strategy[];
+  totalCash: number;
+  totalEquity: number;
+}) {
+  if (!account) {
+    return <EmptyState label="No platform account selected." />;
+  }
+
+  const failedJobs = jobs.filter((job) => job.status === "failed").length;
+
+  return (
+    <div className="stack">
+      <div className="summary-grid">
+        <Metric label="Total equity" value={formatCurrency(totalEquity)} />
+        <Metric label="Cash" value={formatCurrency(totalCash)} />
+        <Metric
+          label="Connected accounts"
+          value={String(connectedAccounts.length)}
+        />
+        <Metric label="Active deployments" value={String(deployments.length)} />
+      </div>
+      <div className="two-column">
+        <section className="surface">
+          <h3>Latest Work</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Latest backtest</dt>
+              <dd>{backtest?.strategyName ?? "None"}</dd>
+            </div>
+            <div>
+              <dt>Backtest status</dt>
+              <dd>{backtest?.status ?? "No jobs"}</dd>
+            </div>
+            <div>
+              <dt>Strategies</dt>
+              <dd>{strategies.length}</dd>
+            </div>
+            <div>
+              <dt>Failed jobs</dt>
+              <dd>{failedJobs}</dd>
+            </div>
+          </dl>
+        </section>
+        <section className="surface">
+          <h3>Governance</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Kill switch</dt>
+              <dd>{account.killSwitch}</dd>
+            </div>
+            <div>
+              <dt>Max strategy allocation</dt>
+              <dd>{account.riskLimits.maxStrategyAllocation}</dd>
+            </div>
+            <div>
+              <dt>Max single position</dt>
+              <dd>{account.riskLimits.maxSinglePosition}</dd>
+            </div>
+            <div>
+              <dt>Minimum cash buffer</dt>
+              <dd>{account.riskLimits.minCashBuffer}</dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function ConnectedAccountsScreen({
+  accounts,
+}: {
+  accounts: ConnectedAccount[];
+}) {
+  return (
+    <div className="stack">
+      <div className="summary-grid">
+        <Metric
+          label="Total equity"
+          value={formatCurrency(
+            accounts.reduce((total, account) => total + account.equity, 0),
+          )}
+        />
+        <Metric
+          label="Cash"
+          value={formatCurrency(
+            accounts.reduce((total, account) => total + account.cash, 0),
+          )}
+        />
+        <Metric
+          label="Fresh accounts"
+          value={String(accounts.filter((a) => a.freshness === "fresh").length)}
+        />
+      </div>
+      <section className="surface">
+        <h3>Connected Financial Accounts</h3>
+        <div className="table">
+          <div className="table-row table-head">
+            <span>Name</span>
+            <span>Kind</span>
+            <span>Equity</span>
+            <span>Cash</span>
+            <span>Freshness</span>
+          </div>
+          {accounts.map((account) => (
+            <div className="table-row" key={account.id}>
+              <span>{account.nickname}</span>
+              <span>{account.kind}</span>
+              <span>{formatCurrency(account.equity)}</span>
+              <span>{formatCurrency(account.cash)}</span>
+              <span>
+                <StatusChip
+                  label={account.freshness}
+                  tone={account.freshness === "fresh" ? "good" : "warn"}
+                />
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="surface">
+        <h3>Normalized Positions</h3>
+        <div className="table positions">
+          <div className="table-row table-head">
+            <span>Symbol</span>
+            <span>Quantity</span>
+            <span>Market value</span>
+            <span>Weight</span>
+            <span>Day</span>
+          </div>
+          {accounts.flatMap((account) =>
+            account.positions.map((position) => (
+              <div
+                className="table-row"
+                key={`${account.id}-${position.symbol}`}
+              >
+                <span>{position.symbol}</span>
+                <span>{position.quantity}</span>
+                <span>{formatCurrency(position.marketValue)}</span>
+                <span>{position.weight}</span>
+                <span>{position.dayChange}</span>
+              </div>
+            )),
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function AiFoundryScreen({
+  account,
+  profile,
+}: {
+  account?: PlatformAccountView;
+  profile: UserProfile;
+}) {
+  return (
+    <div className="stack">
+      <section className="surface">
+        <h3>Strategy Prompt</h3>
+        <div className="prompt-box">
+          Build a daily-bar ETF strategy that reduces exposure when volatility
+          rises, keeps at least 5% cash, and explains the risk controls.
+        </div>
+        <div className="action-row">
+          <button type="button">Generate proposal</button>
+          <button type="button">Save draft</button>
+          <button type="button">Reject</button>
+        </div>
+      </section>
+      <div className="two-column">
+        <section className="surface">
+          <h3>Generated Proposal</h3>
+          <p className="body-copy">
+            AI artifact linked to {account?.name ?? "selected account"} by{" "}
+            {profile.displayName}. The strategy candidate is labeled
+            AI-generated until validation and deterministic backtesting pass.
+          </p>
+        </section>
+        <section className="surface">
+          <h3>Risk Memo</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Primary risk</dt>
+              <dd>Lagging volatility signal during fast market reversals</dd>
+            </div>
+            <div>
+              <dt>Required validation</dt>
+              <dd>Universe coverage, turnover threshold, max drawdown check</dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function StrategyRegistryScreen({ strategies }: { strategies: Strategy[] }) {
+  return (
+    <section className="surface">
+      <h3>Strategy Versions</h3>
+      <div className="table">
+        <div className="table-row table-head">
+          <span>Strategy</span>
+          <span>Version</span>
+          <span>Lifecycle</span>
+          <span>Source</span>
+          <span>Backtests</span>
+          <span>Deployments</span>
+        </div>
+        {strategies.map((strategy) => (
+          <div className="table-row" key={strategy.id}>
+            <span>{strategy.name}</span>
+            <span>{strategy.version}</span>
+            <span>{strategy.lifecycle}</span>
+            <span>{strategy.source}</span>
+            <span>{strategy.backtests}</span>
+            <span>{strategy.deployments}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function BacktestLabScreen({
+  backtests,
+  strategies,
+}: {
+  backtests: Backtest[];
+  strategies: Strategy[];
+}) {
+  return (
+    <div className="stack">
+      <section className="surface">
+        <h3>Backtest Configuration</h3>
+        <div className="form-grid">
+          <label>
+            <span>Strategy version</span>
+            <select>
+              {strategies.map((strategy) => (
+                <option key={strategy.id}>
+                  {strategy.name} {strategy.version}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>Initial capital</span>
+            <input readOnly value="$100,000" />
+          </label>
+          <label>
+            <span>Date range</span>
+            <input readOnly value="2021-01-01 to 2025-12-31" />
+          </label>
+          <label>
+            <span>Benchmark</span>
+            <input readOnly value="SPY" />
+          </label>
+        </div>
+      </section>
+      <section className="surface">
+        <h3>Recent Results</h3>
+        <div className="table">
+          <div className="table-row table-head">
+            <span>Run</span>
+            <span>Status</span>
+            <span>Total return</span>
+            <span>Sharpe</span>
+            <span>Drawdown</span>
+            <span>Warning</span>
+          </div>
+          {backtests.map((backtest) => (
+            <div className="table-row" key={backtest.id}>
+              <span>{backtest.strategyName}</span>
+              <span>{backtest.status}</span>
+              <span>{backtest.totalReturn}</span>
+              <span>{backtest.sharpe}</span>
+              <span>{backtest.maxDrawdown}</span>
+              <span>{backtest.warning}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function LeaderboardScreen({ backtests }: { backtests: Backtest[] }) {
+  return (
+    <section className="surface">
+      <h3>Experiment Comparison</h3>
+      <div className="table">
+        <div className="table-row table-head">
+          <span>Strategy</span>
+          <span>Total return</span>
+          <span>Annualized</span>
+          <span>Sharpe</span>
+          <span>Max drawdown</span>
+          <span>Benchmark</span>
+          <span>Turnover</span>
+        </div>
+        {backtests.map((backtest) => (
+          <div className="table-row" key={backtest.id}>
+            <span>{backtest.strategyName}</span>
+            <span>{backtest.totalReturn}</span>
+            <span>{backtest.annualizedReturn}</span>
+            <span>{backtest.sharpe}</span>
+            <span>{backtest.maxDrawdown}</span>
+            <span>{backtest.benchmarkDelta}</span>
+            <span>{backtest.turnover}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function OptimizerScreen({
+  account,
+  accounts,
+}: {
+  account?: PlatformAccountView;
+  accounts: ConnectedAccount[];
+}) {
+  const equity = accounts.reduce(
+    (total, connectedAccount) => total + connectedAccount.equity,
+    0,
+  );
+
+  return (
+    <div className="stack">
+      <div className="summary-grid">
+        <Metric label="Optimized base" value={formatCurrency(equity)} />
+        <Metric
+          label="Max strategy allocation"
+          value={account?.riskLimits.maxStrategyAllocation ?? "n/a"}
+        />
+        <Metric
+          label="Minimum cash"
+          value={account?.riskLimits.minCashBuffer ?? "n/a"}
+        />
+      </div>
+      <section className="surface">
+        <h3>Allocation Preview</h3>
+        <div className="allocation-list">
+          <div>
+            <span>Momentum sleeve</span>
+            <strong>30%</strong>
+          </div>
+          <div>
+            <span>Defensive sleeve</span>
+            <strong>45%</strong>
+          </div>
+          <div>
+            <span>Cash reserve</span>
+            <strong>25%</strong>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function PaperDeploymentsScreen({
+  deployments,
+}: {
+  deployments: Deployment[];
+}) {
+  if (deployments.length === 0) {
+    return <EmptyState label="No paper deployments for this account." />;
+  }
+
+  return (
+    <section className="surface">
+      <h3>Paper Deployment Runs</h3>
+      <div className="table">
+        <div className="table-row table-head">
+          <span>Strategy</span>
+          <span>Account</span>
+          <span>Allocation</span>
+          <span>Status</span>
+          <span>Drift</span>
+          <span>Next run</span>
+        </div>
+        {deployments.map((deployment) => (
+          <div className="table-row" key={deployment.id}>
+            <span>
+              {deployment.strategyName} {deployment.strategyVersion}
+            </span>
+            <span>{deployment.connectedAccountName}</span>
+            <span>{deployment.allocation}</span>
+            <span>{deployment.status}</span>
+            <span>{deployment.drift}</span>
+            <span>{deployment.nextRun}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function ConnectorLabScreen({
+  connectors,
+}: {
+  connectors: ConnectorRequest[];
+}) {
+  return (
+    <section className="surface">
+      <h3>Connector Requests</h3>
+      <div className="table">
+        <div className="table-row table-head">
+          <span>Source</span>
+          <span>Status</span>
+          <span>Permission</span>
+          <span>Output schema</span>
+        </div>
+        {connectors.map((connector) => (
+          <div className="table-row" key={connector.id}>
+            <span>{connector.source}</span>
+            <span>{connector.status}</span>
+            <span>{connector.permission}</span>
+            <span>{connector.outputSchema}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function AuditHealthScreen({
+  account,
+  auditEvents,
+  jobs,
+}: {
+  account?: PlatformAccountView;
+  auditEvents: AuditEvent[];
+  jobs: Job[];
+}) {
+  return (
+    <div className="stack">
+      <div className="summary-grid">
+        <Metric label="Audit events" value={String(auditEvents.length)} />
+        <Metric label="Jobs" value={String(jobs.length)} />
+        <Metric label="Kill switch" value={account?.killSwitch ?? "unknown"} />
+      </div>
+      <section className="surface">
+        <h3>Audit Timeline</h3>
+        <div className="table">
+          <div className="table-row table-head">
+            <span>Time</span>
+            <span>Actor</span>
+            <span>Action</span>
+            <span>Object</span>
+          </div>
+          {auditEvents.map((event) => (
+            <div className="table-row" key={event.id}>
+              <span>{event.timestamp}</span>
+              <span>{event.actor}</span>
+              <span>{event.action}</span>
+              <span>{event.object}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="surface">
+        <h3>Jobs</h3>
+        <div className="table compact">
+          {jobs.map((job) => (
+            <div className="table-row" key={job.id}>
+              <span>{job.name}</span>
+              <span>{job.status}</span>
+              <span>{job.updatedAt}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function StatusChip({
+  label,
+  tone = "neutral",
+}: {
+  label: string;
+  tone?: "neutral" | "good" | "warn";
+}) {
+  return <span className={`status-chip ${tone}`}>{label}</span>;
+}
