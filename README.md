@@ -11,6 +11,7 @@ docker compose -f infra/docker-compose.yml up -d postgres redis
 pnpm dev
 ```
 
+Node.js 24 and pnpm 10.23.0 are required for local web and contracts development.
 Python 3.12 is required for local API and worker development. The Docker images and CI use Python 3.12 as well.
 
 For development with real integrations, run commands through Doppler:
