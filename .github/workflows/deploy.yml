@@ -15,6 +15,9 @@ jobs:
   deploy:
     runs-on: self-hosted
     environment: production
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
@@ -26,12 +29,14 @@ jobs:
 
       - name: Prepare image prefix
         id: image
-        run: echo "prefix=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+        run: |
+          repository="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "prefix=ghcr.io/${repository}" >> "$GITHUB_OUTPUT"
 
       - name: Deploy locally
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
           IMAGE_PREFIX: ${{ steps.image.outputs.prefix }}
         run: |
-          ./infra/scripts/deploy.sh
-          ./infra/scripts/smoke-check.sh
+          bash ./infra/scripts/deploy.sh
+          bash ./infra/scripts/smoke-check.sh

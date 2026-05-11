@@ -65,7 +65,9 @@ jobs:
 
       - name: Prepare image prefix
         id: image
-        run: echo "prefix=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+        run: |
+          repository="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "prefix=ghcr.io/${repository}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/build-push-action@v6
         with:
