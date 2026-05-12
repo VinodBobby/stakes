@@ -124,7 +124,7 @@ jobs:
           set "POSTGRES_BACKUP_FILE=%POSTGRES_BACKUP_DIR%\stakes_%POSTGRES_BACKUP_STAMP%.dump"
           %COMPOSE% pull api worker || exit /b 1
           %COMPOSE% up -d postgres redis || exit /b 1
-          %COMPOSE% exec -T postgres sh -c "pg_dump -U ""$POSTGRES_USER"" -d ""$POSTGRES_DB"" --format=custom --no-owner --no-privileges" > "%POSTGRES_BACKUP_FILE%" || exit /b 1
+          %COMPOSE% exec -T postgres sh -c "pg_dump -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --format=custom --no-owner --no-privileges" > "%POSTGRES_BACKUP_FILE%" || exit /b 1
           %COMPOSE% run --rm --no-deps api alembic upgrade head || exit /b 1
           %COMPOSE% up -d api worker || exit /b 1
           docker image prune -f || exit /b 1
