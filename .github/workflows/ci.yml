@@ -131,7 +131,7 @@ jobs:
           if "%API_BASE_URL%"=="" set "API_BASE_URL=http://localhost:8000"
           for /l %%i in (1,1,30) do (
             curl.exe -fsS "%API_BASE_URL%/health" && goto health_ok
-            timeout /t 2 /nobreak >nul
+            powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Sleep -Seconds 2"
           )
           exit /b 1
           :health_ok
