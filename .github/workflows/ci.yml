@@ -129,4 +129,9 @@ jobs:
           %COMPOSE% up -d api worker || exit /b 1
           docker image prune -f || exit /b 1
           if "%API_BASE_URL%"=="" set "API_BASE_URL=http://localhost:8000"
-          curl.exe -fsS "%API_BASE_URL%/health" || exit /b 1
+          for /l %%i in (1,1,30) do (
+            curl.exe -fsS "%API_BASE_URL%/health" && goto health_ok
+            timeout /t 2 /nobreak >nul
+          )
+          exit /b 1
+          :health_ok
