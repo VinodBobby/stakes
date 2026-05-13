@@ -107,6 +107,49 @@ class StrategyRuleResponse(BaseModel):
     drift_threshold_pct: float | None = None
 
 
+class ConfidenceEvidenceResponse(BaseModel):
+    evidence_id: str
+    evidence_type: Literal[
+        "validation_run",
+        "backtest",
+        "robustness_check",
+        "paper_observation",
+        "manual_review",
+    ]
+    label: str
+    reference_id: str | None = None
+    created_at: str
+
+
+class StrategyConfidenceAssessmentResponse(BaseModel):
+    confidence_id: str
+    platform_account_id: str
+    strategy_id: str
+    strategy_version_id: str
+    score: int
+    label: Literal["LOW", "MEDIUM", "HIGH", "VERY_HIGH"]
+    status: Literal[
+        "draft",
+        "validated",
+        "backtested",
+        "paper_observed",
+        "degraded",
+        "expired",
+    ]
+    source: Literal[
+        "AI_INITIAL",
+        "SYSTEM_VALIDATION",
+        "BACKTEST",
+        "ROBUSTNESS_TEST",
+        "PAPER_TRADING",
+        "MANUAL_REVIEW",
+    ]
+    reason_codes: list[str]
+    limitations: list[str]
+    evidence: list[ConfidenceEvidenceResponse]
+    assessed_at: str
+
+
 class SingleStockStrategyVersionResponse(BaseModel):
     strategy_id: str
     strategy_version_id: str
@@ -126,6 +169,7 @@ class SingleStockStrategyVersionResponse(BaseModel):
     rebalance_rule: StrategyRuleResponse
     risk_rules: list[str]
     asset_validation: AssetValidationResponse
+    latest_confidence: StrategyConfidenceAssessmentResponse
     version_immutable: bool
     created_at: str
 
@@ -148,6 +192,7 @@ class TwoStockStrategyVersionResponse(BaseModel):
     rebalance_rule: StrategyRuleResponse
     risk_rules: list[str]
     asset_validations: list[AssetValidationResponse]
+    latest_confidence: StrategyConfidenceAssessmentResponse
     version_immutable: bool
     created_at: str
 
@@ -163,14 +208,6 @@ class DecisionAllocationResponse(BaseModel):
     current_allocation_pct: float
     target_allocation_pct: float
     drift_pct: float
-
-
-class DecisionConfidenceSnapshotResponse(BaseModel):
-    score: int
-    label: Literal["LOW", "MEDIUM", "HIGH", "VERY_HIGH"]
-    status: Literal["draft", "validated", "degraded", "expired"]
-    source: Literal["AI_INITIAL", "SYSTEM_VALIDATION", "MANUAL_REVIEW"]
-    reason_codes: list[str]
 
 
 class SingleStockDecisionResponse(BaseModel):
@@ -191,5 +228,5 @@ class SingleStockDecisionResponse(BaseModel):
     order_intent_allowed: bool
     reason_codes: list[str]
     risk_reason_codes: list[str]
-    confidence_snapshot: DecisionConfidenceSnapshotResponse
+    confidence_snapshot: StrategyConfidenceAssessmentResponse
     evaluated_at: str

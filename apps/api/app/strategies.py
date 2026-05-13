@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from fastapi import HTTPException
 
+from app.confidence import latest_strategy_confidence
 from app.schemas import (
     AssetValidationResponse,
     CreateSingleStockStrategyRequest,
@@ -90,10 +91,11 @@ def build_single_stock_strategy_version(
 
     source = "AI_GENERATED" if request.ai_generated else "MANUAL"
     strategy_id = f"strat-{symbol.lower()}-cash"
+    strategy_version_id = f"{strategy_id}-v1"
 
     return SingleStockStrategyVersionResponse(
         strategy_id=strategy_id,
-        strategy_version_id=f"{strategy_id}-v1",
+        strategy_version_id=strategy_version_id,
         platform_account_id=platform_account_id,
         name=request.name.strip(),
         version="v1",
@@ -127,6 +129,12 @@ def build_single_stock_strategy_version(
             "CASH_BUFFER_REQUIRED",
         ],
         asset_validation=validate_asset(symbol),
+        latest_confidence=latest_strategy_confidence(
+            platform_account_id=platform_account_id,
+            strategy_id=strategy_id,
+            strategy_version_id=strategy_version_id,
+            source=source,
+        ),
         version_immutable=True,
         created_at=_timestamp(),
     )
@@ -151,10 +159,11 @@ def build_two_stock_strategy_version(
 
     source = "AI_GENERATED" if request.ai_generated else "MANUAL"
     strategy_id = f"strat-{symbols[0].lower()}-{symbols[1].lower()}-cash"
+    strategy_version_id = f"{strategy_id}-v1"
 
     return TwoStockStrategyVersionResponse(
         strategy_id=strategy_id,
-        strategy_version_id=f"{strategy_id}-v1",
+        strategy_version_id=strategy_version_id,
         platform_account_id=platform_account_id,
         name=request.name.strip(),
         version="v1",
@@ -194,6 +203,12 @@ def build_two_stock_strategy_version(
             validate_asset(symbols[0]),
             validate_asset(symbols[1]),
         ],
+        latest_confidence=latest_strategy_confidence(
+            platform_account_id=platform_account_id,
+            strategy_id=strategy_id,
+            strategy_version_id=strategy_version_id,
+            source=source,
+        ),
         version_immutable=True,
         created_at=_timestamp(),
     )
