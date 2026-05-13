@@ -67,6 +67,11 @@ services:
     profiles: ["edge"]
     depends_on:
       - api
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider --quiet http://localhost/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     ports:
       - "80:80"
       - "443:443"
