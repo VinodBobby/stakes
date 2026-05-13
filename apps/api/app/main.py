@@ -1,7 +1,8 @@
 from fastapi import FastAPI
 
 from app.config import settings
-from app.schemas import HealthResponse, MeResponse
+from app.portfolio import sample_current_portfolio
+from app.schemas import HealthResponse, MeResponse, PortfolioSnapshotResponse
 
 app = FastAPI(title="Stakes API", version=settings.app_version)
 
@@ -25,3 +26,18 @@ def me() -> MeResponse:
         accessible_platform_account_ids=[],
     )
 
+
+@app.get(
+    "/accounts/{platform_account_id}/portfolio/current",
+    response_model=PortfolioSnapshotResponse,
+)
+def current_portfolio(platform_account_id: str) -> PortfolioSnapshotResponse:
+    return sample_current_portfolio(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/portfolio/snapshots",
+    response_model=list[PortfolioSnapshotResponse],
+)
+def portfolio_snapshots(platform_account_id: str) -> list[PortfolioSnapshotResponse]:
+    return [sample_current_portfolio(platform_account_id)]
