@@ -37,7 +37,7 @@ Use these values in the queue:
 | --- | --- | --- | --- | --- | --- |
 | 1 | `TWO-STOCK-STRATEGY-BUILDER` | `in_review:codex/two-stock-strategy-builder` | `SINGLE-STOCK-STRATEGY-BUILDER` | Strategy API, contracts, strategy UI, validation tests | Supports exactly two stocks plus cash; validates target allocations sum to 100%; rejects shorts, margin, options, and more than two symbols; includes switch/cash-defense rule shape; UI can create and list two-stock strategies. |
 | 2 | `DECISION-ENGINE-SINGLE-STOCK` | `in_review:codex/single-stock-decision-engine` | `PORTFOLIO-STATE-FOUNDATION`, `SINGLE-STOCK-STRATEGY-BUILDER` | Decision API/module, contracts, tests, UI decision summary | Produces `BUY`, `HOLD_STOCK`, `SELL`, `HOLD_CASH`, `REBALANCE`, or `PAUSE`; includes current allocation, target allocation, drift, reason codes, confidence snapshot, and risk/data freshness status; does not create order intents when data or risk gates fail. |
-| 3 | `CONFIDENCE-FOUNDATION` | `ready` | `SINGLE-STOCK-STRATEGY-BUILDER` | Confidence model/API, contracts, tests, strategy card UI | Tracks score, label, status, source, reason codes, limitations, and evidence links; stores append-only confidence history; shows latest confidence on strategy cards; caps AI initial confidence until validation evidence exists. |
+| 3 | `CONFIDENCE-FOUNDATION` | `in_review:codex/confidence-foundation` | `SINGLE-STOCK-STRATEGY-BUILDER` | Confidence model/API, contracts, tests, strategy card UI | Tracks score, label, status, source, reason codes, limitations, and evidence links; stores append-only confidence history; shows latest confidence on strategy cards; caps AI initial confidence until validation evidence exists. |
 | 4 | `ALPACA-ASSET-VALIDATION-GATEWAY` | `ready` | none | Alpaca gateway module, API validation path, tests | Validates symbols and tradability through an Alpaca adapter shape; normalizes asset metadata; records request metadata; avoids logging or storing raw secrets and raw provider payloads; has test doubles for local validation. |
 | 5 | `PORTFOLIO-ALPACA-REFRESH` | `ready` | `PORTFOLIO-STATE-FOUNDATION`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Portfolio refresh endpoint/job, gateway adapter, tests | Pulls paper account state and positions; normalizes stocks plus cash; marks stale or unreconciled state; stores only portfolio state and request metadata, not raw provider payloads. |
 | 6 | `BACKTEST-LAB-SINGLE-STOCK` | `ready` | `DECISION-ENGINE-SINGLE-STOCK`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Backtest API/job, contracts, tests, UI results | Pulls historical bars on demand; stores request metadata, input hashes, metrics, and result summaries; reports return, drawdown, turnover, time in cash, decision counts, and warnings; avoids persisting full OHLCV history. |
@@ -110,4 +110,14 @@ Status: in_review
 Files changed: contracts, API schemas/routes, decision engine module, API tests, Strategy Registry UI
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; browser validation on http://localhost:3000
 Notes: Existing strategy endpoint family now exposes current single-stock decisions. Decision output includes action, allocation drift, reason codes, data/risk gate state, order-intent eligibility, and confidence snapshot.
+```
+
+```text
+Slice: CONFIDENCE-FOUNDATION
+Branch: codex/confidence-foundation
+Owner: Codex
+Status: in_review
+Files changed: contracts, API schemas/routes, confidence module, API tests, Strategy Registry UI, CSS
+Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; browser validation on http://localhost:3000
+Notes: Strategy versions now include latest confidence. Confidence history endpoint returns append-only assessment history with AI initial cap, validation evidence, limitations, and reason codes.
 ```

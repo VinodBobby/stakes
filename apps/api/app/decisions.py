@@ -8,7 +8,6 @@ from fastapi import HTTPException
 from app.portfolio import sample_current_portfolio
 from app.schemas import (
     DecisionAllocationResponse,
-    DecisionConfidenceSnapshotResponse,
     PortfolioSnapshotResponse,
     SingleStockDecisionResponse,
     SingleStockStrategyVersionResponse,
@@ -21,23 +20,12 @@ class SingleStockDecisionSignal:
     price_above_entry_moving_average: bool = True
     price_below_exit_moving_average: bool = False
     risk_checks_passed: bool = True
-    confidence_score: int | None = None
 
 
 def _timestamp() -> str:
     return datetime(2026, 5, 13, 15, 5, tzinfo=UTC).isoformat().replace(
         "+00:00", "Z"
     )
-
-
-def _confidence_label(score: int) -> str:
-    if score >= 85:
-        return "VERY_HIGH"
-    if score >= 70:
-        return "HIGH"
-    if score >= 40:
-        return "MEDIUM"
-    return "LOW"
 
 
 def _holding_allocation_pct(
@@ -64,29 +52,6 @@ def _risk_reason_codes(
     if not signal.risk_checks_passed:
         reason_codes.append("RISK_CHECK_FAILED")
     return reason_codes
-
-
-def _confidence_snapshot(
-    strategy: SingleStockStrategyVersionResponse,
-    signal: SingleStockDecisionSignal,
-) -> DecisionConfidenceSnapshotResponse:
-    score = signal.confidence_score
-    if score is None:
-        score = 45 if strategy.source == "AI_GENERATED" else 55
-
-    reason_codes = ["STRATEGY_RULES_VALIDATED", "BACKTEST_EVIDENCE_PENDING"]
-    if strategy.source == "AI_GENERATED":
-        reason_codes.append("AI_INITIAL_ESTIMATE")
-
-    return DecisionConfidenceSnapshotResponse(
-        score=score,
-        label=_confidence_label(score),  # type: ignore[arg-type]
-        status=strategy.lifecycle,  # type: ignore[arg-type]
-        source="AI_INITIAL"
-        if strategy.source == "AI_GENERATED"
-        else "SYSTEM_VALIDATION",
-        reason_codes=reason_codes,
-    )
 
 
 def build_single_stock_decision(
@@ -167,7 +132,7 @@ def build_single_stock_decision(
         order_intent_allowed=order_intent_allowed,
         reason_codes=reason_codes,
         risk_reason_codes=risk_reason_codes,
-        confidence_snapshot=_confidence_snapshot(strategy, decision_signal),
+        confidence_snapshot=strategy.latest_confidence,
         evaluated_at=_timestamp(),
     )
 

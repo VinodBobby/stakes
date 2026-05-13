@@ -138,6 +138,67 @@ export const StrategyRuleSchema = z.object({
 });
 export type StrategyRule = z.infer<typeof StrategyRuleSchema>;
 
+export const ConfidenceLabelSchema = z.enum([
+  "LOW",
+  "MEDIUM",
+  "HIGH",
+  "VERY_HIGH",
+]);
+export type ConfidenceLabel = z.infer<typeof ConfidenceLabelSchema>;
+
+export const ConfidenceStatusSchema = z.enum([
+  "draft",
+  "validated",
+  "backtested",
+  "paper_observed",
+  "degraded",
+  "expired",
+]);
+export type ConfidenceStatus = z.infer<typeof ConfidenceStatusSchema>;
+
+export const ConfidenceSourceSchema = z.enum([
+  "AI_INITIAL",
+  "SYSTEM_VALIDATION",
+  "BACKTEST",
+  "ROBUSTNESS_TEST",
+  "PAPER_TRADING",
+  "MANUAL_REVIEW",
+]);
+export type ConfidenceSource = z.infer<typeof ConfidenceSourceSchema>;
+
+export const ConfidenceEvidenceSchema = z.object({
+  evidenceId: z.string().min(1),
+  evidenceType: z.enum([
+    "validation_run",
+    "backtest",
+    "robustness_check",
+    "paper_observation",
+    "manual_review",
+  ]),
+  label: z.string().min(1),
+  referenceId: z.string().min(1).nullable(),
+  createdAt: z.string().datetime(),
+});
+export type ConfidenceEvidence = z.infer<typeof ConfidenceEvidenceSchema>;
+
+export const StrategyConfidenceAssessmentSchema = z.object({
+  confidenceId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  strategyId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  score: z.number().int().min(0).max(100),
+  label: ConfidenceLabelSchema,
+  status: ConfidenceStatusSchema,
+  source: ConfidenceSourceSchema,
+  reasonCodes: z.array(z.string()),
+  limitations: z.array(z.string()),
+  evidence: z.array(ConfidenceEvidenceSchema),
+  assessedAt: z.string().datetime(),
+});
+export type StrategyConfidenceAssessment = z.infer<
+  typeof StrategyConfidenceAssessmentSchema
+>;
+
 export const SingleStockStrategyVersionSchema = z.object({
   strategyId: z.string().min(1),
   strategyVersionId: z.string().min(1),
@@ -157,6 +218,7 @@ export const SingleStockStrategyVersionSchema = z.object({
   rebalanceRule: StrategyRuleSchema,
   riskRules: z.array(z.string()),
   assetValidation: AssetValidationSchema,
+  latestConfidence: StrategyConfidenceAssessmentSchema,
   versionImmutable: z.boolean(),
   createdAt: z.string().datetime(),
 });
@@ -189,6 +251,7 @@ export const TwoStockStrategyVersionSchema = z.object({
   rebalanceRule: StrategyRuleSchema,
   riskRules: z.array(z.string()),
   assetValidations: z.tuple([AssetValidationSchema, AssetValidationSchema]),
+  latestConfidence: StrategyConfidenceAssessmentSchema,
   versionImmutable: z.boolean(),
   createdAt: z.string().datetime(),
 });
@@ -223,13 +286,8 @@ export const DecisionAllocationSchema = z.object({
 });
 export type DecisionAllocation = z.infer<typeof DecisionAllocationSchema>;
 
-export const DecisionConfidenceSnapshotSchema = z.object({
-  score: z.number().int().min(0).max(100),
-  label: z.enum(["LOW", "MEDIUM", "HIGH", "VERY_HIGH"]),
-  status: z.enum(["draft", "validated", "degraded", "expired"]),
-  source: z.enum(["AI_INITIAL", "SYSTEM_VALIDATION", "MANUAL_REVIEW"]),
-  reasonCodes: z.array(z.string()),
-});
+export const DecisionConfidenceSnapshotSchema =
+  StrategyConfidenceAssessmentSchema;
 export type DecisionConfidenceSnapshot = z.infer<
   typeof DecisionConfidenceSnapshotSchema
 >;

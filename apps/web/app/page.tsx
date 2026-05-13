@@ -8,6 +8,7 @@ import type {
   PortfolioHolding,
   ProfileType,
   SingleStockDecision,
+  StrategyConfidenceAssessment,
   StrategyRule,
   StrategyVersion,
 } from "@stakes/contracts";
@@ -262,6 +263,7 @@ const screenTemplates: ScreenTemplate[] = [
     api: [
       "GET /accounts/:platformAccountId/strategies",
       "GET /accounts/:platformAccountId/strategies/:strategyId",
+      "GET /accounts/:platformAccountId/strategies/:strategyId/confidence-history",
       "GET /accounts/:platformAccountId/strategies/:strategyId/decision/current",
       "POST /accounts/:platformAccountId/strategies",
       "POST /accounts/:platformAccountId/strategies/:strategyId/versions",
@@ -279,6 +281,8 @@ const screenTemplates: ScreenTemplate[] = [
       "allocation drift",
       "risk and data gates",
       "confidence snapshot",
+      "confidence history",
+      "confidence limitations",
     ],
   },
   {
@@ -523,6 +527,65 @@ const connectedAccounts: ConnectedAccount[] = [
   },
 ];
 
+const getConfidenceLabel = (
+  score: number,
+): StrategyConfidenceAssessment["label"] => {
+  if (score >= 85) {
+    return "VERY_HIGH";
+  }
+  if (score >= 70) {
+    return "HIGH";
+  }
+  if (score >= 40) {
+    return "MEDIUM";
+  }
+  return "LOW";
+};
+
+const createLatestConfidence = ({
+  platformAccountId,
+  strategyId,
+  strategyVersionId,
+  source,
+}: {
+  platformAccountId: string;
+  strategyId: string;
+  strategyVersionId: string;
+  source: Strategy["source"];
+}): StrategyConfidenceAssessment => {
+  const score = source === "AI_GENERATED" ? 55 : 60;
+  return {
+    confidenceId: `conf-${strategyVersionId}-system-validation`,
+    platformAccountId,
+    strategyId,
+    strategyVersionId,
+    score,
+    label: getConfidenceLabel(score),
+    status: "validated",
+    source: "SYSTEM_VALIDATION",
+    reasonCodes: [
+      "RULE_SCHEMA_VALIDATED",
+      "ASSET_VALIDATION_PASSED",
+      "CASH_BUFFER_POLICY_PASSED",
+    ],
+    limitations: [
+      "Backtest evidence pending",
+      "Robustness evidence pending",
+      "Paper-trading evidence pending",
+    ],
+    evidence: [
+      {
+        evidenceId: `ev-${strategyVersionId}-validation`,
+        evidenceType: "validation_run",
+        label: "Strategy validation completed",
+        referenceId: `val-${strategyVersionId}`,
+        createdAt: "2026-05-13T15:01:00Z",
+      },
+    ],
+    assessedAt: "2026-05-13T15:01:00Z",
+  };
+};
+
 const initialStrategies: Strategy[] = [
   {
     strategyId: "strat-aapl-cash",
@@ -573,6 +636,12 @@ const initialStrategies: Strategy[] = [
       validatedAt: "2026-05-13T15:00:00Z",
       warnings: [],
     },
+    latestConfidence: createLatestConfidence({
+      platformAccountId: platformAccounts[0]?.id ?? "",
+      strategyId: "strat-aapl-cash",
+      strategyVersionId: "strat-aapl-cash-v1",
+      source: "AI_GENERATED",
+    }),
     versionImmutable: true,
     createdAt: "2026-05-13T15:00:00Z",
     owner: "Strategy Analyst",
@@ -644,6 +713,12 @@ const initialStrategies: Strategy[] = [
         warnings: [],
       },
     ],
+    latestConfidence: createLatestConfidence({
+      platformAccountId: platformAccounts[0]?.id ?? "",
+      strategyId: "strat-aapl-msft-cash",
+      strategyVersionId: "strat-aapl-msft-cash-v1",
+      source: "MANUAL",
+    }),
     versionImmutable: true,
     createdAt: "2026-05-13T15:00:00Z",
     owner: "Admin Operator",
@@ -699,6 +774,12 @@ const initialStrategies: Strategy[] = [
       validatedAt: "2026-05-13T15:00:00Z",
       warnings: [],
     },
+    latestConfidence: createLatestConfidence({
+      platformAccountId: platformAccounts[0]?.id ?? "",
+      strategyId: "strat-spy-cash",
+      strategyVersionId: "strat-spy-cash-v2",
+      source: "MANUAL",
+    }),
     versionImmutable: true,
     createdAt: "2026-05-13T15:00:00Z",
     owner: "Admin Operator",
@@ -754,6 +835,12 @@ const initialStrategies: Strategy[] = [
       validatedAt: "2026-05-13T15:00:00Z",
       warnings: [],
     },
+    latestConfidence: createLatestConfidence({
+      platformAccountId: platformAccounts[1]?.id ?? "",
+      strategyId: "strat-qqq-cash",
+      strategyVersionId: "strat-qqq-cash-v1",
+      source: "AI_GENERATED",
+    }),
     versionImmutable: true,
     createdAt: "2026-05-13T15:00:00Z",
     owner: "Admin Operator",
@@ -1022,26 +1109,6 @@ const getDecisionTone = (action: SingleStockDecision["action"]) => {
   return "good";
 };
 
-const getStrategyConfidenceSnapshot = (
-  strategy: Extract<Strategy, { strategyType: "single_stock_vs_cash" }>,
-): SingleStockDecision["confidenceSnapshot"] => {
-  const score = strategy.source === "AI_GENERATED" ? 45 : 55;
-  return {
-    score,
-    label: score >= 70 ? "HIGH" : score >= 40 ? "MEDIUM" : "LOW",
-    status: strategy.lifecycle,
-    source: strategy.source === "AI_GENERATED" ? "AI_INITIAL" : "SYSTEM_VALIDATION",
-    reasonCodes:
-      strategy.source === "AI_GENERATED"
-        ? [
-            "STRATEGY_RULES_VALIDATED",
-            "BACKTEST_EVIDENCE_PENDING",
-            "AI_INITIAL_ESTIMATE",
-          ]
-        : ["STRATEGY_RULES_VALIDATED", "BACKTEST_EVIDENCE_PENDING"],
-  };
-};
-
 const buildSingleStockDecisionSummary = (
   strategy: Strategy,
   account?: ConnectedAccount,
@@ -1137,7 +1204,7 @@ const buildSingleStockDecisionSummary = (
     orderIntentAllowed,
     reasonCodes,
     riskReasonCodes,
-    confidenceSnapshot: getStrategyConfidenceSnapshot(strategy),
+    confidenceSnapshot: strategy.latestConfidence,
     evaluatedAt: "2026-05-13T15:05:00Z",
   };
 };
@@ -1221,9 +1288,10 @@ export default function Home() {
   function createSingleStockStrategy(input: SingleStockBuilderInput) {
     const symbol = input.symbol.trim().toUpperCase();
     const strategyId = `strat-${symbol.toLowerCase()}-cash`;
+    const strategyVersionId = `${strategyId}-v1`;
     const nextStrategy: Strategy = {
       strategyId,
-      strategyVersionId: `${strategyId}-v1`,
+      strategyVersionId,
       platformAccountId: activeAccount?.id ?? "",
       name: input.name.trim(),
       version: "v1",
@@ -1260,6 +1328,12 @@ export default function Home() {
         "CASH_BUFFER_REQUIRED",
       ],
       assetValidation: createValidatedAssetValidation(symbol),
+      latestConfidence: createLatestConfidence({
+        platformAccountId: activeAccount?.id ?? "",
+        strategyId,
+        strategyVersionId,
+        source: input.source,
+      }),
       versionImmutable: true,
       createdAt: "2026-05-13T15:00:00Z",
       owner: profile.displayName,
@@ -1276,9 +1350,10 @@ export default function Home() {
       input.secondarySymbol.trim().toUpperCase(),
     ] as const;
     const strategyId = `strat-${symbols[0].toLowerCase()}-${symbols[1].toLowerCase()}-cash`;
+    const strategyVersionId = `${strategyId}-v1`;
     const nextStrategy: Strategy = {
       strategyId,
-      strategyVersionId: `${strategyId}-v1`,
+      strategyVersionId,
       platformAccountId: activeAccount?.id ?? "",
       name: input.name.trim(),
       version: "v1",
@@ -1324,6 +1399,12 @@ export default function Home() {
         createValidatedAssetValidation(symbols[0]),
         createValidatedAssetValidation(symbols[1]),
       ],
+      latestConfidence: createLatestConfidence({
+        platformAccountId: activeAccount?.id ?? "",
+        strategyId,
+        strategyVersionId,
+        source: input.source,
+      }),
       versionImmutable: true,
       createdAt: "2026-05-13T15:00:00Z",
       owner: profile.displayName,
@@ -2331,6 +2412,7 @@ function StrategyRegistryScreen({
             <span>Version</span>
             <span>Lifecycle</span>
             <span>Cash</span>
+            <span>Confidence</span>
             <span>Validation</span>
           </div>
           {strategies.map((strategy) => (
@@ -2340,6 +2422,10 @@ function StrategyRegistryScreen({
               <span>{strategy.version}</span>
               <span>{strategy.lifecycle}</span>
               <span>{formatPercent(strategy.targetCashAllocationPct)}</span>
+              <span>
+                {strategy.latestConfidence.label}{" "}
+                {strategy.latestConfidence.score}/100
+              </span>
               <span>
                 <StatusChip
                   label={getStrategyValidationStatus(strategy)}
@@ -2367,6 +2453,14 @@ function StrategyRegistryScreen({
               <dt>Target allocation</dt>
               <dd>{getTargetAllocationLabel(selectedStrategy)}</dd>
             </div>
+            <div>
+              <dt>Latest confidence</dt>
+              <dd>
+                {selectedStrategy.latestConfidence.label}{" "}
+                {selectedStrategy.latestConfidence.score}/100,{" "}
+                {selectedStrategy.latestConfidence.source}
+              </dd>
+            </div>
             {getStrategyRuleDefinitions(selectedStrategy).map(
               ([label, rule]) => (
                 <div key={label}>
@@ -2381,6 +2475,16 @@ function StrategyRegistryScreen({
                 {selectedStrategy.versionImmutable
                   ? "Immutable after creation"
                   : "Editable draft"}
+              </dd>
+            </div>
+            <div>
+              <dt>Confidence limits</dt>
+              <dd className="status-stack">
+                {selectedStrategy.latestConfidence.limitations.map(
+                  (limitation) => (
+                    <StatusChip key={limitation} label={limitation} />
+                  ),
+                )}
               </dd>
             </div>
           </dl>

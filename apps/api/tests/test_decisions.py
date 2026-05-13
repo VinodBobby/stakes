@@ -46,7 +46,12 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(body["risk_check_status"], "passed")
         self.assertTrue(body["order_intent_allowed"])
         self.assertIn("ENTRY_SIGNAL_ACTIVE", body["reason_codes"])
-        self.assertEqual(body["confidence_snapshot"]["source"], "AI_INITIAL")
+        self.assertEqual(body["confidence_snapshot"]["source"], "SYSTEM_VALIDATION")
+        self.assertEqual(body["confidence_snapshot"]["score"], 55)
+        self.assertIn(
+            "Backtest evidence pending",
+            body["confidence_snapshot"]["limitations"],
+        )
 
     def test_current_decision_endpoint_rejects_two_stock_strategy(self) -> None:
         client = TestClient(app)

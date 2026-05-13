@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 
+from app.confidence import sample_strategy_confidence_history
 from app.config import settings
 from app.decisions import sample_single_stock_decision
 from app.portfolio import sample_current_portfolio
@@ -9,6 +10,7 @@ from app.schemas import (
     MeResponse,
     PortfolioSnapshotResponse,
     SingleStockDecisionResponse,
+    StrategyConfidenceAssessmentResponse,
     StrategyVersionResponse,
 )
 from app.strategies import (
@@ -73,6 +75,17 @@ def create_strategy(
     request: CreateStrategyRequest,
 ) -> StrategyVersionResponse:
     return build_strategy_version(platform_account_id, request)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/strategies/{strategy_id}/confidence-history",
+    response_model=list[StrategyConfidenceAssessmentResponse],
+)
+def strategy_confidence_history(
+    platform_account_id: str,
+    strategy_id: str,
+) -> list[StrategyConfidenceAssessmentResponse]:
+    return sample_strategy_confidence_history(platform_account_id, strategy_id)
 
 
 @app.get(
