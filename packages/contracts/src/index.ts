@@ -202,6 +202,61 @@ export const StrategyVersionSchema = z.discriminatedUnion("strategyType", [
 ]);
 export type StrategyVersion = z.infer<typeof StrategyVersionSchema>;
 
+export const DecisionActionSchema = z.enum([
+  "BUY",
+  "HOLD_STOCK",
+  "SELL",
+  "HOLD_CASH",
+  "REBALANCE",
+  "PAUSE",
+]);
+export type DecisionAction = z.infer<typeof DecisionActionSchema>;
+
+export const DecisionRiskStatusSchema = z.enum(["passed", "blocked"]);
+export type DecisionRiskStatus = z.infer<typeof DecisionRiskStatusSchema>;
+
+export const DecisionAllocationSchema = z.object({
+  symbol: z.string().min(1),
+  currentAllocationPct: z.number().min(0).max(100),
+  targetAllocationPct: z.number().min(0).max(100),
+  driftPct: z.number().min(-100).max(100),
+});
+export type DecisionAllocation = z.infer<typeof DecisionAllocationSchema>;
+
+export const DecisionConfidenceSnapshotSchema = z.object({
+  score: z.number().int().min(0).max(100),
+  label: z.enum(["LOW", "MEDIUM", "HIGH", "VERY_HIGH"]),
+  status: z.enum(["draft", "validated", "degraded", "expired"]),
+  source: z.enum(["AI_INITIAL", "SYSTEM_VALIDATION", "MANUAL_REVIEW"]),
+  reasonCodes: z.array(z.string()),
+});
+export type DecisionConfidenceSnapshot = z.infer<
+  typeof DecisionConfidenceSnapshotSchema
+>;
+
+export const SingleStockDecisionSchema = z.object({
+  decisionId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  strategyId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  strategyType: z.literal("single_stock_vs_cash"),
+  action: DecisionActionSchema,
+  currentStockAllocationPct: z.number().min(0).max(100),
+  targetStockAllocationPct: z.number().min(0).max(100),
+  currentCashAllocationPct: z.number().min(0).max(100),
+  targetCashAllocationPct: z.number().min(0).max(100),
+  driftPct: z.number().min(-100).max(100),
+  allocationDrift: z.array(DecisionAllocationSchema),
+  dataFreshnessStatus: PortfolioSnapshotSchema.shape.freshnessStatus,
+  riskCheckStatus: DecisionRiskStatusSchema,
+  orderIntentAllowed: z.boolean(),
+  reasonCodes: z.array(z.string()),
+  riskReasonCodes: z.array(z.string()),
+  confidenceSnapshot: DecisionConfidenceSnapshotSchema,
+  evaluatedAt: z.string().datetime(),
+});
+export type SingleStockDecision = z.infer<typeof SingleStockDecisionSchema>;
+
 export const JobStatusSchema = z.enum([
   "queued",
   "running",

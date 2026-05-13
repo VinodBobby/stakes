@@ -156,3 +156,40 @@ CreateStrategyRequest = CreateSingleStockStrategyRequest | CreateTwoStockStrateg
 StrategyVersionResponse = (
     SingleStockStrategyVersionResponse | TwoStockStrategyVersionResponse
 )
+
+
+class DecisionAllocationResponse(BaseModel):
+    symbol: str
+    current_allocation_pct: float
+    target_allocation_pct: float
+    drift_pct: float
+
+
+class DecisionConfidenceSnapshotResponse(BaseModel):
+    score: int
+    label: Literal["LOW", "MEDIUM", "HIGH", "VERY_HIGH"]
+    status: Literal["draft", "validated", "degraded", "expired"]
+    source: Literal["AI_INITIAL", "SYSTEM_VALIDATION", "MANUAL_REVIEW"]
+    reason_codes: list[str]
+
+
+class SingleStockDecisionResponse(BaseModel):
+    decision_id: str
+    platform_account_id: str
+    strategy_id: str
+    strategy_version_id: str
+    strategy_type: Literal["single_stock_vs_cash"]
+    action: Literal["BUY", "HOLD_STOCK", "SELL", "HOLD_CASH", "REBALANCE", "PAUSE"]
+    current_stock_allocation_pct: float
+    target_stock_allocation_pct: float
+    current_cash_allocation_pct: float
+    target_cash_allocation_pct: float
+    drift_pct: float
+    allocation_drift: list[DecisionAllocationResponse]
+    data_freshness_status: Literal["fresh", "stale", "incomplete", "missing"]
+    risk_check_status: Literal["passed", "blocked"]
+    order_intent_allowed: bool
+    reason_codes: list[str]
+    risk_reason_codes: list[str]
+    confidence_snapshot: DecisionConfidenceSnapshotResponse
+    evaluated_at: str

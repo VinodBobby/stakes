@@ -1,0 +1,134 @@
+import unittest
+
+from app.decisions import SingleStockDecisionSignal, build_single_stock_decision
+from app.main import app
+from app.portfolio import sample_current_portfolio
+from app.schemas import CreateSingleStockStrategyRequest
+from app.strategies import build_single_stock_strategy_version
+from fastapi.testclient import TestClient
+
+
+class DecisionTests(unittest.TestCase):
+    def build_strategy(
+        self,
+        *,
+        symbol: str,
+        max_stock_allocation_pct: float,
+        rebalance_drift_threshold_pct: float = 5,
+    ):
+        return build_single_stock_strategy_version(
+            "platform-account-id",
+            CreateSingleStockStrategyRequest(
+                name=f"{symbol} vs Cash",
+                symbol=symbol,
+                cash_buffer_pct=5,
+                max_stock_allocation_pct=max_stock_allocation_pct,
+                rebalance_drift_threshold_pct=rebalance_drift_threshold_pct,
+            ),
+        )
+
+    def test_current_single_stock_decision_endpoint_returns_buy(self) -> None:
+        client = TestClient(app)
+
+        response = client.get(
+            "/accounts/platform-account-id/strategies/strat-aapl-cash/decision/current"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["platform_account_id"], "platform-account-id")
+        self.assertEqual(body["strategy_id"], "strat-aapl-cash")
+        self.assertEqual(body["strategy_type"], "single_stock_vs_cash")
+        self.assertEqual(body["action"], "BUY")
+        self.assertEqual(body["current_stock_allocation_pct"], 0)
+        self.assertEqual(body["target_stock_allocation_pct"], 95)
+        self.assertEqual(body["drift_pct"], 95)
+        self.assertEqual(body["risk_check_status"], "passed")
+        self.assertTrue(body["order_intent_allowed"])
+        self.assertIn("ENTRY_SIGNAL_ACTIVE", body["reason_codes"])
+        self.assertEqual(body["confidence_snapshot"]["source"], "AI_INITIAL")
+
+    def test_current_decision_endpoint_rejects_two_stock_strategy(self) -> None:
+        client = TestClient(app)
+
+        response = client.get(
+            "/accounts/platform-account-id/strategies/strat-aapl-msft-cash/decision/current"
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"], "SINGLE_STOCK_STRATEGY_REQUIRED")
+
+    def test_decision_holds_cash_when_entry_signal_is_inactive(self) -> None:
+        decision = build_single_stock_decision(
+            platform_account_id="platform-account-id",
+            strategy=self.build_strategy(symbol="AAPL", max_stock_allocation_pct=95),
+            portfolio=sample_current_portfolio("platform-account-id"),
+            signal=SingleStockDecisionSignal(price_above_entry_moving_average=False),
+        )
+
+        self.assertEqual(decision.action, "HOLD_CASH")
+        self.assertFalse(decision.order_intent_allowed)
+        self.assertIn("ENTRY_SIGNAL_INACTIVE", decision.reason_codes)
+
+    def test_decision_sells_when_exit_signal_is_active(self) -> None:
+        decision = build_single_stock_decision(
+            platform_account_id="platform-account-id",
+            strategy=self.build_strategy(symbol="SPY", max_stock_allocation_pct=90),
+            portfolio=sample_current_portfolio("platform-account-id"),
+            signal=SingleStockDecisionSignal(price_below_exit_moving_average=True),
+        )
+
+        self.assertEqual(decision.action, "SELL")
+        self.assertTrue(decision.order_intent_allowed)
+        self.assertIn("EXIT_SIGNAL_ACTIVE", decision.reason_codes)
+
+    def test_decision_rebalances_when_drift_exceeds_threshold(self) -> None:
+        decision = build_single_stock_decision(
+            platform_account_id="platform-account-id",
+            strategy=self.build_strategy(symbol="SPY", max_stock_allocation_pct=90),
+            portfolio=sample_current_portfolio("platform-account-id"),
+        )
+
+        self.assertEqual(decision.action, "REBALANCE")
+        self.assertTrue(decision.order_intent_allowed)
+        self.assertIn("ALLOCATION_DRIFT_EXCEEDS_THRESHOLD", decision.reason_codes)
+
+    def test_decision_holds_stock_when_drift_is_within_threshold(self) -> None:
+        decision = build_single_stock_decision(
+            platform_account_id="platform-account-id",
+            strategy=self.build_strategy(symbol="SPY", max_stock_allocation_pct=42),
+            portfolio=sample_current_portfolio("platform-account-id"),
+        )
+
+        self.assertEqual(decision.action, "HOLD_STOCK")
+        self.assertFalse(decision.order_intent_allowed)
+        self.assertIn("DRIFT_WITHIN_THRESHOLD", decision.reason_codes)
+
+    def test_decision_pauses_when_data_is_stale(self) -> None:
+        stale_portfolio = sample_current_portfolio("platform-account-id").model_copy(
+            update={"freshness_status": "stale"}
+        )
+
+        decision = build_single_stock_decision(
+            platform_account_id="platform-account-id",
+            strategy=self.build_strategy(symbol="AAPL", max_stock_allocation_pct=95),
+            portfolio=stale_portfolio,
+        )
+
+        self.assertEqual(decision.action, "PAUSE")
+        self.assertEqual(decision.risk_check_status, "blocked")
+        self.assertFalse(decision.order_intent_allowed)
+        self.assertIn("PORTFOLIO_DATA_NOT_FRESH", decision.risk_reason_codes)
+
+    def test_decision_pauses_when_risk_check_fails(self) -> None:
+        decision = build_single_stock_decision(
+            platform_account_id="platform-account-id",
+            strategy=self.build_strategy(symbol="AAPL", max_stock_allocation_pct=95),
+            portfolio=sample_current_portfolio("platform-account-id"),
+            signal=SingleStockDecisionSignal(risk_checks_passed=False),
+        )
+
+        self.assertEqual(decision.action, "PAUSE")
+        self.assertEqual(decision.risk_check_status, "blocked")
+        self.assertFalse(decision.order_intent_allowed)
+        self.assertIn("RISK_CHECK_FAILED", decision.risk_reason_codes)
