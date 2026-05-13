@@ -76,6 +76,7 @@ select {
   color: var(--foreground);
   min-height: 36px;
   padding: 0 10px;
+  width: 100%;
 }
 
 code {
@@ -494,6 +495,11 @@ code {
   min-width: 0;
 }
 
+.strategy-table .table-row {
+  grid-template-columns: 1.3fr 1fr 0.45fr 0.7fr 0.55fr 0.8fr;
+  min-width: 0;
+}
+
 .status-stack {
   display: flex;
   flex-wrap: wrap;
@@ -588,9 +594,14 @@ code {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+.form-grid.strategy-builder-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .form-grid label {
   display: grid;
   gap: 6px;
+  min-width: 0;
 }
 
 .form-grid label span {

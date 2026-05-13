@@ -7,6 +7,7 @@ import type {
   PlatformAccount,
   PortfolioHolding,
   ProfileType,
+  SingleStockStrategyVersion,
 } from "@stakes/contracts";
 
 type ScreenId =
@@ -76,23 +77,21 @@ type Position = {
   dayChange: string;
 };
 
-type Strategy = {
-  id: string;
-  platformAccountId: string;
-  name: string;
-  version: string;
-  lifecycle:
-    | "draft"
-    | "validated"
-    | "backtested"
-    | "paper_approved"
-    | "paper_deployed"
-    | "paused"
-    | "retired";
-  source: "AI artifact" | "Manual";
+type Strategy = SingleStockStrategyVersion & {
   owner: string;
   backtests: number;
   deployments: number;
+};
+
+type SingleStockBuilderInput = {
+  name: string;
+  symbol: string;
+  source: "AI_GENERATED" | "MANUAL";
+  cashBufferPct: number;
+  maxStockAllocationPct: number;
+  entryMovingAverageDays: number;
+  exitMovingAverageDays: number;
+  rebalanceDriftThresholdPct: number;
 };
 
 type Backtest = {
@@ -247,16 +246,18 @@ const screenTemplates: ScreenTemplate[] = [
     api: [
       "GET /accounts/:platformAccountId/strategies",
       "GET /accounts/:platformAccountId/strategies/:strategyId",
+      "POST /accounts/:platformAccountId/strategies",
       "POST /accounts/:platformAccountId/strategies/:strategyId/versions",
       "PATCH /accounts/:platformAccountId/strategy-versions/:versionId/state",
     ],
     data: [
       "strategy parent",
+      "single-stock universe",
+      "cash allocation rule",
+      "entry and exit rules",
       "immutable versions",
       "lifecycle state",
-      "source artifact",
-      "backtest count",
-      "deployment count",
+      "Alpaca asset validation",
     ],
   },
   {
@@ -501,38 +502,170 @@ const connectedAccounts: ConnectedAccount[] = [
   },
 ];
 
-const strategies: Strategy[] = [
+const initialStrategies: Strategy[] = [
   {
-    id: "strat-momentum",
+    strategyId: "strat-aapl-cash",
+    strategyVersionId: "strat-aapl-cash-v1",
     platformAccountId: platformAccounts[0]?.id ?? "",
-    name: "Risk-adjusted momentum",
-    version: "v3",
-    lifecycle: "backtested",
-    source: "AI artifact",
+    name: "AAPL vs Cash Momentum",
+    version: "v1",
+    strategyType: "single_stock_vs_cash",
+    lifecycle: "validated",
+    source: "AI_GENERATED",
+    universeSymbols: ["AAPL", "CASH"],
+    cashBufferPct: 5,
+    maxStockAllocationPct: 95,
+    targetStockAllocationPct: 95,
+    targetCashAllocationPct: 5,
+    entryRule: {
+      ruleType: "trend_following",
+      condition: "price_above_moving_average",
+      movingAverageDays: 50,
+      driftThresholdPct: null,
+    },
+    exitRule: {
+      ruleType: "trend_following_exit",
+      condition: "price_below_moving_average",
+      movingAverageDays: 50,
+      driftThresholdPct: null,
+    },
+    rebalanceRule: {
+      ruleType: "rebalance",
+      condition: "allocation_drift_exceeds_threshold",
+      movingAverageDays: null,
+      driftThresholdPct: 5,
+    },
+    riskRules: [
+      "NO_MARGIN",
+      "NO_SHORTING",
+      "US_EQUITIES_AND_ETFS_ONLY",
+      "CASH_BUFFER_REQUIRED",
+    ],
+    assetValidation: {
+      provider: "ALPACA",
+      symbol: "AAPL",
+      assetClass: "us_equity",
+      status: "validated",
+      active: true,
+      tradable: true,
+      fractionalTradable: true,
+      validatedAt: "2026-05-13T15:00:00Z",
+      warnings: [],
+    },
+    versionImmutable: true,
+    createdAt: "2026-05-13T15:00:00Z",
     owner: "Strategy Analyst",
-    backtests: 7,
+    backtests: 0,
     deployments: 0,
   },
   {
-    id: "strat-defensive",
+    strategyId: "strat-spy-cash",
+    strategyVersionId: "strat-spy-cash-v2",
     platformAccountId: platformAccounts[0]?.id ?? "",
-    name: "Defensive drawdown guard",
-    version: "v1",
-    lifecycle: "paper_approved",
-    source: "Manual",
+    name: "SPY Cash Defense",
+    version: "v2",
+    strategyType: "single_stock_vs_cash",
+    lifecycle: "validated",
+    source: "MANUAL",
+    universeSymbols: ["SPY", "CASH"],
+    cashBufferPct: 10,
+    maxStockAllocationPct: 90,
+    targetStockAllocationPct: 90,
+    targetCashAllocationPct: 10,
+    entryRule: {
+      ruleType: "trend_following",
+      condition: "price_above_moving_average",
+      movingAverageDays: 100,
+      driftThresholdPct: null,
+    },
+    exitRule: {
+      ruleType: "trend_following_exit",
+      condition: "price_below_moving_average",
+      movingAverageDays: 100,
+      driftThresholdPct: null,
+    },
+    rebalanceRule: {
+      ruleType: "rebalance",
+      condition: "allocation_drift_exceeds_threshold",
+      movingAverageDays: null,
+      driftThresholdPct: 5,
+    },
+    riskRules: [
+      "NO_MARGIN",
+      "NO_SHORTING",
+      "US_EQUITIES_AND_ETFS_ONLY",
+      "CASH_BUFFER_REQUIRED",
+    ],
+    assetValidation: {
+      provider: "ALPACA",
+      symbol: "SPY",
+      assetClass: "us_equity",
+      status: "validated",
+      active: true,
+      tradable: true,
+      fractionalTradable: true,
+      validatedAt: "2026-05-13T15:00:00Z",
+      warnings: [],
+    },
+    versionImmutable: true,
+    createdAt: "2026-05-13T15:00:00Z",
     owner: "Admin Operator",
     backtests: 4,
     deployments: 1,
   },
   {
-    id: "strat-etf-rotation",
+    strategyId: "strat-qqq-cash",
+    strategyVersionId: "strat-qqq-cash-v1",
     platformAccountId: platformAccounts[1]?.id ?? "",
-    name: "ETF trend rotation",
-    version: "v2",
+    name: "QQQ vs Cash Trend",
+    version: "v1",
+    strategyType: "single_stock_vs_cash",
     lifecycle: "validated",
-    source: "AI artifact",
+    source: "AI_GENERATED",
+    universeSymbols: ["QQQ", "CASH"],
+    cashBufferPct: 8,
+    maxStockAllocationPct: 92,
+    targetStockAllocationPct: 92,
+    targetCashAllocationPct: 8,
+    entryRule: {
+      ruleType: "trend_following",
+      condition: "price_above_moving_average",
+      movingAverageDays: 50,
+      driftThresholdPct: null,
+    },
+    exitRule: {
+      ruleType: "trend_following_exit",
+      condition: "price_below_moving_average",
+      movingAverageDays: 50,
+      driftThresholdPct: null,
+    },
+    rebalanceRule: {
+      ruleType: "rebalance",
+      condition: "allocation_drift_exceeds_threshold",
+      movingAverageDays: null,
+      driftThresholdPct: 5,
+    },
+    riskRules: [
+      "NO_MARGIN",
+      "NO_SHORTING",
+      "US_EQUITIES_AND_ETFS_ONLY",
+      "CASH_BUFFER_REQUIRED",
+    ],
+    assetValidation: {
+      provider: "ALPACA",
+      symbol: "QQQ",
+      assetClass: "us_equity",
+      status: "validated",
+      active: true,
+      tradable: true,
+      fractionalTradable: true,
+      validatedAt: "2026-05-13T15:00:00Z",
+      warnings: [],
+    },
+    versionImmutable: true,
+    createdAt: "2026-05-13T15:00:00Z",
     owner: "Admin Operator",
-    backtests: 3,
+    backtests: 0,
     deployments: 0,
   },
 ];
@@ -541,8 +674,8 @@ const backtests: Backtest[] = [
   {
     id: "bt-001",
     platformAccountId: platformAccounts[0]?.id ?? "",
-    strategyId: "strat-momentum",
-    strategyName: "Risk-adjusted momentum v3",
+    strategyId: "strat-spy-cash",
+    strategyName: "SPY Cash Defense v2",
     status: "completed",
     totalReturn: "+18.4%",
     annualizedReturn: "+11.2%",
@@ -555,8 +688,8 @@ const backtests: Backtest[] = [
   {
     id: "bt-002",
     platformAccountId: platformAccounts[0]?.id ?? "",
-    strategyId: "strat-defensive",
-    strategyName: "Defensive drawdown guard v1",
+    strategyId: "strat-aapl-cash",
+    strategyName: "AAPL vs Cash Momentum v1",
     status: "completed",
     totalReturn: "+9.6%",
     annualizedReturn: "+6.7%",
@@ -569,8 +702,8 @@ const backtests: Backtest[] = [
   {
     id: "bt-003",
     platformAccountId: platformAccounts[1]?.id ?? "",
-    strategyId: "strat-etf-rotation",
-    strategyName: "ETF trend rotation v2",
+    strategyId: "strat-qqq-cash",
+    strategyName: "QQQ vs Cash Trend v1",
     status: "running",
     totalReturn: "Pending",
     annualizedReturn: "Pending",
@@ -586,8 +719,8 @@ const deployments: Deployment[] = [
   {
     id: "dep-001",
     platformAccountId: platformAccounts[0]?.id ?? "",
-    strategyName: "Defensive drawdown guard",
-    strategyVersion: "v1",
+    strategyName: "SPY Cash Defense",
+    strategyVersion: "v2",
     connectedAccountName: "Lab Alpaca Paper",
     allocation: "$50,000",
     status: "running",
@@ -638,6 +771,13 @@ const jobs: Job[] = [
     name: "Backtest bt-001",
     status: "completed",
     updatedAt: "2026-05-10 12:48",
+  },
+  {
+    id: "job-strategy-validation",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    name: "Strategy validation AAPL v1",
+    status: "completed",
+    updatedAt: "2026-05-13 15:00",
   },
   {
     id: "job-etf-backtest",
@@ -710,6 +850,20 @@ const getNormalizedHoldings = (
   ];
 };
 
+const formatSource = (source: Strategy["source"]) =>
+  source === "AI_GENERATED" ? "AI generated" : "Manual";
+
+const formatRule = (rule: Strategy["entryRule"]) => {
+  const condition = rule.condition.replaceAll("_", " ");
+  if (rule.movingAverageDays) {
+    return `${condition}, ${rule.movingAverageDays}D`;
+  }
+  if (rule.driftThresholdPct) {
+    return `${condition}, ${formatPercent(rule.driftThresholdPct)}`;
+  }
+  return condition;
+};
+
 export default function Home() {
   const [profileType, setProfileType] = useState<ProfileType>("admin");
   const [selectedAdminAccountId, setSelectedAdminAccountId] = useState(
@@ -717,6 +871,7 @@ export default function Home() {
   );
   const [activeScreenId, setActiveScreenId] =
     useState<ScreenId>("account-dashboard");
+  const [strategies, setStrategies] = useState<Strategy[]>(initialStrategies);
 
   const profile = profiles[profileType];
   const activeAccountId =
@@ -783,6 +938,68 @@ export default function Home() {
     if (nextProfileType === "admin" && activeScreenId === "regular-profile") {
       setActiveScreenId("admin-profile");
     }
+  }
+
+  function createSingleStockStrategy(input: SingleStockBuilderInput) {
+    const symbol = input.symbol.trim().toUpperCase();
+    const strategyId = `strat-${symbol.toLowerCase()}-cash`;
+    const nextStrategy: Strategy = {
+      strategyId,
+      strategyVersionId: `${strategyId}-v1`,
+      platformAccountId: activeAccount?.id ?? "",
+      name: input.name.trim(),
+      version: "v1",
+      strategyType: "single_stock_vs_cash",
+      lifecycle: "validated",
+      source: input.source,
+      universeSymbols: [symbol, "CASH"],
+      cashBufferPct: input.cashBufferPct,
+      maxStockAllocationPct: input.maxStockAllocationPct,
+      targetStockAllocationPct: input.maxStockAllocationPct,
+      targetCashAllocationPct: 100 - input.maxStockAllocationPct,
+      entryRule: {
+        ruleType: "trend_following",
+        condition: "price_above_moving_average",
+        movingAverageDays: input.entryMovingAverageDays,
+        driftThresholdPct: null,
+      },
+      exitRule: {
+        ruleType: "trend_following_exit",
+        condition: "price_below_moving_average",
+        movingAverageDays: input.exitMovingAverageDays,
+        driftThresholdPct: null,
+      },
+      rebalanceRule: {
+        ruleType: "rebalance",
+        condition: "allocation_drift_exceeds_threshold",
+        movingAverageDays: null,
+        driftThresholdPct: input.rebalanceDriftThresholdPct,
+      },
+      riskRules: [
+        "NO_MARGIN",
+        "NO_SHORTING",
+        "US_EQUITIES_AND_ETFS_ONLY",
+        "CASH_BUFFER_REQUIRED",
+      ],
+      assetValidation: {
+        provider: "ALPACA",
+        symbol,
+        assetClass: "us_equity",
+        status: "validated",
+        active: true,
+        tradable: true,
+        fractionalTradable: true,
+        validatedAt: "2026-05-13T15:00:00Z",
+        warnings: [],
+      },
+      versionImmutable: true,
+      createdAt: "2026-05-13T15:00:00Z",
+      owner: profile.displayName,
+      backtests: 0,
+      deployments: 0,
+    };
+
+    setStrategies((currentStrategies) => [nextStrategy, ...currentStrategies]);
   }
 
   return (
@@ -925,7 +1142,10 @@ export default function Home() {
                 <AiFoundryScreen account={activeAccount} profile={profile} />
               )}
               {activeScreenId === "strategy-registry" && (
-                <StrategyRegistryScreen strategies={accountStrategies} />
+                <StrategyRegistryScreen
+                  onCreateStrategy={createSingleStockStrategy}
+                  strategies={accountStrategies}
+                />
               )}
               {activeScreenId === "backtest-lab" && (
                 <BacktestLabScreen
@@ -1385,31 +1605,223 @@ function AiFoundryScreen({
   );
 }
 
-function StrategyRegistryScreen({ strategies }: { strategies: Strategy[] }) {
+function StrategyRegistryScreen({
+  onCreateStrategy,
+  strategies,
+}: {
+  onCreateStrategy: (input: SingleStockBuilderInput) => void;
+  strategies: Strategy[];
+}) {
+  const [builder, setBuilder] = useState({
+    name: "AAPL vs Cash Momentum",
+    symbol: "AAPL",
+    source: "AI_GENERATED" as Strategy["source"],
+    cashBufferPct: "5",
+    maxStockAllocationPct: "95",
+    entryMovingAverageDays: "50",
+    exitMovingAverageDays: "50",
+    rebalanceDriftThresholdPct: "5",
+  });
+  const [builderError, setBuilderError] = useState("");
+  const selectedStrategy = strategies[0];
+
+  function updateBuilder(key: keyof typeof builder, value: string) {
+    setBuilder((current) => ({ ...current, [key]: value }));
+    setBuilderError("");
+  }
+
+  function submitBuilder() {
+    const symbol = builder.symbol.trim().toUpperCase();
+    const cashBufferPct = Number(builder.cashBufferPct);
+    const maxStockAllocationPct = Number(builder.maxStockAllocationPct);
+    const entryMovingAverageDays = Number(builder.entryMovingAverageDays);
+    const exitMovingAverageDays = Number(builder.exitMovingAverageDays);
+    const rebalanceDriftThresholdPct = Number(
+      builder.rebalanceDriftThresholdPct,
+    );
+
+    if (!/^[A-Z]{1,5}$/.test(symbol) || symbol === "CASH") {
+      setBuilderError("Unsupported symbol");
+      return;
+    }
+    if (maxStockAllocationPct > 100 - cashBufferPct) {
+      setBuilderError("Cash buffer conflict");
+      return;
+    }
+
+    onCreateStrategy({
+      name: builder.name,
+      symbol,
+      source: builder.source,
+      cashBufferPct,
+      maxStockAllocationPct,
+      entryMovingAverageDays,
+      exitMovingAverageDays,
+      rebalanceDriftThresholdPct,
+    });
+  }
+
   return (
-    <section className="surface">
-      <h3>Strategy Versions</h3>
-      <div className="table">
-        <div className="table-row table-head">
-          <span>Strategy</span>
-          <span>Version</span>
-          <span>Lifecycle</span>
-          <span>Source</span>
-          <span>Backtests</span>
-          <span>Deployments</span>
+    <div className="stack">
+      <section className="surface">
+        <h3>Single-Stock Strategy Builder</h3>
+        <div className="form-grid strategy-builder-grid">
+          <label>
+            <span>Name</span>
+            <input
+              onChange={(event) => updateBuilder("name", event.target.value)}
+              value={builder.name}
+            />
+          </label>
+          <label>
+            <span>Stock symbol</span>
+            <input
+              onChange={(event) => updateBuilder("symbol", event.target.value)}
+              value={builder.symbol}
+            />
+          </label>
+          <label>
+            <span>Source</span>
+            <select
+              onChange={(event) => updateBuilder("source", event.target.value)}
+              value={builder.source}
+            >
+              <option value="AI_GENERATED">AI generated</option>
+              <option value="MANUAL">Manual</option>
+            </select>
+          </label>
+          <label>
+            <span>Cash buffer</span>
+            <input
+              onChange={(event) =>
+                updateBuilder("cashBufferPct", event.target.value)
+              }
+              type="number"
+              value={builder.cashBufferPct}
+            />
+          </label>
+          <label>
+            <span>Max stock</span>
+            <input
+              onChange={(event) =>
+                updateBuilder("maxStockAllocationPct", event.target.value)
+              }
+              type="number"
+              value={builder.maxStockAllocationPct}
+            />
+          </label>
+          <label>
+            <span>Entry MA days</span>
+            <input
+              onChange={(event) =>
+                updateBuilder("entryMovingAverageDays", event.target.value)
+              }
+              type="number"
+              value={builder.entryMovingAverageDays}
+            />
+          </label>
+          <label>
+            <span>Exit MA days</span>
+            <input
+              onChange={(event) =>
+                updateBuilder("exitMovingAverageDays", event.target.value)
+              }
+              type="number"
+              value={builder.exitMovingAverageDays}
+            />
+          </label>
+          <label>
+            <span>Rebalance drift</span>
+            <input
+              onChange={(event) =>
+                updateBuilder("rebalanceDriftThresholdPct", event.target.value)
+              }
+              type="number"
+              value={builder.rebalanceDriftThresholdPct}
+            />
+          </label>
         </div>
-        {strategies.map((strategy) => (
-          <div className="table-row" key={strategy.id}>
-            <span>{strategy.name}</span>
-            <span>{strategy.version}</span>
-            <span>{strategy.lifecycle}</span>
-            <span>{strategy.source}</span>
-            <span>{strategy.backtests}</span>
-            <span>{strategy.deployments}</span>
+        <div className="action-row">
+          <button onClick={submitBuilder} type="button">
+            Create strategy version
+          </button>
+          {builderError && <StatusChip label={builderError} tone="warn" />}
+        </div>
+      </section>
+
+      <section className="surface">
+        <h3>Strategy Versions</h3>
+        <div className="table strategy-table">
+          <div className="table-row table-head">
+            <span>Strategy</span>
+            <span>Universe</span>
+            <span>Version</span>
+            <span>Lifecycle</span>
+            <span>Cash</span>
+            <span>Validation</span>
           </div>
-        ))}
-      </div>
-    </section>
+          {strategies.map((strategy) => (
+            <div className="table-row" key={strategy.strategyVersionId}>
+              <span>{strategy.name}</span>
+              <span>{strategy.universeSymbols.join(" + ")}</span>
+              <span>{strategy.version}</span>
+              <span>{strategy.lifecycle}</span>
+              <span>{formatPercent(strategy.targetCashAllocationPct)}</span>
+              <span>
+                <StatusChip
+                  label={strategy.assetValidation.status}
+                  tone={
+                    strategy.assetValidation.status === "validated"
+                      ? "good"
+                      : "warn"
+                  }
+                />
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {selectedStrategy && (
+        <section className="surface">
+          <h3>Version Definition</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Source</dt>
+              <dd>{formatSource(selectedStrategy.source)}</dd>
+            </div>
+            <div>
+              <dt>Target allocation</dt>
+              <dd>
+                {selectedStrategy.assetValidation.symbol}{" "}
+                {formatPercent(selectedStrategy.targetStockAllocationPct)}, cash{" "}
+                {formatPercent(selectedStrategy.targetCashAllocationPct)}
+              </dd>
+            </div>
+            <div>
+              <dt>Entry rule</dt>
+              <dd>{formatRule(selectedStrategy.entryRule)}</dd>
+            </div>
+            <div>
+              <dt>Exit rule</dt>
+              <dd>{formatRule(selectedStrategy.exitRule)}</dd>
+            </div>
+            <div>
+              <dt>Rebalance rule</dt>
+              <dd>{formatRule(selectedStrategy.rebalanceRule)}</dd>
+            </div>
+            <div>
+              <dt>Version state</dt>
+              <dd>
+                {selectedStrategy.versionImmutable
+                  ? "Immutable after creation"
+                  : "Editable draft"}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      )}
+    </div>
   );
 }
 
@@ -1429,7 +1841,7 @@ function BacktestLabScreen({
             <span>Strategy version</span>
             <select>
               {strategies.map((strategy) => (
-                <option key={strategy.id}>
+                <option key={strategy.strategyVersionId}>
                   {strategy.name} {strategy.version}
                 </option>
               ))}

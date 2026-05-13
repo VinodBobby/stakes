@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 
 
 class HealthResponse(BaseModel):
@@ -46,3 +46,60 @@ class PortfolioSnapshotResponse(BaseModel):
     as_of: str
     source: Literal["alpaca_account_sync", "manual_import"]
     warnings: list[str]
+
+
+class CreateSingleStockStrategyRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    symbol: str = Field(min_length=1, max_length=10)
+    ai_generated: bool = False
+    cash_buffer_pct: float = Field(ge=0, le=100)
+    max_stock_allocation_pct: float = Field(gt=0, le=100)
+    entry_moving_average_days: int = Field(default=50, ge=2, le=300)
+    exit_moving_average_days: int = Field(default=50, ge=2, le=300)
+    rebalance_drift_threshold_pct: float = Field(default=5, gt=0, le=50)
+
+
+class AssetValidationResponse(BaseModel):
+    provider: Literal["ALPACA"]
+    symbol: str
+    asset_class: Literal["us_equity"]
+    status: Literal["validated", "unsupported"]
+    active: bool
+    tradable: bool
+    fractional_tradable: bool
+    validated_at: str
+    warnings: list[str]
+
+
+class StrategyRuleResponse(BaseModel):
+    rule_type: Literal["trend_following", "trend_following_exit", "rebalance"]
+    condition: Literal[
+        "price_above_moving_average",
+        "price_below_moving_average",
+        "allocation_drift_exceeds_threshold",
+    ]
+    moving_average_days: int | None = None
+    drift_threshold_pct: float | None = None
+
+
+class SingleStockStrategyVersionResponse(BaseModel):
+    strategy_id: str
+    strategy_version_id: str
+    platform_account_id: str
+    name: str
+    version: str
+    strategy_type: Literal["single_stock_vs_cash"]
+    lifecycle: Literal["draft", "validated"]
+    source: Literal["AI_GENERATED", "MANUAL"]
+    universe_symbols: list[str]
+    cash_buffer_pct: float
+    max_stock_allocation_pct: float
+    target_stock_allocation_pct: float
+    target_cash_allocation_pct: float
+    entry_rule: StrategyRuleResponse
+    exit_rule: StrategyRuleResponse
+    rebalance_rule: StrategyRuleResponse
+    risk_rules: list[str]
+    asset_validation: AssetValidationResponse
+    version_immutable: bool
+    created_at: str
