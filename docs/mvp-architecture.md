@@ -50,7 +50,7 @@ Recommended MVP shape:
 - Alpaca as the first broker and market data provider.
 - AI provider isolated behind a backend-only adapter.
 
-The important split is that Supabase handles identity, while the application database remains self-hosted. The API validates Supabase-issued JWTs, maps them to local `users`, and stores all product data in the self-hosted Postgres database.
+The important split is that Supabase owns identity and user/account management, while the application database remains self-hosted. Supabase stores user profiles, platform account management records, memberships, and identity-to-platform-account mappings. The API validates Supabase-issued JWTs and resolves the authorized platform account context from Supabase. Quotes, market trends, strategies, AI artifacts, backtests, executions, jobs, audit events, and other trading/product data live in the self-hosted Postgres pod database.
 
 ## Fit Against Updated Requirements
 
@@ -58,7 +58,7 @@ The original infrastructure still checks out. Vercel, Supabase Auth, Doppler, Gi
 
 The architecture needs these additions for the updated multi-user, multi-platform-account requirements:
 
-- Add first-class `platform_accounts`, `profiles`, and `platform_account_memberships`.
+- Add first-class `platform_accounts`, `profiles`, and `platform_account_memberships` in Supabase.
 - Rename external broker records from generic `account_connections` to `connected_financial_accounts`.
 - Add explicit active account context for admin users.
 - Scope strategies, AI artifacts, data sources, datasets, backtests, deployments, jobs, alerts, audit events, and connected financial accounts by `platform_account_id`.
@@ -402,10 +402,10 @@ Recommended:
 
 Core schemas:
 
-- `identity`: local users, profiles, user settings.
-- `platform`: platform accounts, memberships, account settings, switch events.
+- `identity`: Supabase-owned users, profiles, user settings, and auth mappings.
+- `platform`: Supabase-owned platform accounts, memberships, account settings, and switch events.
 - `connected_accounts`: connected financial accounts, credentials, snapshots, positions, orders, fills.
-- `data`: data sources, datasets, versions, market bars, uploads, quality checks.
+- `data`: Postgres-owned data sources, datasets, versions, quotes, market trends, market bars, uploads, quality checks.
 - `ai`: artifacts, prompt runs, generated code.
 - `strategies`: strategies, versions, parameters, lifecycle events.
 - `backtests`: runs, metrics, trades, equity curves, artifacts.
@@ -575,7 +575,9 @@ For MVP, do not let generated connector code run in the same container that has 
 
 ## Minimum Database Tables
 
-Start with these tables before adding lower-level detail:
+Start with these data sets before adding lower-level detail.
+
+Supabase-owned identity and account management:
 
 - `users`
 - `profiles`
@@ -585,6 +587,9 @@ Start with these tables before adding lower-level detail:
 - `account_switch_events`
 - `user_settings`
 - `platform_account_settings`
+
+Postgres pod-owned trading and product data:
+
 - `connected_financial_accounts`
 - `account_connection_credentials`
 - `account_snapshots`
@@ -593,6 +598,8 @@ Start with these tables before adding lower-level detail:
 - `fills`
 - `data_sources`
 - `symbol_universes`
+- `quotes`
+- `market_trends`
 - `market_bars`
 - `uploaded_files`
 - `data_quality_checks`

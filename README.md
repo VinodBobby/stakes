@@ -2,6 +2,109 @@
 
 Internal AI strategy and account optimization platform.
 
+## Architecture
+
+Stakes is a monorepo with independently deployable web, API, and worker services.
+
+```text
+apps/web        Next.js UI deployed to Vercel
+apps/api        FastAPI service deployed as a Docker container
+apps/worker     Python background worker deployed as a Docker container
+packages/contracts
+                Shared TypeScript contracts and validation schemas
+infra           Docker Compose, Caddy, deployment, smoke check, backup, and restore scripts
+```
+
+Production is split between Vercel and a separate server. Cloudflare owns the public edge for the app and API domains, Vercel hosts the UI, and the API stack runs on the server with Docker.
+
+```mermaid
+flowchart LR
+  User["Internal user"] --> Cloudflare["Cloudflare<br/>DNS / TLS / WAF / proxy"]
+  Cloudflare --> Vercel["Vercel<br/>Next.js UI"]
+  Cloudflare --> Caddy["Server origin proxy<br/>Caddy"]
+  Caddy --> API["API container<br/>FastAPI"]
+
+  Vercel --> Supabase["Supabase<br/>Auth / SSO"]
+  Vercel --> API
+
+  API --> Supabase
+  API --> Postgres["Postgres container<br/>application database"]
+  API --> Redis["Redis container<br/>queue / coordination"]
+  Redis --> Worker["Worker container<br/>background jobs"]
+  Worker --> Postgres
+  API --> Alpaca["Alpaca APIs<br/>paper / real / market data"]
+  Worker --> Alpaca
+
+  Doppler["Doppler secrets"] --> Vercel
+  Doppler --> API
+  Doppler --> Worker
+  Doppler --> Postgres
+  Doppler --> Redis
+```
+
+### Runtime Responsibilities
+
+- `apps/web` is the browser UI. It uses browser-safe Supabase settings and `NEXT_PUBLIC_API_BASE_URL` to call the backend.
+- `apps/api` is the backend boundary. It exposes `/health` and `/me` today, owns server-side configuration, validates Supabase-issued identity as the auth layer is filled in, talks to Postgres and Redis, and keeps broker, AI, database, and service-role secrets off the browser.
+- `apps/worker` is the background processing runtime. It is designed around account-scoped jobs such as account sync, AI generation, backtests, paper execution, reconciliation, connector sandboxing, and notifications.
+- `packages/contracts` contains shared TypeScript types and Zod schemas used by the UI and contract-facing code.
+- `infra/docker-compose.yml` defines the server-side runtime: `postgres`, `redis`, `api`, `worker`, and optional `caddy` edge profile.
+
+### Alpaca Integration
+
+Alpaca is integrated only from backend runtimes. The browser never receives Alpaca keys or calls Alpaca directly.
+
+Both `apps/api` and `apps/worker` include an Alpaca settings adapter that reads these Doppler-injected environment variables:
+
+```text
+ALPACA_PAPER_API_KEY
+ALPACA_PAPER_API_SECRET
+ALPACA_PAPER_API_URL
+ALPACA_REAL_API_KEY
+ALPACA_REAL_API_SECRET
+ALPACA_REAL_API_URL
+ALPACA_MARKET_DATA_API_URL
+```
+
+The adapter separates paper trading credentials from real trading credentials and exposes `credentials_for("paper")` and `credentials_for("real")`. If URL variables are not set, it defaults to Alpaca's standard endpoints:
+
+```text
+https://paper-api.alpaca.markets
+https://api.alpaca.markets
+https://data.alpaca.markets
+```
+
+Requests authenticate with Alpaca's legacy headers:
+
+```text
+APCA-API-KEY-ID
+APCA-API-SECRET-KEY
+```
+
+The intended flow is:
+
+1. The UI calls the Stakes API for connected account setup, account sync, market data, backtests, and paper deployment actions.
+2. The API validates the user and platform account context, then uses the configured Alpaca paper, real, or market-data credentials as needed.
+3. Long-running work is queued through Redis.
+4. The worker consumes account-scoped jobs such as `account_sync`, `data_ingestion`, `backtest`, `paper_execution`, and `reconciliation`, then calls Alpaca from the server side.
+5. Results, snapshots, job state, and audit records are persisted in Postgres.
+
+The current codebase has the configuration and credential-header layer in place. Higher-level Alpaca workflows should build on that adapter so paper, real, and market-data access remain separated and backend-only.
+
+### Data And Secrets
+
+Supabase is the identity provider and the store for user profiles, user account management, platform account memberships, and identity-to-account mappings. Quotes, trends, strategies, AI artifacts, backtests, execution records, jobs, and other trading/product data live in the self-hosted Postgres pod database. Redis is used for queueing and lightweight worker coordination.
+
+Doppler is the source of truth for secrets. Committed files should contain only safe local defaults and public browser config names. The web app receives only `NEXT_PUBLIC_*` values. The API, worker, migrations, database, Redis, broker integrations, AI provider, object storage, and encryption settings receive server-only values through Doppler at runtime.
+
+### Deployment Flow
+
+The UI deploys to Vercel. The API and worker are built as Docker images and deployed to the separate server. The deployment script pulls the target API and worker images, starts Postgres and Redis, backs up Postgres, runs Alembic migrations through the API image, restarts the API and worker containers, and prunes old Docker images.
+
+Cloudflare routes the public frontend domain to Vercel and the public API domain to the server origin proxy. Postgres, Redis, and worker ports should not be exposed publicly.
+
+See [docs/mvp-architecture.md](/Users/vinod.valluri/Projects/stakes/docs/mvp-architecture.md), [docs/secrets.md](/Users/vinod.valluri/Projects/stakes/docs/secrets.md), and [docs/database-operations.md](/Users/vinod.valluri/Projects/stakes/docs/database-operations.md) for the deeper operating model.
+
 ## Local Setup
 
 ```sh
