@@ -10,6 +10,7 @@ JobName = Literal[
     "notification",
     "paper_execution",
     "reconciliation",
+    "strategy_validation",
 ]
 
 
@@ -22,4 +23,3 @@ class JobContext:
 
     def queue_name(self) -> str:
         return f"stakes:{self.job_name}"
-

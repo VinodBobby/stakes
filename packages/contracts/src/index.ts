@@ -51,6 +51,71 @@ export const PortfolioSnapshotSchema = z.object({
 });
 export type PortfolioSnapshot = z.infer<typeof PortfolioSnapshotSchema>;
 
+export const CreateSingleStockStrategyRequestSchema = z.object({
+  name: z.string().min(1).max(120),
+  symbol: z.string().min(1).max(10),
+  aiGenerated: z.boolean().default(false),
+  cashBufferPct: z.number().min(0).max(100),
+  maxStockAllocationPct: z.number().gt(0).max(100),
+  entryMovingAverageDays: z.number().int().min(2).max(300).default(50),
+  exitMovingAverageDays: z.number().int().min(2).max(300).default(50),
+  rebalanceDriftThresholdPct: z.number().gt(0).max(50).default(5),
+});
+export type CreateSingleStockStrategyRequest = z.infer<
+  typeof CreateSingleStockStrategyRequestSchema
+>;
+
+export const AssetValidationSchema = z.object({
+  provider: z.literal("ALPACA"),
+  symbol: z.string().min(1),
+  assetClass: z.literal("us_equity"),
+  status: z.enum(["validated", "unsupported"]),
+  active: z.boolean(),
+  tradable: z.boolean(),
+  fractionalTradable: z.boolean(),
+  validatedAt: z.string().datetime(),
+  warnings: z.array(z.string()),
+});
+export type AssetValidation = z.infer<typeof AssetValidationSchema>;
+
+export const StrategyRuleSchema = z.object({
+  ruleType: z.enum(["trend_following", "trend_following_exit", "rebalance"]),
+  condition: z.enum([
+    "price_above_moving_average",
+    "price_below_moving_average",
+    "allocation_drift_exceeds_threshold",
+  ]),
+  movingAverageDays: z.number().int().nullable(),
+  driftThresholdPct: z.number().nullable(),
+});
+export type StrategyRule = z.infer<typeof StrategyRuleSchema>;
+
+export const SingleStockStrategyVersionSchema = z.object({
+  strategyId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  name: z.string().min(1),
+  version: z.string().min(1),
+  strategyType: z.literal("single_stock_vs_cash"),
+  lifecycle: z.enum(["draft", "validated"]),
+  source: z.enum(["AI_GENERATED", "MANUAL"]),
+  universeSymbols: z.tuple([z.string().min(1), z.literal("CASH")]),
+  cashBufferPct: z.number().min(0).max(100),
+  maxStockAllocationPct: z.number().gt(0).max(100),
+  targetStockAllocationPct: z.number().min(0).max(100),
+  targetCashAllocationPct: z.number().min(0).max(100),
+  entryRule: StrategyRuleSchema,
+  exitRule: StrategyRuleSchema,
+  rebalanceRule: StrategyRuleSchema,
+  riskRules: z.array(z.string()),
+  assetValidation: AssetValidationSchema,
+  versionImmutable: z.boolean(),
+  createdAt: z.string().datetime(),
+});
+export type SingleStockStrategyVersion = z.infer<
+  typeof SingleStockStrategyVersionSchema
+>;
+
 export const JobStatusSchema = z.enum([
   "queued",
   "running",
