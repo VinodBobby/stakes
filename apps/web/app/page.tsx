@@ -1,12 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type {
   ConnectedFinancialAccountKind,
   JobStatus,
   PlatformAccount,
   PortfolioHolding,
   ProfileType,
+  SingleStockDecision,
   StrategyRule,
   StrategyVersion,
 } from "@stakes/contracts";
@@ -261,6 +262,7 @@ const screenTemplates: ScreenTemplate[] = [
     api: [
       "GET /accounts/:platformAccountId/strategies",
       "GET /accounts/:platformAccountId/strategies/:strategyId",
+      "GET /accounts/:platformAccountId/strategies/:strategyId/decision/current",
       "POST /accounts/:platformAccountId/strategies",
       "POST /accounts/:platformAccountId/strategies/:strategyId/versions",
       "PATCH /accounts/:platformAccountId/strategy-versions/:versionId/state",
@@ -273,6 +275,10 @@ const screenTemplates: ScreenTemplate[] = [
       "immutable versions",
       "lifecycle state",
       "Alpaca asset validation",
+      "current decision",
+      "allocation drift",
+      "risk and data gates",
+      "confidence snapshot",
     ],
   },
   {
@@ -1006,6 +1012,136 @@ const getStrategyRuleDefinitions = (strategy: Strategy) => {
   ] as const;
 };
 
+const getDecisionTone = (action: SingleStockDecision["action"]) => {
+  if (action === "PAUSE" || action === "SELL") {
+    return "warn";
+  }
+  if (action === "HOLD_STOCK" || action === "HOLD_CASH") {
+    return "neutral";
+  }
+  return "good";
+};
+
+const getStrategyConfidenceSnapshot = (
+  strategy: Extract<Strategy, { strategyType: "single_stock_vs_cash" }>,
+): SingleStockDecision["confidenceSnapshot"] => {
+  const score = strategy.source === "AI_GENERATED" ? 45 : 55;
+  return {
+    score,
+    label: score >= 70 ? "HIGH" : score >= 40 ? "MEDIUM" : "LOW",
+    status: strategy.lifecycle,
+    source: strategy.source === "AI_GENERATED" ? "AI_INITIAL" : "SYSTEM_VALIDATION",
+    reasonCodes:
+      strategy.source === "AI_GENERATED"
+        ? [
+            "STRATEGY_RULES_VALIDATED",
+            "BACKTEST_EVIDENCE_PENDING",
+            "AI_INITIAL_ESTIMATE",
+          ]
+        : ["STRATEGY_RULES_VALIDATED", "BACKTEST_EVIDENCE_PENDING"],
+  };
+};
+
+const buildSingleStockDecisionSummary = (
+  strategy: Strategy,
+  account?: ConnectedAccount,
+): SingleStockDecision | undefined => {
+  if (strategy.strategyType !== "single_stock_vs_cash" || !account) {
+    return undefined;
+  }
+
+  const position = account.positions.find(
+    (accountPosition) => accountPosition.symbol === strategy.universeSymbols[0],
+  );
+  const currentStockAllocationPct = position
+    ? getAllocationPct(position.marketValue, account.equity)
+    : 0;
+  const currentCashAllocationPct = getAllocationPct(account.cash, account.equity);
+  const driftPct = Number(
+    (
+      strategy.targetStockAllocationPct - currentStockAllocationPct
+    ).toFixed(2),
+  );
+  const cashDriftPct = Number(
+    (strategy.targetCashAllocationPct - currentCashAllocationPct).toFixed(2),
+  );
+  const riskReasonCodes = [
+    ...(account.freshness === "fresh" ? [] : ["PORTFOLIO_DATA_NOT_FRESH"]),
+    ...(account.reconciliationStatus === "reconciled"
+      ? []
+      : ["PORTFOLIO_UNRECONCILED"]),
+  ];
+  const entrySignalActive = true;
+  const exitSignalActive = false;
+
+  let action: SingleStockDecision["action"] = "HOLD_STOCK";
+  let reasonCodes: string[] = [];
+  let orderIntentAllowed = false;
+
+  if (riskReasonCodes.length > 0) {
+    action = "PAUSE";
+    reasonCodes = ["DECISION_BLOCKED", ...riskReasonCodes];
+  } else if (!position) {
+    action = entrySignalActive ? "BUY" : "HOLD_CASH";
+    orderIntentAllowed = entrySignalActive;
+    reasonCodes = entrySignalActive
+      ? [
+          "NO_CURRENT_STOCK_POSITION",
+          "ENTRY_SIGNAL_ACTIVE",
+          "TARGET_STOCK_ALLOCATION_ABOVE_CURRENT",
+        ]
+      : ["NO_CURRENT_STOCK_POSITION", "ENTRY_SIGNAL_INACTIVE"];
+  } else if (exitSignalActive) {
+    action = "SELL";
+    orderIntentAllowed = true;
+    reasonCodes = ["EXIT_SIGNAL_ACTIVE", "MOVE_STOCK_TO_CASH"];
+  } else if (
+    Math.abs(driftPct) >= (strategy.rebalanceRule.driftThresholdPct ?? 5)
+  ) {
+    action = "REBALANCE";
+    orderIntentAllowed = true;
+    reasonCodes = ["ALLOCATION_DRIFT_EXCEEDS_THRESHOLD"];
+  } else {
+    action = "HOLD_STOCK";
+    reasonCodes = ["POSITION_HELD", "NO_EXIT_SIGNAL", "DRIFT_WITHIN_THRESHOLD"];
+  }
+
+  return {
+    decisionId: `dec-${strategy.strategyVersionId}`,
+    platformAccountId: strategy.platformAccountId,
+    strategyId: strategy.strategyId,
+    strategyVersionId: strategy.strategyVersionId,
+    strategyType: "single_stock_vs_cash",
+    action,
+    currentStockAllocationPct,
+    targetStockAllocationPct: strategy.targetStockAllocationPct,
+    currentCashAllocationPct,
+    targetCashAllocationPct: strategy.targetCashAllocationPct,
+    driftPct,
+    allocationDrift: [
+      {
+        symbol: strategy.universeSymbols[0],
+        currentAllocationPct: currentStockAllocationPct,
+        targetAllocationPct: strategy.targetStockAllocationPct,
+        driftPct,
+      },
+      {
+        symbol: "CASH",
+        currentAllocationPct: currentCashAllocationPct,
+        targetAllocationPct: strategy.targetCashAllocationPct,
+        driftPct: cashDriftPct,
+      },
+    ],
+    dataFreshnessStatus: account.freshness,
+    riskCheckStatus: riskReasonCodes.length > 0 ? "blocked" : "passed",
+    orderIntentAllowed,
+    reasonCodes,
+    riskReasonCodes,
+    confidenceSnapshot: getStrategyConfidenceSnapshot(strategy),
+    evaluatedAt: "2026-05-13T15:05:00Z",
+  };
+};
+
 export default function Home() {
   const [profileType, setProfileType] = useState<ProfileType>("admin");
   const [selectedAdminAccountId, setSelectedAdminAccountId] = useState(
@@ -1339,6 +1475,7 @@ export default function Home() {
               )}
               {activeScreenId === "strategy-registry" && (
                 <StrategyRegistryScreen
+                  connectedAccount={accountConnectedAccounts[0]}
                   onCreateSingleStockStrategy={createSingleStockStrategy}
                   onCreateTwoStockStrategy={createTwoStockStrategy}
                   strategies={accountStrategies}
@@ -1388,7 +1525,7 @@ export default function Home() {
   );
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
+function Metric({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="metric">
       <span>{label}</span>
@@ -1803,10 +1940,12 @@ function AiFoundryScreen({
 }
 
 function StrategyRegistryScreen({
+  connectedAccount,
   onCreateSingleStockStrategy,
   onCreateTwoStockStrategy,
   strategies,
 }: {
+  connectedAccount?: ConnectedAccount;
   onCreateSingleStockStrategy: (input: SingleStockBuilderInput) => void;
   onCreateTwoStockStrategy: (input: TwoStockBuilderInput) => void;
   strategies: Strategy[];
@@ -1837,6 +1976,9 @@ function StrategyRegistryScreen({
   const [singleBuilderError, setSingleBuilderError] = useState("");
   const [twoBuilderError, setTwoBuilderError] = useState("");
   const selectedStrategy = strategies[0];
+  const selectedDecision = selectedStrategy
+    ? buildSingleStockDecisionSummary(selectedStrategy, connectedAccount)
+    : undefined;
 
   function updateSingleBuilder(key: keyof typeof singleBuilder, value: string) {
     setSingleBuilder((current) => ({ ...current, [key]: value }));
@@ -2239,6 +2381,76 @@ function StrategyRegistryScreen({
                 {selectedStrategy.versionImmutable
                   ? "Immutable after creation"
                   : "Editable draft"}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      )}
+
+      {selectedDecision && (
+        <section className="surface">
+          <h3>Current Decision</h3>
+          <div className="summary-grid">
+            <Metric
+              label="Action"
+              value={
+                <StatusChip
+                  label={selectedDecision.action}
+                  tone={getDecisionTone(selectedDecision.action)}
+                />
+              }
+            />
+            <Metric
+              label="Stock drift"
+              value={formatPercent(selectedDecision.driftPct)}
+            />
+            <Metric
+              label="Data freshness"
+              value={selectedDecision.dataFreshnessStatus}
+            />
+            <Metric
+              label="Risk gate"
+              value={selectedDecision.riskCheckStatus}
+            />
+          </div>
+          <div className="table compact">
+            <div className="table-row table-head">
+              <span>Holding</span>
+              <span>Current</span>
+              <span>Target</span>
+              <span>Drift</span>
+            </div>
+            {selectedDecision.allocationDrift.map((allocation) => (
+              <div className="table-row" key={allocation.symbol}>
+                <span>{allocation.symbol}</span>
+                <span>{formatPercent(allocation.currentAllocationPct)}</span>
+                <span>{formatPercent(allocation.targetAllocationPct)}</span>
+                <span>{formatPercent(allocation.driftPct)}</span>
+              </div>
+            ))}
+          </div>
+          <dl className="definition-list">
+            <div>
+              <dt>Order intent</dt>
+              <dd>
+                {selectedDecision.orderIntentAllowed
+                  ? "Eligible for preview"
+                  : "Not generated"}
+              </dd>
+            </div>
+            <div>
+              <dt>Confidence</dt>
+              <dd>
+                {selectedDecision.confidenceSnapshot.label}{" "}
+                {selectedDecision.confidenceSnapshot.score}/100
+              </dd>
+            </div>
+            <div>
+              <dt>Reason codes</dt>
+              <dd className="status-stack">
+                {selectedDecision.reasonCodes.map((reasonCode) => (
+                  <StatusChip key={reasonCode} label={reasonCode} />
+                ))}
               </dd>
             </div>
           </dl>
