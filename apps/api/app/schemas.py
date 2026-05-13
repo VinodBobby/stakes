@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 class HealthResponse(BaseModel):
@@ -49,6 +49,8 @@ class PortfolioSnapshotResponse(BaseModel):
 
 
 class CreateSingleStockStrategyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(min_length=1, max_length=120)
     symbol: str = Field(min_length=1, max_length=10)
     ai_generated: bool = False
@@ -56,6 +58,20 @@ class CreateSingleStockStrategyRequest(BaseModel):
     max_stock_allocation_pct: float = Field(gt=0, le=100)
     entry_moving_average_days: int = Field(default=50, ge=2, le=300)
     exit_moving_average_days: int = Field(default=50, ge=2, le=300)
+    rebalance_drift_threshold_pct: float = Field(default=5, gt=0, le=50)
+
+
+class CreateTwoStockStrategyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=120)
+    symbols: list[str] = Field(min_length=2, max_length=2)
+    ai_generated: bool = False
+    cash_buffer_pct: float = Field(ge=0, le=100)
+    target_stock_allocations_pct: list[float] = Field(min_length=2, max_length=2)
+    target_cash_allocation_pct: float = Field(ge=0, le=100)
+    relative_strength_lookback_days: int = Field(default=63, ge=2, le=300)
+    cash_defense_moving_average_days: int = Field(default=100, ge=2, le=300)
     rebalance_drift_threshold_pct: float = Field(default=5, gt=0, le=50)
 
 
@@ -72,13 +88,22 @@ class AssetValidationResponse(BaseModel):
 
 
 class StrategyRuleResponse(BaseModel):
-    rule_type: Literal["trend_following", "trend_following_exit", "rebalance"]
+    rule_type: Literal[
+        "trend_following",
+        "trend_following_exit",
+        "relative_strength_switch",
+        "cash_defense",
+        "rebalance",
+    ]
     condition: Literal[
         "price_above_moving_average",
         "price_below_moving_average",
+        "primary_relative_strength_above_secondary",
+        "cash_defense_price_below_moving_average",
         "allocation_drift_exceeds_threshold",
     ]
     moving_average_days: int | None = None
+    lookback_days: int | None = None
     drift_threshold_pct: float | None = None
 
 
@@ -103,3 +128,31 @@ class SingleStockStrategyVersionResponse(BaseModel):
     asset_validation: AssetValidationResponse
     version_immutable: bool
     created_at: str
+
+
+class TwoStockStrategyVersionResponse(BaseModel):
+    strategy_id: str
+    strategy_version_id: str
+    platform_account_id: str
+    name: str
+    version: str
+    strategy_type: Literal["two_stock_relative_strength_vs_cash"]
+    lifecycle: Literal["draft", "validated"]
+    source: Literal["AI_GENERATED", "MANUAL"]
+    universe_symbols: list[str]
+    cash_buffer_pct: float
+    target_stock_allocations_pct: list[float]
+    target_cash_allocation_pct: float
+    switch_rule: StrategyRuleResponse
+    cash_defense_rule: StrategyRuleResponse
+    rebalance_rule: StrategyRuleResponse
+    risk_rules: list[str]
+    asset_validations: list[AssetValidationResponse]
+    version_immutable: bool
+    created_at: str
+
+
+CreateStrategyRequest = CreateSingleStockStrategyRequest | CreateTwoStockStrategyRequest
+StrategyVersionResponse = (
+    SingleStockStrategyVersionResponse | TwoStockStrategyVersionResponse
+)

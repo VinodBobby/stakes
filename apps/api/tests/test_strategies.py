@@ -74,13 +74,130 @@ class StrategyTests(unittest.TestCase):
             "MAX_STOCK_ALLOCATION_EXCEEDS_CASH_BUFFER_POLICY",
         )
 
-    def test_lists_account_scoped_single_stock_strategies(self) -> None:
+    def test_create_two_stock_strategy_version(self) -> None:
+        client = TestClient(app)
+
+        response = client.post(
+            "/accounts/platform-account-id/strategies",
+            json={
+                "name": "AAPL MSFT Relative Strength",
+                "symbols": ["aapl", "msft"],
+                "ai_generated": False,
+                "cash_buffer_pct": 5,
+                "target_stock_allocations_pct": [50, 45],
+                "target_cash_allocation_pct": 5,
+                "relative_strength_lookback_days": 63,
+                "cash_defense_moving_average_days": 100,
+                "rebalance_drift_threshold_pct": 5,
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+        body = response.json()
+        self.assertEqual(body["platform_account_id"], "platform-account-id")
+        self.assertEqual(body["strategy_type"], "two_stock_relative_strength_vs_cash")
+        self.assertEqual(body["universe_symbols"], ["AAPL", "MSFT", "CASH"])
+        self.assertEqual(body["target_stock_allocations_pct"], [50, 45])
+        self.assertEqual(body["target_cash_allocation_pct"], 5)
+        self.assertEqual(
+            body["switch_rule"]["condition"],
+            "primary_relative_strength_above_secondary",
+        )
+        self.assertEqual(
+            body["cash_defense_rule"]["condition"],
+            "cash_defense_price_below_moving_average",
+        )
+        self.assertEqual(len(body["asset_validations"]), 2)
+        self.assertEqual(body["asset_validations"][0]["status"], "validated")
+        self.assertIn("MAX_TWO_STOCKS_PLUS_CASH", body["risk_rules"])
+
+    def test_rejects_two_stock_strategy_with_more_than_two_symbols(self) -> None:
+        client = TestClient(app)
+
+        response = client.post(
+            "/accounts/platform-account-id/strategies",
+            json={
+                "name": "Three-stock attempt",
+                "symbols": ["AAPL", "MSFT", "QQQ"],
+                "cash_buffer_pct": 5,
+                "target_stock_allocations_pct": [40, 35],
+                "target_cash_allocation_pct": 25,
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+
+    def test_rejects_two_stock_strategy_duplicate_symbols(self) -> None:
+        client = TestClient(app)
+
+        response = client.post(
+            "/accounts/platform-account-id/strategies",
+            json={
+                "name": "Duplicate attempt",
+                "symbols": ["AAPL", "aapl"],
+                "cash_buffer_pct": 5,
+                "target_stock_allocations_pct": [50, 45],
+                "target_cash_allocation_pct": 5,
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"],
+            "TWO_DISTINCT_SUPPORTED_SYMBOLS_REQUIRED",
+        )
+
+    def test_rejects_two_stock_strategy_when_allocations_do_not_sum_to_100(
+        self,
+    ) -> None:
+        client = TestClient(app)
+
+        response = client.post(
+            "/accounts/platform-account-id/strategies",
+            json={
+                "name": "Bad allocation attempt",
+                "symbols": ["AAPL", "MSFT"],
+                "cash_buffer_pct": 5,
+                "target_stock_allocations_pct": [50, 40],
+                "target_cash_allocation_pct": 5,
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"],
+            "TARGET_ALLOCATIONS_MUST_SUM_TO_100",
+        )
+
+    def test_rejects_two_stock_strategy_when_cash_is_below_buffer(self) -> None:
+        client = TestClient(app)
+
+        response = client.post(
+            "/accounts/platform-account-id/strategies",
+            json={
+                "name": "Cash buffer attempt",
+                "symbols": ["AAPL", "MSFT"],
+                "cash_buffer_pct": 10,
+                "target_stock_allocations_pct": [50, 45],
+                "target_cash_allocation_pct": 5,
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"],
+            "TARGET_CASH_ALLOCATION_BELOW_BUFFER_POLICY",
+        )
+
+    def test_lists_account_scoped_strategy_versions(self) -> None:
         client = TestClient(app)
 
         response = client.get("/accounts/platform-account-id/strategies")
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
-        self.assertEqual(len(body), 1)
+        self.assertEqual(len(body), 2)
         self.assertEqual(body[0]["platform_account_id"], "platform-account-id")
         self.assertEqual(body[0]["universe_symbols"], ["AAPL", "CASH"])
+        self.assertEqual(body[1]["platform_account_id"], "platform-account-id")
+        self.assertEqual(body[1]["universe_symbols"], ["AAPL", "MSFT", "CASH"])

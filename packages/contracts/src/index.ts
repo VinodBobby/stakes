@@ -65,6 +65,45 @@ export type CreateSingleStockStrategyRequest = z.infer<
   typeof CreateSingleStockStrategyRequestSchema
 >;
 
+export const CreateTwoStockStrategyRequestSchema = z
+  .object({
+    name: z.string().min(1).max(120),
+    symbols: z.tuple([z.string().min(1).max(10), z.string().min(1).max(10)]),
+    aiGenerated: z.boolean().default(false),
+    cashBufferPct: z.number().min(0).max(100),
+    targetStockAllocationsPct: z.tuple([
+      z.number().gt(0).max(100),
+      z.number().gt(0).max(100),
+    ]),
+    targetCashAllocationPct: z.number().min(0).max(100),
+    relativeStrengthLookbackDays: z.number().int().min(2).max(300).default(63),
+    cashDefenseMovingAverageDays: z.number().int().min(2).max(300).default(100),
+    rebalanceDriftThresholdPct: z.number().gt(0).max(50).default(5),
+  })
+  .refine(
+    (request) => {
+      const allocationTotal =
+        request.targetStockAllocationsPct[0] +
+        request.targetStockAllocationsPct[1] +
+        request.targetCashAllocationPct;
+      return Math.abs(allocationTotal - 100) < 0.000001;
+    },
+    "Target stock and cash allocations must sum to 100",
+  )
+  .refine(
+    (request) => request.targetCashAllocationPct >= request.cashBufferPct,
+    "Target cash allocation must satisfy the cash buffer",
+  );
+export type CreateTwoStockStrategyRequest = z.infer<
+  typeof CreateTwoStockStrategyRequestSchema
+>;
+
+export const CreateStrategyRequestSchema = z.union([
+  CreateSingleStockStrategyRequestSchema,
+  CreateTwoStockStrategyRequestSchema,
+]);
+export type CreateStrategyRequest = z.infer<typeof CreateStrategyRequestSchema>;
+
 export const AssetValidationSchema = z.object({
   provider: z.literal("ALPACA"),
   symbol: z.string().min(1),
@@ -79,13 +118,22 @@ export const AssetValidationSchema = z.object({
 export type AssetValidation = z.infer<typeof AssetValidationSchema>;
 
 export const StrategyRuleSchema = z.object({
-  ruleType: z.enum(["trend_following", "trend_following_exit", "rebalance"]),
+  ruleType: z.enum([
+    "trend_following",
+    "trend_following_exit",
+    "relative_strength_switch",
+    "cash_defense",
+    "rebalance",
+  ]),
   condition: z.enum([
     "price_above_moving_average",
     "price_below_moving_average",
+    "primary_relative_strength_above_secondary",
+    "cash_defense_price_below_moving_average",
     "allocation_drift_exceeds_threshold",
   ]),
   movingAverageDays: z.number().int().nullable(),
+  lookbackDays: z.number().int().nullable().optional(),
   driftThresholdPct: z.number().nullable(),
 });
 export type StrategyRule = z.infer<typeof StrategyRuleSchema>;
@@ -115,6 +163,44 @@ export const SingleStockStrategyVersionSchema = z.object({
 export type SingleStockStrategyVersion = z.infer<
   typeof SingleStockStrategyVersionSchema
 >;
+
+export const TwoStockStrategyVersionSchema = z.object({
+  strategyId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  name: z.string().min(1),
+  version: z.string().min(1),
+  strategyType: z.literal("two_stock_relative_strength_vs_cash"),
+  lifecycle: z.enum(["draft", "validated"]),
+  source: z.enum(["AI_GENERATED", "MANUAL"]),
+  universeSymbols: z.tuple([
+    z.string().min(1),
+    z.string().min(1),
+    z.literal("CASH"),
+  ]),
+  cashBufferPct: z.number().min(0).max(100),
+  targetStockAllocationsPct: z.tuple([
+    z.number().min(0).max(100),
+    z.number().min(0).max(100),
+  ]),
+  targetCashAllocationPct: z.number().min(0).max(100),
+  switchRule: StrategyRuleSchema,
+  cashDefenseRule: StrategyRuleSchema,
+  rebalanceRule: StrategyRuleSchema,
+  riskRules: z.array(z.string()),
+  assetValidations: z.tuple([AssetValidationSchema, AssetValidationSchema]),
+  versionImmutable: z.boolean(),
+  createdAt: z.string().datetime(),
+});
+export type TwoStockStrategyVersion = z.infer<
+  typeof TwoStockStrategyVersionSchema
+>;
+
+export const StrategyVersionSchema = z.discriminatedUnion("strategyType", [
+  SingleStockStrategyVersionSchema,
+  TwoStockStrategyVersionSchema,
+]);
+export type StrategyVersion = z.infer<typeof StrategyVersionSchema>;
 
 export const JobStatusSchema = z.enum([
   "queued",

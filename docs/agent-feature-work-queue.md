@@ -1,0 +1,103 @@
+# Agent Feature Work Queue
+
+This queue breaks the stock/cash strategy requirements into feature slices that multiple agents can claim without changing the existing architecture. The source requirement is:
+
+`/Users/vinod.valluri/Downloads/reframed_stock_cash_strategy_requirements_with_confidence_alpaca.md`
+
+## Working Rules
+
+- Keep the existing architecture components and their responsibilities. Add code inside the current apps/packages only when needed.
+- Claim one feature slice at a time by updating the status table before starting work.
+- Avoid overlapping ownership. If two slices need the same file, coordinate before editing or wait for the first slice to land.
+- Keep each slice complete across UI, API, contracts, jobs, tests, validation, and docs when that work is required by the feature.
+- Remove or leave out code that is not part of the requirements or the claimed slice.
+- After each completed slice, run relevant lint, tests, build, browser/API validation when applicable, then commit and push the branch.
+- Update this document with branch, validation commands, and completion notes before handing off.
+
+## Status Values
+
+Use these values in the queue:
+
+- `ready`: available for any agent to claim.
+- `claimed:<branch>`: work is in progress on that branch.
+- `blocked:<reason>`: waiting on another slice or external input.
+- `in_review:<branch>`: implementation is pushed and ready for review.
+- `merged`: feature has landed.
+
+## Completed Foundation
+
+| Slice | Status | Notes |
+| --- | --- | --- |
+| `PORTFOLIO-STATE-FOUNDATION` | `merged` | Current portfolio state, stock/cash positions, snapshots, API contracts, and UI foundation. |
+| `SINGLE-STOCK-STRATEGY-BUILDER` | `in_review:codex/single-stock-strategy-builder` | Single-stock plus cash strategy creation/listing, validation contracts, API persistence, UI registry, and validation job foundation. |
+
+## Feature Queue
+
+| Priority | Slice | Status | Depends On | Primary Ownership | Acceptance Criteria |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `TWO-STOCK-STRATEGY-BUILDER` | `in_review:codex/two-stock-strategy-builder` | `SINGLE-STOCK-STRATEGY-BUILDER` | Strategy API, contracts, strategy UI, validation tests | Supports exactly two stocks plus cash; validates target allocations sum to 100%; rejects shorts, margin, options, and more than two symbols; includes switch/cash-defense rule shape; UI can create and list two-stock strategies. |
+| 2 | `DECISION-ENGINE-SINGLE-STOCK` | `ready` | `PORTFOLIO-STATE-FOUNDATION`, `SINGLE-STOCK-STRATEGY-BUILDER` | Decision API/module, contracts, tests, UI decision summary | Produces `BUY`, `HOLD_STOCK`, `SELL`, `HOLD_CASH`, `REBALANCE`, or `PAUSE`; includes current allocation, target allocation, drift, reason codes, confidence snapshot, and risk/data freshness status; does not create order intents when data or risk gates fail. |
+| 3 | `CONFIDENCE-FOUNDATION` | `ready` | `SINGLE-STOCK-STRATEGY-BUILDER` | Confidence model/API, contracts, tests, strategy card UI | Tracks score, label, status, source, reason codes, limitations, and evidence links; stores append-only confidence history; shows latest confidence on strategy cards; caps AI initial confidence until validation evidence exists. |
+| 4 | `ALPACA-ASSET-VALIDATION-GATEWAY` | `ready` | none | Alpaca gateway module, API validation path, tests | Validates symbols and tradability through an Alpaca adapter shape; normalizes asset metadata; records request metadata; avoids logging or storing raw secrets and raw provider payloads; has test doubles for local validation. |
+| 5 | `PORTFOLIO-ALPACA-REFRESH` | `ready` | `PORTFOLIO-STATE-FOUNDATION`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Portfolio refresh endpoint/job, gateway adapter, tests | Pulls paper account state and positions; normalizes stocks plus cash; marks stale or unreconciled state; stores only portfolio state and request metadata, not raw provider payloads. |
+| 6 | `BACKTEST-LAB-SINGLE-STOCK` | `ready` | `DECISION-ENGINE-SINGLE-STOCK`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Backtest API/job, contracts, tests, UI results | Pulls historical bars on demand; stores request metadata, input hashes, metrics, and result summaries; reports return, drawdown, turnover, time in cash, decision counts, and warnings; avoids persisting full OHLCV history. |
+| 7 | `ORDER-PREVIEW-RISK-GATES` | `ready` | `DECISION-ENGINE-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION`, `PORTFOLIO-STATE-FOUNDATION` | Order preview API/module, contracts, tests, UI preview | Generates deterministic paper order previews only when risk, confidence, data freshness, and account gates pass; includes projected allocation, estimated cash impact, and rejection reasons; does not submit orders. |
+| 8 | `PAPER-ORDER-SUBMIT-RECONCILE` | `ready` | `ORDER-PREVIEW-RISK-GATES`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Paper execution API/job, Alpaca adapter, tests, UI status | Submits paper orders only after explicit approval; uses deterministic client order IDs; reconciles status and fills; links every order to decision, confidence, risk gate, and user approval evidence. |
+| 9 | `STRATEGY-COMPARISON` | `ready` | `BACKTEST-LAB-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION` | Comparison API/UI, contracts, tests | Compares strategies by return, drawdown, turnover, time in cash, confidence, and warnings; supports sorting/filtering; keeps comparison derived from persisted result summaries. |
+| 10 | `AUDIT-EVENTS-FOUNDATION` | `ready` | none | Audit event model/API helpers, tests | Records account-scoped audit events for strategy creation, validation, decisions, backtests, confidence changes, order previews, paper submissions, and Alpaca request metadata. |
+
+## Suggested File Boundaries
+
+These are starting points, not permission to create unnecessary files.
+
+| Area | Likely Files |
+| --- | --- |
+| Contracts | `packages/contracts/src/index.ts` |
+| API schemas/routes | `apps/api/app/*.py` |
+| API tests | `apps/api/tests/*.py` |
+| UI | `apps/web/app/page.tsx`, `apps/web/app/globals.css` |
+| Worker/jobs | Existing worker/job modules under `apps/worker` if present |
+| Docs | `docs/*.md` |
+
+## Parallel Work Guidance
+
+- `ALPACA-ASSET-VALIDATION-GATEWAY` and `AUDIT-EVENTS-FOUNDATION` can run in parallel with strategy and decision work if file ownership is kept separate.
+- Avoid having multiple agents edit `apps/web/app/page.tsx` at the same time. UI-heavy slices should sequence or split into clearly isolated sections.
+- Contracts are a shared bottleneck. If two agents need `packages/contracts/src/index.ts`, one should land first or both should agree on the exact type additions before editing.
+- API route files are also likely to conflict. Prefer one active agent per route/module.
+
+## Validation Checklist
+
+Run the subset that matches the touched area. Record commands and results in the slice notes.
+
+| Change Type | Required Validation |
+| --- | --- |
+| TypeScript/contracts/UI | `pnpm -r lint`, `pnpm -r test`, `pnpm build` |
+| Python API/job code | Existing Python lint command, existing Python test command, relevant API smoke checks |
+| UI behavior | Local dev server plus browser validation for changed flows |
+| API behavior | Endpoint smoke checks and focused tests |
+| Docs or ignore-only changes | `git diff --check` |
+
+## Slice Notes
+
+Add one note per claimed slice.
+
+```text
+Slice:
+Branch:
+Owner:
+Status:
+Files changed:
+Validation:
+Notes:
+```
+
+```text
+Slice: TWO-STOCK-STRATEGY-BUILDER
+Branch: codex/two-stock-strategy-builder
+Owner: Codex
+Status: in_review
+Files changed: contracts, API schemas/routes, strategy builder module, API tests, Strategy Registry UI
+Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; browser validation on http://localhost:3000
+Notes: Existing strategy endpoint now accepts single-stock and exactly two-stock plus cash requests. UI creates/lists two-stock relative-strength strategies with switch, cash-defense, and rebalance rule definitions.
+```

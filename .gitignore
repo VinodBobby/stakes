@@ -16,6 +16,10 @@ __pycache__/
 .ruff_cache/
 *.pyc
 
+# Local agent tooling
+.agents/
+skills-lock.json
+
 .docker-data/
 backups/
 postgres-data/
