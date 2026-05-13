@@ -3,15 +3,15 @@ from fastapi import FastAPI
 from app.config import settings
 from app.portfolio import sample_current_portfolio
 from app.schemas import (
-    CreateSingleStockStrategyRequest,
+    CreateStrategyRequest,
     HealthResponse,
     MeResponse,
     PortfolioSnapshotResponse,
-    SingleStockStrategyVersionResponse,
+    StrategyVersionResponse,
 )
 from app.strategies import (
-    build_single_stock_strategy_version,
-    sample_single_stock_strategies,
+    build_strategy_version,
+    sample_strategy_versions,
 )
 
 app = FastAPI(title="Stakes API", version=settings.app_version)
@@ -55,19 +55,19 @@ def portfolio_snapshots(platform_account_id: str) -> list[PortfolioSnapshotRespo
 
 @app.get(
     "/accounts/{platform_account_id}/strategies",
-    response_model=list[SingleStockStrategyVersionResponse],
+    response_model=list[StrategyVersionResponse],
 )
-def strategies(platform_account_id: str) -> list[SingleStockStrategyVersionResponse]:
-    return sample_single_stock_strategies(platform_account_id)
+def strategies(platform_account_id: str) -> list[StrategyVersionResponse]:
+    return sample_strategy_versions(platform_account_id)
 
 
 @app.post(
     "/accounts/{platform_account_id}/strategies",
-    response_model=SingleStockStrategyVersionResponse,
+    response_model=StrategyVersionResponse,
     status_code=201,
 )
 def create_strategy(
     platform_account_id: str,
-    request: CreateSingleStockStrategyRequest,
-) -> SingleStockStrategyVersionResponse:
-    return build_single_stock_strategy_version(platform_account_id, request)
+    request: CreateStrategyRequest,
+) -> StrategyVersionResponse:
+    return build_strategy_version(platform_account_id, request)

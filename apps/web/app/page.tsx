@@ -7,7 +7,8 @@ import type {
   PlatformAccount,
   PortfolioHolding,
   ProfileType,
-  SingleStockStrategyVersion,
+  StrategyRule,
+  StrategyVersion,
 } from "@stakes/contracts";
 
 type ScreenId =
@@ -77,7 +78,7 @@ type Position = {
   dayChange: string;
 };
 
-type Strategy = SingleStockStrategyVersion & {
+type Strategy = StrategyVersion & {
   owner: string;
   backtests: number;
   deployments: number;
@@ -91,6 +92,20 @@ type SingleStockBuilderInput = {
   maxStockAllocationPct: number;
   entryMovingAverageDays: number;
   exitMovingAverageDays: number;
+  rebalanceDriftThresholdPct: number;
+};
+
+type TwoStockBuilderInput = {
+  name: string;
+  primarySymbol: string;
+  secondarySymbol: string;
+  source: "AI_GENERATED" | "MANUAL";
+  cashBufferPct: number;
+  primaryStockAllocationPct: number;
+  secondaryStockAllocationPct: number;
+  targetCashAllocationPct: number;
+  relativeStrengthLookbackDays: number;
+  cashDefenseMovingAverageDays: number;
   rebalanceDriftThresholdPct: number;
 };
 
@@ -559,6 +574,77 @@ const initialStrategies: Strategy[] = [
     deployments: 0,
   },
   {
+    strategyId: "strat-aapl-msft-cash",
+    strategyVersionId: "strat-aapl-msft-cash-v1",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    name: "AAPL MSFT Relative Strength",
+    version: "v1",
+    strategyType: "two_stock_relative_strength_vs_cash",
+    lifecycle: "validated",
+    source: "MANUAL",
+    universeSymbols: ["AAPL", "MSFT", "CASH"],
+    cashBufferPct: 5,
+    targetStockAllocationsPct: [50, 45],
+    targetCashAllocationPct: 5,
+    switchRule: {
+      ruleType: "relative_strength_switch",
+      condition: "primary_relative_strength_above_secondary",
+      movingAverageDays: null,
+      lookbackDays: 63,
+      driftThresholdPct: null,
+    },
+    cashDefenseRule: {
+      ruleType: "cash_defense",
+      condition: "cash_defense_price_below_moving_average",
+      movingAverageDays: 100,
+      lookbackDays: null,
+      driftThresholdPct: null,
+    },
+    rebalanceRule: {
+      ruleType: "rebalance",
+      condition: "allocation_drift_exceeds_threshold",
+      movingAverageDays: null,
+      lookbackDays: null,
+      driftThresholdPct: 5,
+    },
+    riskRules: [
+      "NO_MARGIN",
+      "NO_SHORTING",
+      "US_EQUITIES_AND_ETFS_ONLY",
+      "MAX_TWO_STOCKS_PLUS_CASH",
+      "CASH_BUFFER_REQUIRED",
+    ],
+    assetValidations: [
+      {
+        provider: "ALPACA",
+        symbol: "AAPL",
+        assetClass: "us_equity",
+        status: "validated",
+        active: true,
+        tradable: true,
+        fractionalTradable: true,
+        validatedAt: "2026-05-13T15:00:00Z",
+        warnings: [],
+      },
+      {
+        provider: "ALPACA",
+        symbol: "MSFT",
+        assetClass: "us_equity",
+        status: "validated",
+        active: true,
+        tradable: true,
+        fractionalTradable: true,
+        validatedAt: "2026-05-13T15:00:00Z",
+        warnings: [],
+      },
+    ],
+    versionImmutable: true,
+    createdAt: "2026-05-13T15:00:00Z",
+    owner: "Admin Operator",
+    backtests: 0,
+    deployments: 0,
+  },
+  {
     strategyId: "strat-spy-cash",
     strategyVersionId: "strat-spy-cash-v2",
     platformAccountId: platformAccounts[0]?.id ?? "",
@@ -853,15 +939,71 @@ const getNormalizedHoldings = (
 const formatSource = (source: Strategy["source"]) =>
   source === "AI_GENERATED" ? "AI generated" : "Manual";
 
-const formatRule = (rule: Strategy["entryRule"]) => {
+const formatRule = (rule: StrategyRule) => {
   const condition = rule.condition.replaceAll("_", " ");
   if (rule.movingAverageDays) {
     return `${condition}, ${rule.movingAverageDays}D`;
+  }
+  if (rule.lookbackDays) {
+    return `${condition}, ${rule.lookbackDays}D`;
   }
   if (rule.driftThresholdPct) {
     return `${condition}, ${formatPercent(rule.driftThresholdPct)}`;
   }
   return condition;
+};
+
+const createValidatedAssetValidation = (symbol: string) => ({
+  provider: "ALPACA" as const,
+  symbol,
+  assetClass: "us_equity" as const,
+  status: "validated" as const,
+  active: true,
+  tradable: true,
+  fractionalTradable: true,
+  validatedAt: "2026-05-13T15:00:00Z",
+  warnings: [],
+});
+
+const getStrategyValidationStatus = (strategy: Strategy) => {
+  if (strategy.strategyType === "single_stock_vs_cash") {
+    return strategy.assetValidation.status;
+  }
+  return strategy.assetValidations.every(
+    (assetValidation) => assetValidation.status === "validated",
+  )
+    ? "validated"
+    : "unsupported";
+};
+
+const getTargetAllocationLabel = (strategy: Strategy) => {
+  if (strategy.strategyType === "single_stock_vs_cash") {
+    return `${strategy.assetValidation.symbol} ${formatPercent(
+      strategy.targetStockAllocationPct,
+    )}, cash ${formatPercent(strategy.targetCashAllocationPct)}`;
+  }
+
+  return `${strategy.universeSymbols[0]} ${formatPercent(
+    strategy.targetStockAllocationsPct[0],
+  )}, ${strategy.universeSymbols[1]} ${formatPercent(
+    strategy.targetStockAllocationsPct[1],
+  )}, cash ${formatPercent(strategy.targetCashAllocationPct)}`;
+};
+
+const getStrategyRuleDefinitions = (strategy: Strategy) => {
+  if (strategy.strategyType === "single_stock_vs_cash") {
+    return [
+      ["Entry rule", strategy.entryRule],
+      ["Exit rule", strategy.exitRule],
+      ["Rebalance rule", strategy.rebalanceRule],
+    ] as const;
+  }
+
+  return [
+    ["Switch rule", strategy.switchRule],
+    ["Cash defense rule", strategy.cashDefenseRule],
+    ["Rebalance rule", strategy.rebalanceRule],
+  ] as const;
 };
 
 export default function Home() {
@@ -981,17 +1123,71 @@ export default function Home() {
         "US_EQUITIES_AND_ETFS_ONLY",
         "CASH_BUFFER_REQUIRED",
       ],
-      assetValidation: {
-        provider: "ALPACA",
-        symbol,
-        assetClass: "us_equity",
-        status: "validated",
-        active: true,
-        tradable: true,
-        fractionalTradable: true,
-        validatedAt: "2026-05-13T15:00:00Z",
-        warnings: [],
+      assetValidation: createValidatedAssetValidation(symbol),
+      versionImmutable: true,
+      createdAt: "2026-05-13T15:00:00Z",
+      owner: profile.displayName,
+      backtests: 0,
+      deployments: 0,
+    };
+
+    setStrategies((currentStrategies) => [nextStrategy, ...currentStrategies]);
+  }
+
+  function createTwoStockStrategy(input: TwoStockBuilderInput) {
+    const symbols = [
+      input.primarySymbol.trim().toUpperCase(),
+      input.secondarySymbol.trim().toUpperCase(),
+    ] as const;
+    const strategyId = `strat-${symbols[0].toLowerCase()}-${symbols[1].toLowerCase()}-cash`;
+    const nextStrategy: Strategy = {
+      strategyId,
+      strategyVersionId: `${strategyId}-v1`,
+      platformAccountId: activeAccount?.id ?? "",
+      name: input.name.trim(),
+      version: "v1",
+      strategyType: "two_stock_relative_strength_vs_cash",
+      lifecycle: "validated",
+      source: input.source,
+      universeSymbols: [symbols[0], symbols[1], "CASH"],
+      cashBufferPct: input.cashBufferPct,
+      targetStockAllocationsPct: [
+        input.primaryStockAllocationPct,
+        input.secondaryStockAllocationPct,
+      ],
+      targetCashAllocationPct: input.targetCashAllocationPct,
+      switchRule: {
+        ruleType: "relative_strength_switch",
+        condition: "primary_relative_strength_above_secondary",
+        movingAverageDays: null,
+        lookbackDays: input.relativeStrengthLookbackDays,
+        driftThresholdPct: null,
       },
+      cashDefenseRule: {
+        ruleType: "cash_defense",
+        condition: "cash_defense_price_below_moving_average",
+        movingAverageDays: input.cashDefenseMovingAverageDays,
+        lookbackDays: null,
+        driftThresholdPct: null,
+      },
+      rebalanceRule: {
+        ruleType: "rebalance",
+        condition: "allocation_drift_exceeds_threshold",
+        movingAverageDays: null,
+        lookbackDays: null,
+        driftThresholdPct: input.rebalanceDriftThresholdPct,
+      },
+      riskRules: [
+        "NO_MARGIN",
+        "NO_SHORTING",
+        "US_EQUITIES_AND_ETFS_ONLY",
+        "MAX_TWO_STOCKS_PLUS_CASH",
+        "CASH_BUFFER_REQUIRED",
+      ],
+      assetValidations: [
+        createValidatedAssetValidation(symbols[0]),
+        createValidatedAssetValidation(symbols[1]),
+      ],
       versionImmutable: true,
       createdAt: "2026-05-13T15:00:00Z",
       owner: profile.displayName,
@@ -1143,7 +1339,8 @@ export default function Home() {
               )}
               {activeScreenId === "strategy-registry" && (
                 <StrategyRegistryScreen
-                  onCreateStrategy={createSingleStockStrategy}
+                  onCreateSingleStockStrategy={createSingleStockStrategy}
+                  onCreateTwoStockStrategy={createTwoStockStrategy}
                   strategies={accountStrategies}
                 />
               )}
@@ -1606,13 +1803,15 @@ function AiFoundryScreen({
 }
 
 function StrategyRegistryScreen({
-  onCreateStrategy,
+  onCreateSingleStockStrategy,
+  onCreateTwoStockStrategy,
   strategies,
 }: {
-  onCreateStrategy: (input: SingleStockBuilderInput) => void;
+  onCreateSingleStockStrategy: (input: SingleStockBuilderInput) => void;
+  onCreateTwoStockStrategy: (input: TwoStockBuilderInput) => void;
   strategies: Strategy[];
 }) {
-  const [builder, setBuilder] = useState({
+  const [singleBuilder, setSingleBuilder] = useState({
     name: "AAPL vs Cash Momentum",
     symbol: "AAPL",
     source: "AI_GENERATED" as Strategy["source"],
@@ -1622,41 +1821,127 @@ function StrategyRegistryScreen({
     exitMovingAverageDays: "50",
     rebalanceDriftThresholdPct: "5",
   });
-  const [builderError, setBuilderError] = useState("");
+  const [twoBuilder, setTwoBuilder] = useState({
+    name: "AAPL MSFT Relative Strength",
+    primarySymbol: "AAPL",
+    secondarySymbol: "MSFT",
+    source: "MANUAL" as Strategy["source"],
+    cashBufferPct: "5",
+    primaryStockAllocationPct: "50",
+    secondaryStockAllocationPct: "45",
+    targetCashAllocationPct: "5",
+    relativeStrengthLookbackDays: "63",
+    cashDefenseMovingAverageDays: "100",
+    rebalanceDriftThresholdPct: "5",
+  });
+  const [singleBuilderError, setSingleBuilderError] = useState("");
+  const [twoBuilderError, setTwoBuilderError] = useState("");
   const selectedStrategy = strategies[0];
 
-  function updateBuilder(key: keyof typeof builder, value: string) {
-    setBuilder((current) => ({ ...current, [key]: value }));
-    setBuilderError("");
+  function updateSingleBuilder(key: keyof typeof singleBuilder, value: string) {
+    setSingleBuilder((current) => ({ ...current, [key]: value }));
+    setSingleBuilderError("");
   }
 
-  function submitBuilder() {
-    const symbol = builder.symbol.trim().toUpperCase();
-    const cashBufferPct = Number(builder.cashBufferPct);
-    const maxStockAllocationPct = Number(builder.maxStockAllocationPct);
-    const entryMovingAverageDays = Number(builder.entryMovingAverageDays);
-    const exitMovingAverageDays = Number(builder.exitMovingAverageDays);
+  function updateTwoBuilder(key: keyof typeof twoBuilder, value: string) {
+    setTwoBuilder((current) => ({ ...current, [key]: value }));
+    setTwoBuilderError("");
+  }
+
+  function submitSingleBuilder() {
+    const symbol = singleBuilder.symbol.trim().toUpperCase();
+    const cashBufferPct = Number(singleBuilder.cashBufferPct);
+    const maxStockAllocationPct = Number(singleBuilder.maxStockAllocationPct);
+    const entryMovingAverageDays = Number(singleBuilder.entryMovingAverageDays);
+    const exitMovingAverageDays = Number(singleBuilder.exitMovingAverageDays);
     const rebalanceDriftThresholdPct = Number(
-      builder.rebalanceDriftThresholdPct,
+      singleBuilder.rebalanceDriftThresholdPct,
     );
 
     if (!/^[A-Z]{1,5}$/.test(symbol) || symbol === "CASH") {
-      setBuilderError("Unsupported symbol");
+      setSingleBuilderError("Unsupported symbol");
       return;
     }
     if (maxStockAllocationPct > 100 - cashBufferPct) {
-      setBuilderError("Cash buffer conflict");
+      setSingleBuilderError("Cash buffer conflict");
       return;
     }
 
-    onCreateStrategy({
-      name: builder.name,
+    onCreateSingleStockStrategy({
+      name: singleBuilder.name,
       symbol,
-      source: builder.source,
+      source: singleBuilder.source,
       cashBufferPct,
       maxStockAllocationPct,
       entryMovingAverageDays,
       exitMovingAverageDays,
+      rebalanceDriftThresholdPct,
+    });
+  }
+
+  function submitTwoBuilder() {
+    const primarySymbol = twoBuilder.primarySymbol.trim().toUpperCase();
+    const secondarySymbol = twoBuilder.secondarySymbol.trim().toUpperCase();
+    const stockAllocations = [
+      Number(twoBuilder.primaryStockAllocationPct),
+      Number(twoBuilder.secondaryStockAllocationPct),
+    ];
+    const cashBufferPct = Number(twoBuilder.cashBufferPct);
+    const targetCashAllocationPct = Number(twoBuilder.targetCashAllocationPct);
+    const relativeStrengthLookbackDays = Number(
+      twoBuilder.relativeStrengthLookbackDays,
+    );
+    const cashDefenseMovingAverageDays = Number(
+      twoBuilder.cashDefenseMovingAverageDays,
+    );
+    const rebalanceDriftThresholdPct = Number(
+      twoBuilder.rebalanceDriftThresholdPct,
+    );
+
+    if (
+      !/^[A-Z]{1,5}$/.test(primarySymbol) ||
+      !/^[A-Z]{1,5}$/.test(secondarySymbol) ||
+      primarySymbol === "CASH" ||
+      secondarySymbol === "CASH"
+    ) {
+      setTwoBuilderError("Unsupported symbol");
+      return;
+    }
+    if (primarySymbol === secondarySymbol) {
+      setTwoBuilderError("Use two distinct symbols");
+      return;
+    }
+    if (stockAllocations.some((allocation) => allocation <= 0)) {
+      setTwoBuilderError("Stock targets must be positive");
+      return;
+    }
+    if (
+      Math.round(
+        (stockAllocations[0] + stockAllocations[1] + targetCashAllocationPct) *
+          100,
+      ) /
+        100 !==
+      100
+    ) {
+      setTwoBuilderError("Targets must sum to 100%");
+      return;
+    }
+    if (targetCashAllocationPct < cashBufferPct) {
+      setTwoBuilderError("Cash target below buffer");
+      return;
+    }
+
+    onCreateTwoStockStrategy({
+      name: twoBuilder.name,
+      primarySymbol,
+      secondarySymbol,
+      source: twoBuilder.source,
+      cashBufferPct,
+      primaryStockAllocationPct: stockAllocations[0],
+      secondaryStockAllocationPct: stockAllocations[1],
+      targetCashAllocationPct,
+      relativeStrengthLookbackDays,
+      cashDefenseMovingAverageDays,
       rebalanceDriftThresholdPct,
     });
   }
@@ -1669,22 +1954,28 @@ function StrategyRegistryScreen({
           <label>
             <span>Name</span>
             <input
-              onChange={(event) => updateBuilder("name", event.target.value)}
-              value={builder.name}
+              onChange={(event) =>
+                updateSingleBuilder("name", event.target.value)
+              }
+              value={singleBuilder.name}
             />
           </label>
           <label>
             <span>Stock symbol</span>
             <input
-              onChange={(event) => updateBuilder("symbol", event.target.value)}
-              value={builder.symbol}
+              onChange={(event) =>
+                updateSingleBuilder("symbol", event.target.value)
+              }
+              value={singleBuilder.symbol}
             />
           </label>
           <label>
             <span>Source</span>
             <select
-              onChange={(event) => updateBuilder("source", event.target.value)}
-              value={builder.source}
+              onChange={(event) =>
+                updateSingleBuilder("source", event.target.value)
+              }
+              value={singleBuilder.source}
             >
               <option value="AI_GENERATED">AI generated</option>
               <option value="MANUAL">Manual</option>
@@ -1694,58 +1985,198 @@ function StrategyRegistryScreen({
             <span>Cash buffer</span>
             <input
               onChange={(event) =>
-                updateBuilder("cashBufferPct", event.target.value)
+                updateSingleBuilder("cashBufferPct", event.target.value)
               }
               type="number"
-              value={builder.cashBufferPct}
+              value={singleBuilder.cashBufferPct}
             />
           </label>
           <label>
             <span>Max stock</span>
             <input
               onChange={(event) =>
-                updateBuilder("maxStockAllocationPct", event.target.value)
+                updateSingleBuilder("maxStockAllocationPct", event.target.value)
               }
               type="number"
-              value={builder.maxStockAllocationPct}
+              value={singleBuilder.maxStockAllocationPct}
             />
           </label>
           <label>
             <span>Entry MA days</span>
             <input
               onChange={(event) =>
-                updateBuilder("entryMovingAverageDays", event.target.value)
+                updateSingleBuilder("entryMovingAverageDays", event.target.value)
               }
               type="number"
-              value={builder.entryMovingAverageDays}
+              value={singleBuilder.entryMovingAverageDays}
             />
           </label>
           <label>
             <span>Exit MA days</span>
             <input
               onChange={(event) =>
-                updateBuilder("exitMovingAverageDays", event.target.value)
+                updateSingleBuilder("exitMovingAverageDays", event.target.value)
               }
               type="number"
-              value={builder.exitMovingAverageDays}
+              value={singleBuilder.exitMovingAverageDays}
             />
           </label>
           <label>
             <span>Rebalance drift</span>
             <input
               onChange={(event) =>
-                updateBuilder("rebalanceDriftThresholdPct", event.target.value)
+                updateSingleBuilder(
+                  "rebalanceDriftThresholdPct",
+                  event.target.value,
+                )
               }
               type="number"
-              value={builder.rebalanceDriftThresholdPct}
+              value={singleBuilder.rebalanceDriftThresholdPct}
             />
           </label>
         </div>
         <div className="action-row">
-          <button onClick={submitBuilder} type="button">
+          <button onClick={submitSingleBuilder} type="button">
             Create strategy version
           </button>
-          {builderError && <StatusChip label={builderError} tone="warn" />}
+          {singleBuilderError && (
+            <StatusChip label={singleBuilderError} tone="warn" />
+          )}
+        </div>
+      </section>
+
+      <section className="surface">
+        <h3>Two-Stock Strategy Builder</h3>
+        <div className="form-grid strategy-builder-grid">
+          <label>
+            <span>Name</span>
+            <input
+              onChange={(event) =>
+                updateTwoBuilder("name", event.target.value)
+              }
+              value={twoBuilder.name}
+            />
+          </label>
+          <label>
+            <span>Primary symbol</span>
+            <input
+              onChange={(event) =>
+                updateTwoBuilder("primarySymbol", event.target.value)
+              }
+              value={twoBuilder.primarySymbol}
+            />
+          </label>
+          <label>
+            <span>Secondary symbol</span>
+            <input
+              onChange={(event) =>
+                updateTwoBuilder("secondarySymbol", event.target.value)
+              }
+              value={twoBuilder.secondarySymbol}
+            />
+          </label>
+          <label>
+            <span>Source</span>
+            <select
+              onChange={(event) =>
+                updateTwoBuilder("source", event.target.value)
+              }
+              value={twoBuilder.source}
+            >
+              <option value="AI_GENERATED">AI generated</option>
+              <option value="MANUAL">Manual</option>
+            </select>
+          </label>
+          <label>
+            <span>Cash buffer</span>
+            <input
+              onChange={(event) =>
+                updateTwoBuilder("cashBufferPct", event.target.value)
+              }
+              type="number"
+              value={twoBuilder.cashBufferPct}
+            />
+          </label>
+          <label>
+            <span>Primary target</span>
+            <input
+              onChange={(event) =>
+                updateTwoBuilder("primaryStockAllocationPct", event.target.value)
+              }
+              type="number"
+              value={twoBuilder.primaryStockAllocationPct}
+            />
+          </label>
+          <label>
+            <span>Secondary target</span>
+            <input
+              onChange={(event) =>
+                updateTwoBuilder(
+                  "secondaryStockAllocationPct",
+                  event.target.value,
+                )
+              }
+              type="number"
+              value={twoBuilder.secondaryStockAllocationPct}
+            />
+          </label>
+          <label>
+            <span>Cash target</span>
+            <input
+              onChange={(event) =>
+                updateTwoBuilder("targetCashAllocationPct", event.target.value)
+              }
+              type="number"
+              value={twoBuilder.targetCashAllocationPct}
+            />
+          </label>
+          <label>
+            <span>Strength lookback</span>
+            <input
+              onChange={(event) =>
+                updateTwoBuilder(
+                  "relativeStrengthLookbackDays",
+                  event.target.value,
+                )
+              }
+              type="number"
+              value={twoBuilder.relativeStrengthLookbackDays}
+            />
+          </label>
+          <label>
+            <span>Cash defense MA</span>
+            <input
+              onChange={(event) =>
+                updateTwoBuilder(
+                  "cashDefenseMovingAverageDays",
+                  event.target.value,
+                )
+              }
+              type="number"
+              value={twoBuilder.cashDefenseMovingAverageDays}
+            />
+          </label>
+          <label>
+            <span>Rebalance drift</span>
+            <input
+              onChange={(event) =>
+                updateTwoBuilder(
+                  "rebalanceDriftThresholdPct",
+                  event.target.value,
+                )
+              }
+              type="number"
+              value={twoBuilder.rebalanceDriftThresholdPct}
+            />
+          </label>
+        </div>
+        <div className="action-row">
+          <button onClick={submitTwoBuilder} type="button">
+            Create two-stock version
+          </button>
+          {twoBuilderError && (
+            <StatusChip label={twoBuilderError} tone="warn" />
+          )}
         </div>
       </section>
 
@@ -1769,9 +2200,9 @@ function StrategyRegistryScreen({
               <span>{formatPercent(strategy.targetCashAllocationPct)}</span>
               <span>
                 <StatusChip
-                  label={strategy.assetValidation.status}
+                  label={getStrategyValidationStatus(strategy)}
                   tone={
-                    strategy.assetValidation.status === "validated"
+                    getStrategyValidationStatus(strategy) === "validated"
                       ? "good"
                       : "warn"
                   }
@@ -1792,24 +2223,16 @@ function StrategyRegistryScreen({
             </div>
             <div>
               <dt>Target allocation</dt>
-              <dd>
-                {selectedStrategy.assetValidation.symbol}{" "}
-                {formatPercent(selectedStrategy.targetStockAllocationPct)}, cash{" "}
-                {formatPercent(selectedStrategy.targetCashAllocationPct)}
-              </dd>
+              <dd>{getTargetAllocationLabel(selectedStrategy)}</dd>
             </div>
-            <div>
-              <dt>Entry rule</dt>
-              <dd>{formatRule(selectedStrategy.entryRule)}</dd>
-            </div>
-            <div>
-              <dt>Exit rule</dt>
-              <dd>{formatRule(selectedStrategy.exitRule)}</dd>
-            </div>
-            <div>
-              <dt>Rebalance rule</dt>
-              <dd>{formatRule(selectedStrategy.rebalanceRule)}</dd>
-            </div>
+            {getStrategyRuleDefinitions(selectedStrategy).map(
+              ([label, rule]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>{formatRule(rule)}</dd>
+                </div>
+              ),
+            )}
             <div>
               <dt>Version state</dt>
               <dd>
