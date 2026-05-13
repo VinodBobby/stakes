@@ -5,6 +5,7 @@ import type {
   ConnectedFinancialAccountKind,
   JobStatus,
   PlatformAccount,
+  PortfolioHolding,
   ProfileType,
 } from "@stakes/contracts";
 
@@ -17,9 +18,7 @@ type ScreenId =
   | "strategy-registry"
   | "backtest-lab"
   | "leaderboard"
-  | "optimizer"
   | "paper-deployments"
-  | "connector-lab"
   | "audit-health";
 
 type ScreenTemplate = {
@@ -65,6 +64,7 @@ type ConnectedAccount = {
   buyingPower: number;
   pnl: number;
   freshness: "fresh" | "stale";
+  reconciliationStatus: "reconciled" | "unreconciled";
   syncStatus: "synced" | "needs_sync";
   positions: Position[];
 };
@@ -73,7 +73,6 @@ type Position = {
   symbol: string;
   quantity: number;
   marketValue: number;
-  weight: string;
   dayChange: string;
 };
 
@@ -141,15 +140,6 @@ type Job = {
   updatedAt: string;
 };
 
-type ConnectorRequest = {
-  id: string;
-  platformAccountId: string;
-  source: string;
-  status: "draft" | "sandboxed" | "validated";
-  permission: string;
-  outputSchema: string;
-};
-
 const screenTemplates: ScreenTemplate[] = [
   {
     id: "admin-profile",
@@ -188,6 +178,7 @@ const screenTemplates: ScreenTemplate[] = [
     group: "Portfolio",
     api: [
       "GET /platform-accounts/:accountId",
+      "GET /accounts/:platformAccountId/portfolio/current",
       "GET /accounts/:platformAccountId/connected-accounts",
       "GET /accounts/:platformAccountId/backtests",
       "GET /accounts/:platformAccountId/deployments",
@@ -197,6 +188,8 @@ const screenTemplates: ScreenTemplate[] = [
     data: [
       "selected platform account",
       "total equity",
+      "stock market value",
+      "cash as holding",
       "latest strategies",
       "failed jobs",
       "risk and kill switch state",
@@ -208,6 +201,8 @@ const screenTemplates: ScreenTemplate[] = [
     group: "Portfolio",
     api: [
       "GET /accounts/:platformAccountId/connected-accounts",
+      "GET /accounts/:platformAccountId/portfolio/current",
+      "GET /accounts/:platformAccountId/portfolio/snapshots",
       "POST /accounts/:platformAccountId/connected-accounts/alpaca/connect",
       "POST /accounts/:platformAccountId/connected-accounts/:connectedAccountId/sync",
       "GET /accounts/:platformAccountId/connected-accounts/:connectedAccountId/positions",
@@ -220,6 +215,9 @@ const screenTemplates: ScreenTemplate[] = [
       "cash",
       "buying power",
       "positions",
+      "cash holding",
+      "allocation percentages",
+      "reconciliation status",
       "sync freshness",
     ],
   },
@@ -301,23 +299,6 @@ const screenTemplates: ScreenTemplate[] = [
     ],
   },
   {
-    id: "optimizer",
-    label: "Portfolio Optimizer",
-    group: "Portfolio",
-    api: [
-      "POST /accounts/:platformAccountId/optimization-runs",
-      "GET /accounts/:platformAccountId/optimization-runs",
-      "POST /accounts/:platformAccountId/risk/check-order-intents",
-    ],
-    data: [
-      "current allocation",
-      "recommended allocation",
-      "constraints",
-      "order intents",
-      "risk check results",
-    ],
-  },
-  {
     id: "paper-deployments",
     label: "Paper Deployment",
     group: "Execution",
@@ -336,24 +317,6 @@ const screenTemplates: ScreenTemplate[] = [
       "orders",
       "fills",
       "pause/resume state",
-    ],
-  },
-  {
-    id: "connector-lab",
-    label: "Connector Lab",
-    group: "Research",
-    api: [
-      "POST /accounts/:platformAccountId/connectors/proposals",
-      "POST /accounts/:platformAccountId/connectors/sandbox-runs",
-      "GET /accounts/:platformAccountId/connectors",
-      "GET /accounts/:platformAccountId/connectors/:connectorId/runs",
-    ],
-    data: [
-      "source request",
-      "permission notes",
-      "sandbox run",
-      "output schema",
-      "validation result",
     ],
   },
   {
@@ -451,27 +414,25 @@ const connectedAccounts: ConnectedAccount[] = [
     buyingPower: 106800,
     pnl: 4280,
     freshness: "fresh",
+    reconciliationStatus: "reconciled",
     syncStatus: "synced",
     positions: [
       {
         symbol: "SPY",
         quantity: 210,
         marketValue: 105420,
-        weight: "42.4%",
         dayChange: "+0.8%",
       },
       {
         symbol: "TLT",
         quantity: 540,
         marketValue: 49260,
-        weight: "19.8%",
         dayChange: "-0.3%",
       },
       {
         symbol: "GLD",
         quantity: 150,
         marketValue: 40540,
-        weight: "16.3%",
         dayChange: "+0.4%",
       },
     ],
@@ -487,20 +448,19 @@ const connectedAccounts: ConnectedAccount[] = [
     buyingPower: 0,
     pnl: -760,
     freshness: "stale",
+    reconciliationStatus: "reconciled",
     syncStatus: "needs_sync",
     positions: [
       {
         symbol: "VTI",
         quantity: 340,
         marketValue: 83640,
-        weight: "67.2%",
         dayChange: "-0.1%",
       },
       {
         symbol: "BIL",
-        quantity: 410,
-        marketValue: 40860,
-        weight: "32.8%",
+        quantity: 88,
+        marketValue: 8760,
         dayChange: "+0.0%",
       },
     ],
@@ -516,27 +476,25 @@ const connectedAccounts: ConnectedAccount[] = [
     buyingPower: 89500,
     pnl: 1930,
     freshness: "fresh",
+    reconciliationStatus: "reconciled",
     syncStatus: "synced",
     positions: [
       {
         symbol: "QQQ",
         quantity: 120,
         marketValue: 56520,
-        weight: "31.4%",
         dayChange: "+1.1%",
       },
       {
         symbol: "IWM",
         quantity: 230,
         marketValue: 47720,
-        weight: "26.5%",
         dayChange: "+0.5%",
       },
       {
         symbol: "SHY",
         quantity: 380,
         marketValue: 31260,
-        weight: "17.3%",
         dayChange: "+0.0%",
       },
     ],
@@ -690,25 +648,6 @@ const jobs: Job[] = [
   },
 ];
 
-const connectorRequests: ConnectorRequest[] = [
-  {
-    id: "con-001",
-    platformAccountId: platformAccounts[0]?.id ?? "",
-    source: "SEC filings sentiment feed",
-    status: "sandboxed",
-    permission: "Public filings only",
-    outputSchema: "symbol, filing_date, sentiment_score",
-  },
-  {
-    id: "con-002",
-    platformAccountId: platformAccounts[1]?.id ?? "",
-    source: "ETF holdings CSV",
-    status: "draft",
-    permission: "Manual upload",
-    outputSchema: "fund, constituent, weight, as_of_date",
-  },
-];
-
 const screenOrder = screenTemplates.map((screen) => screen.id);
 
 const formatCurrency = (value: number) =>
@@ -718,12 +657,58 @@ const formatCurrency = (value: number) =>
     maximumFractionDigits: 0,
   }).format(value);
 
+const formatPercent = (value: number) =>
+  `${new Intl.NumberFormat("en-US", {
+    maximumFractionDigits: 1,
+    minimumFractionDigits: 1,
+  }).format(value)}%`;
+
 const formatDate = (value: string) =>
   new Intl.DateTimeFormat("en-US", {
     month: "short",
     day: "numeric",
     year: "numeric",
   }).format(new Date(value));
+
+const getStockMarketValue = (account: ConnectedAccount) =>
+  account.positions.reduce(
+    (total, position) => total + position.marketValue,
+    0,
+  );
+
+const getAllocationPct = (marketValue: number, totalEquity: number) => {
+  if (totalEquity <= 0) {
+    return 0;
+  }
+  return (marketValue / totalEquity) * 100;
+};
+
+const getNormalizedHoldings = (
+  account: ConnectedAccount,
+): PortfolioHolding[] => {
+  const dataStatus: PortfolioHolding["dataStatus"] =
+    account.freshness === "fresh" ? "fresh" : "stale";
+  return [
+    ...account.positions.map((position) => ({
+      holdingType: "stock" as const,
+      symbol: position.symbol,
+      quantity: position.quantity,
+      marketValue: position.marketValue,
+      allocationPct: getAllocationPct(position.marketValue, account.equity),
+      averageEntryPrice: null,
+      dataStatus,
+    })),
+    {
+      holdingType: "cash" as const,
+      symbol: "CASH",
+      quantity: null,
+      marketValue: account.cash,
+      allocationPct: getAllocationPct(account.cash, account.equity),
+      averageEntryPrice: null,
+      dataStatus,
+    },
+  ];
+};
 
 export default function Home() {
   const [profileType, setProfileType] = useState<ProfileType>("admin");
@@ -759,9 +744,6 @@ export default function Home() {
   const accountJobs = jobs.filter(
     (job) => job.platformAccountId === activeAccount?.id,
   );
-  const accountConnectors = connectorRequests.filter(
-    (connector) => connector.platformAccountId === activeAccount?.id,
-  );
   const activeTemplate =
     screenTemplates.find((screen) => screen.id === activeScreenId) ??
     screenTemplates[0];
@@ -772,6 +754,10 @@ export default function Home() {
   );
   const totalCash = accountConnectedAccounts.reduce(
     (total, account) => total + account.cash,
+    0,
+  );
+  const totalStockMarketValue = accountConnectedAccounts.reduce(
+    (total, account) => total + getStockMarketValue(account),
     0,
   );
   const latestBacktest = accountBacktests[0];
@@ -929,6 +915,7 @@ export default function Home() {
                   strategies={accountStrategies}
                   totalCash={totalCash}
                   totalEquity={totalEquity}
+                  totalStockMarketValue={totalStockMarketValue}
                 />
               )}
               {activeScreenId === "connected-accounts" && (
@@ -949,17 +936,8 @@ export default function Home() {
               {activeScreenId === "leaderboard" && (
                 <LeaderboardScreen backtests={accountBacktests} />
               )}
-              {activeScreenId === "optimizer" && (
-                <OptimizerScreen
-                  accounts={accountConnectedAccounts}
-                  account={activeAccount}
-                />
-              )}
               {activeScreenId === "paper-deployments" && (
                 <PaperDeploymentsScreen deployments={accountDeployments} />
-              )}
-              {activeScreenId === "connector-lab" && (
-                <ConnectorLabScreen connectors={accountConnectors} />
               )}
               {activeScreenId === "audit-health" && (
                 <AuditHealthScreen
@@ -1163,6 +1141,7 @@ function AccountDashboardScreen({
   strategies,
   totalCash,
   totalEquity,
+  totalStockMarketValue,
 }: {
   account?: PlatformAccountView;
   backtest?: Backtest;
@@ -1172,6 +1151,7 @@ function AccountDashboardScreen({
   strategies: Strategy[];
   totalCash: number;
   totalEquity: number;
+  totalStockMarketValue: number;
 }) {
   if (!account) {
     return <EmptyState label="No platform account selected." />;
@@ -1183,12 +1163,15 @@ function AccountDashboardScreen({
     <div className="stack">
       <div className="summary-grid">
         <Metric label="Total equity" value={formatCurrency(totalEquity)} />
-        <Metric label="Cash" value={formatCurrency(totalCash)} />
         <Metric
-          label="Connected accounts"
-          value={String(connectedAccounts.length)}
+          label="Stock market value"
+          value={formatCurrency(totalStockMarketValue)}
         />
-        <Metric label="Active deployments" value={String(deployments.length)} />
+        <Metric label="Cash balance" value={formatCurrency(totalCash)} />
+        <Metric
+          label="Cash allocation"
+          value={formatPercent(getAllocationPct(totalCash, totalEquity))}
+        />
       </div>
       <div className="two-column">
         <section className="surface">
@@ -1209,6 +1192,14 @@ function AccountDashboardScreen({
             <div>
               <dt>Failed jobs</dt>
               <dd>{failedJobs}</dd>
+            </div>
+            <div>
+              <dt>Connected accounts</dt>
+              <dd>{connectedAccounts.length}</dd>
+            </div>
+            <div>
+              <dt>Active deployments</dt>
+              <dd>{deployments.length}</dd>
             </div>
           </dl>
         </section>
@@ -1243,35 +1234,49 @@ function ConnectedAccountsScreen({
 }: {
   accounts: ConnectedAccount[];
 }) {
+  const totalEquity = accounts.reduce(
+    (total, account) => total + account.equity,
+    0,
+  );
+  const totalCash = accounts.reduce(
+    (total, account) => total + account.cash,
+    0,
+  );
+  const totalStockMarketValue = accounts.reduce(
+    (total, account) => total + getStockMarketValue(account),
+    0,
+  );
+  const normalizedHoldings = accounts.flatMap((account) =>
+    getNormalizedHoldings(account).map((holding) => ({
+      ...holding,
+      accountName: account.nickname,
+      reconciliationStatus: account.reconciliationStatus,
+    })),
+  );
+
   return (
     <div className="stack">
       <div className="summary-grid">
+        <Metric label="Total equity" value={formatCurrency(totalEquity)} />
         <Metric
-          label="Total equity"
-          value={formatCurrency(
-            accounts.reduce((total, account) => total + account.equity, 0),
-          )}
+          label="Stock market value"
+          value={formatCurrency(totalStockMarketValue)}
         />
+        <Metric label="Cash balance" value={formatCurrency(totalCash)} />
         <Metric
-          label="Cash"
-          value={formatCurrency(
-            accounts.reduce((total, account) => total + account.cash, 0),
-          )}
-        />
-        <Metric
-          label="Fresh accounts"
-          value={String(accounts.filter((a) => a.freshness === "fresh").length)}
+          label="Cash allocation"
+          value={formatPercent(getAllocationPct(totalCash, totalEquity))}
         />
       </div>
       <section className="surface">
         <h3>Connected Financial Accounts</h3>
-        <div className="table">
+        <div className="table account-table">
           <div className="table-row table-head">
             <span>Name</span>
             <span>Kind</span>
             <span>Equity</span>
             <span>Cash</span>
-            <span>Freshness</span>
+            <span>State</span>
           </div>
           {accounts.map((account) => (
             <div className="table-row" key={account.id}>
@@ -1279,10 +1284,18 @@ function ConnectedAccountsScreen({
               <span>{account.kind}</span>
               <span>{formatCurrency(account.equity)}</span>
               <span>{formatCurrency(account.cash)}</span>
-              <span>
+              <span className="status-stack">
                 <StatusChip
                   label={account.freshness}
                   tone={account.freshness === "fresh" ? "good" : "warn"}
+                />
+                <StatusChip
+                  label={account.reconciliationStatus}
+                  tone={
+                    account.reconciliationStatus === "reconciled"
+                      ? "good"
+                      : "warn"
+                  }
                 />
               </span>
             </div>
@@ -1290,29 +1303,34 @@ function ConnectedAccountsScreen({
         </div>
       </section>
       <section className="surface">
-        <h3>Normalized Positions</h3>
+        <h3>Normalized Holdings</h3>
         <div className="table positions">
           <div className="table-row table-head">
+            <span>Account</span>
             <span>Symbol</span>
             <span>Quantity</span>
             <span>Market value</span>
-            <span>Weight</span>
-            <span>Day</span>
+            <span>Allocation</span>
+            <span>Status</span>
           </div>
-          {accounts.flatMap((account) =>
-            account.positions.map((position) => (
-              <div
-                className="table-row"
-                key={`${account.id}-${position.symbol}`}
-              >
-                <span>{position.symbol}</span>
-                <span>{position.quantity}</span>
-                <span>{formatCurrency(position.marketValue)}</span>
-                <span>{position.weight}</span>
-                <span>{position.dayChange}</span>
-              </div>
-            )),
-          )}
+          {normalizedHoldings.map((holding) => (
+            <div
+              className="table-row"
+              key={`${holding.accountName}-${holding.symbol}`}
+            >
+              <span>{holding.accountName}</span>
+              <span>{holding.symbol}</span>
+              <span>{holding.quantity ?? "n/a"}</span>
+              <span>{formatCurrency(holding.marketValue)}</span>
+              <span>{formatPercent(holding.allocationPct)}</span>
+              <span>
+                <StatusChip
+                  label={holding.dataStatus}
+                  tone={holding.dataStatus === "fresh" ? "good" : "warn"}
+                />
+              </span>
+            </div>
+          ))}
         </div>
       </section>
     </div>
@@ -1488,52 +1506,6 @@ function LeaderboardScreen({ backtests }: { backtests: Backtest[] }) {
   );
 }
 
-function OptimizerScreen({
-  account,
-  accounts,
-}: {
-  account?: PlatformAccountView;
-  accounts: ConnectedAccount[];
-}) {
-  const equity = accounts.reduce(
-    (total, connectedAccount) => total + connectedAccount.equity,
-    0,
-  );
-
-  return (
-    <div className="stack">
-      <div className="summary-grid">
-        <Metric label="Optimized base" value={formatCurrency(equity)} />
-        <Metric
-          label="Max strategy allocation"
-          value={account?.riskLimits.maxStrategyAllocation ?? "n/a"}
-        />
-        <Metric
-          label="Minimum cash"
-          value={account?.riskLimits.minCashBuffer ?? "n/a"}
-        />
-      </div>
-      <section className="surface">
-        <h3>Allocation Preview</h3>
-        <div className="allocation-list">
-          <div>
-            <span>Momentum sleeve</span>
-            <strong>30%</strong>
-          </div>
-          <div>
-            <span>Defensive sleeve</span>
-            <strong>45%</strong>
-          </div>
-          <div>
-            <span>Cash reserve</span>
-            <strong>25%</strong>
-          </div>
-        </div>
-      </section>
-    </div>
-  );
-}
-
 function PaperDeploymentsScreen({
   deployments,
 }: {
@@ -1565,34 +1537,6 @@ function PaperDeploymentsScreen({
             <span>{deployment.status}</span>
             <span>{deployment.drift}</span>
             <span>{deployment.nextRun}</span>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function ConnectorLabScreen({
-  connectors,
-}: {
-  connectors: ConnectorRequest[];
-}) {
-  return (
-    <section className="surface">
-      <h3>Connector Requests</h3>
-      <div className="table">
-        <div className="table-row table-head">
-          <span>Source</span>
-          <span>Status</span>
-          <span>Permission</span>
-          <span>Output schema</span>
-        </div>
-        {connectors.map((connector) => (
-          <div className="table-row" key={connector.id}>
-            <span>{connector.source}</span>
-            <span>{connector.status}</span>
-            <span>{connector.permission}</span>
-            <span>{connector.outputSchema}</span>
           </div>
         ))}
       </div>
