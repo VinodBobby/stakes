@@ -104,18 +104,44 @@ export const CreateStrategyRequestSchema = z.union([
 ]);
 export type CreateStrategyRequest = z.infer<typeof CreateStrategyRequestSchema>;
 
+export const AlpacaRequestMetadataSchema = z.object({
+  provider: z.literal("ALPACA"),
+  providerEnvironment: z.enum(["paper", "real"]),
+  requestId: z.string().min(1),
+  endpoint: z.string().min(1),
+  requestedAt: z.string().datetime(),
+  rawPayloadStored: z.literal(false),
+});
+export type AlpacaRequestMetadata = z.infer<
+  typeof AlpacaRequestMetadataSchema
+>;
+
 export const AssetValidationSchema = z.object({
   provider: z.literal("ALPACA"),
+  providerAssetId: z.string().min(1).nullable(),
   symbol: z.string().min(1),
+  name: z.string().min(1).nullable(),
   assetClass: z.literal("us_equity"),
+  exchange: z.string().min(1).nullable(),
   status: z.enum(["validated", "unsupported"]),
   active: z.boolean(),
   tradable: z.boolean(),
   fractionalTradable: z.boolean(),
+  marginable: z.boolean(),
+  shortable: z.boolean(),
+  easyToBorrow: z.boolean(),
   validatedAt: z.string().datetime(),
+  requestMetadata: AlpacaRequestMetadataSchema,
   warnings: z.array(z.string()),
 });
 export type AssetValidation = z.infer<typeof AssetValidationSchema>;
+
+export const ValidateAlpacaAssetsRequestSchema = z.object({
+  symbols: z.array(z.string().min(1).max(10)).min(1).max(2),
+});
+export type ValidateAlpacaAssetsRequest = z.infer<
+  typeof ValidateAlpacaAssetsRequestSchema
+>;
 
 export const StrategyRuleSchema = z.object({
   ruleType: z.enum([

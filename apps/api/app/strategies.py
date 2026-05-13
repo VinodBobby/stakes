@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
 
 from fastapi import HTTPException
 
+from app.alpaca import normalize_alpaca_symbol, validate_tradable_alpaca_asset
 from app.confidence import latest_strategy_confidence
 from app.schemas import (
     AssetValidationResponse,
@@ -17,8 +17,6 @@ from app.schemas import (
     TwoStockStrategyVersionResponse,
 )
 
-SUPPORTED_US_SYMBOL_PATTERN = re.compile(r"^[A-Z]{1,5}$")
-
 
 def _timestamp() -> str:
     return datetime(2026, 5, 13, 15, 0, tzinfo=UTC).isoformat().replace(
@@ -27,27 +25,11 @@ def _timestamp() -> str:
 
 
 def normalize_strategy_symbol(symbol: str) -> str:
-    normalized = symbol.strip().upper()
-    if not SUPPORTED_US_SYMBOL_PATTERN.fullmatch(normalized) or normalized == "CASH":
-        raise HTTPException(
-            status_code=422,
-            detail="SUPPORTED_US_EQUITY_OR_ETF_SYMBOL_REQUIRED",
-        )
-    return normalized
+    return normalize_alpaca_symbol(symbol)
 
 
 def validate_asset(symbol: str) -> AssetValidationResponse:
-    return AssetValidationResponse(
-        provider="ALPACA",
-        symbol=symbol,
-        asset_class="us_equity",
-        status="validated",
-        active=True,
-        tradable=True,
-        fractional_tradable=True,
-        validated_at=_timestamp(),
-        warnings=[],
-    )
+    return validate_tradable_alpaca_asset(symbol)
 
 
 def validate_two_stock_allocations(

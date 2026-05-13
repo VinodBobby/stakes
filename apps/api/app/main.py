@@ -1,10 +1,12 @@
 from fastapi import FastAPI
 
+from app.alpaca import validate_alpaca_assets
 from app.confidence import sample_strategy_confidence_history
 from app.config import settings
 from app.decisions import sample_single_stock_decision
 from app.portfolio import sample_current_portfolio
 from app.schemas import (
+    AssetValidationResponse,
     CreateStrategyRequest,
     HealthResponse,
     MeResponse,
@@ -12,6 +14,7 @@ from app.schemas import (
     SingleStockDecisionResponse,
     StrategyConfidenceAssessmentResponse,
     StrategyVersionResponse,
+    ValidateAlpacaAssetsRequest,
 )
 from app.strategies import (
     build_strategy_version,
@@ -75,6 +78,17 @@ def create_strategy(
     request: CreateStrategyRequest,
 ) -> StrategyVersionResponse:
     return build_strategy_version(platform_account_id, request)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/alpaca/assets/validate",
+    response_model=list[AssetValidationResponse],
+)
+def validate_assets(
+    platform_account_id: str,
+    request: ValidateAlpacaAssetsRequest,
+) -> list[AssetValidationResponse]:
+    return validate_alpaca_assets(request.symbols)
 
 
 @app.get(
