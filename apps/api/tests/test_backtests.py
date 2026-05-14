@@ -1,6 +1,11 @@
 import unittest
 
-from app.backtests import run_single_stock_backtest
+from app.alpaca import StaticAlpacaHistoricalBarsGateway
+from app.backtests import (
+    build_backtest_equity_curve,
+    build_backtest_trades,
+    run_single_stock_backtest,
+)
 from app.main import app
 from app.schemas import CreateBacktestRequest
 from fastapi.testclient import TestClient
@@ -25,6 +30,8 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(result.strategy_name, "AAPL vs Cash Momentum v1")
         self.assertEqual(result.strategy_type, "single_stock_vs_cash")
         self.assertEqual(result.status, "completed")
+        self.assertEqual(result.start_date, "2021-01-01")
+        self.assertEqual(result.end_date, "2025-12-31")
         self.assertEqual(result.bar_count, 6)
         self.assertEqual(result.request_metadata.endpoint, "/v2/stocks/bars")
         self.assertFalse(result.request_metadata.raw_payload_stored)
@@ -54,6 +61,8 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(body["platform_account_id"], "platform-account-id")
         self.assertEqual(body["strategy_id"], "strat-aapl-cash")
         self.assertEqual(body["symbol"], "AAPL")
+        self.assertEqual(body["start_date"], "2021-01-01")
+        self.assertEqual(body["end_date"], "2025-12-31")
         self.assertEqual(body["bar_count"], 6)
         self.assertEqual(body["missing_data_flags"], [])
         self.assertEqual(
@@ -74,6 +83,73 @@ class BacktestTests(unittest.TestCase):
         )
         self.assertEqual(detail_response.status_code, 200)
         self.assertEqual(detail_response.json()["backtest_id"], body[0]["backtest_id"])
+
+    def test_builds_backtest_trades_and_equity_curve(self) -> None:
+        result = run_single_stock_backtest(
+            "platform-account-id",
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+
+        trades = build_backtest_trades(result)
+        equity_curve = build_backtest_equity_curve(result)
+
+        self.assertEqual([trade.side for trade in trades], ["buy", "sell"])
+        self.assertEqual(trades[0].decision_action, "BUY")
+        self.assertEqual(trades[1].decision_action, "SELL")
+        self.assertEqual(len(equity_curve), result.bar_count)
+        self.assertEqual(equity_curve[0].cash_allocation_pct, 5)
+        self.assertEqual(equity_curve[-1].cash_allocation_pct, 100)
+        self.assertLessEqual(min(point.drawdown_pct for point in equity_curve), 0)
+
+    def test_backtest_detail_series_uses_result_date_range(self) -> None:
+        gateway = StaticAlpacaHistoricalBarsGateway()
+        result = run_single_stock_backtest(
+            "platform-account-id",
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2025-01-03",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+
+        trades = build_backtest_trades(result, gateway=gateway)
+        equity_curve = build_backtest_equity_curve(result, gateway=gateway)
+
+        self.assertEqual(result.bar_count, 2)
+        self.assertEqual(trades[0].executed_at, "2024-01-02T21:00:00Z")
+        self.assertEqual(trades[1].executed_at, "2025-01-02T21:00:00Z")
+        self.assertEqual(
+            [point.timestamp for point in equity_curve],
+            ["2024-01-02T21:00:00Z", "2025-01-02T21:00:00Z"],
+        )
+
+    def test_reads_backtest_trades_and_equity_curve_endpoints(self) -> None:
+        client = TestClient(app)
+        backtest_id = "bt-strat-aapl-cash-v1-aapl"
+
+        trades_response = client.get(
+            f"/accounts/platform-account-id/backtests/{backtest_id}/trades"
+        )
+        curve_response = client.get(
+            f"/accounts/platform-account-id/backtests/{backtest_id}/equity-curve"
+        )
+
+        self.assertEqual(trades_response.status_code, 200)
+        self.assertEqual(curve_response.status_code, 200)
+        self.assertEqual(trades_response.json()[0]["backtest_id"], backtest_id)
+        self.assertEqual(curve_response.json()[0]["backtest_id"], backtest_id)
+        self.assertIn("ENTRY_SIGNAL_ACTIVE", trades_response.json()[0]["reason_codes"])
 
     def test_rejects_invalid_backtest_date_range(self) -> None:
         client = TestClient(app)

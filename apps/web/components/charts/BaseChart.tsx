@@ -79,12 +79,18 @@ export function BaseChart({
   const [chartReady, setChartReady] = useState(false);
 
   useEffect(() => {
+    if (loading || error || empty) {
+      setChartReady(false);
+      return;
+    }
+
     if (!containerRef.current) return;
 
+    const width = containerRef.current.clientWidth;
     const chart = createChart(containerRef.current, {
       ...defaultChartOptions,
       ...options,
-      width: containerRef.current.clientWidth,
+      width,
       height,
     });
 
@@ -106,7 +112,7 @@ export function BaseChart({
       chartRef.current = null;
       setChartReady(false);
     };
-  }, [height, options]);
+  }, [height, loading, error, empty, options]);
 
   if (loading) {
     return (

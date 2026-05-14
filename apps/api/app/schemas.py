@@ -340,6 +340,10 @@ class BacktestResultResponse(BaseModel):
     strategy_type: Literal["single_stock_vs_cash"]
     symbol: str
     benchmark_symbol: str
+    start_date: str
+    end_date: str
+    timeframe: Literal["1Day", "1Hour"]
+    adjustment: Literal["raw", "split", "dividend", "all"]
     status: Literal["queued", "running", "completed", "failed", "cancelled"]
     input_hash: str
     initial_capital: float
@@ -356,6 +360,44 @@ class BacktestResultResponse(BaseModel):
     warnings: list[str]
     started_at: str
     completed_at: str | None
+
+
+class BacktestTradeResponse(BaseModel):
+    trade_id: str
+    backtest_id: str
+    platform_account_id: str
+    strategy_id: str
+    strategy_version_id: str
+    symbol: str
+    side: Literal["buy", "sell"]
+    quantity: float
+    price: float
+    notional: float
+    cash_balance_after: float
+    stock_allocation_after_pct: float
+    cash_allocation_after_pct: float
+    decision_action: Literal[
+        "BUY",
+        "SELL",
+        "HOLD_STOCK",
+        "HOLD_CASH",
+        "REBALANCE",
+        "PAUSE",
+    ]
+    reason_codes: list[str]
+    executed_at: str
+
+
+class BacktestEquityCurvePointResponse(BaseModel):
+    backtest_id: str
+    platform_account_id: str
+    timestamp: str
+    equity: float
+    stock_market_value: float
+    cash_balance: float
+    stock_allocation_pct: float
+    cash_allocation_pct: float
+    drawdown_pct: float
 
 
 class StrategyComparisonItemResponse(BaseModel):

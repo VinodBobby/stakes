@@ -6,7 +6,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.alpaca import validate_alpaca_assets
 from app.audit_events import list_audit_events
 from app.backtests import (
+    get_backtest_equity_curve,
     get_backtest_result,
+    get_backtest_trades,
     run_single_stock_backtest,
     sample_backtest_results,
 )
@@ -48,7 +50,9 @@ from app.schemas import (
     AlertResponse,
     AssetValidationResponse,
     AuditEventResponse,
+    BacktestEquityCurvePointResponse,
     BacktestResultResponse,
+    BacktestTradeResponse,
     ConnectedAccountPositionResponse,
     ConnectedAccountResponse,
     CreateBacktestRequest,
@@ -345,6 +349,28 @@ def backtest_detail(
     backtest_id: str,
 ) -> BacktestResultResponse:
     return get_backtest_result(platform_account_id, backtest_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/backtests/{backtest_id}/trades",
+    response_model=list[BacktestTradeResponse],
+)
+def backtest_trades(
+    platform_account_id: str,
+    backtest_id: str,
+) -> list[BacktestTradeResponse]:
+    return get_backtest_trades(platform_account_id, backtest_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/backtests/{backtest_id}/equity-curve",
+    response_model=list[BacktestEquityCurvePointResponse],
+)
+def backtest_equity_curve(
+    platform_account_id: str,
+    backtest_id: str,
+) -> list[BacktestEquityCurvePointResponse]:
+    return get_backtest_equity_curve(platform_account_id, backtest_id)
 
 
 @app.get(

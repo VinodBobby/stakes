@@ -20,6 +20,8 @@ import { LoginScreen } from "../components/screens/LoginScreen";
 import {
   type AccountSettings,
   type AlertSummary,
+  type BacktestEquityCurvePoint,
+  type BacktestTrade,
   type ConnectedAccountSummary,
   type PlatformAccountView,
   type ProviderRequest,
@@ -35,12 +37,9 @@ import {
   AreaChart,
   CandlestickChart,
   HistogramChart,
-  generateLineChartData,
-  generateAreaChartData,
+  type Time,
   generateCandlestickData,
-  generateHistogramData,
   generateConfidenceHistory,
-  generateDrawdownData,
 } from "../components/charts";
 
 type ScreenId =
@@ -146,6 +145,8 @@ type Backtest = {
   strategyId: string;
   strategyName: string;
   status: JobStatus;
+  startDate: string;
+  endDate: string;
   totalReturn: string;
   annualizedReturn: string;
   sharpe: string;
@@ -1268,6 +1269,8 @@ const backtests: Backtest[] = [
     strategyId: "strat-spy-cash",
     strategyName: "SPY Cash Defense v2",
     status: "completed",
+    startDate: "2021-01-01",
+    endDate: "2025-12-31",
     totalReturn: "+18.4%",
     annualizedReturn: "+11.2%",
     sharpe: "1.18",
@@ -1288,6 +1291,8 @@ const backtests: Backtest[] = [
     strategyId: "strat-aapl-cash",
     strategyName: "AAPL vs Cash Momentum v1",
     status: "completed",
+    startDate: "2021-01-01",
+    endDate: "2025-12-31",
     totalReturn: "+9.6%",
     annualizedReturn: "+6.7%",
     sharpe: "0.94",
@@ -1308,6 +1313,8 @@ const backtests: Backtest[] = [
     strategyId: "strat-qqq-cash",
     strategyName: "QQQ vs Cash Trend v1",
     status: "running",
+    startDate: "2021-01-01",
+    endDate: "2025-12-31",
     totalReturn: "Pending",
     annualizedReturn: "Pending",
     sharpe: "Pending",
@@ -1468,12 +1475,21 @@ const formatPercent = (value: number) =>
     minimumFractionDigits: 1,
   }).format(value)}%`;
 
-const formatDate = (value: string) =>
-  new Intl.DateTimeFormat("en-US", {
+const formatDate = (value: string) => {
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const dateValue = dateOnlyMatch
+    ? new Date(
+        Number(dateOnlyMatch[1]),
+        Number(dateOnlyMatch[2]) - 1,
+        Number(dateOnlyMatch[3]),
+      )
+    : new Date(value);
+  return new Intl.DateTimeFormat("en-US", {
     month: "short",
     day: "numeric",
     year: "numeric",
-  }).format(new Date(value));
+  }).format(dateValue);
+};
 
 const getStockMarketValue = (account: ConnectedAccount) =>
   account.positions.reduce(
@@ -1768,6 +1784,8 @@ function backtestFromApi(backtest: BacktestResult): Backtest {
     strategyId: backtest.strategyId,
     strategyName: `${backtest.strategyName} ${backtest.symbol}`,
     status: backtest.status,
+    startDate: backtest.startDate,
+    endDate: backtest.endDate,
     totalReturn: formatPercent(backtest.totalReturnPct),
     annualizedReturn: formatPercent(backtest.annualizedReturnPct),
     sharpe: "n/a",
@@ -2409,7 +2427,10 @@ export default function Home() {
                 <ConfidenceCenterScreen strategy={accountStrategies[0]} />
               )}
               {activeScreenId === "backtest-detail" && (
-                <BacktestDetailScreen backtest={accountBacktests[0]} />
+                <BacktestDetailScreen
+                  backtest={accountBacktests[0]}
+                  token={sessionToken}
+                />
               )}
               {activeScreenId === "order-preview" && (
                 <OrderPreviewScreen
@@ -4781,8 +4802,86 @@ function ConfidenceCenterScreen({ strategy }: { strategy?: Strategy }) {
   );
 }
 
+const chartTime = (timestamp: string) => timestamp.slice(0, 10) as Time;
+
 // Backtest Detail Screen
-function BacktestDetailScreen({ backtest }: { backtest?: Backtest }) {
+function BacktestDetailScreen({
+  backtest,
+  token,
+}: {
+  backtest?: Backtest;
+  token?: string | null;
+}) {
+  const [trades, setTrades] = useState<BacktestTrade[]>([]);
+  const [equityCurve, setEquityCurve] = useState<BacktestEquityCurvePoint[]>(
+    [],
+  );
+  const [isLoadingDetail, setIsLoadingDetail] = useState(false);
+  const [detailError, setDetailError] = useState("");
+
+  useEffect(() => {
+    if (!backtest) {
+      setTrades([]);
+      setEquityCurve([]);
+      setDetailError("");
+      return;
+    }
+
+    let isCancelled = false;
+    setIsLoadingDetail(true);
+    setDetailError("");
+
+    Promise.all([
+      stakesApi.backtestTrades(backtest.platformAccountId, backtest.id, token),
+      stakesApi.backtestEquityCurve(
+        backtest.platformAccountId,
+        backtest.id,
+        token,
+      ),
+    ])
+      .then(([nextTrades, nextEquityCurve]) => {
+        if (isCancelled) {
+          return;
+        }
+        setTrades(nextTrades);
+        setEquityCurve(nextEquityCurve);
+      })
+      .catch((error) => {
+        if (isCancelled) {
+          return;
+        }
+        setTrades([]);
+        setEquityCurve([]);
+        setDetailError(
+          error instanceof Error
+            ? error.message
+            : "Unable to load backtest detail.",
+        );
+      })
+      .finally(() => {
+        if (!isCancelled) {
+          setIsLoadingDetail(false);
+        }
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [backtest, token]);
+
+  const equityChartData = equityCurve.map((point) => ({
+    time: chartTime(point.timestamp),
+    value: point.equity,
+  }));
+  const drawdownChartData = equityCurve.map((point) => ({
+    time: chartTime(point.timestamp),
+    value: point.drawdownPct,
+  }));
+  const cashExposureChartData = equityCurve.map((point) => ({
+    time: chartTime(point.timestamp),
+    value: point.cashAllocationPct,
+  }));
+
   if (!backtest) {
     return <EmptyState label="Select a backtest to view details." />;
   }
@@ -4792,6 +4891,10 @@ function BacktestDetailScreen({ backtest }: { backtest?: Backtest }) {
       <div className="summary-grid">
         <Metric label="Backtest ID" value={backtest.id} />
         <Metric label="Status" value={backtest.status} />
+        <Metric
+          label="Date range"
+          value={`${formatDate(backtest.startDate)} - ${formatDate(backtest.endDate)}`}
+        />
         <Metric label="Total return" value={backtest.totalReturn} />
         <Metric label="Sharpe" value={backtest.sharpe} />
       </div>
@@ -4851,12 +4954,56 @@ function BacktestDetailScreen({ backtest }: { backtest?: Backtest }) {
       </div>
 
       <section className="surface">
+        <h3>Trade Ledger</h3>
+        {detailError && <div className="login-error">{detailError}</div>}
+        <div className="table">
+          <div className="table-row table-head">
+            <span>Time</span>
+            <span>Side</span>
+            <span>Quantity</span>
+            <span>Price</span>
+            <span>Notional</span>
+            <span>Cash after</span>
+            <span>Reason</span>
+          </div>
+          {isLoadingDetail && (
+            <div className="table-row">
+              <span>Loading trades from API</span>
+              <span />
+              <span />
+              <span />
+              <span />
+              <span />
+              <span />
+            </div>
+          )}
+          {!isLoadingDetail &&
+            trades.map((trade) => (
+              <div className="table-row" key={trade.tradeId}>
+                <span>{formatDate(trade.executedAt)}</span>
+                <span>
+                  <StatusChip
+                    label={trade.side}
+                    tone={trade.side === "buy" ? "good" : "warn"}
+                  />
+                </span>
+                <span>{trade.quantity.toFixed(4)}</span>
+                <span>{formatCurrency(trade.price)}</span>
+                <span>{formatCurrency(trade.notional)}</span>
+                <span>{formatCurrency(trade.cashBalanceAfter)}</span>
+                <span>{trade.reasonCodes[0]}</span>
+              </div>
+            ))}
+        </div>
+      </section>
+
+      <section className="surface">
         <h3>Equity Curve</h3>
-        <p className="body-copy">
-          Simulated equity growth over the backtest period.
-        </p>
         <AreaChart
-          data={generateAreaChartData(90, 10000, 0.0008, 0.012)}
+          data={equityChartData}
+          loading={isLoadingDetail}
+          error={detailError}
+          emptyMessage="No equity curve returned"
           height={200}
           lineColor="#0b6035"
         />
@@ -4864,12 +5011,24 @@ function BacktestDetailScreen({ backtest }: { backtest?: Backtest }) {
 
       <section className="surface">
         <h3>Drawdown Chart</h3>
-        <p className="body-copy">
-          Peak-to-trough drawdown percentage over time.
-        </p>
         <HistogramChart
-          data={generateDrawdownData(generateAreaChartData(90, 10000, 0.0008, 0.012))}
+          data={drawdownChartData}
+          loading={isLoadingDetail}
+          error={detailError}
+          emptyMessage="No drawdown data returned"
           height={150}
+        />
+      </section>
+
+      <section className="surface">
+        <h3>Cash Exposure</h3>
+        <LineChart
+          data={cashExposureChartData}
+          loading={isLoadingDetail}
+          error={detailError}
+          emptyMessage="No cash exposure data returned"
+          height={150}
+          color="#8a5a00"
         />
       </section>
 

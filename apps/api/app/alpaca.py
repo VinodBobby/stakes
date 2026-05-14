@@ -1,7 +1,7 @@
 import os
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Literal
 
 from fastapi import HTTPException
@@ -204,8 +204,15 @@ class StaticAlpacaHistoricalBarsGateway:
         mode: AlpacaMode = "paper",
     ) -> tuple[list[AlpacaBarRecord], AlpacaRequestMetadataResponse]:
         normalized_symbol = normalize_alpaca_symbol(symbol)
+        start = date.fromisoformat(start_date)
+        end = date.fromisoformat(end_date)
+        bars = [
+            bar
+            for bar in self.bars.get(normalized_symbol, [])
+            if start <= date.fromisoformat(bar.timestamp[:10]) <= end
+        ]
         return (
-            self.bars.get(normalized_symbol, []),
+            bars,
             _historical_bars_request_metadata(
                 normalized_symbol,
                 start_date,

@@ -13,7 +13,9 @@ from app.alpaca import (
 )
 from app.schemas import (
     BacktestDecisionCountsResponse,
+    BacktestEquityCurvePointResponse,
     BacktestResultResponse,
+    BacktestTradeResponse,
     CreateBacktestRequest,
 )
 
@@ -78,6 +80,12 @@ def _max_drawdown_pct(bars: list[AlpacaBarRecord]) -> float:
     return round(max_drawdown, 2)
 
 
+def _allocation_pct(value: float, total: float) -> float:
+    if total <= 0:
+        return 0
+    return round((value / total) * 100, 2)
+
+
 def _annualized_return_pct(
     total_return_pct: float,
     start_date: str,
@@ -86,6 +94,119 @@ def _annualized_return_pct(
     days = max((_parse_date(end_date) - _parse_date(start_date)).days, 1)
     years = days / 365.25
     return round(((1 + total_return_pct / 100) ** (1 / years) - 1) * 100, 2)
+
+
+def _bars_for_backtest(
+    result: BacktestResultResponse,
+    *,
+    gateway: StaticAlpacaHistoricalBarsGateway | None = None,
+) -> list[AlpacaBarRecord]:
+    adapter = gateway or StaticAlpacaHistoricalBarsGateway()
+    bars, _metadata = adapter.fetch_bars(
+        symbol=result.symbol,
+        start_date=result.start_date,
+        end_date=result.end_date,
+        timeframe=result.timeframe,
+        adjustment=result.adjustment,
+    )
+    if len(bars) < 2:
+        raise HTTPException(status_code=422, detail="BACKTEST_BARS_INSUFFICIENT")
+    return bars
+
+
+def build_backtest_trades(
+    result: BacktestResultResponse,
+    *,
+    gateway: StaticAlpacaHistoricalBarsGateway | None = None,
+) -> list[BacktestTradeResponse]:
+    bars = _bars_for_backtest(result, gateway=gateway)
+    first_bar = bars[0]
+    last_bar = bars[-1]
+    stock_notional = round(result.initial_capital * 0.95, 2)
+    quantity = round(stock_notional / first_bar.close, 6)
+    starting_cash = round(result.initial_capital - stock_notional, 2)
+    exit_notional = round(quantity * last_bar.close, 2)
+    ending_cash = round(starting_cash + exit_notional, 2)
+
+    return [
+        BacktestTradeResponse(
+            trade_id=f"tr-{result.backtest_id}-buy",
+            backtest_id=result.backtest_id,
+            platform_account_id=result.platform_account_id,
+            strategy_id=result.strategy_id,
+            strategy_version_id=result.strategy_version_id,
+            symbol=result.symbol,
+            side="buy",
+            quantity=quantity,
+            price=first_bar.close,
+            notional=stock_notional,
+            cash_balance_after=starting_cash,
+            stock_allocation_after_pct=95,
+            cash_allocation_after_pct=5,
+            decision_action="BUY",
+            reason_codes=["ENTRY_SIGNAL_ACTIVE", "TARGET_STOCK_ALLOCATION_SET"],
+            executed_at=first_bar.timestamp,
+        ),
+        BacktestTradeResponse(
+            trade_id=f"tr-{result.backtest_id}-sell",
+            backtest_id=result.backtest_id,
+            platform_account_id=result.platform_account_id,
+            strategy_id=result.strategy_id,
+            strategy_version_id=result.strategy_version_id,
+            symbol=result.symbol,
+            side="sell",
+            quantity=quantity,
+            price=last_bar.close,
+            notional=exit_notional,
+            cash_balance_after=ending_cash,
+            stock_allocation_after_pct=0,
+            cash_allocation_after_pct=100,
+            decision_action="SELL",
+            reason_codes=["BACKTEST_PERIOD_CLOSED", "MOVE_STOCK_TO_CASH"],
+            executed_at=last_bar.timestamp,
+        ),
+    ]
+
+
+def build_backtest_equity_curve(
+    result: BacktestResultResponse,
+    *,
+    gateway: StaticAlpacaHistoricalBarsGateway | None = None,
+) -> list[BacktestEquityCurvePointResponse]:
+    bars = _bars_for_backtest(result, gateway=gateway)
+    stock_notional = round(result.initial_capital * 0.95, 2)
+    quantity = stock_notional / bars[0].close
+    cash_balance = round(result.initial_capital - stock_notional, 2)
+    peak_equity = result.initial_capital
+    curve: list[BacktestEquityCurvePointResponse] = []
+
+    for index, bar in enumerate(bars):
+        is_last_bar = index == len(bars) - 1
+        stock_market_value = 0 if is_last_bar else round(quantity * bar.close, 2)
+        cash_value = (
+            round(cash_balance + quantity * bar.close, 2)
+            if is_last_bar
+            else cash_balance
+        )
+        equity = round(stock_market_value + cash_value, 2)
+        peak_equity = max(peak_equity, equity)
+        drawdown_pct = round(((equity - peak_equity) / peak_equity) * 100, 2)
+
+        curve.append(
+            BacktestEquityCurvePointResponse(
+                backtest_id=result.backtest_id,
+                platform_account_id=result.platform_account_id,
+                timestamp=bar.timestamp,
+                equity=equity,
+                stock_market_value=stock_market_value,
+                cash_balance=cash_value,
+                stock_allocation_pct=_allocation_pct(stock_market_value, equity),
+                cash_allocation_pct=_allocation_pct(cash_value, equity),
+                drawdown_pct=drawdown_pct,
+            )
+        )
+
+    return curve
 
 
 def run_single_stock_backtest(
@@ -135,6 +256,10 @@ def run_single_stock_backtest(
         strategy_type="single_stock_vs_cash",
         symbol=symbol,
         benchmark_symbol=benchmark_symbol,
+        start_date=request.start_date,
+        end_date=request.end_date,
+        timeframe=request.timeframe,
+        adjustment=request.adjustment,
         status="completed",
         input_hash=_input_hash(platform_account_id, request),
         initial_capital=request.initial_capital,
@@ -193,3 +318,19 @@ def get_backtest_result(
         if result.backtest_id == backtest_id:
             return result
     raise HTTPException(status_code=404, detail="BACKTEST_NOT_FOUND")
+
+
+def get_backtest_trades(
+    platform_account_id: str,
+    backtest_id: str,
+) -> list[BacktestTradeResponse]:
+    return build_backtest_trades(get_backtest_result(platform_account_id, backtest_id))
+
+
+def get_backtest_equity_curve(
+    platform_account_id: str,
+    backtest_id: str,
+) -> list[BacktestEquityCurvePointResponse]:
+    return build_backtest_equity_curve(
+        get_backtest_result(platform_account_id, backtest_id)
+    )

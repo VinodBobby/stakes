@@ -191,6 +191,37 @@ export type RetentionPolicy = {
   fullHistoricalOhlcvPersisted: boolean;
 };
 
+export type BacktestTrade = {
+  tradeId: string;
+  backtestId: string;
+  platformAccountId: string;
+  strategyId: string;
+  strategyVersionId: string;
+  symbol: string;
+  side: "buy" | "sell";
+  quantity: number;
+  price: number;
+  notional: number;
+  cashBalanceAfter: number;
+  stockAllocationAfterPct: number;
+  cashAllocationAfterPct: number;
+  decisionAction: "BUY" | "SELL" | "HOLD_STOCK" | "HOLD_CASH" | "REBALANCE" | "PAUSE";
+  reasonCodes: string[];
+  executedAt: string;
+};
+
+export type BacktestEquityCurvePoint = {
+  backtestId: string;
+  platformAccountId: string;
+  timestamp: string;
+  equity: number;
+  stockMarketValue: number;
+  cashBalance: number;
+  stockAllocationPct: number;
+  cashAllocationPct: number;
+  drawdownPct: number;
+};
+
 function camelizeKey(key: string) {
   return key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
 }
@@ -315,6 +346,24 @@ export const stakesApi = {
     }),
   backtests: (accountId: string, token?: string | null) =>
     apiFetch<BacktestResult[]>(`/accounts/${accountId}/backtests`, { token }),
+  backtestTrades: (
+    accountId: string,
+    backtestId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<BacktestTrade[]>(
+      `/accounts/${accountId}/backtests/${backtestId}/trades`,
+      { token },
+    ),
+  backtestEquityCurve: (
+    accountId: string,
+    backtestId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<BacktestEquityCurvePoint[]>(
+      `/accounts/${accountId}/backtests/${backtestId}/equity-curve`,
+      { token },
+    ),
   comparisons: (accountId: string, token?: string | null) =>
     apiFetch<StrategyComparisonItem[]>(
       `/accounts/${accountId}/strategy-comparisons`,
