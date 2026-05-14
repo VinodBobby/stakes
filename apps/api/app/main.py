@@ -4,7 +4,7 @@ from app.alpaca import validate_alpaca_assets
 from app.confidence import sample_strategy_confidence_history
 from app.config import settings
 from app.decisions import sample_single_stock_decision
-from app.portfolio import sample_current_portfolio
+from app.portfolio import refresh_alpaca_portfolio, sample_current_portfolio
 from app.schemas import (
     AssetValidationResponse,
     CreateStrategyRequest,
@@ -58,6 +58,21 @@ def current_portfolio(platform_account_id: str) -> PortfolioSnapshotResponse:
 )
 def portfolio_snapshots(platform_account_id: str) -> list[PortfolioSnapshotResponse]:
     return [sample_current_portfolio(platform_account_id)]
+
+
+@app.post(
+    "/accounts/{platform_account_id}/connected-accounts/"
+    "{connected_financial_account_id}/sync",
+    response_model=PortfolioSnapshotResponse,
+)
+def sync_connected_account(
+    platform_account_id: str,
+    connected_financial_account_id: str,
+) -> PortfolioSnapshotResponse:
+    return refresh_alpaca_portfolio(
+        platform_account_id,
+        connected_financial_account_id,
+    )
 
 
 @app.get(

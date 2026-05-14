@@ -31,6 +31,18 @@ export const PortfolioHoldingSchema = z.object({
 });
 export type PortfolioHolding = z.infer<typeof PortfolioHoldingSchema>;
 
+export const AlpacaRequestMetadataSchema = z.object({
+  provider: z.literal("ALPACA"),
+  providerEnvironment: z.enum(["paper", "real"]),
+  requestId: z.string().min(1),
+  endpoint: z.string().min(1),
+  requestedAt: z.string().datetime(),
+  rawPayloadStored: z.literal(false),
+});
+export type AlpacaRequestMetadata = z.infer<
+  typeof AlpacaRequestMetadataSchema
+>;
+
 export const PortfolioSnapshotSchema = z.object({
   id: z.string().min(1),
   platformAccountId: z.string().min(1),
@@ -47,6 +59,7 @@ export const PortfolioSnapshotSchema = z.object({
   reconciliationStatus: z.enum(["reconciled", "unreconciled"]),
   asOf: z.string().datetime(),
   source: z.enum(["alpaca_account_sync", "manual_import"]),
+  requestMetadata: z.array(AlpacaRequestMetadataSchema),
   warnings: z.array(z.string()),
 });
 export type PortfolioSnapshot = z.infer<typeof PortfolioSnapshotSchema>;
@@ -103,18 +116,6 @@ export const CreateStrategyRequestSchema = z.union([
   CreateTwoStockStrategyRequestSchema,
 ]);
 export type CreateStrategyRequest = z.infer<typeof CreateStrategyRequestSchema>;
-
-export const AlpacaRequestMetadataSchema = z.object({
-  provider: z.literal("ALPACA"),
-  providerEnvironment: z.enum(["paper", "real"]),
-  requestId: z.string().min(1),
-  endpoint: z.string().min(1),
-  requestedAt: z.string().datetime(),
-  rawPayloadStored: z.literal(false),
-});
-export type AlpacaRequestMetadata = z.infer<
-  typeof AlpacaRequestMetadataSchema
->;
 
 export const AssetValidationSchema = z.object({
   provider: z.literal("ALPACA"),

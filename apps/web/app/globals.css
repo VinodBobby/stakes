@@ -486,7 +486,7 @@ code {
 }
 
 .account-table .table-row {
-  grid-template-columns: 1.35fr 0.85fr 0.75fr 0.75fr 1fr;
+  grid-template-columns: 1.35fr 0.7fr 0.75fr 0.75fr 1.25fr 1fr;
   min-width: 0;
 }
 

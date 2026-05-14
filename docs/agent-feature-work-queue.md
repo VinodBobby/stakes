@@ -39,7 +39,7 @@ Use these values in the queue:
 | 2 | `DECISION-ENGINE-SINGLE-STOCK` | `in_review:codex/single-stock-decision-engine` | `PORTFOLIO-STATE-FOUNDATION`, `SINGLE-STOCK-STRATEGY-BUILDER` | Decision API/module, contracts, tests, UI decision summary | Produces `BUY`, `HOLD_STOCK`, `SELL`, `HOLD_CASH`, `REBALANCE`, or `PAUSE`; includes current allocation, target allocation, drift, reason codes, confidence snapshot, and risk/data freshness status; does not create order intents when data or risk gates fail. |
 | 3 | `CONFIDENCE-FOUNDATION` | `in_review:codex/confidence-foundation` | `SINGLE-STOCK-STRATEGY-BUILDER` | Confidence model/API, contracts, tests, strategy card UI | Tracks score, label, status, source, reason codes, limitations, and evidence links; stores append-only confidence history; shows latest confidence on strategy cards; caps AI initial confidence until validation evidence exists. |
 | 4 | `ALPACA-ASSET-VALIDATION-GATEWAY` | `in_review:codex/alpaca-asset-validation-gateway` | none | Alpaca gateway module, API validation path, tests | Validates symbols and tradability through an Alpaca adapter shape; normalizes asset metadata; records request metadata; avoids logging or storing raw secrets and raw provider payloads; has test doubles for local validation. |
-| 5 | `PORTFOLIO-ALPACA-REFRESH` | `ready` | `PORTFOLIO-STATE-FOUNDATION`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Portfolio refresh endpoint/job, gateway adapter, tests | Pulls paper account state and positions; normalizes stocks plus cash; marks stale or unreconciled state; stores only portfolio state and request metadata, not raw provider payloads. |
+| 5 | `PORTFOLIO-ALPACA-REFRESH` | `in_review:codex/portfolio-alpaca-refresh` | `PORTFOLIO-STATE-FOUNDATION`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Portfolio refresh endpoint/job, gateway adapter, tests | Pulls paper account state and positions; normalizes stocks plus cash; marks stale or unreconciled state; stores only portfolio state and request metadata, not raw provider payloads. |
 | 6 | `BACKTEST-LAB-SINGLE-STOCK` | `ready` | `DECISION-ENGINE-SINGLE-STOCK`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Backtest API/job, contracts, tests, UI results | Pulls historical bars on demand; stores request metadata, input hashes, metrics, and result summaries; reports return, drawdown, turnover, time in cash, decision counts, and warnings; avoids persisting full OHLCV history. |
 | 7 | `ORDER-PREVIEW-RISK-GATES` | `ready` | `DECISION-ENGINE-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION`, `PORTFOLIO-STATE-FOUNDATION` | Order preview API/module, contracts, tests, UI preview | Generates deterministic paper order previews only when risk, confidence, data freshness, and account gates pass; includes projected allocation, estimated cash impact, and rejection reasons; does not submit orders. |
 | 8 | `PAPER-ORDER-SUBMIT-RECONCILE` | `ready` | `ORDER-PREVIEW-RISK-GATES`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Paper execution API/job, Alpaca adapter, tests, UI status | Submits paper orders only after explicit approval; uses deterministic client order IDs; reconciles status and fills; links every order to decision, confidence, risk gate, and user approval evidence. |
@@ -130,4 +130,14 @@ Status: in_review
 Files changed: contracts, API schemas/routes, Alpaca gateway module, strategy validation path, API tests, Strategy Registry UI
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; browser validation on http://localhost:3000
 Notes: Existing Alpaca module now exposes a testable asset validation adapter and endpoint. Strategy creation validates one/two stock symbols through the adapter, stores normalized asset metadata and request metadata only, and does not store raw provider payloads.
+```
+
+```text
+Slice: PORTFOLIO-ALPACA-REFRESH
+Branch: codex/portfolio-alpaca-refresh
+Owner: Codex
+Status: in_review
+Files changed: contracts, API schemas/routes, Alpaca gateway module, portfolio module, worker job metadata, API tests, worker tests, Connected Accounts UI, CSS
+Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; git diff --check; browser validation on http://localhost:3000
+Notes: Existing portfolio and Alpaca modules now support a paper account refresh path that pulls account and positions through a testable adapter, normalizes stocks plus cash, flags stale or unreconciled state, and stores request metadata only. Existing worker job metadata now represents account sync work without adding a new queue component.
 ```
