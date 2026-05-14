@@ -1,6 +1,6 @@
 import unittest
 
-from app.jobs import AccountSyncJob, JobContext
+from app.jobs import AccountSyncJob, BacktestJob, JobContext
 
 
 class JobContextTests(unittest.TestCase):
@@ -42,4 +42,25 @@ class JobContextTests(unittest.TestCase):
         self.assertEqual(
             job.request_key(),
             "platform-account-id:cfa-paper-lab:account_sync",
+        )
+
+    def test_backtest_job_request_key(self) -> None:
+        context = JobContext(
+            job_name="backtest",
+            platform_account_id="platform-account-id",
+            requested_by_user_id="user-id",
+            trace_id="trace-id",
+        )
+        job = BacktestJob(
+            context=context,
+            strategy_version_id="strat-aapl-cash-v1",
+            symbol="aapl",
+            start_date="2021-01-01",
+            end_date="2025-12-31",
+        )
+
+        self.assertEqual(job.context.queue_name(), "stakes:backtest")
+        self.assertEqual(
+            job.request_key(),
+            "platform-account-id:strat-aapl-cash-v1:AAPL:1Day:backtest",
         )

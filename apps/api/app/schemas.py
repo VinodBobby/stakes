@@ -251,3 +251,50 @@ class SingleStockDecisionResponse(BaseModel):
     risk_reason_codes: list[str]
     confidence_snapshot: StrategyConfidenceAssessmentResponse
     evaluated_at: str
+
+
+class CreateBacktestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    strategy_version_id: str = Field(min_length=1)
+    symbol: str = Field(min_length=1, max_length=10)
+    start_date: str
+    end_date: str
+    initial_capital: float = Field(gt=0)
+    benchmark_symbol: str = Field(default="SPY", min_length=1, max_length=10)
+    timeframe: Literal["1Day", "1Hour"] = "1Day"
+    adjustment: Literal["raw", "split", "dividend", "all"] = "all"
+
+
+class BacktestDecisionCountsResponse(BaseModel):
+    buy: int
+    hold_stock: int
+    sell: int
+    hold_cash: int
+    rebalance: int
+    pause: int
+
+
+class BacktestResultResponse(BaseModel):
+    backtest_id: str
+    platform_account_id: str
+    strategy_version_id: str
+    strategy_type: Literal["single_stock_vs_cash"]
+    symbol: str
+    benchmark_symbol: str
+    status: Literal["queued", "running", "completed", "failed", "cancelled"]
+    input_hash: str
+    initial_capital: float
+    total_return_pct: float
+    annualized_return_pct: float
+    max_drawdown_pct: float
+    turnover_pct: float
+    time_in_stock_pct: float
+    time_in_cash_pct: float
+    decision_counts: BacktestDecisionCountsResponse
+    bar_count: int
+    missing_data_flags: list[str]
+    request_metadata: AlpacaRequestMetadataResponse
+    warnings: list[str]
+    started_at: str
+    completed_at: str | None
