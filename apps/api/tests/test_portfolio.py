@@ -1,8 +1,17 @@
 import unittest
 from datetime import UTC, datetime
 
+from app.alpaca import (
+    AlpacaAccountRecord,
+    AlpacaPositionRecord,
+    StaticAlpacaPortfolioGateway,
+)
 from app.main import app
-from app.portfolio import PortfolioPosition, build_portfolio_snapshot
+from app.portfolio import (
+    PortfolioPosition,
+    build_portfolio_snapshot,
+    refresh_alpaca_portfolio,
+)
 from fastapi.testclient import TestClient
 
 
@@ -18,6 +27,11 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(body["stock_market_value"], 195220)
         self.assertEqual(body["cash_balance"], 53400)
         self.assertEqual(body["reconciliation_status"], "reconciled")
+        self.assertEqual(
+            [metadata["endpoint"] for metadata in body["request_metadata"]],
+            ["/v2/account", "/v2/positions"],
+        )
+        self.assertFalse(body["request_metadata"][0]["raw_payload_stored"])
         self.assertIn(
             {
                 "holding_type": "cash",
@@ -48,3 +62,89 @@ class PortfolioTests(unittest.TestCase):
 
         self.assertEqual(snapshot.reconciliation_status, "unreconciled")
         self.assertEqual(snapshot.warnings, ["PORTFOLIO_TOTAL_UNRECONCILED"])
+
+    def test_refresh_alpaca_portfolio_normalizes_paper_account(self) -> None:
+        snapshot = refresh_alpaca_portfolio(
+            "platform-account-id",
+            "cfa-paper-lab",
+        )
+
+        self.assertEqual(snapshot.provider, "Alpaca")
+        self.assertEqual(snapshot.provider_environment, "paper")
+        self.assertEqual(snapshot.source, "alpaca_account_sync")
+        self.assertEqual(snapshot.total_equity, 248620)
+        self.assertEqual(snapshot.stock_market_value, 195220)
+        self.assertEqual(snapshot.cash_balance, 53400)
+        self.assertEqual(snapshot.freshness_status, "fresh")
+        self.assertEqual(snapshot.reconciliation_status, "reconciled")
+        self.assertEqual(
+            [metadata.request_id for metadata in snapshot.request_metadata],
+            [
+                "alpaca-account-paper-cfa-paper-lab",
+                "alpaca-positions-paper-cfa-paper-lab",
+            ],
+        )
+        self.assertNotIn("secret", snapshot.model_dump_json().lower())
+
+    def test_refresh_endpoint_returns_normalized_snapshot(self) -> None:
+        client = TestClient(app)
+
+        response = client.post(
+            "/accounts/platform-account-id/connected-accounts/cfa-paper-lab/sync",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["connected_financial_account_id"], "cfa-paper-lab")
+        self.assertEqual(body["freshness_status"], "fresh")
+        self.assertEqual(body["reconciliation_status"], "reconciled")
+        self.assertIn(
+            {
+                "holding_type": "cash",
+                "symbol": "CASH",
+                "quantity": None,
+                "market_value": 53400,
+                "allocation_pct": 21.48,
+                "average_entry_price": None,
+                "data_status": "fresh",
+            },
+            body["holdings"],
+        )
+
+    def test_refresh_marks_stale_and_unreconciled_state(self) -> None:
+        gateway = StaticAlpacaPortfolioGateway(
+            accounts={
+                "cfa-stale": AlpacaAccountRecord(
+                    account_id="cfa-stale",
+                    currency="USD",
+                    equity=100000,
+                    cash=25000,
+                    buying_power=50000,
+                    status="ACTIVE",
+                )
+            },
+            positions={
+                "cfa-stale": [
+                    AlpacaPositionRecord(
+                        symbol="SPY",
+                        quantity=100,
+                        market_value=60000,
+                        average_entry_price=600,
+                        data_status="stale",
+                    )
+                ]
+            },
+        )
+
+        snapshot = refresh_alpaca_portfolio(
+            "platform-account-id",
+            "cfa-stale",
+            gateway=gateway,
+        )
+
+        self.assertEqual(snapshot.freshness_status, "stale")
+        self.assertEqual(snapshot.reconciliation_status, "unreconciled")
+        self.assertEqual(
+            snapshot.warnings,
+            ["PORTFOLIO_TOTAL_UNRECONCILED", "PORTFOLIO_DATA_NOT_FRESH"],
+        )

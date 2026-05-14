@@ -29,6 +29,15 @@ class PortfolioHoldingResponse(BaseModel):
     data_status: Literal["fresh", "stale", "incomplete", "missing"]
 
 
+class AlpacaRequestMetadataResponse(BaseModel):
+    provider: Literal["ALPACA"]
+    provider_environment: Literal["paper", "real"]
+    request_id: str
+    endpoint: str
+    requested_at: str
+    raw_payload_stored: Literal[False]
+
+
 class PortfolioSnapshotResponse(BaseModel):
     id: str
     platform_account_id: str
@@ -45,6 +54,7 @@ class PortfolioSnapshotResponse(BaseModel):
     reconciliation_status: Literal["reconciled", "unreconciled"]
     as_of: str
     source: Literal["alpaca_account_sync", "manual_import"]
+    request_metadata: list[AlpacaRequestMetadataResponse]
     warnings: list[str]
 
 
@@ -77,15 +87,6 @@ class CreateTwoStockStrategyRequest(BaseModel):
 
 class ValidateAlpacaAssetsRequest(BaseModel):
     symbols: list[str] = Field(min_length=1, max_length=2)
-
-
-class AlpacaRequestMetadataResponse(BaseModel):
-    provider: Literal["ALPACA"]
-    provider_environment: Literal["paper", "real"]
-    request_id: str
-    endpoint: str
-    requested_at: str
-    raw_payload_stored: Literal[False]
 
 
 class AssetValidationResponse(BaseModel):

@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import type {
+  AlpacaRequestMetadata,
   ConnectedFinancialAccountKind,
   JobStatus,
   PlatformAccount,
@@ -70,6 +71,7 @@ type ConnectedAccount = {
   freshness: "fresh" | "stale";
   reconciliationStatus: "reconciled" | "unreconciled";
   syncStatus: "synced" | "needs_sync";
+  requestMetadata: AlpacaRequestMetadata[];
   positions: Position[];
 };
 
@@ -235,6 +237,8 @@ const screenTemplates: ScreenTemplate[] = [
       "allocation percentages",
       "reconciliation status",
       "sync freshness",
+      "Alpaca request metadata",
+      "raw provider payload omitted",
     ],
   },
   {
@@ -431,6 +435,27 @@ const profiles: Record<ProfileType, UserProfile> = {
   },
 };
 
+const createPortfolioRequestMetadata = (
+  connectedFinancialAccountId: string,
+): AlpacaRequestMetadata[] => [
+  {
+    provider: "ALPACA",
+    providerEnvironment: "paper",
+    requestId: `alpaca-account-paper-${connectedFinancialAccountId}`,
+    endpoint: "/v2/account",
+    requestedAt: "2026-05-13T15:20:00Z",
+    rawPayloadStored: false,
+  },
+  {
+    provider: "ALPACA",
+    providerEnvironment: "paper",
+    requestId: `alpaca-positions-paper-${connectedFinancialAccountId}`,
+    endpoint: "/v2/positions",
+    requestedAt: "2026-05-13T15:20:00Z",
+    rawPayloadStored: false,
+  },
+];
+
 const connectedAccounts: ConnectedAccount[] = [
   {
     id: "cfa-paper-lab",
@@ -445,6 +470,7 @@ const connectedAccounts: ConnectedAccount[] = [
     freshness: "fresh",
     reconciliationStatus: "reconciled",
     syncStatus: "synced",
+    requestMetadata: createPortfolioRequestMetadata("cfa-paper-lab"),
     positions: [
       {
         symbol: "SPY",
@@ -479,6 +505,7 @@ const connectedAccounts: ConnectedAccount[] = [
     freshness: "stale",
     reconciliationStatus: "reconciled",
     syncStatus: "needs_sync",
+    requestMetadata: createPortfolioRequestMetadata("cfa-live-readonly"),
     positions: [
       {
         symbol: "VTI",
@@ -507,6 +534,7 @@ const connectedAccounts: ConnectedAccount[] = [
     freshness: "fresh",
     reconciliationStatus: "reconciled",
     syncStatus: "synced",
+    requestMetadata: createPortfolioRequestMetadata("cfa-etf-paper"),
     positions: [
       {
         symbol: "QQQ",
@@ -2012,6 +2040,7 @@ function ConnectedAccountsScreen({
             <span>Kind</span>
             <span>Equity</span>
             <span>Cash</span>
+            <span>Latest request</span>
             <span>State</span>
           </div>
           {accounts.map((account) => (
@@ -2020,6 +2049,11 @@ function ConnectedAccountsScreen({
               <span>{account.kind}</span>
               <span>{formatCurrency(account.equity)}</span>
               <span>{formatCurrency(account.cash)}</span>
+              <span>
+                {account.requestMetadata.find(
+                  (metadata) => metadata.endpoint === "/v2/positions",
+                )?.requestId ?? "not synced"}
+              </span>
               <span className="status-stack">
                 <StatusChip
                   label={account.freshness}
@@ -2036,6 +2070,32 @@ function ConnectedAccountsScreen({
               </span>
             </div>
           ))}
+        </div>
+      </section>
+      <section className="surface">
+        <h3>Alpaca Refresh Evidence</h3>
+        <div className="table compact">
+          <div className="table-row table-head">
+            <span>Account</span>
+            <span>Endpoint</span>
+            <span>Stored</span>
+          </div>
+          {accounts.flatMap((account) =>
+            account.requestMetadata.map((metadata) => (
+              <div
+                className="table-row"
+                key={`${account.id}-${metadata.requestId}`}
+              >
+                <span>{account.nickname}</span>
+                <span>{metadata.endpoint}</span>
+                <span>
+                  {metadata.rawPayloadStored
+                    ? "raw payload stored"
+                    : "metadata only"}
+                </span>
+              </div>
+            )),
+          )}
         </div>
       </section>
       <section className="surface">

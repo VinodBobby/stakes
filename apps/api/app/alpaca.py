@@ -77,6 +77,28 @@ class AlpacaAssetRecord:
     easy_to_borrow: bool
 
 
+@dataclass(frozen=True)
+class AlpacaAccountRecord:
+    account_id: str
+    currency: str
+    equity: float
+    cash: float
+    buying_power: float
+    status: str
+    trading_blocked: bool = False
+    transfers_blocked: bool = False
+    account_blocked: bool = False
+
+
+@dataclass(frozen=True)
+class AlpacaPositionRecord:
+    symbol: str
+    quantity: float
+    market_value: float
+    average_entry_price: float | None = None
+    data_status: str = "fresh"
+
+
 class StaticAlpacaAssetGateway:
     """Local Alpaca asset adapter shape used until authenticated calls are wired."""
 
@@ -134,6 +156,45 @@ class StaticAlpacaAssetGateway:
         )
 
 
+class StaticAlpacaPortfolioGateway:
+    """Local paper account adapter shape used until authenticated calls are wired."""
+
+    def __init__(
+        self,
+        accounts: dict[str, AlpacaAccountRecord] | None = None,
+        positions: dict[str, list[AlpacaPositionRecord]] | None = None,
+    ) -> None:
+        self.accounts = accounts or SAMPLE_ALPACA_ACCOUNTS
+        self.positions = positions or SAMPLE_ALPACA_POSITIONS
+
+    def fetch_account(
+        self,
+        connected_financial_account_id: str,
+        mode: AlpacaMode = "paper",
+    ) -> tuple[AlpacaAccountRecord, AlpacaRequestMetadataResponse]:
+        if mode != "paper":
+            raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
+
+        account = self.accounts.get(connected_financial_account_id)
+        if account is None:
+            raise HTTPException(status_code=404, detail="ALPACA_ACCOUNT_NOT_FOUND")
+
+        return account, _account_request_metadata(connected_financial_account_id, mode)
+
+    def fetch_positions(
+        self,
+        connected_financial_account_id: str,
+        mode: AlpacaMode = "paper",
+    ) -> tuple[list[AlpacaPositionRecord], AlpacaRequestMetadataResponse]:
+        if mode != "paper":
+            raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
+
+        return (
+            self.positions.get(connected_financial_account_id, []),
+            _positions_request_metadata(connected_financial_account_id, mode),
+        )
+
+
 SAMPLE_ALPACA_ASSETS = {
     symbol: AlpacaAssetRecord(
         provider_asset_id=f"alpaca-{symbol.lower()}",
@@ -160,6 +221,38 @@ SAMPLE_ALPACA_ASSETS = {
         ("IWM", "iShares Russell 2000 ETF", "ARCA"),
         ("SHY", "iShares 1-3 Year Treasury Bond ETF", "NASDAQ"),
     ]
+}
+
+SAMPLE_ALPACA_ACCOUNTS = {
+    "cfa-paper-lab": AlpacaAccountRecord(
+        account_id="cfa-paper-lab",
+        currency="USD",
+        equity=248620,
+        cash=53400,
+        buying_power=106800,
+        status="ACTIVE",
+    ),
+    "cfa-etf-paper": AlpacaAccountRecord(
+        account_id="cfa-etf-paper",
+        currency="USD",
+        equity=180250,
+        cash=44750,
+        buying_power=89500,
+        status="ACTIVE",
+    ),
+}
+
+SAMPLE_ALPACA_POSITIONS = {
+    "cfa-paper-lab": [
+        AlpacaPositionRecord("SPY", 210, 105420, 501.52),
+        AlpacaPositionRecord("TLT", 540, 49260, 91.22),
+        AlpacaPositionRecord("GLD", 150, 40540, 270.27),
+    ],
+    "cfa-etf-paper": [
+        AlpacaPositionRecord("QQQ", 120, 56520, 471),
+        AlpacaPositionRecord("IWM", 230, 47720, 207.48),
+        AlpacaPositionRecord("SHY", 380, 31260, 82.26),
+    ],
 }
 
 
@@ -215,6 +308,34 @@ def _request_metadata(
         provider_environment=mode,
         request_id=f"alpaca-assets-{mode}-{symbol.lower()}",
         endpoint=f"/v2/assets/{symbol}",
+        requested_at=_timestamp(),
+        raw_payload_stored=False,
+    )
+
+
+def _account_request_metadata(
+    connected_financial_account_id: str,
+    mode: AlpacaMode,
+) -> AlpacaRequestMetadataResponse:
+    return AlpacaRequestMetadataResponse(
+        provider="ALPACA",
+        provider_environment=mode,
+        request_id=f"alpaca-account-{mode}-{connected_financial_account_id}",
+        endpoint="/v2/account",
+        requested_at=_timestamp(),
+        raw_payload_stored=False,
+    )
+
+
+def _positions_request_metadata(
+    connected_financial_account_id: str,
+    mode: AlpacaMode,
+) -> AlpacaRequestMetadataResponse:
+    return AlpacaRequestMetadataResponse(
+        provider="ALPACA",
+        provider_environment=mode,
+        request_id=f"alpaca-positions-{mode}-{connected_financial_account_id}",
+        endpoint="/v2/positions",
         requested_at=_timestamp(),
         raw_payload_stored=False,
     )
