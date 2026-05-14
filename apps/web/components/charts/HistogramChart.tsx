@@ -1,0 +1,84 @@
+"use client";
+
+import { useEffect } from "react";
+import { BaseChart, type IChartApi, type Time } from "./BaseChart";
+import { HistogramSeries, type HistogramSeriesPartialOptions, type HistogramData } from "lightweight-charts";
+
+export interface HistogramChartProps {
+  data: HistogramData<Time>[];
+  height?: number;
+  loading?: boolean;
+  error?: string;
+  emptyMessage?: string;
+  positiveColor?: string;
+  negativeColor?: string;
+  seriesOptions?: HistogramSeriesPartialOptions;
+}
+
+export function HistogramChart({
+  data,
+  height = 150,
+  loading,
+  error,
+  emptyMessage,
+  positiveColor = "#0b6035",
+  negativeColor = "#e40014",
+  seriesOptions,
+}: HistogramChartProps) {
+  const empty = !loading && !error && data.length === 0;
+
+  return (
+    <BaseChart
+      height={height}
+      loading={loading}
+      error={error}
+      empty={empty}
+      emptyMessage={emptyMessage}
+    >
+      {(chart) => (
+        <HistogramChartSeries
+          chart={chart}
+          data={data}
+          positiveColor={positiveColor}
+          negativeColor={negativeColor}
+          seriesOptions={seriesOptions}
+        />
+      )}
+    </BaseChart>
+  );
+}
+
+function HistogramChartSeries({
+  chart,
+  data,
+  positiveColor,
+  negativeColor,
+  seriesOptions,
+}: {
+  chart: IChartApi;
+  data: HistogramData<Time>[];
+  positiveColor: string;
+  negativeColor: string;
+  seriesOptions?: HistogramSeriesPartialOptions;
+}) {
+  useEffect(() => {
+    const series = chart.addSeries(HistogramSeries, {
+      priceFormat: { type: "percent" },
+      ...seriesOptions,
+    });
+
+    const coloredData = data.map((d) => ({
+      ...d,
+      color: d.value >= 0 ? positiveColor : negativeColor,
+    }));
+
+    series.setData(coloredData);
+    chart.timeScale().fitContent();
+
+    return () => {
+      chart.removeSeries(series);
+    };
+  }, [chart, data, positiveColor, negativeColor, seriesOptions]);
+
+  return null;
+}

@@ -1,0 +1,106 @@
+"use client";
+
+import { useEffect } from "react";
+import { BaseChart, type IChartApi, type Time } from "./BaseChart";
+import { LineSeries, type LineSeriesPartialOptions, type LineData } from "lightweight-charts";
+
+export interface LineChartProps {
+  data: LineData<Time>[];
+  height?: number;
+  loading?: boolean;
+  error?: string;
+  emptyMessage?: string;
+  color?: string;
+  lineWidth?: 1 | 2 | 3 | 4;
+  showArea?: boolean;
+  markers?: Array<{
+    time: Time;
+    position: "aboveBar" | "belowBar" | "inBar";
+    color: string;
+    shape: "circle" | "square" | "arrowUp" | "arrowDown";
+    text?: string;
+  }>;
+  seriesOptions?: LineSeriesPartialOptions;
+}
+
+const defaultLineOptions: LineSeriesPartialOptions = {
+  color: "#080503",
+  lineWidth: 2,
+  crosshairMarkerVisible: true,
+  lastValueVisible: true,
+  priceLineVisible: false,
+};
+
+export function LineChart({
+  data,
+  height = 200,
+  loading,
+  error,
+  emptyMessage,
+  color = "#080503",
+  lineWidth = 2,
+  markers,
+  seriesOptions,
+}: LineChartProps) {
+  const empty = !loading && !error && data.length === 0;
+
+  return (
+    <BaseChart
+      height={height}
+      loading={loading}
+      error={error}
+      empty={empty}
+      emptyMessage={emptyMessage}
+    >
+      {(chart) => (
+        <LineChartSeries
+          chart={chart}
+          data={data}
+          color={color}
+          lineWidth={lineWidth}
+          markers={markers}
+          seriesOptions={seriesOptions}
+        />
+      )}
+    </BaseChart>
+  );
+}
+
+function LineChartSeries({
+  chart,
+  data,
+  color,
+  lineWidth,
+  markers,
+  seriesOptions,
+}: {
+  chart: IChartApi;
+  data: LineData<Time>[];
+  color: string;
+  lineWidth: 1 | 2 | 3 | 4;
+  markers?: LineChartProps["markers"];
+  seriesOptions?: LineSeriesPartialOptions;
+}) {
+  useEffect(() => {
+    const series = chart.addSeries(LineSeries, {
+      ...defaultLineOptions,
+      color,
+      lineWidth,
+      ...seriesOptions,
+    });
+
+    series.setData(data);
+
+    if (markers && markers.length > 0) {
+      series.setMarkers(markers);
+    }
+
+    chart.timeScale().fitContent();
+
+    return () => {
+      chart.removeSeries(series);
+    };
+  }, [chart, data, color, lineWidth, markers, seriesOptions]);
+
+  return null;
+}
