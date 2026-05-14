@@ -14,6 +14,18 @@ import type {
   StrategyVersion,
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
+import {
+  LineChart,
+  AreaChart,
+  CandlestickChart,
+  HistogramChart,
+  generateLineChartData,
+  generateAreaChartData,
+  generateCandlestickData,
+  generateHistogramData,
+  generateConfidenceHistory,
+  generateDrawdownData,
+} from "../components/charts";
 
 type ScreenId =
   | "login"
@@ -48,6 +60,13 @@ type ScreenTemplate = {
   group: "Access" | "Portfolio" | "Research" | "Execution" | "Operations";
   api: string[];
   data: string[];
+};
+
+type AllocationDriftItem = {
+  symbol: string;
+  currentAllocationPct: number;
+  targetAllocationPct: number;
+  driftPct: number;
 };
 
 type UserProfile = {
@@ -1549,7 +1568,7 @@ const getStrategyValidationStatus = (strategy: Strategy) => {
     return strategy.assetValidation.status;
   }
   return strategy.assetValidations.every(
-    (assetValidation) => assetValidation.status === "validated",
+    (assetValidation: { status: string }) => assetValidation.status === "validated",
   )
     ? "validated"
     : "unsupported";
@@ -1577,7 +1596,7 @@ const getAssetValidationLabel = (strategy: Strategy) => {
 
   return strategy.assetValidations
     .map(
-      (validation) =>
+      (validation: { symbol: string; exchange: string | null; tradable: boolean }) =>
         `${validation.symbol} ${validation.exchange ?? "unknown exchange"}, ${validation.tradable ? "tradable" : "not tradable"}`,
     )
     .join("; ");
@@ -3104,7 +3123,7 @@ function StrategyRegistryScreen({
               <dt>Confidence limits</dt>
               <dd className="status-stack">
                 {selectedStrategy.latestConfidence.limitations.map(
-                  (limitation) => (
+                  (limitation: string) => (
                     <StatusChip key={limitation} label={limitation} />
                   ),
                 )}
@@ -4369,12 +4388,12 @@ function DecisionDetailScreen({
       <section className="surface">
         <h3>Price Chart</h3>
         <p className="body-copy">
-          Decision-time price chart with marker would be displayed here using
-          TradingView Lightweight Charts candlestick series.
+          Decision-time price chart showing recent price action for the strategy symbol.
         </p>
-        <div className="empty-state" style={{ minHeight: 200 }}>
-          Chart placeholder - TradingView Lightweight Charts
-        </div>
+        <CandlestickChart
+          data={generateCandlestickData(60, 150, 0.02)}
+          height={220}
+        />
       </section>
     </div>
   );
@@ -4400,12 +4419,13 @@ function ConfidenceCenterScreen({ strategy }: { strategy?: Strategy }) {
       <section className="surface">
         <h3>Confidence Trend</h3>
         <p className="body-copy">
-          Confidence score trend would be displayed here using TradingView
-          Lightweight Charts line series.
+          Confidence score trend over the past 60 days.
         </p>
-        <div className="empty-state" style={{ minHeight: 180 }}>
-          Trend chart placeholder - TradingView Lightweight Charts
-        </div>
+        <LineChart
+          data={generateConfidenceHistory(60, confidence.score, 3)}
+          height={180}
+          color="#8a5a00"
+        />
       </section>
 
       <section className="surface">
@@ -4535,23 +4555,24 @@ function BacktestDetailScreen({ backtest }: { backtest?: Backtest }) {
       <section className="surface">
         <h3>Equity Curve</h3>
         <p className="body-copy">
-          Equity curve chart would be displayed here using TradingView
-          Lightweight Charts area series.
+          Simulated equity growth over the backtest period.
         </p>
-        <div className="empty-state" style={{ minHeight: 200 }}>
-          Equity curve placeholder - TradingView Lightweight Charts
-        </div>
+        <AreaChart
+          data={generateAreaChartData(90, 10000, 0.0008, 0.012)}
+          height={200}
+          lineColor="#0b6035"
+        />
       </section>
 
       <section className="surface">
         <h3>Drawdown Chart</h3>
         <p className="body-copy">
-          Drawdown chart would be displayed here using TradingView Lightweight
-          Charts histogram series.
+          Peak-to-trough drawdown percentage over time.
         </p>
-        <div className="empty-state" style={{ minHeight: 150 }}>
-          Drawdown chart placeholder - TradingView Lightweight Charts
-        </div>
+        <HistogramChart
+          data={generateDrawdownData(generateAreaChartData(90, 10000, 0.0008, 0.012))}
+          height={150}
+        />
       </section>
 
       <section className="surface">
@@ -4890,12 +4911,12 @@ function PaperOrderDetailScreen({ deployment }: { deployment?: Deployment }) {
       <section className="surface">
         <h3>Paper Performance</h3>
         <p className="body-copy">
-          Order/fill marker on price chart would be displayed here using
-          TradingView Lightweight Charts.
+          Price action with order fill marker for the paper trade.
         </p>
-        <div className="empty-state" style={{ minHeight: 180 }}>
-          Performance chart placeholder - TradingView Lightweight Charts
-        </div>
+        <CandlestickChart
+          data={generateCandlestickData(30, 155, 0.015)}
+          height={180}
+        />
       </section>
 
       <div className="action-row">

@@ -90,11 +90,6 @@ function LineChartSeries({
     });
 
     series.setData(data);
-
-    if (markers && markers.length > 0) {
-      series.setMarkers(markers);
-    }
-
     chart.timeScale().fitContent();
 
     return () => {
