@@ -21,6 +21,8 @@ class BacktestTests(unittest.TestCase):
         )
 
         self.assertEqual(result.symbol, "AAPL")
+        self.assertEqual(result.strategy_id, "strat-aapl-cash")
+        self.assertEqual(result.strategy_name, "AAPL vs Cash Momentum v1")
         self.assertEqual(result.strategy_type, "single_stock_vs_cash")
         self.assertEqual(result.status, "completed")
         self.assertEqual(result.bar_count, 6)
@@ -50,6 +52,7 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         body = response.json()
         self.assertEqual(body["platform_account_id"], "platform-account-id")
+        self.assertEqual(body["strategy_id"], "strat-aapl-cash")
         self.assertEqual(body["symbol"], "AAPL")
         self.assertEqual(body["bar_count"], 6)
         self.assertEqual(body["missing_data_flags"], [])
@@ -65,7 +68,7 @@ class BacktestTests(unittest.TestCase):
 
         self.assertEqual(list_response.status_code, 200)
         body = list_response.json()
-        self.assertEqual(len(body), 1)
+        self.assertEqual(len(body), 2)
         detail_response = client.get(
             f"/accounts/platform-account-id/backtests/{body[0]['backtest_id']}"
         )
