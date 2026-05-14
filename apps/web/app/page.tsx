@@ -125,6 +125,12 @@ type Backtest = {
   maxDrawdown: string;
   turnover: string;
   benchmarkDelta: string;
+  timeInCash: string;
+  decisionCounts: string;
+  barCount: number;
+  inputHash: string;
+  requestId: string;
+  missingDataFlags: string[];
   warning: string;
 };
 
@@ -310,6 +316,11 @@ const screenTemplates: ScreenTemplate[] = [
       "fees",
       "slippage",
       "metrics",
+      "input hash",
+      "Alpaca bars request metadata",
+      "bar count",
+      "decision counts",
+      "time in cash",
       "equity curve",
       "warnings",
     ],
@@ -963,6 +974,12 @@ const backtests: Backtest[] = [
     maxDrawdown: "-8.7%",
     turnover: "34%",
     benchmarkDelta: "+3.2%",
+    timeInCash: "16.7%",
+    decisionCounts: "1 buy, 3 hold, 1 sell, 1 cash",
+    barCount: 6,
+    inputHash: "6a6e8ef8b8f2c764f51c7f5c4dbb00a0",
+    requestId: "alpaca-bars-paper-spy-1day-all-20210101-20251231",
+    missingDataFlags: [],
     warning: "Turnover within guardrail",
   },
   {
@@ -977,6 +994,12 @@ const backtests: Backtest[] = [
     maxDrawdown: "-4.1%",
     turnover: "12%",
     benchmarkDelta: "-1.4%",
+    timeInCash: "16.7%",
+    decisionCounts: "1 buy, 3 hold, 1 sell, 1 cash",
+    barCount: 6,
+    inputHash: "044b7428db044d9f7b62e4e4a986d2ff",
+    requestId: "alpaca-bars-paper-aapl-1day-all-20210101-20251231",
+    missingDataFlags: [],
     warning: "Paper eligible",
   },
   {
@@ -991,6 +1014,12 @@ const backtests: Backtest[] = [
     maxDrawdown: "Pending",
     turnover: "Pending",
     benchmarkDelta: "Pending",
+    timeInCash: "Pending",
+    decisionCounts: "Pending",
+    barCount: 0,
+    inputHash: "pending",
+    requestId: "alpaca-bars-paper-qqq-1day-all-20210101-20251231",
+    missingDataFlags: ["RUNNING"],
     warning: "Worker running",
   },
 ];
@@ -2772,8 +2801,9 @@ function BacktestLabScreen({
             <span>Run</span>
             <span>Status</span>
             <span>Total return</span>
-            <span>Sharpe</span>
             <span>Drawdown</span>
+            <span>Turnover</span>
+            <span>Cash time</span>
             <span>Warning</span>
           </div>
           {backtests.map((backtest) => (
@@ -2781,11 +2811,46 @@ function BacktestLabScreen({
               <span>{backtest.strategyName}</span>
               <span>{backtest.status}</span>
               <span>{backtest.totalReturn}</span>
-              <span>{backtest.sharpe}</span>
               <span>{backtest.maxDrawdown}</span>
+              <span>{backtest.turnover}</span>
+              <span>{backtest.timeInCash}</span>
               <span>{backtest.warning}</span>
             </div>
           ))}
+        </div>
+      </section>
+      <section className="surface">
+        <h3>Alpaca Backtest Evidence</h3>
+        <div className="table">
+          <div className="table-row table-head">
+            <span>Run</span>
+            <span>Request</span>
+            <span>Input hash</span>
+            <span>Bars</span>
+            <span>Decisions</span>
+          </div>
+          {backtests.map((backtest) => (
+            <div className="table-row" key={`${backtest.id}-evidence`}>
+              <span>{backtest.id}</span>
+              <span>{backtest.requestId}</span>
+              <span>{backtest.inputHash}</span>
+              <span>{backtest.barCount}</span>
+              <span>{backtest.decisionCounts}</span>
+            </div>
+          ))}
+        </div>
+        <div className="data-list wide">
+          {backtests.flatMap((backtest) =>
+            (backtest.missingDataFlags.length > 0
+              ? backtest.missingDataFlags
+              : ["No missing-data flags"]
+            ).map((flag) => (
+              <span key={`${backtest.id}-${flag}`}>
+                {backtest.id}: {flag}
+              </span>
+            )),
+          )}
+          <span>Raw Alpaca bars not stored</span>
         </div>
       </section>
     </div>

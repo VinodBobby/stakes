@@ -351,6 +351,58 @@ export const JobStatusSchema = z.enum([
 ]);
 export type JobStatus = z.infer<typeof JobStatusSchema>;
 
+export const CreateBacktestRequestSchema = z.object({
+  strategyVersionId: z.string().min(1),
+  symbol: z.string().min(1).max(10),
+  startDate: z.string().date(),
+  endDate: z.string().date(),
+  initialCapital: z.number().positive(),
+  benchmarkSymbol: z.string().min(1).max(10).default("SPY"),
+  timeframe: z.enum(["1Day", "1Hour"]).default("1Day"),
+  adjustment: z.enum(["raw", "split", "dividend", "all"]).default("all"),
+});
+export type CreateBacktestRequest = z.infer<
+  typeof CreateBacktestRequestSchema
+>;
+
+export const BacktestDecisionCountsSchema = z.object({
+  buy: z.number().int().nonnegative(),
+  holdStock: z.number().int().nonnegative(),
+  sell: z.number().int().nonnegative(),
+  holdCash: z.number().int().nonnegative(),
+  rebalance: z.number().int().nonnegative(),
+  pause: z.number().int().nonnegative(),
+});
+export type BacktestDecisionCounts = z.infer<
+  typeof BacktestDecisionCountsSchema
+>;
+
+export const BacktestResultSchema = z.object({
+  backtestId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  strategyType: z.literal("single_stock_vs_cash"),
+  symbol: z.string().min(1),
+  benchmarkSymbol: z.string().min(1),
+  status: JobStatusSchema,
+  inputHash: z.string().min(1),
+  initialCapital: z.number().positive(),
+  totalReturnPct: z.number(),
+  annualizedReturnPct: z.number(),
+  maxDrawdownPct: z.number().max(0),
+  turnoverPct: z.number().nonnegative(),
+  timeInStockPct: z.number().min(0).max(100),
+  timeInCashPct: z.number().min(0).max(100),
+  decisionCounts: BacktestDecisionCountsSchema,
+  barCount: z.number().int().nonnegative(),
+  missingDataFlags: z.array(z.string()),
+  requestMetadata: AlpacaRequestMetadataSchema,
+  warnings: z.array(z.string()),
+  startedAt: z.string().datetime(),
+  completedAt: z.string().datetime().nullable(),
+});
+export type BacktestResult = z.infer<typeof BacktestResultSchema>;
+
 export const HealthResponseSchema = z.object({
   service: z.string(),
   status: z.literal("ok"),

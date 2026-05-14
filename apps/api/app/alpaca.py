@@ -99,6 +99,13 @@ class AlpacaPositionRecord:
     data_status: str = "fresh"
 
 
+@dataclass(frozen=True)
+class AlpacaBarRecord:
+    symbol: str
+    timestamp: str
+    close: float
+
+
 class StaticAlpacaAssetGateway:
     """Local Alpaca asset adapter shape used until authenticated calls are wired."""
 
@@ -153,6 +160,39 @@ class StaticAlpacaAssetGateway:
             validated_at=validated_at,
             request_metadata=request_metadata,
             warnings=warnings,
+        )
+
+
+class StaticAlpacaHistoricalBarsGateway:
+    """Local historical bars adapter shape that returns metadata plus safe samples."""
+
+    def __init__(
+        self,
+        bars: dict[str, list[AlpacaBarRecord]] | None = None,
+    ) -> None:
+        self.bars = bars or SAMPLE_ALPACA_BARS
+
+    def fetch_bars(
+        self,
+        *,
+        symbol: str,
+        start_date: str,
+        end_date: str,
+        timeframe: str = "1Day",
+        adjustment: str = "all",
+        mode: AlpacaMode = "paper",
+    ) -> tuple[list[AlpacaBarRecord], AlpacaRequestMetadataResponse]:
+        normalized_symbol = normalize_alpaca_symbol(symbol)
+        return (
+            self.bars.get(normalized_symbol, []),
+            _historical_bars_request_metadata(
+                normalized_symbol,
+                start_date,
+                end_date,
+                timeframe,
+                adjustment,
+                mode,
+            ),
         )
 
 
@@ -255,6 +295,33 @@ SAMPLE_ALPACA_POSITIONS = {
     ],
 }
 
+SAMPLE_ALPACA_BARS = {
+    "AAPL": [
+        AlpacaBarRecord("AAPL", "2021-01-04T21:00:00Z", 129.41),
+        AlpacaBarRecord("AAPL", "2022-01-03T21:00:00Z", 182.01),
+        AlpacaBarRecord("AAPL", "2023-01-03T21:00:00Z", 125.07),
+        AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 185.64),
+        AlpacaBarRecord("AAPL", "2025-01-02T21:00:00Z", 243.85),
+        AlpacaBarRecord("AAPL", "2025-12-31T21:00:00Z", 256.42),
+    ],
+    "SPY": [
+        AlpacaBarRecord("SPY", "2021-01-04T21:00:00Z", 368.79),
+        AlpacaBarRecord("SPY", "2022-01-03T21:00:00Z", 477.71),
+        AlpacaBarRecord("SPY", "2023-01-03T21:00:00Z", 380.82),
+        AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 472.65),
+        AlpacaBarRecord("SPY", "2025-01-02T21:00:00Z", 584.64),
+        AlpacaBarRecord("SPY", "2025-12-31T21:00:00Z", 612.15),
+    ],
+    "QQQ": [
+        AlpacaBarRecord("QQQ", "2021-01-04T21:00:00Z", 309.31),
+        AlpacaBarRecord("QQQ", "2022-01-03T21:00:00Z", 401.68),
+        AlpacaBarRecord("QQQ", "2023-01-03T21:00:00Z", 264.48),
+        AlpacaBarRecord("QQQ", "2024-01-02T21:00:00Z", 396.28),
+        AlpacaBarRecord("QQQ", "2025-01-02T21:00:00Z", 510.23),
+        AlpacaBarRecord("QQQ", "2025-12-31T21:00:00Z", 544.1),
+    ],
+}
+
 
 def normalize_alpaca_symbol(symbol: str) -> str:
     normalized = symbol.strip().upper()
@@ -336,6 +403,29 @@ def _positions_request_metadata(
         provider_environment=mode,
         request_id=f"alpaca-positions-{mode}-{connected_financial_account_id}",
         endpoint="/v2/positions",
+        requested_at=_timestamp(),
+        raw_payload_stored=False,
+    )
+
+
+def _historical_bars_request_metadata(
+    symbol: str,
+    start_date: str,
+    end_date: str,
+    timeframe: str,
+    adjustment: str,
+    mode: AlpacaMode,
+) -> AlpacaRequestMetadataResponse:
+    normalized_start = start_date.replace("-", "")
+    normalized_end = end_date.replace("-", "")
+    return AlpacaRequestMetadataResponse(
+        provider="ALPACA",
+        provider_environment=mode,
+        request_id=(
+            f"alpaca-bars-{mode}-{symbol.lower()}-"
+            f"{timeframe.lower()}-{adjustment}-{normalized_start}-{normalized_end}"
+        ),
+        endpoint="/v2/stocks/bars",
         requested_at=_timestamp(),
         raw_payload_stored=False,
     )

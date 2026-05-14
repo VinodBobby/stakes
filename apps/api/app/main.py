@@ -1,12 +1,19 @@
 from fastapi import FastAPI
 
 from app.alpaca import validate_alpaca_assets
+from app.backtests import (
+    get_backtest_result,
+    run_single_stock_backtest,
+    sample_backtest_results,
+)
 from app.confidence import sample_strategy_confidence_history
 from app.config import settings
 from app.decisions import sample_single_stock_decision
 from app.portfolio import refresh_alpaca_portfolio, sample_current_portfolio
 from app.schemas import (
     AssetValidationResponse,
+    BacktestResultResponse,
+    CreateBacktestRequest,
     CreateStrategyRequest,
     HealthResponse,
     MeResponse,
@@ -104,6 +111,37 @@ def validate_assets(
     request: ValidateAlpacaAssetsRequest,
 ) -> list[AssetValidationResponse]:
     return validate_alpaca_assets(request.symbols)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/backtests",
+    response_model=BacktestResultResponse,
+    status_code=201,
+)
+def create_backtest(
+    platform_account_id: str,
+    request: CreateBacktestRequest,
+) -> BacktestResultResponse:
+    return run_single_stock_backtest(platform_account_id, request)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/backtests",
+    response_model=list[BacktestResultResponse],
+)
+def backtests(platform_account_id: str) -> list[BacktestResultResponse]:
+    return sample_backtest_results(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/backtests/{backtest_id}",
+    response_model=BacktestResultResponse,
+)
+def backtest_detail(
+    platform_account_id: str,
+    backtest_id: str,
+) -> BacktestResultResponse:
+    return get_backtest_result(platform_account_id, backtest_id)
 
 
 @app.get(

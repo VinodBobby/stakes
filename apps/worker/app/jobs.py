@@ -37,3 +37,20 @@ class AccountSyncJob:
             f"{self.context.platform_account_id}:"
             f"{self.connected_financial_account_id}:account_sync"
         )
+
+
+@dataclass(frozen=True)
+class BacktestJob:
+    context: JobContext
+    strategy_version_id: str
+    symbol: str
+    start_date: str
+    end_date: str
+    timeframe: Literal["1Day", "1Hour"] = "1Day"
+
+    def request_key(self) -> str:
+        return (
+            f"{self.context.platform_account_id}:"
+            f"{self.strategy_version_id}:"
+            f"{self.symbol.upper()}:{self.timeframe}:backtest"
+        )
