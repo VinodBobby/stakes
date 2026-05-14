@@ -1,6 +1,7 @@
 from typing import Literal
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.alpaca import validate_alpaca_assets
 from app.audit_events import list_audit_events
@@ -13,6 +14,14 @@ from app.comparisons import compare_strategies
 from app.confidence import sample_strategy_confidence_history
 from app.config import settings
 from app.decisions import sample_single_stock_decision
+from app.identity import (
+    current_me,
+    current_user_profile,
+    get_platform_account,
+    list_connected_accounts,
+    list_platform_account_users,
+    list_platform_accounts,
+)
 from app.order_previews import sample_paper_order_preview
 from app.paper_orders import (
     get_paper_order,
@@ -25,6 +34,7 @@ from app.schemas import (
     AssetValidationResponse,
     AuditEventResponse,
     BacktestResultResponse,
+    ConnectedAccountResponse,
     CreateBacktestRequest,
     CreateStrategyRequest,
     HealthResponse,
@@ -32,11 +42,13 @@ from app.schemas import (
     PaperOrderApprovalRequest,
     PaperOrderPreviewResponse,
     PaperOrderResponse,
+    PlatformAccountResponse,
     PortfolioSnapshotResponse,
     SingleStockDecisionResponse,
     StrategyComparisonItemResponse,
     StrategyConfidenceAssessmentResponse,
     StrategyVersionResponse,
+    UserProfileResponse,
     ValidateAlpacaAssetsRequest,
 )
 from app.strategies import (
@@ -45,6 +57,18 @@ from app.strategies import (
 )
 
 app = FastAPI(title="Stakes API", version=settings.app_version)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://localhost:3001",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:3001",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -58,13 +82,43 @@ def health() -> HealthResponse:
 
 @app.get("/me", response_model=MeResponse)
 def me() -> MeResponse:
-    return MeResponse(
-        user_id="00000000-0000-0000-0000-000000000000",
-        email="local@example.com",
-        profile_type="admin",
-        active_platform_account_id=None,
-        accessible_platform_account_ids=[],
-    )
+    return current_me()
+
+
+@app.get("/me/profile", response_model=UserProfileResponse)
+def me_profile() -> UserProfileResponse:
+    return current_user_profile()
+
+
+@app.get("/me/accounts", response_model=list[PlatformAccountResponse])
+def me_accounts() -> list[PlatformAccountResponse]:
+    return list_platform_accounts()
+
+
+@app.get(
+    "/platform-accounts/{platform_account_id}",
+    response_model=PlatformAccountResponse,
+)
+def platform_account(platform_account_id: str) -> PlatformAccountResponse:
+    return get_platform_account(platform_account_id)
+
+
+@app.get(
+    "/platform-accounts/{platform_account_id}/users",
+    response_model=list[UserProfileResponse],
+)
+def platform_account_users(platform_account_id: str) -> list[UserProfileResponse]:
+    return list_platform_account_users(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/connected-accounts",
+    response_model=list[ConnectedAccountResponse],
+)
+def connected_accounts(
+    platform_account_id: str,
+) -> list[ConnectedAccountResponse]:
+    return list_connected_accounts(platform_account_id)
 
 
 @app.get(

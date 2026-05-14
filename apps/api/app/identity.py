@@ -1,0 +1,155 @@
+from __future__ import annotations
+
+from fastapi import HTTPException
+
+from app.schemas import (
+    ConnectedAccountResponse,
+    MeResponse,
+    PlatformAccountResponse,
+    UserProfileResponse,
+)
+
+PLATFORM_ACCOUNTS = [
+    PlatformAccountResponse(
+        id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+        name="Internal Strategy Lab",
+        status="active",
+        default_currency="USD",
+        created_at="2026-01-18T14:30:00Z",
+        allowed_asset_classes=["US equities", "ETFs", "cash"],
+        feature_flags=["AI proposals", "Backtesting", "Paper deployment"],
+        risk_limits={
+            "maxStrategyAllocation": "25%",
+            "maxSinglePosition": "10%",
+            "minCashBuffer": "5%",
+        },
+        member_count=2,
+        kill_switch="inactive",
+    ),
+    PlatformAccountResponse(
+        id="7e15af42-8e5c-471f-bb25-8ef38cdd6887",
+        name="ETF Rotation Desk",
+        status="active",
+        default_currency="USD",
+        created_at="2026-02-03T16:15:00Z",
+        allowed_asset_classes=["ETFs", "treasury ETFs", "cash"],
+        feature_flags=["AI proposals", "Backtesting"],
+        risk_limits={
+            "maxStrategyAllocation": "20%",
+            "maxSinglePosition": "15%",
+            "minCashBuffer": "8%",
+        },
+        member_count=1,
+        kill_switch="armed",
+    ),
+]
+
+USER_PROFILES = [
+    UserProfileResponse(
+        user_id="usr-admin",
+        email="admin@stakes.example.com",
+        display_name="Admin Operator",
+        profile_type="admin",
+        status="active",
+        assigned_platform_account_id=None,
+        accessible_platform_account_ids=[account.id for account in PLATFORM_ACCOUNTS],
+        allowed_actions=[
+            "Switch account context",
+            "Manage account users",
+            "Create strategies",
+            "Run decisions and backtests",
+            "Approve paper orders",
+            "Manage settings",
+        ],
+        restricted_actions=["Submit live-money orders"],
+        last_login_at="2026-05-13T13:42:00Z",
+    ),
+    UserProfileResponse(
+        user_id="usr-analyst",
+        email="analyst@stakes.example.com",
+        display_name="Strategy Analyst",
+        profile_type="regular_user",
+        status="active",
+        assigned_platform_account_id=PLATFORM_ACCOUNTS[0].id,
+        accessible_platform_account_ids=[PLATFORM_ACCOUNTS[0].id],
+        allowed_actions=[
+            "View assigned account",
+            "Create strategy drafts",
+            "Run decisions and backtests",
+            "View paper orders",
+        ],
+        restricted_actions=[
+            "Switch account context",
+            "Manage account users",
+            "Manage settings",
+            "Submit live-money orders",
+        ],
+        last_login_at="2026-05-13T12:05:00Z",
+    ),
+]
+
+
+def current_user_profile() -> UserProfileResponse:
+    return USER_PROFILES[0]
+
+
+def current_me() -> MeResponse:
+    profile = current_user_profile()
+    return MeResponse(
+        user_id=profile.user_id,
+        email=profile.email,
+        profile_type=profile.profile_type,
+        active_platform_account_id=profile.accessible_platform_account_ids[0],
+        accessible_platform_account_ids=profile.accessible_platform_account_ids,
+    )
+
+
+def list_platform_accounts() -> list[PlatformAccountResponse]:
+    profile = current_user_profile()
+    return [
+        account
+        for account in PLATFORM_ACCOUNTS
+        if account.id in profile.accessible_platform_account_ids
+    ]
+
+
+def get_platform_account(platform_account_id: str) -> PlatformAccountResponse:
+    for account in list_platform_accounts():
+        if account.id == platform_account_id:
+            return account
+    raise HTTPException(status_code=404, detail="PLATFORM_ACCOUNT_NOT_FOUND")
+
+
+def list_platform_account_users(platform_account_id: str) -> list[UserProfileResponse]:
+    get_platform_account(platform_account_id)
+    return [
+        profile
+        for profile in USER_PROFILES
+        if platform_account_id in profile.accessible_platform_account_ids
+    ]
+
+
+def list_connected_accounts(
+    platform_account_id: str,
+) -> list[ConnectedAccountResponse]:
+    from app.portfolio import sample_current_portfolio
+
+    snapshot = sample_current_portfolio(platform_account_id)
+    return [
+        ConnectedAccountResponse(
+            id=snapshot.connected_financial_account_id,
+            platform_account_id=snapshot.platform_account_id,
+            provider=snapshot.provider,
+            nickname="Lab Alpaca Paper",
+            kind="paper",
+            equity=snapshot.total_equity,
+            cash=snapshot.cash_balance,
+            buying_power=round(snapshot.cash_balance * 2, 2),
+            freshness=snapshot.freshness_status,
+            reconciliation_status=snapshot.reconciliation_status,
+            sync_status="synced"
+            if snapshot.freshness_status == "fresh"
+            else "needs_sync",
+            request_metadata=snapshot.request_metadata,
+        )
+    ]

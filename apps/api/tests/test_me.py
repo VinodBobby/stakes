@@ -13,4 +13,33 @@ class MeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertEqual(body["profile_type"], "admin")
-        self.assertEqual(body["accessible_platform_account_ids"], [])
+        self.assertEqual(len(body["accessible_platform_account_ids"]), 2)
+
+    def test_profile_and_accounts_are_available(self) -> None:
+        client = TestClient(app)
+
+        profile_response = client.get("/me/profile")
+        accounts_response = client.get("/me/accounts")
+
+        self.assertEqual(profile_response.status_code, 200)
+        self.assertEqual(accounts_response.status_code, 200)
+        self.assertEqual(profile_response.json()["profile_type"], "admin")
+        self.assertEqual(accounts_response.json()[0]["name"], "Internal Strategy Lab")
+
+    def test_platform_account_users_are_account_scoped(self) -> None:
+        client = TestClient(app)
+        account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
+        response = client.get(f"/platform-accounts/{account_id}/users")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertGreaterEqual(len(response.json()), 1)
+
+    def test_connected_accounts_are_available(self) -> None:
+        client = TestClient(app)
+        account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
+        response = client.get(f"/accounts/{account_id}/connected-accounts")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()[0]["kind"], "paper")

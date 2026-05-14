@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 interface LoginScreenProps {
-  onLogin: (email: string, profileType: "admin" | "regular_user") => void;
+  onLogin: (email: string, password: string) => Promise<void>;
 }
 
 export function LoginScreen({ onLogin }: LoginScreenProps) {
@@ -12,27 +12,27 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     setIsLoading(true);
 
-    // Simulate authentication
-    setTimeout(() => {
+    try {
       if (!email || !password) {
         setError("Email and password are required.");
-        setIsLoading(false);
         return;
       }
 
-      // Demo authentication logic
-      if (email.includes("admin")) {
-        onLogin(email, "admin");
-      } else {
-        onLogin(email, "regular_user");
-      }
+      await onLogin(email, password);
+    } catch (loginError) {
+      setError(
+        loginError instanceof Error
+          ? loginError.message
+          : "Unable to sign in.",
+      );
+    } finally {
       setIsLoading(false);
-    }, 500);
+    }
   };
 
   return (
@@ -57,7 +57,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="admin@stakes.local"
+                placeholder="admin@stakes.example.com"
                 autoComplete="email"
                 disabled={isLoading}
               />
@@ -83,7 +83,8 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
 
           <div style={{ textAlign: "center" }}>
             <p className="body-copy" style={{ fontSize: "12px" }}>
-              Demo credentials: admin@stakes.local or analyst@stakes.local
+              Uses Supabase Auth when configured; otherwise loads the local API
+              profile for development.
             </p>
           </div>
         </div>

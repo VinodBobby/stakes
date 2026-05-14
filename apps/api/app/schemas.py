@@ -19,6 +19,47 @@ class MeResponse(BaseModel):
     accessible_platform_account_ids: list[str]
 
 
+class PlatformAccountResponse(BaseModel):
+    id: str
+    name: str
+    status: Literal["active", "suspended", "archived", "disabled"]
+    default_currency: str
+    created_at: str
+    allowed_asset_classes: list[str]
+    feature_flags: list[str]
+    risk_limits: dict[str, str]
+    member_count: int
+    kill_switch: Literal["inactive", "armed"]
+
+
+class UserProfileResponse(BaseModel):
+    user_id: str
+    email: EmailStr
+    display_name: str
+    profile_type: Literal["admin", "regular_user"]
+    status: Literal["active", "invited", "disabled", "archived"]
+    assigned_platform_account_id: str | None
+    accessible_platform_account_ids: list[str]
+    allowed_actions: list[str]
+    restricted_actions: list[str]
+    last_login_at: str
+
+
+class ConnectedAccountResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    provider: Literal["Alpaca", "Manual CSV"]
+    nickname: str
+    kind: Literal["paper", "live_read_only", "live_executable"]
+    equity: float
+    cash: float
+    buying_power: float
+    freshness: Literal["fresh", "stale", "incomplete", "missing"]
+    reconciliation_status: Literal["reconciled", "unreconciled"]
+    sync_status: Literal["synced", "needs_sync"]
+    request_metadata: list[AlpacaRequestMetadataResponse]
+
+
 class PortfolioHoldingResponse(BaseModel):
     holding_type: Literal["stock", "cash"]
     symbol: str

@@ -1,11 +1,14 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type {
   AlpacaRequestMetadata,
+  AuditEvent as ApiAuditEvent,
+  BacktestResult,
   ConnectedFinancialAccountKind,
   JobStatus,
-  PlatformAccount,
+  PaperOrder,
+  PortfolioSnapshot,
   PortfolioHolding,
   ProfileType,
   SingleStockDecision,
@@ -14,6 +17,13 @@ import type {
   StrategyVersion,
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
+import {
+  type ConnectedAccountSummary,
+  type PlatformAccountView,
+  type UserProfile,
+  stakesApi,
+} from "../lib/api";
+import { getSupabaseClient } from "../lib/supabase";
 import {
   LineChart,
   AreaChart,
@@ -67,30 +77,6 @@ type AllocationDriftItem = {
   currentAllocationPct: number;
   targetAllocationPct: number;
   driftPct: number;
-};
-
-type UserProfile = {
-  userId: string;
-  email: string;
-  displayName: string;
-  profileType: ProfileType;
-  status: "active" | "invited" | "disabled" | "archived";
-  assignedPlatformAccountId?: string;
-  accessibleAccountIds: string[];
-  lastLoginAt: string;
-};
-
-type PlatformAccountView = PlatformAccount & {
-  adminUserId: string;
-  allowedAssetClasses: string[];
-  featureFlags: string[];
-  riskLimits: {
-    maxStrategyAllocation: string;
-    maxSinglePosition: string;
-    minCashBuffer: string;
-  };
-  memberCount: number;
-  killSwitch: "inactive" | "armed";
 };
 
 type ConnectedAccount = {
@@ -699,7 +685,6 @@ const platformAccounts: PlatformAccountView[] = [
     status: "active",
     defaultCurrency: "USD",
     createdAt: "2026-01-18T14:30:00.000Z",
-    adminUserId: "usr-admin",
     allowedAssetClasses: ["US equities", "ETFs", "cash"],
     featureFlags: ["AI proposals", "Backtesting", "Paper deployment"],
     riskLimits: {
@@ -716,7 +701,6 @@ const platformAccounts: PlatformAccountView[] = [
     status: "active",
     defaultCurrency: "USD",
     createdAt: "2026-02-03T16:15:00.000Z",
-    adminUserId: "usr-admin",
     allowedAssetClasses: ["ETFs", "treasury ETFs", "cash"],
     featureFlags: ["AI proposals", "Backtesting"],
     riskLimits: {
@@ -732,21 +716,26 @@ const platformAccounts: PlatformAccountView[] = [
 const profiles: Record<ProfileType, UserProfile> = {
   admin: {
     userId: "usr-admin",
-    email: "admin@stakes.local",
+    email: "admin@stakes.example.com",
     displayName: "Admin Operator",
     profileType: "admin",
     status: "active",
-    accessibleAccountIds: platformAccounts.map((account) => account.id),
+    assignedPlatformAccountId: null,
+    accessiblePlatformAccountIds: platformAccounts.map((account) => account.id),
+    allowedActions: ["Switch account context", "Manage settings"],
+    restrictedActions: ["Submit live-money orders"],
     lastLoginAt: "2026-05-10T13:42:00.000Z",
   },
   regular_user: {
     userId: "usr-analyst",
-    email: "analyst@stakes.local",
+    email: "analyst@stakes.example.com",
     displayName: "Strategy Analyst",
     profileType: "regular_user",
     status: "active",
-    assignedPlatformAccountId: platformAccounts[0]?.id,
-    accessibleAccountIds: [platformAccounts[0]?.id ?? ""],
+    assignedPlatformAccountId: platformAccounts[0]?.id ?? null,
+    accessiblePlatformAccountIds: [platformAccounts[0]?.id ?? ""],
+    allowedActions: ["View assigned account", "Run backtests"],
+    restrictedActions: ["Switch account context", "Manage settings"],
     lastLoginAt: "2026-05-10T12:05:00.000Z",
   },
 };
@@ -1728,49 +1717,280 @@ const buildSingleStockDecisionSummary = (
   };
 };
 
+function connectedAccountsFromApi(
+  accountSummaries: ConnectedAccountSummary[],
+  currentPortfolio?: PortfolioSnapshot,
+): ConnectedAccount[] {
+  return accountSummaries.map((account) => {
+    const holdings =
+      currentPortfolio?.connectedFinancialAccountId === account.id
+        ? currentPortfolio.holdings
+        : [];
+    return {
+      id: account.id,
+      platformAccountId: account.platformAccountId,
+      provider: account.provider,
+      nickname: account.nickname,
+      kind: account.kind,
+      equity: account.equity,
+      cash: account.cash,
+      buyingPower: account.buyingPower,
+      pnl: 0,
+      freshness:
+        account.freshness === "fresh" || account.freshness === "stale"
+          ? account.freshness
+          : "stale",
+      reconciliationStatus: account.reconciliationStatus,
+      syncStatus: account.syncStatus,
+      requestMetadata: account.requestMetadata,
+      positions: holdings
+        .filter((holding) => holding.holdingType === "stock")
+        .map((holding) => ({
+          symbol: holding.symbol,
+          quantity: holding.quantity ?? 0,
+          marketValue: holding.marketValue,
+          dayChange: "n/a",
+        })),
+    };
+  });
+}
+
+function backtestFromApi(backtest: BacktestResult): Backtest {
+  return {
+    id: backtest.backtestId,
+    platformAccountId: backtest.platformAccountId,
+    strategyId: backtest.strategyId,
+    strategyName: `${backtest.strategyName} ${backtest.symbol}`,
+    status: backtest.status,
+    totalReturn: formatPercent(backtest.totalReturnPct),
+    annualizedReturn: formatPercent(backtest.annualizedReturnPct),
+    sharpe: "n/a",
+    maxDrawdown: formatPercent(backtest.maxDrawdownPct),
+    turnover: formatPercent(backtest.turnoverPct),
+    benchmarkDelta: "n/a",
+    timeInCash: formatPercent(backtest.timeInCashPct),
+    decisionCounts: `${backtest.decisionCounts.buy} buy, ${backtest.decisionCounts.holdStock} hold, ${backtest.decisionCounts.sell} sell, ${backtest.decisionCounts.holdCash} cash`,
+    barCount: backtest.barCount,
+    inputHash: backtest.inputHash,
+    requestId: backtest.requestMetadata.requestId,
+    missingDataFlags: backtest.missingDataFlags,
+    warning: backtest.warnings[0] ?? "No warnings",
+  };
+}
+
+function auditEventFromApi(event: ApiAuditEvent): AuditEvent {
+  return {
+    auditEventId: event.auditEventId,
+    platformAccountId: event.platformAccountId,
+    actorType: event.actorType,
+    actorId: event.actorId,
+    action: event.action,
+    objectType: event.objectType,
+    objectId: event.objectId,
+    outcome: event.outcome,
+    reasonCodes: event.reasonCodes,
+    requestId: event.requestMetadata?.requestId,
+    occurredAt: event.occurredAt,
+  };
+}
+
+function deploymentsFromPaperOrders(orders: PaperOrder[]): Deployment[] {
+  if (orders.length === 0) {
+    return [];
+  }
+
+  return [
+    {
+      id: "dep-api-paper-orders",
+      platformAccountId: orders[0]?.platformAccountId ?? "",
+      strategyName: "API paper orders",
+      strategyVersion: "current",
+      connectedAccountName: orders[0]?.connectedFinancialAccountId ?? "paper",
+      allocation: "API managed",
+      status: "running",
+      drift: "n/a",
+      lastRun: orders[0]?.submittedAt ?? "n/a",
+      nextRun: "n/a",
+      previewStatus: "approved",
+      previewSide: orders[0]?.side ?? "none",
+      estimatedCashImpact: formatCurrency(
+        orders.reduce((total, order) => total + order.notional, 0),
+      ),
+      projectedCashAllocation: "n/a",
+      gateSummary: "API gate summary",
+      rejectionReasons: [],
+      paperOrders: orders.map((order) => ({
+        clientOrderId: order.clientOrderId,
+        side: order.side,
+        notional: formatCurrency(order.notional),
+        status: order.status,
+        filledQuantity: String(order.filled.filledQuantity),
+        averageFillPrice: order.filled.averageFillPrice
+          ? formatCurrency(order.filled.averageFillPrice)
+          : "pending",
+        approverUserId: order.approval.approverUserId,
+        submittedAt: order.submittedAt,
+        reconciledAt: order.reconciledAt,
+      })),
+    },
+  ];
+}
+
 export default function Home() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [accountRows, setAccountRows] = useState<PlatformAccountView[]>([]);
+  const [activeAccountState, setActiveAccountState] =
+    useState<PlatformAccountView | null>(null);
+  const [accountUsers, setAccountUsers] = useState<UserProfile[]>([]);
+  const [accountConnectedAccountsState, setAccountConnectedAccountsState] =
+    useState<ConnectedAccount[]>([]);
+  const [accountBacktestsState, setAccountBacktestsState] = useState<Backtest[]>(
+    [],
+  );
+  const [accountDeploymentsState, setAccountDeploymentsState] = useState<
+    Deployment[]
+  >([]);
+  const [accountAuditEventsState, setAccountAuditEventsState] = useState<
+    AuditEvent[]
+  >([]);
+  const [isLoadingAccount, setIsLoadingAccount] = useState(false);
+  const [dataError, setDataError] = useState("");
   const [profileType, setProfileType] = useState<ProfileType>("admin");
   const [selectedAdminAccountId, setSelectedAdminAccountId] = useState(
     platformAccounts[0]?.id ?? "",
   );
   const [activeScreenId, setActiveScreenId] =
     useState<ScreenId>("account-dashboard");
-  const [strategies, setStrategies] = useState<Strategy[]>(initialStrategies);
+  const [strategies, setStrategies] = useState<Strategy[]>([]);
 
-  // Handle login
-  function handleLogin(_email: string, type: ProfileType) {
-    setProfileType(type);
+  async function loadAccountResources(accountId: string, token?: string | null) {
+    setIsLoadingAccount(true);
+    setDataError("");
+    try {
+      const [
+        account,
+        users,
+        connectedAccountRows,
+        currentPortfolio,
+        strategyRows,
+        backtestRows,
+        paperOrderRows,
+        auditRows,
+      ] = await Promise.all([
+        stakesApi.platformAccount(accountId, token),
+        stakesApi.platformAccountUsers(accountId, token),
+        stakesApi.connectedAccounts(accountId, token),
+        stakesApi.currentPortfolio(accountId, token),
+        stakesApi.strategies(accountId, token),
+        stakesApi.backtests(accountId, token),
+        stakesApi.paperOrders(accountId, token),
+        stakesApi.auditEvents(accountId, token),
+      ]);
+
+      setActiveAccountState(account);
+      setAccountUsers(users);
+      setAccountConnectedAccountsState(
+        connectedAccountsFromApi(connectedAccountRows, currentPortfolio),
+      );
+      setStrategies(strategyRows as Strategy[]);
+      setAccountBacktestsState(backtestRows.map(backtestFromApi));
+      setAccountDeploymentsState(deploymentsFromPaperOrders(paperOrderRows));
+      setAccountAuditEventsState(auditRows.map(auditEventFromApi));
+    } catch (error) {
+      setDataError(
+        error instanceof Error ? error.message : "Unable to load account data.",
+      );
+      setActiveAccountState(null);
+      setAccountUsers([]);
+      setAccountConnectedAccountsState([]);
+      setStrategies([]);
+      setAccountBacktestsState([]);
+      setAccountDeploymentsState([]);
+      setAccountAuditEventsState([]);
+    } finally {
+      setIsLoadingAccount(false);
+    }
+  }
+
+  async function handleLogin(email: string, password: string) {
+    const supabase = getSupabaseClient();
+    let token: string | null = null;
+
+    if (supabase) {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+      });
+      if (error) {
+        throw new Error(error.message);
+      }
+      token = data.session?.access_token ?? null;
+    }
+
+    const [me, nextProfile, nextAccounts] = await Promise.all([
+      stakesApi.me(token),
+      stakesApi.profile(token),
+      stakesApi.accounts(token),
+    ]);
+    const nextAccountId =
+      me.activePlatformAccountId ??
+      nextProfile.assignedPlatformAccountId ??
+      nextAccounts[0]?.id ??
+      "";
+
+    setSessionToken(token);
+    setProfile(nextProfile);
+    setProfileType(nextProfile.profileType);
+    setAccountRows(nextAccounts);
+    setSelectedAdminAccountId(nextAccountId);
     setIsLoggedIn(true);
     setActiveScreenId("account-dashboard");
   }
 
+  useEffect(() => {
+    if (!isLoggedIn || !profile) {
+      return;
+    }
+
+    const accountId =
+      profile.profileType === "admin"
+        ? selectedAdminAccountId
+        : profile.assignedPlatformAccountId;
+
+    if (accountId) {
+      void loadAccountResources(accountId, sessionToken);
+    }
+  }, [isLoggedIn, profile, selectedAdminAccountId, sessionToken]);
+
   // Show login screen if not logged in
-  if (!isLoggedIn) {
+  if (!isLoggedIn || !profile) {
     return <LoginScreen onLogin={handleLogin} />;
   }
 
-  const profile = profiles[profileType];
+  const platformAccountRows = accountRows.length > 0 ? accountRows : platformAccounts;
   const activeAccountId =
     profileType === "admin"
       ? selectedAdminAccountId
       : profile.assignedPlatformAccountId;
   const activeAccount =
-    platformAccounts.find((account) => account.id === activeAccountId) ??
-    platformAccounts[0];
-  const accountConnectedAccounts = connectedAccounts.filter(
+    activeAccountState ??
+    platformAccountRows.find((account) => account.id === activeAccountId) ??
+    platformAccountRows[0];
+  const accountConnectedAccounts = accountConnectedAccountsState.filter(
     (account) => account.platformAccountId === activeAccount?.id,
   );
   const accountStrategies = strategies.filter(
     (strategy) => strategy.platformAccountId === activeAccount?.id,
   );
-  const accountBacktests = backtests.filter(
+  const accountBacktests = accountBacktestsState.filter(
     (backtest) => backtest.platformAccountId === activeAccount?.id,
   );
-  const accountDeployments = deployments.filter(
+  const accountDeployments = accountDeploymentsState.filter(
     (deployment) => deployment.platformAccountId === activeAccount?.id,
   );
-  const accountAuditEvents = auditEvents.filter(
+  const accountAuditEvents = accountAuditEventsState.filter(
     (event) => event.platformAccountId === activeAccount?.id,
   );
   const accountJobs = jobs.filter(
@@ -1793,18 +2013,13 @@ export default function Home() {
     0,
   );
   const latestBacktest = accountBacktests[0];
-  const visibleScreens = useMemo(
-    () =>
-      screenTemplates.filter((screen) => {
-        // Always hide login from navigation (it's a separate view)
-        if (screen.id === "login") return false;
-        if (profileType === "admin") {
-          return screen.id !== "regular-profile";
-        }
-        return screen.id !== "admin-profile";
-      }),
-    [profileType],
-  );
+  const visibleScreens = screenTemplates.filter((screen) => {
+    if (screen.id === "login") return false;
+    if (profileType === "admin") {
+      return screen.id !== "regular-profile";
+    }
+    return screen.id !== "admin-profile";
+  });
 
   function changeProfile(nextProfileType: ProfileType) {
     setProfileType(nextProfileType);
@@ -1819,134 +2034,67 @@ export default function Home() {
     }
   }
 
-  function createSingleStockStrategy(input: SingleStockBuilderInput) {
-    const symbol = input.symbol.trim().toUpperCase();
-    const strategyId = `strat-${symbol.toLowerCase()}-cash`;
-    const strategyVersionId = `${strategyId}-v1`;
-    const nextStrategy: Strategy = {
-      strategyId,
-      strategyVersionId,
-      platformAccountId: activeAccount?.id ?? "",
-      name: input.name.trim(),
-      version: "v1",
-      strategyType: "single_stock_vs_cash",
-      lifecycle: "validated",
-      source: input.source,
-      universeSymbols: [symbol, "CASH"],
-      cashBufferPct: input.cashBufferPct,
-      maxStockAllocationPct: input.maxStockAllocationPct,
-      targetStockAllocationPct: input.maxStockAllocationPct,
-      targetCashAllocationPct: 100 - input.maxStockAllocationPct,
-      entryRule: {
-        ruleType: "trend_following",
-        condition: "price_above_moving_average",
-        movingAverageDays: input.entryMovingAverageDays,
-        driftThresholdPct: null,
-      },
-      exitRule: {
-        ruleType: "trend_following_exit",
-        condition: "price_below_moving_average",
-        movingAverageDays: input.exitMovingAverageDays,
-        driftThresholdPct: null,
-      },
-      rebalanceRule: {
-        ruleType: "rebalance",
-        condition: "allocation_drift_exceeds_threshold",
-        movingAverageDays: null,
-        driftThresholdPct: input.rebalanceDriftThresholdPct,
-      },
-      riskRules: [
-        "NO_MARGIN",
-        "NO_SHORTING",
-        "US_EQUITIES_AND_ETFS_ONLY",
-        "CASH_BUFFER_REQUIRED",
-      ],
-      assetValidation: createValidatedAssetValidation(symbol),
-      latestConfidence: createLatestConfidence({
-        platformAccountId: activeAccount?.id ?? "",
-        strategyId,
-        strategyVersionId,
-        source: input.source,
-      }),
-      versionImmutable: true,
-      createdAt: "2026-05-13T15:00:00Z",
-      owner: profile.displayName,
-      backtests: 0,
-      deployments: 0,
-    };
-
-    setStrategies((currentStrategies) => [nextStrategy, ...currentStrategies]);
+  async function createSingleStockStrategy(input: SingleStockBuilderInput) {
+    if (!activeAccount) return;
+    try {
+      const created = await stakesApi.createStrategy(
+        activeAccount.id,
+        {
+          name: input.name,
+          symbol: input.symbol.trim().toUpperCase(),
+          aiGenerated: input.source === "AI_GENERATED",
+          cashBufferPct: input.cashBufferPct,
+          maxStockAllocationPct: input.maxStockAllocationPct,
+          entryMovingAverageDays: input.entryMovingAverageDays,
+          exitMovingAverageDays: input.exitMovingAverageDays,
+          rebalanceDriftThresholdPct: input.rebalanceDriftThresholdPct,
+        },
+        sessionToken,
+      );
+      setStrategies((currentStrategies) => [
+        created as Strategy,
+        ...currentStrategies,
+      ]);
+    } catch (error) {
+      setDataError(
+        error instanceof Error ? error.message : "Unable to create strategy.",
+      );
+    }
   }
 
-  function createTwoStockStrategy(input: TwoStockBuilderInput) {
-    const symbols = [
-      input.primarySymbol.trim().toUpperCase(),
-      input.secondarySymbol.trim().toUpperCase(),
-    ] as const;
-    const strategyId = `strat-${symbols[0].toLowerCase()}-${symbols[1].toLowerCase()}-cash`;
-    const strategyVersionId = `${strategyId}-v1`;
-    const nextStrategy: Strategy = {
-      strategyId,
-      strategyVersionId,
-      platformAccountId: activeAccount?.id ?? "",
-      name: input.name.trim(),
-      version: "v1",
-      strategyType: "two_stock_relative_strength_vs_cash",
-      lifecycle: "validated",
-      source: input.source,
-      universeSymbols: [symbols[0], symbols[1], "CASH"],
-      cashBufferPct: input.cashBufferPct,
-      targetStockAllocationsPct: [
-        input.primaryStockAllocationPct,
-        input.secondaryStockAllocationPct,
-      ],
-      targetCashAllocationPct: input.targetCashAllocationPct,
-      switchRule: {
-        ruleType: "relative_strength_switch",
-        condition: "primary_relative_strength_above_secondary",
-        movingAverageDays: null,
-        lookbackDays: input.relativeStrengthLookbackDays,
-        driftThresholdPct: null,
-      },
-      cashDefenseRule: {
-        ruleType: "cash_defense",
-        condition: "cash_defense_price_below_moving_average",
-        movingAverageDays: input.cashDefenseMovingAverageDays,
-        lookbackDays: null,
-        driftThresholdPct: null,
-      },
-      rebalanceRule: {
-        ruleType: "rebalance",
-        condition: "allocation_drift_exceeds_threshold",
-        movingAverageDays: null,
-        lookbackDays: null,
-        driftThresholdPct: input.rebalanceDriftThresholdPct,
-      },
-      riskRules: [
-        "NO_MARGIN",
-        "NO_SHORTING",
-        "US_EQUITIES_AND_ETFS_ONLY",
-        "MAX_TWO_STOCKS_PLUS_CASH",
-        "CASH_BUFFER_REQUIRED",
-      ],
-      assetValidations: [
-        createValidatedAssetValidation(symbols[0]),
-        createValidatedAssetValidation(symbols[1]),
-      ],
-      latestConfidence: createLatestConfidence({
-        platformAccountId: activeAccount?.id ?? "",
-        strategyId,
-        strategyVersionId,
-        source: input.source,
-      }),
-      versionImmutable: true,
-      createdAt: "2026-05-13T15:00:00Z",
-      owner: profile.displayName,
-      backtests: 0,
-      deployments: 0,
-    };
-
-    setStrategies((currentStrategies) => [nextStrategy, ...currentStrategies]);
+  async function createTwoStockStrategy(input: TwoStockBuilderInput) {
+    if (!activeAccount) return;
+    try {
+      const created = await stakesApi.createStrategy(
+        activeAccount.id,
+        {
+          name: input.name,
+          symbols: [
+            input.primarySymbol.trim().toUpperCase(),
+            input.secondarySymbol.trim().toUpperCase(),
+          ],
+          aiGenerated: input.source === "AI_GENERATED",
+          cashBufferPct: input.cashBufferPct,
+          targetStockAllocationsPct: [
+            input.primaryStockAllocationPct,
+            input.secondaryStockAllocationPct,
+          ],
+          targetCashAllocationPct: input.targetCashAllocationPct,
+          relativeStrengthLookbackDays: input.relativeStrengthLookbackDays,
+          cashDefenseMovingAverageDays: input.cashDefenseMovingAverageDays,
+          rebalanceDriftThresholdPct: input.rebalanceDriftThresholdPct,
+        },
+        sessionToken,
+      );
+      setStrategies((currentStrategies) => [
+        created as Strategy,
+        ...currentStrategies,
+      ]);
+    } catch (error) {
+      setDataError(
+        error instanceof Error ? error.message : "Unable to create strategy.",
+      );
+    }
   }
 
   return (
@@ -1960,6 +2108,7 @@ export default function Home() {
           <div className="segmented-control" aria-label="Profile type">
             <button
               className={profileType === "admin" ? "is-active" : ""}
+              disabled={profile.profileType !== "admin"}
               onClick={() => changeProfile("admin")}
               type="button"
             >
@@ -1967,6 +2116,7 @@ export default function Home() {
             </button>
             <button
               className={profileType === "regular_user" ? "is-active" : ""}
+              disabled={profile.profileType !== "regular_user"}
               onClick={() => changeProfile("regular_user")}
               type="button"
             >
@@ -1982,9 +2132,9 @@ export default function Home() {
               }
               value={activeAccount?.id}
             >
-              {platformAccounts
+              {platformAccountRows
                 .filter((account) =>
-                  profile.accessibleAccountIds.includes(account.id),
+                  profile.accessiblePlatformAccountIds.includes(account.id),
                 )
                 .map((account) => (
                   <option key={account.id} value={account.id}>
@@ -2002,7 +2152,13 @@ export default function Home() {
               <div className="eyebrow">Navigation</div>
               <button
                 className="nav-item"
-                onClick={() => setIsLoggedIn(false)}
+                onClick={async () => {
+                  await getSupabaseClient()?.auth.signOut({ scope: "local" });
+                  setIsLoggedIn(false);
+                  setSessionToken(null);
+                  setProfile(null);
+                  setStrategies([]);
+                }}
                 type="button"
               >
                 <span>Sign out</span>
@@ -2060,11 +2216,22 @@ export default function Home() {
                 </div>
               </div>
 
+              {isLoadingAccount && (
+                <div className="empty-state" style={{ minHeight: 60 }}>
+                  Loading account data from the API.
+                </div>
+              )}
+              {dataError && (
+                <div className="login-error" style={{ marginBottom: 16 }}>
+                  {dataError}
+                </div>
+              )}
+
               {activeScreenId === "admin-profile" && (
                 <AdminProfileScreen
                   account={activeAccount}
                   profile={profile}
-                  userProfiles={Object.values(profiles)}
+                  userProfiles={accountUsers.length > 0 ? accountUsers : [profile]}
                 />
               )}
               {activeScreenId === "regular-profile" && (
@@ -2244,7 +2411,7 @@ function AdminProfileScreen({
         <Metric label="Admin" value={profile.displayName} />
         <Metric
           label="Managed accounts"
-          value={String(profile.accessibleAccountIds.length)}
+          value={String(profile.accessiblePlatformAccountIds.length)}
         />
         <Metric label="Last login" value={formatDate(profile.lastLoginAt)} />
       </div>
@@ -2302,7 +2469,9 @@ function AdminProfileScreen({
             <span>Status</span>
           </div>
           {userProfiles
-            .filter((user) => user.accessibleAccountIds.includes(account.id))
+            .filter((user) =>
+              user.accessiblePlatformAccountIds.includes(account.id),
+            )
             .map((user) => (
               <div className="table-row" key={user.userId}>
                 <span>{user.displayName}</span>
@@ -2361,12 +2530,12 @@ function RegularProfileScreen({
       <section className="surface">
         <h3>Allowed Actions</h3>
         <div className="data-list wide">
-          <span>View account dashboard</span>
-          <span>Create AI strategy proposals</span>
-          <span>Run backtests</span>
-          <span>View account strategies</span>
-          <span>No account switching</span>
-          <span>No user management</span>
+          {profile.allowedActions.map((action) => (
+            <span key={action}>{action}</span>
+          ))}
+          {profile.restrictedActions.map((action) => (
+            <span key={action}>{action}</span>
+          ))}
         </div>
       </section>
     </div>
