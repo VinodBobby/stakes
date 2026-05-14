@@ -55,6 +55,22 @@ class StrategyTests(unittest.TestCase):
             "SUPPORTED_US_EQUITY_OR_ETF_SYMBOL_REQUIRED",
         )
 
+    def test_rejects_asset_that_alpaca_does_not_support(self) -> None:
+        client = TestClient(app)
+
+        response = client.post(
+            "/accounts/platform-account-id/strategies",
+            json={
+                "name": "Unknown equity attempt",
+                "symbol": "ZZZZZ",
+                "cash_buffer_pct": 5,
+                "max_stock_allocation_pct": 95,
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"], "ALPACA_ASSET_NOT_FOUND")
+
     def test_rejects_allocation_that_violates_cash_buffer(self) -> None:
         client = TestClient(app)
 

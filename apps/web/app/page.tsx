@@ -265,6 +265,7 @@ const screenTemplates: ScreenTemplate[] = [
       "GET /accounts/:platformAccountId/strategies/:strategyId",
       "GET /accounts/:platformAccountId/strategies/:strategyId/confidence-history",
       "GET /accounts/:platformAccountId/strategies/:strategyId/decision/current",
+      "POST /accounts/:platformAccountId/alpaca/assets/validate",
       "POST /accounts/:platformAccountId/strategies",
       "POST /accounts/:platformAccountId/strategies/:strategyId/versions",
       "PATCH /accounts/:platformAccountId/strategy-versions/:versionId/state",
@@ -277,6 +278,8 @@ const screenTemplates: ScreenTemplate[] = [
       "immutable versions",
       "lifecycle state",
       "Alpaca asset validation",
+      "Alpaca request metadata",
+      "tradability state",
       "current decision",
       "allocation drift",
       "risk and data gates",
@@ -627,13 +630,27 @@ const initialStrategies: Strategy[] = [
     ],
     assetValidation: {
       provider: "ALPACA",
+      providerAssetId: "alpaca-aapl",
       symbol: "AAPL",
+      name: "Apple Inc.",
       assetClass: "us_equity",
+      exchange: "NASDAQ",
       status: "validated",
       active: true,
       tradable: true,
       fractionalTradable: true,
+      marginable: true,
+      shortable: true,
+      easyToBorrow: true,
       validatedAt: "2026-05-13T15:00:00Z",
+      requestMetadata: {
+        provider: "ALPACA",
+        providerEnvironment: "paper",
+        requestId: "alpaca-assets-paper-aapl",
+        endpoint: "/v2/assets/AAPL",
+        requestedAt: "2026-05-13T15:15:00Z",
+        rawPayloadStored: false,
+      },
       warnings: [],
     },
     latestConfidence: createLatestConfidence({
@@ -692,24 +709,52 @@ const initialStrategies: Strategy[] = [
     assetValidations: [
       {
         provider: "ALPACA",
+        providerAssetId: "alpaca-aapl",
         symbol: "AAPL",
+        name: "Apple Inc.",
         assetClass: "us_equity",
+        exchange: "NASDAQ",
         status: "validated",
         active: true,
         tradable: true,
         fractionalTradable: true,
+        marginable: true,
+        shortable: true,
+        easyToBorrow: true,
         validatedAt: "2026-05-13T15:00:00Z",
+        requestMetadata: {
+          provider: "ALPACA",
+          providerEnvironment: "paper",
+          requestId: "alpaca-assets-paper-aapl",
+          endpoint: "/v2/assets/AAPL",
+          requestedAt: "2026-05-13T15:15:00Z",
+          rawPayloadStored: false,
+        },
         warnings: [],
       },
       {
         provider: "ALPACA",
+        providerAssetId: "alpaca-msft",
         symbol: "MSFT",
+        name: "Microsoft Corporation",
         assetClass: "us_equity",
+        exchange: "NASDAQ",
         status: "validated",
         active: true,
         tradable: true,
         fractionalTradable: true,
+        marginable: true,
+        shortable: true,
+        easyToBorrow: true,
         validatedAt: "2026-05-13T15:00:00Z",
+        requestMetadata: {
+          provider: "ALPACA",
+          providerEnvironment: "paper",
+          requestId: "alpaca-assets-paper-msft",
+          endpoint: "/v2/assets/MSFT",
+          requestedAt: "2026-05-13T15:15:00Z",
+          rawPayloadStored: false,
+        },
         warnings: [],
       },
     ],
@@ -765,13 +810,27 @@ const initialStrategies: Strategy[] = [
     ],
     assetValidation: {
       provider: "ALPACA",
+      providerAssetId: "alpaca-spy",
       symbol: "SPY",
+      name: "SPDR S&P 500 ETF Trust",
       assetClass: "us_equity",
+      exchange: "ARCA",
       status: "validated",
       active: true,
       tradable: true,
       fractionalTradable: true,
+      marginable: true,
+      shortable: true,
+      easyToBorrow: true,
       validatedAt: "2026-05-13T15:00:00Z",
+      requestMetadata: {
+        provider: "ALPACA",
+        providerEnvironment: "paper",
+        requestId: "alpaca-assets-paper-spy",
+        endpoint: "/v2/assets/SPY",
+        requestedAt: "2026-05-13T15:15:00Z",
+        rawPayloadStored: false,
+      },
       warnings: [],
     },
     latestConfidence: createLatestConfidence({
@@ -826,13 +885,27 @@ const initialStrategies: Strategy[] = [
     ],
     assetValidation: {
       provider: "ALPACA",
+      providerAssetId: "alpaca-qqq",
       symbol: "QQQ",
+      name: "Invesco QQQ Trust",
       assetClass: "us_equity",
+      exchange: "NASDAQ",
       status: "validated",
       active: true,
       tradable: true,
       fractionalTradable: true,
+      marginable: true,
+      shortable: true,
+      easyToBorrow: true,
       validatedAt: "2026-05-13T15:00:00Z",
+      requestMetadata: {
+        provider: "ALPACA",
+        providerEnvironment: "paper",
+        requestId: "alpaca-assets-paper-qqq",
+        endpoint: "/v2/assets/QQQ",
+        requestedAt: "2026-05-13T15:15:00Z",
+        rawPayloadStored: false,
+      },
       warnings: [],
     },
     latestConfidence: createLatestConfidence({
@@ -1048,13 +1121,27 @@ const formatRule = (rule: StrategyRule) => {
 
 const createValidatedAssetValidation = (symbol: string) => ({
   provider: "ALPACA" as const,
+  providerAssetId: `alpaca-${symbol.toLowerCase()}`,
   symbol,
+  name: `${symbol} asset`,
   assetClass: "us_equity" as const,
+  exchange: "NASDAQ",
   status: "validated" as const,
   active: true,
   tradable: true,
   fractionalTradable: true,
+  marginable: true,
+  shortable: true,
+  easyToBorrow: true,
   validatedAt: "2026-05-13T15:00:00Z",
+  requestMetadata: {
+    provider: "ALPACA" as const,
+    providerEnvironment: "paper" as const,
+    requestId: `alpaca-assets-paper-${symbol.toLowerCase()}`,
+    endpoint: `/v2/assets/${symbol}`,
+    requestedAt: "2026-05-13T15:15:00Z",
+    rawPayloadStored: false as const,
+  },
   warnings: [],
 });
 
@@ -1081,6 +1168,20 @@ const getTargetAllocationLabel = (strategy: Strategy) => {
   )}, ${strategy.universeSymbols[1]} ${formatPercent(
     strategy.targetStockAllocationsPct[1],
   )}, cash ${formatPercent(strategy.targetCashAllocationPct)}`;
+};
+
+const getAssetValidationLabel = (strategy: Strategy) => {
+  if (strategy.strategyType === "single_stock_vs_cash") {
+    const validation = strategy.assetValidation;
+    return `${validation.symbol} ${validation.exchange ?? "unknown exchange"}, ${validation.tradable ? "tradable" : "not tradable"}, request ${validation.requestMetadata.requestId}`;
+  }
+
+  return strategy.assetValidations
+    .map(
+      (validation) =>
+        `${validation.symbol} ${validation.exchange ?? "unknown exchange"}, ${validation.tradable ? "tradable" : "not tradable"}`,
+    )
+    .join("; ");
 };
 
 const getStrategyRuleDefinitions = (strategy: Strategy) => {
@@ -2460,6 +2561,10 @@ function StrategyRegistryScreen({
                 {selectedStrategy.latestConfidence.score}/100,{" "}
                 {selectedStrategy.latestConfidence.source}
               </dd>
+            </div>
+            <div>
+              <dt>Asset validation</dt>
+              <dd>{getAssetValidationLabel(selectedStrategy)}</dd>
             </div>
             {getStrategyRuleDefinitions(selectedStrategy).map(
               ([label, rule]) => (

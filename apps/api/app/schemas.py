@@ -75,15 +75,35 @@ class CreateTwoStockStrategyRequest(BaseModel):
     rebalance_drift_threshold_pct: float = Field(default=5, gt=0, le=50)
 
 
+class ValidateAlpacaAssetsRequest(BaseModel):
+    symbols: list[str] = Field(min_length=1, max_length=2)
+
+
+class AlpacaRequestMetadataResponse(BaseModel):
+    provider: Literal["ALPACA"]
+    provider_environment: Literal["paper", "real"]
+    request_id: str
+    endpoint: str
+    requested_at: str
+    raw_payload_stored: Literal[False]
+
+
 class AssetValidationResponse(BaseModel):
     provider: Literal["ALPACA"]
+    provider_asset_id: str | None
     symbol: str
+    name: str | None
     asset_class: Literal["us_equity"]
+    exchange: str | None
     status: Literal["validated", "unsupported"]
     active: bool
     tradable: bool
     fractional_tradable: bool
+    marginable: bool
+    shortable: bool
+    easy_to_borrow: bool
     validated_at: str
+    request_metadata: AlpacaRequestMetadataResponse
     warnings: list[str]
 
 
