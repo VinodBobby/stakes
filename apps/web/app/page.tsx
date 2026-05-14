@@ -18,8 +18,14 @@ import type {
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
 import {
+  type AccountSettings,
+  type AlertSummary,
   type ConnectedAccountSummary,
   type PlatformAccountView,
+  type ProviderRequest,
+  type RetentionPolicy,
+  type RiskCheck,
+  type RiskPolicy,
   type UserProfile,
   stakesApi,
 } from "../lib/api";
@@ -1846,12 +1852,29 @@ export default function Home() {
   const [accountUsers, setAccountUsers] = useState<UserProfile[]>([]);
   const [accountConnectedAccountsState, setAccountConnectedAccountsState] =
     useState<ConnectedAccount[]>([]);
+  const [accountPortfolioSnapshotsState, setAccountPortfolioSnapshotsState] =
+    useState<PortfolioSnapshot[]>([]);
   const [accountBacktestsState, setAccountBacktestsState] = useState<Backtest[]>(
     [],
   );
   const [accountDeploymentsState, setAccountDeploymentsState] = useState<
     Deployment[]
   >([]);
+  const [accountJobsState, setAccountJobsState] = useState<Job[]>([]);
+  const [accountAlertsState, setAccountAlertsState] = useState<AlertSummary[]>(
+    [],
+  );
+  const [accountRiskPolicyState, setAccountRiskPolicyState] =
+    useState<RiskPolicy | null>(null);
+  const [accountRiskChecksState, setAccountRiskChecksState] = useState<
+    RiskCheck[]
+  >([]);
+  const [accountProviderRequestsState, setAccountProviderRequestsState] =
+    useState<ProviderRequest[]>([]);
+  const [accountSettingsState, setAccountSettingsState] =
+    useState<AccountSettings | null>(null);
+  const [accountRetentionPolicyState, setAccountRetentionPolicyState] =
+    useState<RetentionPolicy | null>(null);
   const [accountAuditEventsState, setAccountAuditEventsState] = useState<
     AuditEvent[]
   >([]);
@@ -1874,8 +1897,17 @@ export default function Home() {
         users,
         connectedAccountRows,
         currentPortfolio,
+        portfolioSnapshotRows,
         strategyRows,
         backtestRows,
+        deploymentRows,
+        jobRows,
+        alertRows,
+        riskPolicy,
+        riskCheckRows,
+        providerRequestRows,
+        settings,
+        retentionPolicy,
         paperOrderRows,
         auditRows,
       ] = await Promise.all([
@@ -1883,8 +1915,17 @@ export default function Home() {
         stakesApi.platformAccountUsers(accountId, token),
         stakesApi.connectedAccounts(accountId, token),
         stakesApi.currentPortfolio(accountId, token),
+        stakesApi.portfolioSnapshots(accountId, token),
         stakesApi.strategies(accountId, token),
         stakesApi.backtests(accountId, token),
+        stakesApi.deployments(accountId, token),
+        stakesApi.jobs(accountId, token),
+        stakesApi.alerts(accountId, token),
+        stakesApi.riskPolicy(accountId, token),
+        stakesApi.riskChecks(accountId, token),
+        stakesApi.providerRequests(accountId, token),
+        stakesApi.settings(accountId, token),
+        stakesApi.retentionPolicy(accountId, token),
         stakesApi.paperOrders(accountId, token),
         stakesApi.auditEvents(accountId, token),
       ]);
@@ -1894,9 +1935,21 @@ export default function Home() {
       setAccountConnectedAccountsState(
         connectedAccountsFromApi(connectedAccountRows, currentPortfolio),
       );
+      setAccountPortfolioSnapshotsState(portfolioSnapshotRows);
       setStrategies(strategyRows as Strategy[]);
       setAccountBacktestsState(backtestRows.map(backtestFromApi));
-      setAccountDeploymentsState(deploymentsFromPaperOrders(paperOrderRows));
+      setAccountDeploymentsState(
+        deploymentRows.length > 0
+          ? (deploymentRows as Deployment[])
+          : deploymentsFromPaperOrders(paperOrderRows),
+      );
+      setAccountJobsState(jobRows as Job[]);
+      setAccountAlertsState(alertRows);
+      setAccountRiskPolicyState(riskPolicy);
+      setAccountRiskChecksState(riskCheckRows);
+      setAccountProviderRequestsState(providerRequestRows);
+      setAccountSettingsState(settings);
+      setAccountRetentionPolicyState(retentionPolicy);
       setAccountAuditEventsState(auditRows.map(auditEventFromApi));
     } catch (error) {
       setDataError(
@@ -1905,9 +1958,17 @@ export default function Home() {
       setActiveAccountState(null);
       setAccountUsers([]);
       setAccountConnectedAccountsState([]);
+      setAccountPortfolioSnapshotsState([]);
       setStrategies([]);
       setAccountBacktestsState([]);
       setAccountDeploymentsState([]);
+      setAccountJobsState([]);
+      setAccountAlertsState([]);
+      setAccountRiskPolicyState(null);
+      setAccountRiskChecksState([]);
+      setAccountProviderRequestsState([]);
+      setAccountSettingsState(null);
+      setAccountRetentionPolicyState(null);
       setAccountAuditEventsState([]);
     } finally {
       setIsLoadingAccount(false);
@@ -1993,8 +2054,17 @@ export default function Home() {
   const accountAuditEvents = accountAuditEventsState.filter(
     (event) => event.platformAccountId === activeAccount?.id,
   );
-  const accountJobs = jobs.filter(
+  const accountJobs = accountJobsState.filter(
     (job) => job.platformAccountId === activeAccount?.id,
+  );
+  const accountAlerts = accountAlertsState.filter(
+    (alert) => alert.platformAccountId === activeAccount?.id,
+  );
+  const accountPortfolioSnapshots = accountPortfolioSnapshotsState.filter(
+    (snapshot) => snapshot.platformAccountId === activeAccount?.id,
+  );
+  const accountProviderRequests = accountProviderRequestsState.filter(
+    (request) => request.platformAccountId === activeAccount?.id,
   );
   const activeTemplate =
     screenTemplates.find((screen) => screen.id === activeScreenId) ??
@@ -2031,6 +2101,20 @@ export default function Home() {
     }
     if (nextProfileType === "admin" && activeScreenId === "regular-profile") {
       setActiveScreenId("admin-profile");
+    }
+  }
+
+  async function changeActiveAccount(accountId: string) {
+    setSelectedAdminAccountId(accountId);
+    setDataError("");
+    try {
+      await stakesApi.setActiveAccount(accountId, sessionToken);
+    } catch (error) {
+      setDataError(
+        error instanceof Error
+          ? error.message
+          : "Unable to switch active account.",
+      );
     }
   }
 
@@ -2128,7 +2212,7 @@ export default function Home() {
             <select
               disabled={profileType === "regular_user"}
               onChange={(event) =>
-                setSelectedAdminAccountId(event.target.value)
+                void changeActiveAccount(event.target.value)
               }
               value={activeAccount?.id}
             >
@@ -2246,6 +2330,7 @@ export default function Home() {
                   backtest={latestBacktest}
                   connectedAccounts={accountConnectedAccounts}
                   deployments={accountDeployments}
+                  alerts={accountAlerts}
                   jobs={accountJobs}
                   strategies={accountStrategies}
                   totalCash={totalCash}
@@ -2292,6 +2377,7 @@ export default function Home() {
               {activeScreenId === "portfolio-snapshots" && (
                 <PortfolioSnapshotsScreen
                   connectedAccounts={accountConnectedAccounts}
+                  snapshots={accountPortfolioSnapshots}
                 />
               )}
               {activeScreenId === "strategy-builder" && (
@@ -2344,15 +2430,24 @@ export default function Home() {
                 <PaperOrderDetailScreen deployment={accountDeployments[0]} />
               )}
               {activeScreenId === "risk-guardrails" && (
-                <RiskGuardrailsScreen account={activeAccount} />
+                <RiskGuardrailsScreen
+                  account={activeAccount}
+                  riskChecks={accountRiskChecksState}
+                  riskPolicy={accountRiskPolicyState}
+                />
               )}
               {activeScreenId === "provider-requests" && (
                 <ProviderRequestsScreen
                   connectedAccounts={accountConnectedAccounts}
+                  providerRequests={accountProviderRequests}
                 />
               )}
               {activeScreenId === "settings-retention" && (
-                <SettingsRetentionScreen account={activeAccount} />
+                <SettingsRetentionScreen
+                  account={activeAccount}
+                  retentionPolicy={accountRetentionPolicyState}
+                  settings={accountSettingsState}
+                />
               )}
             </div>
 
@@ -2544,6 +2639,7 @@ function RegularProfileScreen({
 
 function AccountDashboardScreen({
   account,
+  alerts,
   backtest,
   connectedAccounts,
   deployments,
@@ -2554,6 +2650,7 @@ function AccountDashboardScreen({
   totalStockMarketValue,
 }: {
   account?: PlatformAccountView;
+  alerts: AlertSummary[];
   backtest?: Backtest;
   connectedAccounts: ConnectedAccount[];
   deployments: Deployment[];
@@ -2568,6 +2665,7 @@ function AccountDashboardScreen({
   }
 
   const failedJobs = jobs.filter((job) => job.status === "failed").length;
+  const latestConfidence = strategies[0]?.latestConfidence;
 
   return (
     <div className="stack">
@@ -2600,8 +2698,20 @@ function AccountDashboardScreen({
               <dd>{strategies.length}</dd>
             </div>
             <div>
+              <dt>Latest confidence</dt>
+              <dd>
+                {latestConfidence
+                  ? `${latestConfidence.label} ${latestConfidence.score}/100`
+                  : "No confidence snapshot"}
+              </dd>
+            </div>
+            <div>
               <dt>Failed jobs</dt>
               <dd>{failedJobs}</dd>
+            </div>
+            <div>
+              <dt>Open alerts</dt>
+              <dd>{alerts.length}</dd>
             </div>
             <div>
               <dt>Connected accounts</dt>
@@ -3855,21 +3965,40 @@ function StatusChip({
 // Portfolio Snapshots Screen
 function PortfolioSnapshotsScreen({
   connectedAccounts,
+  snapshots: apiSnapshots,
 }: {
   connectedAccounts: ConnectedAccount[];
+  snapshots: PortfolioSnapshot[];
 }) {
-  const snapshots = connectedAccounts.map((account) => ({
-    id: `snap-${account.id}`,
-    accountName: account.nickname,
-    totalEquity: account.equity,
-    cash: account.cash,
-    stockMarketValue: getStockMarketValue(account),
-    cashAllocationPct: getAllocationPct(account.cash, account.equity),
-    freshness: account.freshness,
-    reconciliation: account.reconciliationStatus,
-    holdings: getNormalizedHoldings(account),
-    asOf: "2026-05-13T15:20:00Z",
-  }));
+  const snapshots =
+    apiSnapshots.length > 0
+      ? apiSnapshots.map((snapshot) => ({
+          id: snapshot.id,
+          accountName:
+            connectedAccounts.find(
+              (account) => account.id === snapshot.connectedFinancialAccountId,
+            )?.nickname ?? snapshot.connectedFinancialAccountId,
+          totalEquity: snapshot.totalEquity,
+          cash: snapshot.cashBalance,
+          stockMarketValue: snapshot.stockMarketValue,
+          cashAllocationPct: snapshot.cashAllocationPct,
+          freshness: snapshot.freshnessStatus,
+          reconciliation: snapshot.reconciliationStatus,
+          holdings: snapshot.holdings,
+          asOf: snapshot.asOf,
+        }))
+      : connectedAccounts.map((account) => ({
+          id: `snap-${account.id}`,
+          accountName: account.nickname,
+          totalEquity: account.equity,
+          cash: account.cash,
+          stockMarketValue: getStockMarketValue(account),
+          cashAllocationPct: getAllocationPct(account.cash, account.equity),
+          freshness: account.freshness,
+          reconciliation: account.reconciliationStatus,
+          holdings: getNormalizedHoldings(account),
+          asOf: "2026-05-13T15:20:00Z",
+        }));
 
   return (
     <div className="stack">
@@ -5096,7 +5225,15 @@ function PaperOrderDetailScreen({ deployment }: { deployment?: Deployment }) {
 }
 
 // Risk and Guardrails Screen
-function RiskGuardrailsScreen({ account }: { account?: PlatformAccountView }) {
+function RiskGuardrailsScreen({
+  account,
+  riskChecks,
+  riskPolicy,
+}: {
+  account?: PlatformAccountView;
+  riskChecks: RiskCheck[];
+  riskPolicy: RiskPolicy | null;
+}) {
   if (!account) {
     return <EmptyState label="No platform account selected." />;
   }
@@ -5120,40 +5257,82 @@ function RiskGuardrailsScreen({ account }: { account?: PlatformAccountView }) {
         <dl className="definition-list">
           <div>
             <dt>Max strategy allocation</dt>
-            <dd>{account.riskLimits.maxStrategyAllocation}</dd>
+            <dd>
+              {riskPolicy
+                ? formatPercent(riskPolicy.maxStrategyAllocationPct)
+                : account.riskLimits.maxStrategyAllocation}
+            </dd>
           </div>
           <div>
             <dt>Max single position</dt>
-            <dd>{account.riskLimits.maxSinglePosition}</dd>
+            <dd>
+              {riskPolicy
+                ? formatPercent(riskPolicy.maxSinglePositionPct)
+                : account.riskLimits.maxSinglePosition}
+            </dd>
           </div>
           <div>
             <dt>Minimum cash buffer</dt>
-            <dd>{account.riskLimits.minCashBuffer}</dd>
+            <dd>
+              {riskPolicy
+                ? formatPercent(riskPolicy.cashBufferPct)
+                : account.riskLimits.minCashBuffer}
+            </dd>
+          </div>
+          <div>
+            <dt>Freshness tolerance</dt>
+            <dd>
+              {riskPolicy
+                ? `${riskPolicy.dataFreshnessToleranceMinutes} minutes`
+                : "15 minutes"}
+            </dd>
+          </div>
+          <div>
+            <dt>Confidence threshold</dt>
+            <dd>{riskPolicy ? `${riskPolicy.confidenceThreshold}/100` : "40/100"}</dd>
           </div>
         </dl>
       </section>
 
       <section className="surface">
-        <h3>Gate Definitions</h3>
+        <h3>Recent Risk Checks</h3>
         <div className="table">
           <div className="table-row table-head">
             <span>Gate</span>
-            <span>Blocks when</span>
+            <span>Status</span>
+            <span>Object</span>
             <span>Reason code</span>
           </div>
-          {[
-            ["Decision", "Action is PAUSE", "DECISION_BLOCKED"],
-            ["Confidence", "Score below threshold", "CONFIDENCE_BELOW_THRESHOLD"],
-            ["Portfolio", "Data stale or unreconciled", "PORTFOLIO_STALE_OR_UNRECONCILED"],
-            ["Account", "Kill switch active", "KILL_SWITCH_ACTIVE"],
-            ["Cash", "Insufficient after buffer", "INSUFFICIENT_CASH_AFTER_BUFFER"],
-            ["Asset", "Asset not tradable", "ASSET_NOT_TRADABLE"],
-          ].map(([gate, condition, code]) => (
-            <div className="table-row" key={gate}>
-              <span>{gate}</span>
-              <span>{condition}</span>
+          {(riskChecks.length > 0
+            ? riskChecks
+            : [
+                {
+                  id: "risk-definition-cash",
+                  gate: "cash",
+                  status: "blocked",
+                  objectType: "order_preview",
+                  objectId: "preview",
+                  reasonCodes: ["INSUFFICIENT_CASH_AFTER_BUFFER"],
+                  evaluatedAt: "",
+                  platformAccountId: account.id,
+                } satisfies RiskCheck,
+              ]
+          ).map((riskCheck) => (
+            <div className="table-row" key={riskCheck.id}>
+              <span>{riskCheck.gate}</span>
               <span>
-                <StatusChip label={code} />
+                <StatusChip
+                  label={riskCheck.status}
+                  tone={riskCheck.status === "passed" ? "good" : "warn"}
+                />
+              </span>
+              <span>
+                {riskCheck.objectType}: {riskCheck.objectId}
+              </span>
+              <span>
+                {riskCheck.reasonCodes.length > 0
+                  ? riskCheck.reasonCodes.join(", ")
+                  : "PASS"}
               </span>
             </div>
           ))}
@@ -5166,12 +5345,40 @@ function RiskGuardrailsScreen({ account }: { account?: PlatformAccountView }) {
 // Provider Requests Screen
 function ProviderRequestsScreen({
   connectedAccounts,
+  providerRequests,
 }: {
   connectedAccounts: ConnectedAccount[];
+  providerRequests: ProviderRequest[];
 }) {
-  const allRequests = connectedAccounts.flatMap((a) =>
-    a.requestMetadata.map((r) => ({ ...r, accountName: a.nickname })),
-  );
+  const allRequests =
+    providerRequests.length > 0
+      ? providerRequests
+      : connectedAccounts.flatMap((account) =>
+          account.requestMetadata.map(
+            (metadata) =>
+              ({
+                id: metadata.requestId,
+                platformAccountId: account.platformAccountId,
+                provider: metadata.provider,
+                providerEnvironment: metadata.providerEnvironment,
+                endpointFamily: "portfolio",
+                requestType: metadata.endpoint,
+                symbols: account.positions.map((position) => position.symbol),
+                timeframe: null,
+                feed: null,
+                adjustment: null,
+                requestHash: metadata.requestId,
+                responseHash: null,
+                barCount: null,
+                missingDataFlags: [],
+                providerRequestId: metadata.requestId,
+                retrievedAt: metadata.requestedAt,
+                expiresAt: metadata.requestedAt,
+                error: null,
+                rawPayloadStored: false,
+              }) satisfies ProviderRequest,
+          ),
+        );
 
   return (
     <div className="stack">
@@ -5183,18 +5390,18 @@ function ProviderRequestsScreen({
         </p>
         <div className="table">
           <div className="table-row table-head">
-            <span>Account</span>
-            <span>Endpoint</span>
-            <span>Request ID</span>
-            <span>Requested at</span>
+            <span>Family</span>
+            <span>Type</span>
+            <span>Request hash</span>
+            <span>Bars</span>
             <span>Payload</span>
           </div>
           {allRequests.map((r) => (
-            <div className="table-row" key={`${r.accountName}-${r.requestId}`}>
-              <span>{r.accountName}</span>
-              <span>{r.endpoint}</span>
-              <span>{r.requestId}</span>
-              <span>{r.requestedAt}</span>
+            <div className="table-row" key={r.id}>
+              <span>{r.endpointFamily}</span>
+              <span>{r.requestType}</span>
+              <span>{r.requestHash}</span>
+              <span>{r.barCount ?? "n/a"}</span>
               <span>
                 <StatusChip
                   label={r.rawPayloadStored ? "stored" : "metadata only"}
@@ -5215,7 +5422,15 @@ function ProviderRequestsScreen({
           </div>
           <div>
             <dt>Environment</dt>
-            <dd>paper</dd>
+            <dd>{allRequests[0]?.providerEnvironment ?? "paper"}</dd>
+          </div>
+          <div>
+            <dt>Latest request</dt>
+            <dd>{allRequests[0]?.providerRequestId ?? "No request metadata"}</dd>
+          </div>
+          <div>
+            <dt>Symbols</dt>
+            <dd>{allRequests[0]?.symbols.join(", ") || "n/a"}</dd>
           </div>
           <div>
             <dt>Raw payload storage</dt>
@@ -5232,7 +5447,15 @@ function ProviderRequestsScreen({
 }
 
 // Settings and Retention Screen
-function SettingsRetentionScreen({ account }: { account?: PlatformAccountView }) {
+function SettingsRetentionScreen({
+  account,
+  retentionPolicy,
+  settings,
+}: {
+  account?: PlatformAccountView;
+  retentionPolicy: RetentionPolicy | null;
+  settings: AccountSettings | null;
+}) {
   if (!account) {
     return <EmptyState label="No platform account selected." />;
   }
@@ -5243,36 +5466,36 @@ function SettingsRetentionScreen({ account }: { account?: PlatformAccountView })
         <section className="surface">
           <h3>Decision Settings</h3>
           <dl className="definition-list">
-            <div>
-              <dt>Data freshness tolerance</dt>
-              <dd>15 minutes</dd>
-            </div>
-            <div>
-              <dt>Reconciliation required</dt>
-              <dd>Yes</dd>
-            </div>
-            <div>
-              <dt>Confidence threshold</dt>
-              <dd>40/100</dd>
-            </div>
+            {Object.entries(
+              settings?.decisionSettings ?? {
+                freshnessTolerance: "15 minutes",
+                reconciliationRequired: "yes",
+                paperOnly: "yes",
+              },
+            ).map(([key, value]) => (
+              <div key={key}>
+                <dt>{key}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
           </dl>
         </section>
 
         <section className="surface">
           <h3>Risk Settings</h3>
           <dl className="definition-list">
-            <div>
-              <dt>Max strategy allocation</dt>
-              <dd>{account.riskLimits.maxStrategyAllocation}</dd>
-            </div>
-            <div>
-              <dt>Max single position</dt>
-              <dd>{account.riskLimits.maxSinglePosition}</dd>
-            </div>
-            <div>
-              <dt>Min cash buffer</dt>
-              <dd>{account.riskLimits.minCashBuffer}</dd>
-            </div>
+            {Object.entries(
+              settings?.riskSettings ?? {
+                maxStrategyAllocation: account.riskLimits.maxStrategyAllocation,
+                maxSinglePosition: account.riskLimits.maxSinglePosition,
+                minCashBuffer: account.riskLimits.minCashBuffer,
+              },
+            ).map(([key, value]) => (
+              <div key={key}>
+                <dt>{key}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
           </dl>
         </section>
       </div>
@@ -5280,18 +5503,18 @@ function SettingsRetentionScreen({ account }: { account?: PlatformAccountView })
       <section className="surface">
         <h3>Cache TTLs</h3>
         <dl className="definition-list">
-          <div>
-            <dt>Market data cache</dt>
-            <dd>5 minutes</dd>
-          </div>
-          <div>
-            <dt>Portfolio snapshot cache</dt>
-            <dd>15 minutes</dd>
-          </div>
-          <div>
-            <dt>Asset validation cache</dt>
-            <dd>24 hours</dd>
-          </div>
+          {Object.entries(
+            settings?.cacheTtls ?? {
+              marketData: "5 minutes",
+              portfolioSnapshot: "15 minutes",
+              assetValidation: "24 hours",
+            },
+          ).map(([key, value]) => (
+            <div key={key}>
+              <dt>{key}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
         </dl>
       </section>
 
@@ -5300,19 +5523,30 @@ function SettingsRetentionScreen({ account }: { account?: PlatformAccountView })
         <dl className="definition-list">
           <div>
             <dt>Decision runs</dt>
-            <dd>90 days</dd>
+            <dd>{retentionPolicy?.decisionRunsDays ?? 90} days</dd>
           </div>
           <div>
             <dt>Backtest results</dt>
-            <dd>180 days</dd>
+            <dd>{retentionPolicy?.backtestResultsDays ?? 180} days</dd>
           </div>
           <div>
             <dt>Audit events</dt>
-            <dd>365 days</dd>
+            <dd>{retentionPolicy?.auditEventsDays ?? 365} days</dd>
           </div>
           <div>
             <dt>Raw debug payloads</dt>
-            <dd>Disabled (7 days if enabled)</dd>
+            <dd>
+              {retentionPolicy?.rawDebugPayloadsEnabled ? "Enabled" : "Disabled"} (
+              {retentionPolicy?.rawDebugPayloadDays ?? 7} days if enabled)
+            </dd>
+          </div>
+          <div>
+            <dt>Full historical OHLCV</dt>
+            <dd>
+              {retentionPolicy?.fullHistoricalOhlcvPersisted
+                ? "Persisted"
+                : "Not persisted in OLTP"}
+            </dd>
           </div>
         </dl>
         <p className="body-copy" style={{ marginTop: 12 }}>

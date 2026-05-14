@@ -43,3 +43,15 @@ class MeTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()[0]["kind"], "paper")
+
+    def test_admin_can_switch_active_account(self) -> None:
+        client = TestClient(app)
+        account_id = "7e15af42-8e5c-471f-bb25-8ef38cdd6887"
+
+        response = client.post(
+            "/me/active-account",
+            json={"platform_account_id": account_id},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["active_platform_account_id"], account_id)

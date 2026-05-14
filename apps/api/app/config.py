@@ -6,7 +6,7 @@ from app.alpaca import AlpacaSettings, load_alpaca_settings
 class Settings:
     def __init__(self) -> None:
         self.app_name = os.getenv("APP_NAME", "stakes-api")
-        self.app_version = os.getenv("APP_VERSION", "0.1.0")
+        self.app_version = os.getenv("APP_VERSION", "0.2.0")
         self.database_url = os.getenv(
             "DATABASE_URL", "postgresql://stakes:stakes@localhost:5432/stakes"
         )

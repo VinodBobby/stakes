@@ -19,6 +19,12 @@ class MeResponse(BaseModel):
     accessible_platform_account_ids: list[str]
 
 
+class ActiveAccountRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    platform_account_id: str = Field(min_length=1)
+
+
 class PlatformAccountResponse(BaseModel):
     id: str
     name: str
@@ -58,6 +64,15 @@ class ConnectedAccountResponse(BaseModel):
     reconciliation_status: Literal["reconciled", "unreconciled"]
     sync_status: Literal["synced", "needs_sync"]
     request_metadata: list[AlpacaRequestMetadataResponse]
+
+
+class ConnectedAccountPositionResponse(BaseModel):
+    connected_financial_account_id: str
+    symbol: str
+    quantity: float
+    market_value: float
+    average_entry_price: float | None
+    data_status: Literal["fresh", "stale", "incomplete", "missing"]
 
 
 class PortfolioHoldingResponse(BaseModel):
@@ -478,3 +493,126 @@ class PaperOrderResponse(BaseModel):
     provider_request_metadata: list[AlpacaRequestMetadataResponse]
     submitted_at: str
     reconciled_at: str | None
+
+
+class DeploymentPaperOrderResponse(BaseModel):
+    client_order_id: str
+    side: Literal["buy", "sell"]
+    notional: str
+    status: Literal[
+        "accepted",
+        "filled",
+        "partially_filled",
+        "rejected",
+        "cancelled",
+    ]
+    filled_quantity: str
+    average_fill_price: str
+    approver_user_id: str
+    submitted_at: str
+    reconciled_at: str | None
+
+
+class DeploymentResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    strategy_name: str
+    strategy_version: str
+    connected_account_name: str
+    allocation: str
+    status: Literal["running", "paused", "ready"]
+    drift: str
+    last_run: str
+    next_run: str
+    preview_status: Literal["approved", "rejected"]
+    preview_side: Literal["buy", "sell", "none"]
+    estimated_cash_impact: str
+    projected_cash_allocation: str
+    gate_summary: str
+    rejection_reasons: list[str]
+    paper_orders: list[DeploymentPaperOrderResponse]
+
+
+class JobResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    name: str
+    status: Literal["queued", "running", "completed", "failed", "cancelled"]
+    updated_at: str
+
+
+class AlertResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    severity: Literal["info", "warning", "critical"]
+    title: str
+    reason_codes: list[str]
+    created_at: str
+    acknowledged: bool
+
+
+class RiskPolicyResponse(BaseModel):
+    platform_account_id: str
+    no_margin: bool
+    no_shorting: bool
+    no_options: bool
+    paper_only: bool
+    cash_buffer_pct: float
+    max_single_position_pct: float
+    max_strategy_allocation_pct: float
+    data_freshness_tolerance_minutes: int
+    confidence_threshold: int
+
+
+class RiskCheckResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    gate: Literal["decision", "confidence", "portfolio", "account", "cash", "asset"]
+    status: Literal["passed", "blocked"]
+    object_type: str
+    object_id: str
+    reason_codes: list[str]
+    evaluated_at: str
+
+
+class ProviderRequestResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    provider: Literal["ALPACA"]
+    provider_environment: Literal["paper", "real"]
+    endpoint_family: str
+    request_type: str
+    symbols: list[str]
+    timeframe: str | None
+    feed: str | None
+    adjustment: str | None
+    request_hash: str
+    response_hash: str | None
+    bar_count: int | None
+    missing_data_flags: list[str]
+    provider_request_id: str
+    retrieved_at: str
+    expires_at: str
+    error: str | None
+    raw_payload_stored: Literal[False]
+
+
+class AccountSettingsResponse(BaseModel):
+    platform_account_id: str
+    decision_settings: dict[str, str]
+    risk_settings: dict[str, str]
+    alpaca_data_settings: dict[str, str]
+    confidence_thresholds: dict[str, str]
+    cache_ttls: dict[str, str]
+    raw_debug_payloads_enabled: bool
+
+
+class RetentionPolicyResponse(BaseModel):
+    platform_account_id: str
+    decision_runs_days: int
+    backtest_results_days: int
+    audit_events_days: int
+    provider_request_metadata_days: int
+    raw_debug_payload_days: int
+    raw_debug_payloads_enabled: bool
+    full_historical_ohlcv_persisted: bool

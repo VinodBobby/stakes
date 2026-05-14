@@ -76,6 +76,121 @@ export type ConnectedAccountSummary = {
   requestMetadata: PortfolioSnapshot["requestMetadata"];
 };
 
+export type DeploymentSummary = {
+  id: string;
+  platformAccountId: string;
+  strategyName: string;
+  strategyVersion: string;
+  connectedAccountName: string;
+  allocation: string;
+  status: "running" | "paused" | "ready";
+  drift: string;
+  lastRun: string;
+  nextRun: string;
+  previewStatus: "approved" | "rejected";
+  previewSide: "buy" | "sell" | "none";
+  estimatedCashImpact: string;
+  projectedCashAllocation: string;
+  gateSummary: string;
+  rejectionReasons: string[];
+  paperOrders: {
+    clientOrderId: string;
+    side: "buy" | "sell";
+    notional: string;
+    status: "accepted" | "filled" | "partially_filled" | "rejected" | "cancelled";
+    filledQuantity: string;
+    averageFillPrice: string;
+    approverUserId: string;
+    submittedAt: string;
+    reconciledAt: string | null;
+  }[];
+};
+
+export type JobSummary = {
+  id: string;
+  platformAccountId: string;
+  name: string;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  updatedAt: string;
+};
+
+export type AlertSummary = {
+  id: string;
+  platformAccountId: string;
+  severity: "info" | "warning" | "critical";
+  title: string;
+  reasonCodes: string[];
+  createdAt: string;
+  acknowledged: boolean;
+};
+
+export type RiskPolicy = {
+  platformAccountId: string;
+  noMargin: boolean;
+  noShorting: boolean;
+  noOptions: boolean;
+  paperOnly: boolean;
+  cashBufferPct: number;
+  maxSinglePositionPct: number;
+  maxStrategyAllocationPct: number;
+  dataFreshnessToleranceMinutes: number;
+  confidenceThreshold: number;
+};
+
+export type RiskCheck = {
+  id: string;
+  platformAccountId: string;
+  gate: "decision" | "confidence" | "portfolio" | "account" | "cash" | "asset";
+  status: "passed" | "blocked";
+  objectType: string;
+  objectId: string;
+  reasonCodes: string[];
+  evaluatedAt: string;
+};
+
+export type ProviderRequest = {
+  id: string;
+  platformAccountId: string;
+  provider: "ALPACA";
+  providerEnvironment: "paper" | "real";
+  endpointFamily: string;
+  requestType: string;
+  symbols: string[];
+  timeframe: string | null;
+  feed: string | null;
+  adjustment: string | null;
+  requestHash: string;
+  responseHash: string | null;
+  barCount: number | null;
+  missingDataFlags: string[];
+  providerRequestId: string;
+  retrievedAt: string;
+  expiresAt: string;
+  error: string | null;
+  rawPayloadStored: false;
+};
+
+export type AccountSettings = {
+  platformAccountId: string;
+  decisionSettings: Record<string, string>;
+  riskSettings: Record<string, string>;
+  alpacaDataSettings: Record<string, string>;
+  confidenceThresholds: Record<string, string>;
+  cacheTtls: Record<string, string>;
+  rawDebugPayloadsEnabled: boolean;
+};
+
+export type RetentionPolicy = {
+  platformAccountId: string;
+  decisionRunsDays: number;
+  backtestResultsDays: number;
+  auditEventsDays: number;
+  providerRequestMetadataDays: number;
+  rawDebugPayloadDays: number;
+  rawDebugPayloadsEnabled: boolean;
+  fullHistoricalOhlcvPersisted: boolean;
+};
+
 function camelizeKey(key: string) {
   return key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
 }
@@ -143,6 +258,12 @@ export const stakesApi = {
     apiFetch<UserProfile>("/me/profile", { token }),
   accounts: (token?: string | null) =>
     apiFetch<PlatformAccountView[]>("/me/accounts", { token }),
+  setActiveAccount: (accountId: string, token?: string | null) =>
+    apiFetch<Me>("/me/active-account", {
+      method: "POST",
+      token,
+      body: { platformAccountId: accountId },
+    }),
   platformAccount: (accountId: string, token?: string | null) =>
     apiFetch<PlatformAccountView>(`/platform-accounts/${accountId}`, { token }),
   platformAccountUsers: (accountId: string, token?: string | null) =>
@@ -158,6 +279,26 @@ export const stakesApi = {
     }),
   portfolioSnapshots: (accountId: string, token?: string | null) =>
     apiFetch<PortfolioSnapshot[]>(`/accounts/${accountId}/portfolio/snapshots`, {
+      token,
+    }),
+  deployments: (accountId: string, token?: string | null) =>
+    apiFetch<DeploymentSummary[]>(`/accounts/${accountId}/deployments`, { token }),
+  jobs: (accountId: string, token?: string | null) =>
+    apiFetch<JobSummary[]>(`/accounts/${accountId}/jobs`, { token }),
+  alerts: (accountId: string, token?: string | null) =>
+    apiFetch<AlertSummary[]>(`/accounts/${accountId}/alerts`, { token }),
+  riskPolicy: (accountId: string, token?: string | null) =>
+    apiFetch<RiskPolicy>(`/accounts/${accountId}/risk-policy`, { token }),
+  riskChecks: (accountId: string, token?: string | null) =>
+    apiFetch<RiskCheck[]>(`/accounts/${accountId}/risk-checks`, { token }),
+  providerRequests: (accountId: string, token?: string | null) =>
+    apiFetch<ProviderRequest[]>(`/accounts/${accountId}/provider-requests`, {
+      token,
+    }),
+  settings: (accountId: string, token?: string | null) =>
+    apiFetch<AccountSettings>(`/accounts/${accountId}/settings`, { token }),
+  retentionPolicy: (accountId: string, token?: string | null) =>
+    apiFetch<RetentionPolicy>(`/accounts/${accountId}/retention-policy`, {
       token,
     }),
   strategies: (accountId: string, token?: string | null) =>
@@ -196,4 +337,3 @@ export const stakesApi = {
 };
 
 export { apiBaseUrl };
-

@@ -21,6 +21,18 @@ from app.identity import (
     list_connected_accounts,
     list_platform_account_users,
     list_platform_accounts,
+    set_active_platform_account,
+)
+from app.operations import (
+    get_account_settings,
+    get_retention_policy,
+    get_risk_policy,
+    list_alerts,
+    list_connected_account_positions,
+    list_deployments,
+    list_jobs,
+    list_provider_requests,
+    list_risk_checks,
 )
 from app.order_previews import sample_paper_order_preview
 from app.paper_orders import (
@@ -31,19 +43,29 @@ from app.paper_orders import (
 )
 from app.portfolio import refresh_alpaca_portfolio, sample_current_portfolio
 from app.schemas import (
+    AccountSettingsResponse,
+    ActiveAccountRequest,
+    AlertResponse,
     AssetValidationResponse,
     AuditEventResponse,
     BacktestResultResponse,
+    ConnectedAccountPositionResponse,
     ConnectedAccountResponse,
     CreateBacktestRequest,
     CreateStrategyRequest,
+    DeploymentResponse,
     HealthResponse,
+    JobResponse,
     MeResponse,
     PaperOrderApprovalRequest,
     PaperOrderPreviewResponse,
     PaperOrderResponse,
     PlatformAccountResponse,
     PortfolioSnapshotResponse,
+    ProviderRequestResponse,
+    RetentionPolicyResponse,
+    RiskCheckResponse,
+    RiskPolicyResponse,
     SingleStockDecisionResponse,
     StrategyComparisonItemResponse,
     StrategyConfidenceAssessmentResponse,
@@ -95,6 +117,11 @@ def me_accounts() -> list[PlatformAccountResponse]:
     return list_platform_accounts()
 
 
+@app.post("/me/active-account", response_model=MeResponse)
+def me_active_account(request: ActiveAccountRequest) -> MeResponse:
+    return set_active_platform_account(request.platform_account_id)
+
+
 @app.get(
     "/platform-accounts/{platform_account_id}",
     response_model=PlatformAccountResponse,
@@ -119,6 +146,32 @@ def connected_accounts(
     platform_account_id: str,
 ) -> list[ConnectedAccountResponse]:
     return list_connected_accounts(platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/connected-accounts/alpaca/connect",
+    response_model=ConnectedAccountResponse,
+    status_code=201,
+)
+def connect_alpaca_paper_account(
+    platform_account_id: str,
+) -> ConnectedAccountResponse:
+    return list_connected_accounts(platform_account_id)[0]
+
+
+@app.get(
+    "/accounts/{platform_account_id}/connected-accounts/"
+    "{connected_financial_account_id}/positions",
+    response_model=list[ConnectedAccountPositionResponse],
+)
+def connected_account_positions(
+    platform_account_id: str,
+    connected_financial_account_id: str,
+) -> list[ConnectedAccountPositionResponse]:
+    return list_connected_account_positions(
+        platform_account_id,
+        connected_financial_account_id,
+    )
 
 
 @app.get(
@@ -201,6 +254,86 @@ def create_backtest(
 )
 def backtests(platform_account_id: str) -> list[BacktestResultResponse]:
     return sample_backtest_results(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/jobs",
+    response_model=list[JobResponse],
+)
+def jobs(platform_account_id: str) -> list[JobResponse]:
+    return list_jobs(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/alerts",
+    response_model=list[AlertResponse],
+)
+def alerts(platform_account_id: str) -> list[AlertResponse]:
+    return list_alerts(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/deployments",
+    response_model=list[DeploymentResponse],
+)
+def deployments(platform_account_id: str) -> list[DeploymentResponse]:
+    return list_deployments(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/risk-policy",
+    response_model=RiskPolicyResponse,
+)
+def risk_policy(platform_account_id: str) -> RiskPolicyResponse:
+    return get_risk_policy(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/risk-checks",
+    response_model=list[RiskCheckResponse],
+)
+def risk_checks(platform_account_id: str) -> list[RiskCheckResponse]:
+    return list_risk_checks(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/provider-requests",
+    response_model=list[ProviderRequestResponse],
+)
+def provider_requests(platform_account_id: str) -> list[ProviderRequestResponse]:
+    return list_provider_requests(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/settings",
+    response_model=AccountSettingsResponse,
+)
+def account_settings(platform_account_id: str) -> AccountSettingsResponse:
+    return get_account_settings(platform_account_id)
+
+
+@app.patch(
+    "/accounts/{platform_account_id}/settings",
+    response_model=AccountSettingsResponse,
+)
+def update_account_settings(platform_account_id: str) -> AccountSettingsResponse:
+    return get_account_settings(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/retention-policy",
+    response_model=RetentionPolicyResponse,
+)
+def retention_policy(platform_account_id: str) -> RetentionPolicyResponse:
+    return get_retention_policy(platform_account_id)
+
+
+@app.patch(
+    "/accounts/{platform_account_id}/retention-policy",
+    response_model=RetentionPolicyResponse,
+)
+def update_retention_policy(platform_account_id: str) -> RetentionPolicyResponse:
+    return get_retention_policy(platform_account_id)
 
 
 @app.get(

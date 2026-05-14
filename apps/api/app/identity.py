@@ -104,6 +104,19 @@ def current_me() -> MeResponse:
     )
 
 
+def set_active_platform_account(platform_account_id: str) -> MeResponse:
+    profile = current_user_profile()
+    if platform_account_id not in profile.accessible_platform_account_ids:
+        raise HTTPException(status_code=403, detail="PLATFORM_ACCOUNT_NOT_ALLOWED")
+    return MeResponse(
+        user_id=profile.user_id,
+        email=profile.email,
+        profile_type=profile.profile_type,
+        active_platform_account_id=platform_account_id,
+        accessible_platform_account_ids=profile.accessible_platform_account_ids,
+    )
+
+
 def list_platform_accounts() -> list[PlatformAccountResponse]:
     profile = current_user_profile()
     return [
