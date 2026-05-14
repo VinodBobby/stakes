@@ -44,7 +44,7 @@ Use these values in the queue:
 | 7 | `ORDER-PREVIEW-RISK-GATES` | `in_review:codex/order-preview-risk-gates` | `DECISION-ENGINE-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION`, `PORTFOLIO-STATE-FOUNDATION` | Order preview API/module, contracts, tests, UI preview | Generates deterministic paper order previews only when risk, confidence, data freshness, and account gates pass; includes projected allocation, estimated cash impact, and rejection reasons; does not submit orders. |
 | 8 | `PAPER-ORDER-SUBMIT-RECONCILE` | `ready` | `ORDER-PREVIEW-RISK-GATES`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Paper execution API/job, Alpaca adapter, tests, UI status | Submits paper orders only after explicit approval; uses deterministic client order IDs; reconciles status and fills; links every order to decision, confidence, risk gate, and user approval evidence. |
 | 9 | `STRATEGY-COMPARISON` | `in_review:codex/strategy-comparison` | `BACKTEST-LAB-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION` | Comparison API/UI, contracts, tests | Compares strategies by return, drawdown, turnover, time in cash, confidence, and warnings; supports sorting/filtering; keeps comparison derived from persisted result summaries. |
-| 10 | `AUDIT-EVENTS-FOUNDATION` | `ready` | none | Audit event model/API helpers, tests | Records account-scoped audit events for strategy creation, validation, decisions, backtests, confidence changes, order previews, paper submissions, and Alpaca request metadata. |
+| 10 | `AUDIT-EVENTS-FOUNDATION` | `in_review:codex/audit-events-foundation` | none | Audit event model/API helpers, tests | Records account-scoped audit events for strategy creation, validation, decisions, backtests, confidence changes, order previews, paper submissions, and Alpaca request metadata. |
 
 ## Suggested File Boundaries
 
@@ -170,4 +170,14 @@ Status: in_review
 Files changed: contracts, API schemas/routes, comparison module, backtest summaries, API tests, Strategy Comparison UI, CSS
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; git diff --check; browser validation on http://localhost:3000
 Notes: Existing backtest summaries now carry strategy identity, and the comparison endpoint derives rankings from backtest metrics plus confidence evidence. The existing leaderboard screen now supports sort/status/min-confidence controls and shows comparison lineage without adding new architecture components.
+```
+
+```text
+Slice: AUDIT-EVENTS-FOUNDATION
+Branch: codex/audit-events-foundation
+Owner: Codex
+Status: in_review
+Files changed: contracts, API schemas/routes, audit event helper module, API tests, Audit & Health UI, CSS
+Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; git diff --check; browser validation on http://localhost:3000
+Notes: Adds deterministic account-scoped audit event records for strategy creation, validation, decisions, backtests, confidence changes, order previews, paper submissions, and Alpaca request metadata. Audit events include actor, object, outcome, reason codes, idempotency key, and request metadata with raw provider payloads omitted.
 ```
