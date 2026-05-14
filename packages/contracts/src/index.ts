@@ -403,6 +403,55 @@ export const BacktestResultSchema = z.object({
 });
 export type BacktestResult = z.infer<typeof BacktestResultSchema>;
 
+export const OrderPreviewSideSchema = z.enum(["buy", "sell"]);
+export type OrderPreviewSide = z.infer<typeof OrderPreviewSideSchema>;
+
+export const OrderPreviewGateSchema = z.object({
+  gate: z.enum([
+    "decision",
+    "confidence",
+    "portfolio",
+    "account",
+    "cash",
+    "asset",
+  ]),
+  status: z.enum(["passed", "blocked"]),
+  reasonCodes: z.array(z.string()),
+});
+export type OrderPreviewGate = z.infer<typeof OrderPreviewGateSchema>;
+
+export const OrderPreviewAllocationSchema = z.object({
+  symbol: z.string().min(1),
+  currentAllocationPct: z.number().min(0).max(100),
+  projectedAllocationPct: z.number().min(0).max(100),
+  targetAllocationPct: z.number().min(0).max(100),
+});
+export type OrderPreviewAllocation = z.infer<
+  typeof OrderPreviewAllocationSchema
+>;
+
+export const PaperOrderPreviewSchema = z.object({
+  previewId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  strategyId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  decisionId: z.string().min(1),
+  connectedFinancialAccountId: z.string().min(1),
+  symbol: z.string().min(1),
+  side: OrderPreviewSideSchema.nullable(),
+  status: z.enum(["approved", "rejected"]),
+  estimatedNotional: z.number().nonnegative(),
+  estimatedCashImpact: z.number(),
+  projectedCashBalance: z.number(),
+  projectedCashAllocationPct: z.number().min(0).max(100),
+  projectedAllocation: OrderPreviewAllocationSchema,
+  gates: z.array(OrderPreviewGateSchema),
+  rejectionReasons: z.array(z.string()),
+  submitted: z.literal(false),
+  createdAt: z.string().datetime(),
+});
+export type PaperOrderPreview = z.infer<typeof PaperOrderPreviewSchema>;
+
 export const HealthResponseSchema = z.object({
   service: z.string(),
   status: z.literal("ok"),

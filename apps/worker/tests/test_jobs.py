@@ -1,6 +1,6 @@
 import unittest
 
-from app.jobs import AccountSyncJob, BacktestJob, JobContext
+from app.jobs import AccountSyncJob, BacktestJob, JobContext, OrderPreviewJob
 
 
 class JobContextTests(unittest.TestCase):
@@ -63,4 +63,26 @@ class JobContextTests(unittest.TestCase):
         self.assertEqual(
             job.request_key(),
             "platform-account-id:strat-aapl-cash-v1:AAPL:1Day:backtest",
+        )
+
+    def test_order_preview_job_request_key(self) -> None:
+        context = JobContext(
+            job_name="paper_execution",
+            platform_account_id="platform-account-id",
+            requested_by_user_id="user-id",
+            trace_id="trace-id",
+        )
+        job = OrderPreviewJob(
+            context=context,
+            strategy_id="strat-aapl-cash",
+            strategy_version_id="strat-aapl-cash-v1",
+            decision_id="dec-strat-aapl-cash-v1",
+            connected_financial_account_id="cfa-paper-lab",
+        )
+
+        self.assertEqual(job.context.queue_name(), "stakes:paper_execution")
+        self.assertEqual(
+            job.request_key(),
+            "platform-account-id:strat-aapl-cash-v1:"
+            "dec-strat-aapl-cash-v1:order_preview",
         )

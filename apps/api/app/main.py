@@ -9,6 +9,7 @@ from app.backtests import (
 from app.confidence import sample_strategy_confidence_history
 from app.config import settings
 from app.decisions import sample_single_stock_decision
+from app.order_previews import sample_paper_order_preview
 from app.portfolio import refresh_alpaca_portfolio, sample_current_portfolio
 from app.schemas import (
     AssetValidationResponse,
@@ -17,6 +18,7 @@ from app.schemas import (
     CreateStrategyRequest,
     HealthResponse,
     MeResponse,
+    PaperOrderPreviewResponse,
     PortfolioSnapshotResponse,
     SingleStockDecisionResponse,
     StrategyConfidenceAssessmentResponse,
@@ -164,3 +166,14 @@ def current_strategy_decision(
     strategy_id: str,
 ) -> SingleStockDecisionResponse:
     return sample_single_stock_decision(platform_account_id, strategy_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/strategies/{strategy_id}/order-preview",
+    response_model=PaperOrderPreviewResponse,
+)
+def strategy_order_preview(
+    platform_account_id: str,
+    strategy_id: str,
+) -> PaperOrderPreviewResponse:
+    return sample_paper_order_preview(platform_account_id, strategy_id)
