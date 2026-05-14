@@ -106,6 +106,27 @@ class AlpacaBarRecord:
     close: float
 
 
+@dataclass(frozen=True)
+class AlpacaOrderRecord:
+    provider_order_id: str
+    client_order_id: str
+    symbol: str
+    side: Literal["buy", "sell"]
+    notional: float
+    quantity: float | None
+    filled_quantity: float
+    filled_average_price: float | None
+    status: Literal[
+        "accepted",
+        "filled",
+        "partially_filled",
+        "rejected",
+        "cancelled",
+    ]
+    submitted_at: str
+    filled_at: str | None
+
+
 class StaticAlpacaAssetGateway:
     """Local Alpaca asset adapter shape used until authenticated calls are wired."""
 
@@ -232,6 +253,74 @@ class StaticAlpacaPortfolioGateway:
         return (
             self.positions.get(connected_financial_account_id, []),
             _positions_request_metadata(connected_financial_account_id, mode),
+        )
+
+
+class StaticAlpacaPaperOrdersGateway:
+    """Local paper-orders adapter shape used until authenticated calls are wired."""
+
+    def __init__(
+        self,
+        submitted_orders: dict[str, AlpacaOrderRecord] | None = None,
+        reconciliation_steps: dict[str, list[AlpacaOrderRecord]] | None = None,
+    ) -> None:
+        self.submitted_orders: dict[str, AlpacaOrderRecord] = (
+            dict(submitted_orders) if submitted_orders else {}
+        )
+        self.reconciliation_steps: dict[str, list[AlpacaOrderRecord]] = {
+            client_order_id: list(steps)
+            for client_order_id, steps in (reconciliation_steps or {}).items()
+        }
+
+    def submit_order(
+        self,
+        *,
+        client_order_id: str,
+        symbol: str,
+        side: Literal["buy", "sell"],
+        notional: float,
+        mode: AlpacaMode = "paper",
+    ) -> tuple[AlpacaOrderRecord, AlpacaRequestMetadataResponse]:
+        if mode != "paper":
+            raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
+
+        existing = self.submitted_orders.get(client_order_id)
+        if existing is not None:
+            return existing, _orders_submit_request_metadata(client_order_id, mode)
+
+        record = AlpacaOrderRecord(
+            provider_order_id=f"alpaca-{client_order_id}",
+            client_order_id=client_order_id,
+            symbol=symbol,
+            side=side,
+            notional=notional,
+            quantity=None,
+            filled_quantity=0,
+            filled_average_price=None,
+            status="accepted",
+            submitted_at=_timestamp(),
+            filled_at=None,
+        )
+        self.submitted_orders[client_order_id] = record
+        return record, _orders_submit_request_metadata(client_order_id, mode)
+
+    def fetch_order(
+        self,
+        client_order_id: str,
+        mode: AlpacaMode = "paper",
+    ) -> tuple[AlpacaOrderRecord, AlpacaRequestMetadataResponse]:
+        if mode != "paper":
+            raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
+
+        if client_order_id not in self.submitted_orders:
+            raise HTTPException(status_code=404, detail="PROVIDER_ORDER_NOT_FOUND")
+
+        steps = self.reconciliation_steps.get(client_order_id)
+        if steps:
+            self.submitted_orders[client_order_id] = steps.pop(0)
+        return (
+            self.submitted_orders[client_order_id],
+            _orders_fetch_request_metadata(client_order_id, mode),
         )
 
 
@@ -403,6 +492,34 @@ def _positions_request_metadata(
         provider_environment=mode,
         request_id=f"alpaca-positions-{mode}-{connected_financial_account_id}",
         endpoint="/v2/positions",
+        requested_at=_timestamp(),
+        raw_payload_stored=False,
+    )
+
+
+def _orders_submit_request_metadata(
+    client_order_id: str,
+    mode: AlpacaMode,
+) -> AlpacaRequestMetadataResponse:
+    return AlpacaRequestMetadataResponse(
+        provider="ALPACA",
+        provider_environment=mode,
+        request_id=f"alpaca-orders-submit-{mode}-{client_order_id}",
+        endpoint="/v2/orders",
+        requested_at=_timestamp(),
+        raw_payload_stored=False,
+    )
+
+
+def _orders_fetch_request_metadata(
+    client_order_id: str,
+    mode: AlpacaMode,
+) -> AlpacaRequestMetadataResponse:
+    return AlpacaRequestMetadataResponse(
+        provider="ALPACA",
+        provider_environment=mode,
+        request_id=f"alpaca-orders-fetch-{mode}-{client_order_id}",
+        endpoint=f"/v2/orders/by_client_order_id/{client_order_id}",
         requested_at=_timestamp(),
         raw_payload_stored=False,
     )

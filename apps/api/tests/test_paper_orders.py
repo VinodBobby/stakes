@@ -1,0 +1,277 @@
+import unittest
+from datetime import UTC, datetime
+
+from app.alpaca import (
+    AlpacaOrderRecord,
+    StaticAlpacaPaperOrdersGateway,
+)
+from app.decisions import build_single_stock_decision
+from app.main import app
+from app.order_previews import build_paper_order_preview
+from app.paper_orders import (
+    PaperOrderStore,
+    get_paper_order,
+    list_paper_orders,
+    reconcile_paper_order,
+    submit_paper_order,
+)
+from app.portfolio import PortfolioPosition, build_portfolio_snapshot
+from app.schemas import PaperOrderApprovalRequest
+from app.strategies import sample_strategy_versions
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+
+def _approved_preview(platform_account_id: str = "platform-account-id"):
+    strategy = sample_strategy_versions(platform_account_id)[0].model_copy(
+        update={
+            "target_stock_allocation_pct": 30,
+            "target_cash_allocation_pct": 70,
+            "max_stock_allocation_pct": 30,
+        }
+    )
+    portfolio = build_portfolio_snapshot(
+        platform_account_id=platform_account_id,
+        connected_financial_account_id="cfa-paper-lab",
+        provider_environment="paper",
+        total_equity=200000,
+        cash_balance=150000,
+        positions=[PortfolioPosition("SPY", 100, 50000)],
+        as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
+    )
+    decision = build_single_stock_decision(
+        platform_account_id=platform_account_id,
+        strategy=strategy,
+        portfolio=portfolio,
+    )
+    return build_paper_order_preview(
+        platform_account_id=platform_account_id,
+        connected_financial_account_id="cfa-paper-lab",
+        strategy=strategy,
+        decision=decision,
+        portfolio=portfolio,
+    )
+
+
+def _approval(preview_id: str) -> PaperOrderApprovalRequest:
+    return PaperOrderApprovalRequest(
+        preview_id=preview_id,
+        approver_user_id="user-admin-operator",
+        approved_at="2026-05-13T15:35:00Z",
+    )
+
+
+class PaperOrderSubmitTests(unittest.TestCase):
+    def test_submits_paper_order_with_deterministic_client_order_id(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+        gateway = StaticAlpacaPaperOrdersGateway()
+
+        order = submit_paper_order(
+            platform_account_id=preview.platform_account_id,
+            strategy_id=preview.strategy_id,
+            request=_approval(preview.preview_id),
+            preview_builder=lambda *_a, **_k: preview,
+            store=store,
+            gateway=gateway,
+        )
+
+        self.assertEqual(order.client_order_id, f"co-{preview.preview_id}")
+        self.assertEqual(order.paper_order_id, f"po-{preview.preview_id}")
+        self.assertEqual(order.provider_order_id, f"alpaca-co-{preview.preview_id}")
+        self.assertEqual(order.status, "accepted")
+        self.assertEqual(order.side, preview.side)
+        self.assertEqual(order.symbol, preview.symbol)
+        self.assertEqual(order.decision_id, preview.decision_id)
+        self.assertEqual(order.strategy_version_id, preview.strategy_version_id)
+        self.assertEqual(order.preview_id, preview.preview_id)
+        self.assertEqual(order.approval.approver_user_id, "user-admin-operator")
+        self.assertEqual(order.approval.approval_id, f"appr-{preview.preview_id}")
+        self.assertEqual(order.risk_check_status, "passed")
+        self.assertEqual(len(order.gate_summary), len(preview.gates))
+        self.assertEqual(len(order.provider_request_metadata), 1)
+        self.assertIsNone(order.reconciled_at)
+
+    def test_submit_is_idempotent_for_same_preview(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+        gateway = StaticAlpacaPaperOrdersGateway()
+        builder = lambda *_a, **_k: preview  # noqa: E731
+
+        first = submit_paper_order(
+            platform_account_id=preview.platform_account_id,
+            strategy_id=preview.strategy_id,
+            request=_approval(preview.preview_id),
+            preview_builder=builder,
+            store=store,
+            gateway=gateway,
+        )
+        second = submit_paper_order(
+            platform_account_id=preview.platform_account_id,
+            strategy_id=preview.strategy_id,
+            request=_approval(preview.preview_id),
+            preview_builder=builder,
+            store=store,
+            gateway=gateway,
+        )
+
+        self.assertEqual(first.paper_order_id, second.paper_order_id)
+        self.assertEqual(first.client_order_id, second.client_order_id)
+        self.assertEqual(
+            len(list_paper_orders(preview.platform_account_id, store=store)),
+            1,
+        )
+        self.assertEqual(len(gateway.submitted_orders), 1)
+
+    def test_rejects_submit_when_preview_id_mismatches_current_state(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+        gateway = StaticAlpacaPaperOrdersGateway()
+
+        with self.assertRaises(HTTPException) as ctx:
+            submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval("op-stale-preview-id"),
+                preview_builder=lambda *_a, **_k: preview,
+                store=store,
+                gateway=gateway,
+            )
+
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(ctx.exception.detail["code"], "PREVIEW_STALE_OR_MISMATCHED")
+
+    def test_rejects_submit_when_current_preview_is_rejected(self) -> None:
+        client = TestClient(app)
+
+        response = client.post(
+            "/accounts/platform-account-id/strategies/strat-aapl-cash/paper-orders",
+            json={
+                "preview_id": "op-dec-strat-aapl-cash-v1",
+                "approver_user_id": "user-admin-operator",
+                "approved_at": "2026-05-13T15:35:00Z",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        body = response.json()
+        self.assertEqual(body["detail"]["code"], "PREVIEW_NOT_APPROVED")
+        self.assertIn(
+            "INSUFFICIENT_CASH_AFTER_BUFFER",
+            body["detail"]["rejection_reasons"],
+        )
+
+
+class PaperOrderReconcileTests(unittest.TestCase):
+    def test_reconcile_transitions_accepted_to_filled(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+        client_order_id = f"co-{preview.preview_id}"
+        filled_record = AlpacaOrderRecord(
+            provider_order_id=f"alpaca-{client_order_id}",
+            client_order_id=client_order_id,
+            symbol=preview.symbol,
+            side="buy",
+            notional=preview.estimated_notional,
+            quantity=100.0,
+            filled_quantity=100.0,
+            filled_average_price=600.0,
+            status="filled",
+            submitted_at="2026-05-13T15:30:00Z",
+            filled_at="2026-05-13T15:31:00Z",
+        )
+        gateway = StaticAlpacaPaperOrdersGateway(
+            reconciliation_steps={client_order_id: [filled_record]},
+        )
+
+        order = submit_paper_order(
+            platform_account_id=preview.platform_account_id,
+            strategy_id=preview.strategy_id,
+            request=_approval(preview.preview_id),
+            preview_builder=lambda *_a, **_k: preview,
+            store=store,
+            gateway=gateway,
+        )
+        reconciled = reconcile_paper_order(
+            platform_account_id=preview.platform_account_id,
+            paper_order_id=order.paper_order_id,
+            store=store,
+            gateway=gateway,
+        )
+
+        self.assertEqual(reconciled.status, "filled")
+        self.assertEqual(reconciled.filled.filled_quantity, 100.0)
+        self.assertEqual(reconciled.filled.average_fill_price, 600.0)
+        self.assertEqual(reconciled.filled.filled_at, "2026-05-13T15:31:00Z")
+        self.assertEqual(len(reconciled.provider_request_metadata), 2)
+        self.assertIsNotNone(reconciled.reconciled_at)
+
+    def test_list_and_get_paper_orders_return_submitted_records(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+        gateway = StaticAlpacaPaperOrdersGateway()
+
+        order = submit_paper_order(
+            platform_account_id=preview.platform_account_id,
+            strategy_id=preview.strategy_id,
+            request=_approval(preview.preview_id),
+            preview_builder=lambda *_a, **_k: preview,
+            store=store,
+            gateway=gateway,
+        )
+
+        listed = list_paper_orders(preview.platform_account_id, store=store)
+        fetched = get_paper_order(
+            preview.platform_account_id, order.paper_order_id, store=store
+        )
+
+        self.assertEqual(
+            [item.paper_order_id for item in listed],
+            [order.paper_order_id],
+        )
+        self.assertEqual(fetched.paper_order_id, order.paper_order_id)
+
+    def test_get_paper_order_404_for_unknown_id(self) -> None:
+        store = PaperOrderStore()
+
+        with self.assertRaises(HTTPException) as ctx:
+            get_paper_order("platform-account-id", "po-missing", store=store)
+
+        self.assertEqual(ctx.exception.status_code, 404)
+        self.assertEqual(ctx.exception.detail, "PAPER_ORDER_NOT_FOUND")
+
+
+class StaticAlpacaPaperOrdersGatewayTests(unittest.TestCase):
+    def test_submit_blocks_non_paper_mode(self) -> None:
+        gateway = StaticAlpacaPaperOrdersGateway()
+
+        with self.assertRaises(HTTPException) as ctx:
+            gateway.submit_order(
+                client_order_id="co-test",
+                symbol="AAPL",
+                side="buy",
+                notional=1000,
+                mode="real",
+            )
+
+        self.assertEqual(ctx.exception.status_code, 422)
+        self.assertEqual(ctx.exception.detail, "ALPACA_PAPER_REQUIRED")
+
+    def test_submit_is_idempotent_at_gateway_level(self) -> None:
+        gateway = StaticAlpacaPaperOrdersGateway()
+
+        record_a, _ = gateway.submit_order(
+            client_order_id="co-test",
+            symbol="AAPL",
+            side="buy",
+            notional=1000,
+        )
+        record_b, _ = gateway.submit_order(
+            client_order_id="co-test",
+            symbol="AAPL",
+            side="buy",
+            notional=1000,
+        )
+
+        self.assertEqual(record_a.provider_order_id, record_b.provider_order_id)
+        self.assertEqual(len(gateway.submitted_orders), 1)

@@ -387,3 +387,53 @@ class AuditEventResponse(BaseModel):
     request_metadata: AlpacaRequestMetadataResponse | None
     idempotency_key: str
     occurred_at: str
+
+
+class PaperOrderApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    preview_id: str = Field(min_length=1)
+    approver_user_id: str = Field(min_length=1)
+    approved_at: str = Field(min_length=1)
+
+
+class PaperOrderApprovalResponse(BaseModel):
+    approval_id: str
+    approver_user_id: str
+    approved_at: str
+
+
+class PaperOrderFillResponse(BaseModel):
+    filled_quantity: float
+    average_fill_price: float | None
+    filled_at: str | None
+
+
+class PaperOrderResponse(BaseModel):
+    paper_order_id: str
+    client_order_id: str
+    provider_order_id: str | None
+    platform_account_id: str
+    strategy_id: str
+    strategy_version_id: str
+    decision_id: str
+    preview_id: str
+    confidence_id: str
+    connected_financial_account_id: str
+    symbol: str
+    side: Literal["buy", "sell"]
+    notional: float
+    status: Literal[
+        "accepted",
+        "filled",
+        "partially_filled",
+        "rejected",
+        "cancelled",
+    ]
+    filled: PaperOrderFillResponse
+    risk_check_status: Literal["passed"]
+    gate_summary: list[OrderPreviewGateResponse]
+    approval: PaperOrderApprovalResponse
+    provider_request_metadata: list[AlpacaRequestMetadataResponse]
+    submitted_at: str
+    reconciled_at: str | None

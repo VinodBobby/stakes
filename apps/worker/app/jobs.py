@@ -70,3 +70,32 @@ class OrderPreviewJob:
             f"{self.strategy_version_id}:"
             f"{self.decision_id}:order_preview"
         )
+
+
+@dataclass(frozen=True)
+class PaperOrderSubmitJob:
+    context: JobContext
+    strategy_id: str
+    strategy_version_id: str
+    decision_id: str
+    preview_id: str
+    connected_financial_account_id: str
+
+    def request_key(self) -> str:
+        return (
+            f"{self.context.platform_account_id}:"
+            f"{self.preview_id}:paper_order_submit"
+        )
+
+
+@dataclass(frozen=True)
+class PaperOrderReconcileJob:
+    context: JobContext
+    paper_order_id: str
+    client_order_id: str
+
+    def request_key(self) -> str:
+        return (
+            f"{self.context.platform_account_id}:"
+            f"{self.client_order_id}:paper_order_reconcile"
+        )

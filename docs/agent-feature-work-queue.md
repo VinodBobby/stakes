@@ -42,7 +42,7 @@ Use these values in the queue:
 | 5 | `PORTFOLIO-ALPACA-REFRESH` | `in_review:codex/portfolio-alpaca-refresh` | `PORTFOLIO-STATE-FOUNDATION`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Portfolio refresh endpoint/job, gateway adapter, tests | Pulls paper account state and positions; normalizes stocks plus cash; marks stale or unreconciled state; stores only portfolio state and request metadata, not raw provider payloads. |
 | 6 | `BACKTEST-LAB-SINGLE-STOCK` | `in_review:codex/backtest-lab-single-stock` | `DECISION-ENGINE-SINGLE-STOCK`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Backtest API/job, contracts, tests, UI results | Pulls historical bars on demand; stores request metadata, input hashes, metrics, and result summaries; reports return, drawdown, turnover, time in cash, decision counts, and warnings; avoids persisting full OHLCV history. |
 | 7 | `ORDER-PREVIEW-RISK-GATES` | `in_review:codex/order-preview-risk-gates` | `DECISION-ENGINE-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION`, `PORTFOLIO-STATE-FOUNDATION` | Order preview API/module, contracts, tests, UI preview | Generates deterministic paper order previews only when risk, confidence, data freshness, and account gates pass; includes projected allocation, estimated cash impact, and rejection reasons; does not submit orders. |
-| 8 | `PAPER-ORDER-SUBMIT-RECONCILE` | `ready` | `ORDER-PREVIEW-RISK-GATES`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Paper execution API/job, Alpaca adapter, tests, UI status | Submits paper orders only after explicit approval; uses deterministic client order IDs; reconciles status and fills; links every order to decision, confidence, risk gate, and user approval evidence. |
+| 8 | `PAPER-ORDER-SUBMIT-RECONCILE` | `in_review:claude/paper-order-submit-reconcile-impl` | `ORDER-PREVIEW-RISK-GATES`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Paper execution API/job, Alpaca adapter, tests, UI status | Submits paper orders only after explicit approval; uses deterministic client order IDs; reconciles status and fills; links every order to decision, confidence, risk gate, and user approval evidence. |
 | 9 | `STRATEGY-COMPARISON` | `in_review:codex/strategy-comparison` | `BACKTEST-LAB-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION` | Comparison API/UI, contracts, tests | Compares strategies by return, drawdown, turnover, time in cash, confidence, and warnings; supports sorting/filtering; keeps comparison derived from persisted result summaries. |
 | 10 | `AUDIT-EVENTS-FOUNDATION` | `in_review:codex/audit-events-foundation` | none | Audit event model/API helpers, tests | Records account-scoped audit events for strategy creation, validation, decisions, backtests, confidence changes, order previews, paper submissions, and Alpaca request metadata. |
 
@@ -180,4 +180,14 @@ Status: in_review
 Files changed: contracts, API schemas/routes, audit event helper module, API tests, Audit & Health UI, CSS
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; git diff --check; browser validation on http://localhost:3000
 Notes: Adds deterministic account-scoped audit event records for strategy creation, validation, decisions, backtests, confidence changes, order previews, paper submissions, and Alpaca request metadata. Audit events include actor, object, outcome, reason codes, idempotency key, and request metadata with raw provider payloads omitted.
+```
+
+```text
+Slice: PAPER-ORDER-SUBMIT-RECONCILE
+Branch: claude/paper-order-submit-reconcile-impl
+Owner: Claude
+Status: in_review
+Files changed: contracts, API schemas/routes, paper orders module, Alpaca paper orders gateway, API tests, worker job metadata, worker tests, Paper Deployment UI, CSS, design spec
+Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; git diff --check; API smoke checks against /accounts/:id/strategies/:sid/paper-orders, /paper-orders, /paper-orders/:pid/reconcile; browser validation on http://localhost:8766
+Notes: Server re-builds the preview on submit and verifies preview_id and approved status before any gateway call. Deterministic client_order_id (co-{preview_id}) makes resubmits idempotent at both store and gateway. Reconcile endpoint pulls fresh status/fill via fetch_order and appends provider request metadata. Static gateway rejects non-paper mode at the boundary. Paper Orders UI section renders client_order_id, status chip, fill summary, and approver evidence.
 ```

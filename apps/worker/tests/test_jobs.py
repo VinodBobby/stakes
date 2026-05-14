@@ -1,6 +1,13 @@
 import unittest
 
-from app.jobs import AccountSyncJob, BacktestJob, JobContext, OrderPreviewJob
+from app.jobs import (
+    AccountSyncJob,
+    BacktestJob,
+    JobContext,
+    OrderPreviewJob,
+    PaperOrderReconcileJob,
+    PaperOrderSubmitJob,
+)
 
 
 class JobContextTests(unittest.TestCase):
@@ -85,4 +92,45 @@ class JobContextTests(unittest.TestCase):
             job.request_key(),
             "platform-account-id:strat-aapl-cash-v1:"
             "dec-strat-aapl-cash-v1:order_preview",
+        )
+
+    def test_paper_order_submit_job_request_key(self) -> None:
+        context = JobContext(
+            job_name="paper_execution",
+            platform_account_id="platform-account-id",
+            requested_by_user_id="user-id",
+            trace_id="trace-id",
+        )
+        job = PaperOrderSubmitJob(
+            context=context,
+            strategy_id="strat-aapl-cash",
+            strategy_version_id="strat-aapl-cash-v1",
+            decision_id="dec-strat-aapl-cash-v1",
+            preview_id="op-dec-strat-aapl-cash-v1",
+            connected_financial_account_id="cfa-paper-lab",
+        )
+
+        self.assertEqual(job.context.queue_name(), "stakes:paper_execution")
+        self.assertEqual(
+            job.request_key(),
+            "platform-account-id:op-dec-strat-aapl-cash-v1:paper_order_submit",
+        )
+
+    def test_paper_order_reconcile_job_request_key(self) -> None:
+        context = JobContext(
+            job_name="paper_execution",
+            platform_account_id="platform-account-id",
+            requested_by_user_id="user-id",
+            trace_id="trace-id",
+        )
+        job = PaperOrderReconcileJob(
+            context=context,
+            paper_order_id="po-op-dec-strat-aapl-cash-v1",
+            client_order_id="co-op-dec-strat-aapl-cash-v1",
+        )
+
+        self.assertEqual(job.context.queue_name(), "stakes:paper_execution")
+        self.assertEqual(
+            job.request_key(),
+            "platform-account-id:co-op-dec-strat-aapl-cash-v1:paper_order_reconcile",
         )

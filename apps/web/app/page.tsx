@@ -150,6 +150,18 @@ type StrategyComparison = {
   warnings: string[];
 };
 
+type PaperOrderRow = {
+  clientOrderId: string;
+  side: "buy" | "sell";
+  notional: string;
+  status: "accepted" | "filled" | "partially_filled" | "rejected" | "cancelled";
+  filledQuantity: string;
+  averageFillPrice: string;
+  approverUserId: string;
+  submittedAt: string;
+  reconciledAt: string | null;
+};
+
 type Deployment = {
   id: string;
   platformAccountId: string;
@@ -167,6 +179,7 @@ type Deployment = {
   projectedCashAllocation: string;
   gateSummary: string;
   rejectionReasons: string[];
+  paperOrders: PaperOrderRow[];
 };
 
 type AuditEvent = {
@@ -395,6 +408,10 @@ const screenTemplates: ScreenTemplate[] = [
     group: "Execution",
     api: [
       "POST /accounts/:platformAccountId/strategies/:strategyId/order-preview",
+      "POST /accounts/:platformAccountId/strategies/:strategyId/paper-orders",
+      "GET /accounts/:platformAccountId/paper-orders",
+      "GET /accounts/:platformAccountId/paper-orders/:paperOrderId",
+      "POST /accounts/:platformAccountId/paper-orders/:paperOrderId/reconcile",
       "POST /accounts/:platformAccountId/deployments/paper",
       "GET /accounts/:platformAccountId/deployments",
       "POST /accounts/:platformAccountId/deployments/:deploymentId/pause",
@@ -410,8 +427,10 @@ const screenTemplates: ScreenTemplate[] = [
       "risk gates",
       "projected cash impact",
       "rejection reasons",
-      "orders",
-      "fills",
+      "client order ID",
+      "approval evidence",
+      "fill summary",
+      "reconciliation status",
       "pause/resume state",
     ],
   },
@@ -1101,6 +1120,19 @@ const deployments: Deployment[] = [
     projectedCashAllocation: "0.0%",
     gateSummary: "5 passed, 1 blocked",
     rejectionReasons: ["INSUFFICIENT_CASH_AFTER_BUFFER"],
+    paperOrders: [
+      {
+        clientOrderId: "co-op-dec-strat-spy-cash-v1",
+        side: "buy",
+        notional: "$48,200",
+        status: "filled",
+        filledQuantity: "78",
+        averageFillPrice: "$617.95",
+        approverUserId: "user-admin-operator",
+        submittedAt: "2026-05-13 15:35",
+        reconciledAt: "2026-05-13 15:36",
+      },
+    ],
   },
 ];
 
@@ -3200,6 +3232,58 @@ function PaperDeploymentsScreen({
             )),
           )}
           <span>No order submitted from preview</span>
+        </div>
+      </section>
+      <section className="surface">
+        <h3>Paper Orders</h3>
+        {deployments.every((deployment) => deployment.paperOrders.length === 0) ? (
+          <EmptyState label="No paper orders submitted yet." />
+        ) : (
+          <div className="table paper-orders-table">
+            <div className="table-row table-head">
+              <span>Client order ID</span>
+              <span>Side</span>
+              <span>Notional</span>
+              <span>Status</span>
+              <span>Filled qty</span>
+              <span>Avg fill price</span>
+              <span>Approver</span>
+              <span>Reconciled</span>
+            </div>
+            {deployments.flatMap((deployment) =>
+              deployment.paperOrders.map((order) => (
+                <div
+                  className="table-row"
+                  key={`${deployment.id}-${order.clientOrderId}`}
+                >
+                  <span>{order.clientOrderId}</span>
+                  <span>{order.side}</span>
+                  <span>{order.notional}</span>
+                  <span>
+                    <StatusChip
+                      label={order.status}
+                      tone={
+                        order.status === "filled"
+                          ? "good"
+                          : order.status === "rejected" ||
+                              order.status === "cancelled"
+                            ? "warn"
+                            : "neutral"
+                      }
+                    />
+                  </span>
+                  <span>{order.filledQuantity}</span>
+                  <span>{order.averageFillPrice}</span>
+                  <span>{order.approverUserId}</span>
+                  <span>{order.reconciledAt ?? "pending"}</span>
+                </div>
+              )),
+            )}
+          </div>
+        )}
+        <div className="data-list wide">
+          <span>Deterministic client_order_id from preview_id</span>
+          <span>Linked to decision, confidence, risk gate, approval</span>
         </div>
       </section>
     </div>
