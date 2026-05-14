@@ -488,6 +488,48 @@ export const PaperOrderPreviewSchema = z.object({
 });
 export type PaperOrderPreview = z.infer<typeof PaperOrderPreviewSchema>;
 
+export const AuditEventActionSchema = z.enum([
+  "strategy.created",
+  "strategy.validation_completed",
+  "decision.evaluated",
+  "backtest.completed",
+  "confidence.changed",
+  "order_preview.created",
+  "paper_order.submitted",
+  "alpaca.request_recorded",
+]);
+export type AuditEventAction = z.infer<typeof AuditEventActionSchema>;
+
+export const AuditEventObjectTypeSchema = z.enum([
+  "strategy",
+  "validation",
+  "decision",
+  "backtest",
+  "confidence",
+  "order_preview",
+  "paper_order",
+  "alpaca_request",
+]);
+export type AuditEventObjectType = z.infer<
+  typeof AuditEventObjectTypeSchema
+>;
+
+export const AuditEventSchema = z.object({
+  auditEventId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  actorType: z.enum(["user", "system", "provider"]),
+  actorId: z.string().min(1),
+  action: AuditEventActionSchema,
+  objectType: AuditEventObjectTypeSchema,
+  objectId: z.string().min(1),
+  outcome: z.enum(["succeeded", "blocked", "failed"]),
+  reasonCodes: z.array(z.string()),
+  requestMetadata: AlpacaRequestMetadataSchema.nullable(),
+  idempotencyKey: z.string().min(1),
+  occurredAt: z.string().datetime(),
+});
+export type AuditEvent = z.infer<typeof AuditEventSchema>;
+
 export const HealthResponseSchema = z.object({
   service: z.string(),
   status: z.literal("ok"),

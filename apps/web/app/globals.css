@@ -505,6 +505,11 @@ code {
   min-width: 760px;
 }
 
+.audit-table .table-row {
+  grid-template-columns: 0.85fr 0.65fr 1fr 1fr 1.3fr 1.2fr;
+  min-width: 760px;
+}
+
 .status-stack {
   display: flex;
   flex-wrap: wrap;

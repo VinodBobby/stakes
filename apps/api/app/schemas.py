@@ -354,3 +354,36 @@ class PaperOrderPreviewResponse(BaseModel):
     rejection_reasons: list[str]
     submitted: Literal[False]
     created_at: str
+
+
+class AuditEventResponse(BaseModel):
+    audit_event_id: str
+    platform_account_id: str
+    actor_type: Literal["user", "system", "provider"]
+    actor_id: str
+    action: Literal[
+        "strategy.created",
+        "strategy.validation_completed",
+        "decision.evaluated",
+        "backtest.completed",
+        "confidence.changed",
+        "order_preview.created",
+        "paper_order.submitted",
+        "alpaca.request_recorded",
+    ]
+    object_type: Literal[
+        "strategy",
+        "validation",
+        "decision",
+        "backtest",
+        "confidence",
+        "order_preview",
+        "paper_order",
+        "alpaca_request",
+    ]
+    object_id: str
+    outcome: Literal["succeeded", "blocked", "failed"]
+    reason_codes: list[str]
+    request_metadata: AlpacaRequestMetadataResponse | None
+    idempotency_key: str
+    occurred_at: str

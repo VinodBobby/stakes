@@ -3,6 +3,7 @@ from typing import Literal
 from fastapi import FastAPI
 
 from app.alpaca import validate_alpaca_assets
+from app.audit_events import list_audit_events
 from app.backtests import (
     get_backtest_result,
     run_single_stock_backtest,
@@ -16,6 +17,7 @@ from app.order_previews import sample_paper_order_preview
 from app.portfolio import refresh_alpaca_portfolio, sample_current_portfolio
 from app.schemas import (
     AssetValidationResponse,
+    AuditEventResponse,
     BacktestResultResponse,
     CreateBacktestRequest,
     CreateStrategyRequest,
@@ -208,3 +210,41 @@ def strategy_order_preview(
     strategy_id: str,
 ) -> PaperOrderPreviewResponse:
     return sample_paper_order_preview(platform_account_id, strategy_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/audit-events",
+    response_model=list[AuditEventResponse],
+)
+def audit_events(
+    platform_account_id: str,
+    action: Literal[
+        "strategy.created",
+        "strategy.validation_completed",
+        "decision.evaluated",
+        "backtest.completed",
+        "confidence.changed",
+        "order_preview.created",
+        "paper_order.submitted",
+        "alpaca.request_recorded",
+    ]
+    | None = None,
+    object_type: Literal[
+        "strategy",
+        "validation",
+        "decision",
+        "backtest",
+        "confidence",
+        "order_preview",
+        "paper_order",
+        "alpaca_request",
+    ]
+    | None = None,
+    outcome: Literal["succeeded", "blocked", "failed"] | None = None,
+) -> list[AuditEventResponse]:
+    return list_audit_events(
+        platform_account_id,
+        action=action,
+        object_type=object_type,
+        outcome=outcome,
+    )

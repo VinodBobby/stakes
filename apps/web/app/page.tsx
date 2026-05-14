@@ -170,12 +170,33 @@ type Deployment = {
 };
 
 type AuditEvent = {
-  id: string;
+  auditEventId: string;
   platformAccountId: string;
-  actor: string;
-  action: string;
-  object: string;
-  timestamp: string;
+  actorType: "user" | "system" | "provider";
+  actorId: string;
+  action:
+    | "strategy.created"
+    | "strategy.validation_completed"
+    | "decision.evaluated"
+    | "backtest.completed"
+    | "confidence.changed"
+    | "order_preview.created"
+    | "paper_order.submitted"
+    | "alpaca.request_recorded";
+  objectType:
+    | "strategy"
+    | "validation"
+    | "decision"
+    | "backtest"
+    | "confidence"
+    | "order_preview"
+    | "paper_order"
+    | "alpaca_request";
+  objectId: string;
+  outcome: "succeeded" | "blocked" | "failed";
+  reasonCodes: string[];
+  requestId?: string;
+  occurredAt: string;
 };
 
 type Job = {
@@ -408,9 +429,16 @@ const screenTemplates: ScreenTemplate[] = [
     ],
     data: [
       "actor",
+      "actor type",
       "profile type",
       "account context",
       "action type",
+      "object type",
+      "outcome",
+      "reason codes",
+      "idempotency key",
+      "Alpaca request metadata",
+      "raw provider payload omitted",
       "job state",
       "data freshness",
       "risk blocks",
@@ -1078,28 +1106,65 @@ const deployments: Deployment[] = [
 
 const auditEvents: AuditEvent[] = [
   {
-    id: "aud-001",
+    auditEventId: "aud-strategy-created",
     platformAccountId: platformAccounts[0]?.id ?? "",
-    actor: "Admin Operator",
-    action: "selected_account_context",
-    object: "Internal Strategy Lab",
-    timestamp: "2026-05-10 13:43",
+    actorType: "user",
+    actorId: "admin-operator",
+    action: "strategy.created",
+    objectType: "strategy",
+    objectId: "strat-aapl-cash",
+    outcome: "succeeded",
+    reasonCodes: ["STRATEGY_VERSION_CREATED"],
+    occurredAt: "2026-05-13 15:40",
   },
   {
-    id: "aud-002",
+    auditEventId: "aud-decision-blocked",
     platformAccountId: platformAccounts[0]?.id ?? "",
-    actor: "Strategy Analyst",
-    action: "created_ai_strategy_proposal",
-    object: "Risk-adjusted momentum",
-    timestamp: "2026-05-10 12:22",
+    actorType: "system",
+    actorId: "stakes-api",
+    action: "decision.evaluated",
+    objectType: "decision",
+    objectId: "dec-strat-aapl-cash-current",
+    outcome: "blocked",
+    reasonCodes: ["PORTFOLIO_STALE_OR_UNRECONCILED"],
+    occurredAt: "2026-05-13 15:42",
   },
   {
-    id: "aud-003",
+    auditEventId: "aud-order-preview",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    actorType: "system",
+    actorId: "stakes-api",
+    action: "order_preview.created",
+    objectType: "order_preview",
+    objectId: "prev-strat-aapl-cash-current",
+    outcome: "blocked",
+    reasonCodes: ["INSUFFICIENT_CASH_AFTER_BUFFER"],
+    occurredAt: "2026-05-13 15:45",
+  },
+  {
+    auditEventId: "aud-alpaca-request",
+    platformAccountId: platformAccounts[0]?.id ?? "",
+    actorType: "provider",
+    actorId: "alpaca-paper",
+    action: "alpaca.request_recorded",
+    objectType: "alpaca_request",
+    objectId: "alpaca-assets-paper-aapl",
+    outcome: "succeeded",
+    reasonCodes: ["RAW_PROVIDER_PAYLOAD_NOT_STORED"],
+    requestId: "alpaca-assets-paper-aapl",
+    occurredAt: "2026-05-13 15:47",
+  },
+  {
+    auditEventId: "aud-etf-kill-switch",
     platformAccountId: platformAccounts[1]?.id ?? "",
-    actor: "Admin Operator",
-    action: "activated_kill_switch",
-    object: "ETF Rotation Desk",
-    timestamp: "2026-05-09 17:15",
+    actorType: "user",
+    actorId: "admin-operator",
+    action: "strategy.validation_completed",
+    objectType: "validation",
+    objectId: "val-strat-qqq-cash-v1",
+    outcome: "succeeded",
+    reasonCodes: ["RULE_SCHEMA_VALIDATED", "ASSET_VALIDATION_PASSED"],
+    occurredAt: "2026-05-13 15:41",
   },
 ];
 
@@ -3159,21 +3224,42 @@ function AuditHealthScreen({
       </div>
       <section className="surface">
         <h3>Audit Timeline</h3>
-        <div className="table">
+        <div className="table audit-table">
           <div className="table-row table-head">
             <span>Time</span>
+            <span>Outcome</span>
             <span>Actor</span>
             <span>Action</span>
             <span>Object</span>
+            <span>Evidence</span>
           </div>
           {auditEvents.map((event) => (
-            <div className="table-row" key={event.id}>
-              <span>{event.timestamp}</span>
-              <span>{event.actor}</span>
+            <div className="table-row" key={event.auditEventId}>
+              <span>{event.occurredAt}</span>
+              <span>
+                <StatusChip
+                  label={event.outcome}
+                  tone={event.outcome === "succeeded" ? "good" : "warn"}
+                />
+              </span>
+              <span>
+                {event.actorType}: {event.actorId}
+              </span>
               <span>{event.action}</span>
-              <span>{event.object}</span>
+              <span>
+                {event.objectType}: {event.objectId}
+              </span>
+              <span>{event.requestId ?? event.reasonCodes[0]}</span>
             </div>
           ))}
+        </div>
+        <div className="data-list wide">
+          {auditEvents.map((event) => (
+            <span key={`${event.auditEventId}-reason`}>
+              {event.auditEventId}: {event.reasonCodes.join(", ")}
+            </span>
+          ))}
+          <span>Raw Alpaca payloads omitted</span>
         </div>
       </section>
       <section className="surface">
