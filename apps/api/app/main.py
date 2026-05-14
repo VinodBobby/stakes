@@ -14,6 +14,12 @@ from app.confidence import sample_strategy_confidence_history
 from app.config import settings
 from app.decisions import sample_single_stock_decision
 from app.order_previews import sample_paper_order_preview
+from app.paper_orders import (
+    get_paper_order,
+    list_paper_orders,
+    reconcile_paper_order,
+    submit_paper_order,
+)
 from app.portfolio import refresh_alpaca_portfolio, sample_current_portfolio
 from app.schemas import (
     AssetValidationResponse,
@@ -23,7 +29,9 @@ from app.schemas import (
     CreateStrategyRequest,
     HealthResponse,
     MeResponse,
+    PaperOrderApprovalRequest,
     PaperOrderPreviewResponse,
+    PaperOrderResponse,
     PortfolioSnapshotResponse,
     SingleStockDecisionResponse,
     StrategyComparisonItemResponse,
@@ -210,6 +218,58 @@ def strategy_order_preview(
     strategy_id: str,
 ) -> PaperOrderPreviewResponse:
     return sample_paper_order_preview(platform_account_id, strategy_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/strategies/{strategy_id}/paper-orders",
+    response_model=PaperOrderResponse,
+    status_code=201,
+)
+def submit_strategy_paper_order(
+    platform_account_id: str,
+    strategy_id: str,
+    request: PaperOrderApprovalRequest,
+) -> PaperOrderResponse:
+    return submit_paper_order(
+        platform_account_id=platform_account_id,
+        strategy_id=strategy_id,
+        request=request,
+    )
+
+
+@app.get(
+    "/accounts/{platform_account_id}/paper-orders",
+    response_model=list[PaperOrderResponse],
+)
+def list_account_paper_orders(
+    platform_account_id: str,
+) -> list[PaperOrderResponse]:
+    return list_paper_orders(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/paper-orders/{paper_order_id}",
+    response_model=PaperOrderResponse,
+)
+def paper_order_detail(
+    platform_account_id: str,
+    paper_order_id: str,
+) -> PaperOrderResponse:
+    return get_paper_order(platform_account_id, paper_order_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/reconcile",
+    response_model=PaperOrderResponse,
+)
+def reconcile_account_paper_order(
+    platform_account_id: str,
+    paper_order_id: str,
+) -> PaperOrderResponse:
+    return reconcile_paper_order(
+        platform_account_id=platform_account_id,
+        paper_order_id=paper_order_id,
+    )
 
 
 @app.get(

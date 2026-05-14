@@ -488,6 +488,66 @@ export const PaperOrderPreviewSchema = z.object({
 });
 export type PaperOrderPreview = z.infer<typeof PaperOrderPreviewSchema>;
 
+export const PaperOrderApprovalRequestSchema = z.object({
+  previewId: z.string().min(1),
+  approverUserId: z.string().min(1),
+  approvedAt: z.string().min(1),
+});
+export type PaperOrderApprovalRequest = z.infer<
+  typeof PaperOrderApprovalRequestSchema
+>;
+
+export const PaperOrderApprovalSchema = z.object({
+  approvalId: z.string().min(1),
+  approverUserId: z.string().min(1),
+  approvedAt: z.string().min(1),
+});
+export type PaperOrderApproval = z.infer<typeof PaperOrderApprovalSchema>;
+
+export const PaperOrderFillSchema = z.object({
+  filledQuantity: z.number().nonnegative(),
+  averageFillPrice: z.number().positive().nullable(),
+  filledAt: z.string().datetime().nullable(),
+});
+export type PaperOrderFill = z.infer<typeof PaperOrderFillSchema>;
+
+export const PaperOrderStatusSchema = z.enum([
+  "accepted",
+  "filled",
+  "partially_filled",
+  "rejected",
+  "cancelled",
+]);
+export type PaperOrderStatus = z.infer<typeof PaperOrderStatusSchema>;
+
+export const PaperOrderSideSchema = z.enum(["buy", "sell"]);
+export type PaperOrderSide = z.infer<typeof PaperOrderSideSchema>;
+
+export const PaperOrderSchema = z.object({
+  paperOrderId: z.string().min(1),
+  clientOrderId: z.string().min(1),
+  providerOrderId: z.string().min(1).nullable(),
+  platformAccountId: z.string().min(1),
+  strategyId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  decisionId: z.string().min(1),
+  previewId: z.string().min(1),
+  confidenceId: z.string().min(1),
+  connectedFinancialAccountId: z.string().min(1),
+  symbol: z.string().min(1),
+  side: PaperOrderSideSchema,
+  notional: z.number().nonnegative(),
+  status: PaperOrderStatusSchema,
+  filled: PaperOrderFillSchema,
+  riskCheckStatus: z.literal("passed"),
+  gateSummary: z.array(OrderPreviewGateSchema),
+  approval: PaperOrderApprovalSchema,
+  providerRequestMetadata: z.array(AlpacaRequestMetadataSchema),
+  submittedAt: z.string().datetime(),
+  reconciledAt: z.string().datetime().nullable(),
+});
+export type PaperOrder = z.infer<typeof PaperOrderSchema>;
+
 export const AuditEventActionSchema = z.enum([
   "strategy.created",
   "strategy.validation_completed",
