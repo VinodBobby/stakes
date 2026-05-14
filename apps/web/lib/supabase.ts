@@ -16,3 +16,10 @@ export function getSupabaseClient() {
   return browserClient;
 }
 
+export function getAuthRedirectUrl() {
+  if (typeof window === "undefined") {
+    return undefined;
+  }
+
+  return new URL("/", window.location.origin).toString();
+}

@@ -31,7 +31,7 @@ import {
   type UserProfile,
   stakesApi,
 } from "../lib/api";
-import { getSupabaseClient } from "../lib/supabase";
+import { getAuthRedirectUrl, getSupabaseClient } from "../lib/supabase";
 import {
   LineChart,
   AreaChart,
@@ -1862,6 +1862,7 @@ function deploymentsFromPaperOrders(orders: PaperOrder[]): Deployment[] {
 
 export default function Home() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [isRestoringSession, setIsRestoringSession] = useState(true);
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [accountRows, setAccountRows] = useState<PlatformAccountView[]>([]);
@@ -1993,21 +1994,7 @@ export default function Home() {
     }
   }
 
-  async function handleLogin(email: string, password: string) {
-    const supabase = getSupabaseClient();
-    let token: string | null = null;
-
-    if (supabase) {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email,
-        password,
-      });
-      if (error) {
-        throw new Error(error.message);
-      }
-      token = data.session?.access_token ?? null;
-    }
-
+  async function loadAuthenticatedUser(token: string | null) {
     const [me, nextProfile, nextAccounts] = await Promise.all([
       stakesApi.me(token),
       stakesApi.profile(token),
@@ -2028,6 +2015,123 @@ export default function Home() {
     setActiveScreenId("account-dashboard");
   }
 
+  async function handleLogin(email: string, password: string) {
+    const supabase = getSupabaseClient();
+    let token: string | null = null;
+
+    if (supabase) {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+      });
+      if (error) {
+        throw new Error(error.message);
+      }
+      token = data.session?.access_token ?? null;
+    }
+
+    await loadAuthenticatedUser(token);
+  }
+
+  async function handleCreateAccount(email: string, password: string) {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      throw new Error("Supabase Auth is required to create accounts.");
+    }
+
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: {
+        emailRedirectTo: getAuthRedirectUrl(),
+      },
+    });
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    const token = data.session?.access_token ?? null;
+    if (token) {
+      await loadAuthenticatedUser(token);
+      return undefined;
+    }
+
+    return "Account created. Check your email to confirm it before signing in.";
+  }
+
+  async function handleGoogleLogin() {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      throw new Error("Supabase Auth is required for Google login.");
+    }
+
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: getAuthRedirectUrl(),
+      },
+    });
+    if (error) {
+      throw new Error(error.message);
+    }
+  }
+
+  useEffect(() => {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      setIsRestoringSession(false);
+      return;
+    }
+
+    let isCurrent = true;
+
+    supabase.auth
+      .getSession()
+      .then(async ({ data, error }) => {
+        if (!isCurrent) {
+          return;
+        }
+        if (error) {
+          setIsRestoringSession(false);
+          return;
+        }
+        const token = data.session?.access_token ?? null;
+        if (token) {
+          await loadAuthenticatedUser(token);
+        }
+        if (isCurrent) {
+          setIsRestoringSession(false);
+        }
+      })
+      .catch(() => {
+        if (isCurrent) {
+          setIsRestoringSession(false);
+        }
+      });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT") {
+        setIsLoggedIn(false);
+        setSessionToken(null);
+        setProfile(null);
+        setStrategies([]);
+        return;
+      }
+
+      const token = session?.access_token ?? null;
+      if (event === "SIGNED_IN" && token) {
+        void loadAuthenticatedUser(token);
+      }
+    });
+
+    return () => {
+      isCurrent = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
   useEffect(() => {
     if (!isLoggedIn || !profile) {
       return;
@@ -2044,8 +2148,33 @@ export default function Home() {
   }, [isLoggedIn, profile, selectedAdminAccountId, sessionToken]);
 
   // Show login screen if not logged in
+  if (isRestoringSession) {
+    return (
+      <div className="login-shell">
+        <div className="app-shell">
+          <div className="login-surface">
+            <header>
+              <div className="eyebrow" style={{ textAlign: "center" }}>
+                Internal Platform
+              </div>
+              <h1>Stakes</h1>
+              <p>Restoring session...</p>
+            </header>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!isLoggedIn || !profile) {
-    return <LoginScreen onLogin={handleLogin} />;
+    return (
+      <LoginScreen
+        isSupabaseConfigured={getSupabaseClient() !== null}
+        onCreateAccount={handleCreateAccount}
+        onGoogleLogin={handleGoogleLogin}
+        onLogin={handleLogin}
+      />
+    );
   }
 
   const platformAccountRows = accountRows.length > 0 ? accountRows : platformAccounts;

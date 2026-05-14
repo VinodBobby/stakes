@@ -836,6 +836,60 @@ code {
   text-align: center;
 }
 
+.auth-mode-switch {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+}
+
+.auth-mode-switch button {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  flex: 1;
+  min-height: 32px;
+  padding: 0 10px;
+}
+
+.auth-mode-switch button.is-active {
+  background: #ffffff;
+  color: var(--foreground);
+}
+
+.oauth-button {
+  background: #ffffff;
+  color: var(--foreground);
+}
+
+.oauth-button:hover {
+  background: var(--panel-soft);
+}
+
+.oauth-button:disabled {
+  background: var(--panel-soft);
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.login-divider {
+  align-items: center;
+  color: var(--muted);
+  display: flex;
+  font-size: 12px;
+  gap: 10px;
+}
+
+.login-divider::before,
+.login-divider::after {
+  background: var(--border);
+  content: "";
+  flex: 1;
+  height: 1px;
+}
+
 .login-form {
   display: grid;
   gap: 16px;
@@ -856,6 +910,15 @@ code {
   border: 1px solid var(--danger-border);
   border-radius: 4px;
   color: var(--danger);
+  font-size: 13px;
+  padding: 10px 12px;
+}
+
+.login-notice {
+  background: var(--success-bg);
+  border: 1px solid var(--success-border);
+  border-radius: 4px;
+  color: var(--success);
   font-size: 13px;
   padding: 10px 12px;
 }
