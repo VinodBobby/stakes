@@ -15,6 +15,28 @@ class MeTests(unittest.TestCase):
         self.assertEqual(body["profile_type"], "admin")
         self.assertEqual(len(body["accessible_platform_account_ids"]), 2)
 
+    def test_deployed_web_origin_can_preflight_authenticated_me_request(
+        self,
+    ) -> None:
+        client = TestClient(app)
+
+        for origin in ("https://stakes.vinod.one", "https://stakes-app.vercel.app"):
+            with self.subTest(origin=origin):
+                response = client.options(
+                    "/me",
+                    headers={
+                        "Origin": origin,
+                        "Access-Control-Request-Method": "GET",
+                        "Access-Control-Request-Headers": "authorization",
+                    },
+                )
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    response.headers["access-control-allow-origin"],
+                    origin,
+                )
+
     def test_profile_and_accounts_are_available(self) -> None:
         client = TestClient(app)
 
