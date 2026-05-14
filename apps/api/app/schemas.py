@@ -298,3 +298,37 @@ class BacktestResultResponse(BaseModel):
     warnings: list[str]
     started_at: str
     completed_at: str | None
+
+
+class OrderPreviewGateResponse(BaseModel):
+    gate: Literal["decision", "confidence", "portfolio", "account", "cash", "asset"]
+    status: Literal["passed", "blocked"]
+    reason_codes: list[str]
+
+
+class OrderPreviewAllocationResponse(BaseModel):
+    symbol: str
+    current_allocation_pct: float
+    projected_allocation_pct: float
+    target_allocation_pct: float
+
+
+class PaperOrderPreviewResponse(BaseModel):
+    preview_id: str
+    platform_account_id: str
+    strategy_id: str
+    strategy_version_id: str
+    decision_id: str
+    connected_financial_account_id: str
+    symbol: str
+    side: Literal["buy", "sell"] | None
+    status: Literal["approved", "rejected"]
+    estimated_notional: float
+    estimated_cash_impact: float
+    projected_cash_balance: float
+    projected_cash_allocation_pct: float
+    projected_allocation: OrderPreviewAllocationResponse
+    gates: list[OrderPreviewGateResponse]
+    rejection_reasons: list[str]
+    submitted: Literal[False]
+    created_at: str

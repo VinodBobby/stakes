@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Literal
+
+from fastapi import HTTPException
+
+from app.decisions import sample_single_stock_decision
+from app.portfolio import sample_current_portfolio
+from app.schemas import (
+    OrderPreviewAllocationResponse,
+    OrderPreviewGateResponse,
+    PaperOrderPreviewResponse,
+    PortfolioSnapshotResponse,
+    SingleStockDecisionResponse,
+    SingleStockStrategyVersionResponse,
+)
+from app.strategies import sample_strategy_versions
+
+MIN_PREVIEW_CONFIDENCE_SCORE = 40
+
+
+def _timestamp() -> str:
+    return datetime(2026, 5, 13, 15, 30, tzinfo=UTC).isoformat().replace(
+        "+00:00", "Z"
+    )
+
+
+def _holding_market_value(portfolio: PortfolioSnapshotResponse, symbol: str) -> float:
+    for holding in portfolio.holdings:
+        if holding.symbol == symbol:
+            return holding.market_value
+    return 0
+
+
+def _allocation_pct(market_value: float, total_equity: float) -> float:
+    if total_equity <= 0:
+        return 0
+    return round((market_value / total_equity) * 100, 2)
+
+
+def _gate(
+    gate: Literal["decision", "confidence", "portfolio", "account", "cash", "asset"],
+    reason_codes: list[str],
+) -> OrderPreviewGateResponse:
+    return OrderPreviewGateResponse(
+        gate=gate,
+        status="blocked" if reason_codes else "passed",
+        reason_codes=reason_codes,
+    )
+
+
+def _strategy_for(
+    platform_account_id: str,
+    strategy_id: str,
+) -> SingleStockStrategyVersionResponse:
+    strategy = next(
+        (
+            strategy
+            for strategy in sample_strategy_versions(platform_account_id)
+            if strategy.strategy_id == strategy_id
+        ),
+        None,
+    )
+    if strategy is None:
+        raise HTTPException(status_code=404, detail="STRATEGY_NOT_FOUND")
+    if strategy.strategy_type != "single_stock_vs_cash":
+        raise HTTPException(status_code=422, detail="SINGLE_STOCK_STRATEGY_REQUIRED")
+    return strategy
+
+
+def build_paper_order_preview(
+    *,
+    platform_account_id: str,
+    connected_financial_account_id: str,
+    strategy: SingleStockStrategyVersionResponse,
+    decision: SingleStockDecisionResponse,
+    portfolio: PortfolioSnapshotResponse,
+) -> PaperOrderPreviewResponse:
+    symbol = strategy.universe_symbols[0]
+    current_market_value = _holding_market_value(portfolio, symbol)
+    target_market_value = round(
+        portfolio.total_equity * strategy.target_stock_allocation_pct / 100,
+        2,
+    )
+    notional_delta = round(target_market_value - current_market_value, 2)
+
+    side: Literal["buy", "sell"] | None
+    if notional_delta > 0:
+        side = "buy"
+    elif notional_delta < 0:
+        side = "sell"
+    else:
+        side = None
+
+    estimated_notional = abs(notional_delta)
+    estimated_cash_impact = estimated_notional if side == "buy" else -estimated_notional
+    projected_cash_balance = round(portfolio.cash_balance - estimated_cash_impact, 2)
+    projected_symbol_market_value = round(current_market_value + notional_delta, 2)
+    projected_cash_allocation_pct = _allocation_pct(
+        projected_cash_balance,
+        portfolio.total_equity,
+    )
+    minimum_cash_balance = round(
+        portfolio.total_equity * strategy.cash_buffer_pct / 100,
+        2,
+    )
+
+    portfolio_is_eligible = (
+        portfolio.freshness_status == "fresh"
+        and portfolio.reconciliation_status == "reconciled"
+        and all(holding.data_status == "fresh" for holding in portfolio.holdings)
+    )
+
+    gates = [
+        _gate(
+            "decision",
+            []
+            if decision.order_intent_allowed and decision.risk_check_status == "passed"
+            else ["DECISION_ORDER_INTENT_NOT_ALLOWED", *decision.risk_reason_codes],
+        ),
+        _gate(
+            "confidence",
+            []
+            if decision.confidence_snapshot.score >= MIN_PREVIEW_CONFIDENCE_SCORE
+            else ["CONFIDENCE_BELOW_PREVIEW_THRESHOLD"],
+        ),
+        _gate(
+            "portfolio",
+            [] if portfolio_is_eligible else ["PORTFOLIO_STATE_NOT_ELIGIBLE"],
+        ),
+        _gate(
+            "account",
+            []
+            if (
+                portfolio.provider == "Alpaca"
+                and portfolio.provider_environment == "paper"
+                and portfolio.connected_financial_account_id
+                == connected_financial_account_id
+            )
+            else ["ALPACA_PAPER_ACCOUNT_REQUIRED"],
+        ),
+        _gate(
+            "cash",
+            []
+            if side != "buy" or projected_cash_balance >= minimum_cash_balance
+            else ["INSUFFICIENT_CASH_AFTER_BUFFER"],
+        ),
+        _gate(
+            "asset",
+            []
+            if strategy.asset_validation.status == "validated"
+            and strategy.asset_validation.tradable
+            else ["ASSET_VALIDATION_BLOCKED"],
+        ),
+    ]
+    rejection_reasons = [
+        reason_code for gate in gates for reason_code in gate.reason_codes
+    ]
+
+    if side is None and not rejection_reasons:
+        rejection_reasons.append("NO_ORDER_NEEDED")
+
+    return PaperOrderPreviewResponse(
+        preview_id=f"op-{decision.decision_id}",
+        platform_account_id=platform_account_id,
+        strategy_id=strategy.strategy_id,
+        strategy_version_id=strategy.strategy_version_id,
+        decision_id=decision.decision_id,
+        connected_financial_account_id=connected_financial_account_id,
+        symbol=symbol,
+        side=side,
+        status="rejected" if rejection_reasons else "approved",
+        estimated_notional=round(estimated_notional, 2),
+        estimated_cash_impact=round(estimated_cash_impact, 2),
+        projected_cash_balance=projected_cash_balance,
+        projected_cash_allocation_pct=projected_cash_allocation_pct,
+        projected_allocation=OrderPreviewAllocationResponse(
+            symbol=symbol,
+            current_allocation_pct=decision.current_stock_allocation_pct,
+            projected_allocation_pct=_allocation_pct(
+                projected_symbol_market_value,
+                portfolio.total_equity,
+            ),
+            target_allocation_pct=decision.target_stock_allocation_pct,
+        ),
+        gates=gates,
+        rejection_reasons=rejection_reasons,
+        submitted=False,
+        created_at=_timestamp(),
+    )
+
+
+def sample_paper_order_preview(
+    platform_account_id: str,
+    strategy_id: str,
+) -> PaperOrderPreviewResponse:
+    strategy = _strategy_for(platform_account_id, strategy_id)
+    portfolio = sample_current_portfolio(platform_account_id)
+    decision = sample_single_stock_decision(platform_account_id, strategy_id)
+    return build_paper_order_preview(
+        platform_account_id=platform_account_id,
+        connected_financial_account_id=portfolio.connected_financial_account_id,
+        strategy=strategy,
+        decision=decision,
+        portfolio=portfolio,
+    )

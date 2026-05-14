@@ -557,7 +557,9 @@ code {
   color: var(--foreground);
   font-size: 12px;
   line-height: 1.3;
+  overflow-wrap: anywhere;
   padding: 7px 9px;
+  white-space: normal;
 }
 
 .prompt-box {

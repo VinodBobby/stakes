@@ -145,6 +145,12 @@ type Deployment = {
   drift: string;
   lastRun: string;
   nextRun: string;
+  previewStatus: "approved" | "rejected";
+  previewSide: "buy" | "sell" | "none";
+  estimatedCashImpact: string;
+  projectedCashAllocation: string;
+  gateSummary: string;
+  rejectionReasons: string[];
 };
 
 type AuditEvent = {
@@ -347,6 +353,7 @@ const screenTemplates: ScreenTemplate[] = [
     label: "Paper Deployment",
     group: "Execution",
     api: [
+      "POST /accounts/:platformAccountId/strategies/:strategyId/order-preview",
       "POST /accounts/:platformAccountId/deployments/paper",
       "GET /accounts/:platformAccountId/deployments",
       "POST /accounts/:platformAccountId/deployments/:deploymentId/pause",
@@ -358,6 +365,10 @@ const screenTemplates: ScreenTemplate[] = [
       "Alpaca paper account",
       "capital allocation",
       "target holdings",
+      "order preview",
+      "risk gates",
+      "projected cash impact",
+      "rejection reasons",
       "orders",
       "fills",
       "pause/resume state",
@@ -1036,6 +1047,12 @@ const deployments: Deployment[] = [
     drift: "1.8%",
     lastRun: "2026-05-10 08:00",
     nextRun: "2026-05-11 08:00",
+    previewStatus: "rejected",
+    previewSide: "buy",
+    estimatedCashImpact: "$236,189",
+    projectedCashAllocation: "0.0%",
+    gateSummary: "5 passed, 1 blocked",
+    rejectionReasons: ["INSUFFICIENT_CASH_AFTER_BUFFER"],
   },
 ];
 
@@ -2897,31 +2914,71 @@ function PaperDeploymentsScreen({
   }
 
   return (
-    <section className="surface">
-      <h3>Paper Deployment Runs</h3>
-      <div className="table">
-        <div className="table-row table-head">
-          <span>Strategy</span>
-          <span>Account</span>
-          <span>Allocation</span>
-          <span>Status</span>
-          <span>Drift</span>
-          <span>Next run</span>
-        </div>
-        {deployments.map((deployment) => (
-          <div className="table-row" key={deployment.id}>
-            <span>
-              {deployment.strategyName} {deployment.strategyVersion}
-            </span>
-            <span>{deployment.connectedAccountName}</span>
-            <span>{deployment.allocation}</span>
-            <span>{deployment.status}</span>
-            <span>{deployment.drift}</span>
-            <span>{deployment.nextRun}</span>
+    <div className="stack">
+      <section className="surface">
+        <h3>Paper Deployment Runs</h3>
+        <div className="table">
+          <div className="table-row table-head">
+            <span>Strategy</span>
+            <span>Account</span>
+            <span>Allocation</span>
+            <span>Status</span>
+            <span>Drift</span>
+            <span>Next run</span>
           </div>
-        ))}
-      </div>
-    </section>
+          {deployments.map((deployment) => (
+            <div className="table-row" key={deployment.id}>
+              <span>
+                {deployment.strategyName} {deployment.strategyVersion}
+              </span>
+              <span>{deployment.connectedAccountName}</span>
+              <span>{deployment.allocation}</span>
+              <span>{deployment.status}</span>
+              <span>{deployment.drift}</span>
+              <span>{deployment.nextRun}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="surface">
+        <h3>Order Preview Risk Gates</h3>
+        <div className="table">
+          <div className="table-row table-head">
+            <span>Strategy</span>
+            <span>Preview</span>
+            <span>Side</span>
+            <span>Cash impact</span>
+            <span>Cash after</span>
+            <span>Gates</span>
+          </div>
+          {deployments.map((deployment) => (
+            <div className="table-row" key={`${deployment.id}-preview`}>
+              <span>{deployment.strategyName}</span>
+              <span>
+                <StatusChip
+                  label={deployment.previewStatus}
+                  tone={
+                    deployment.previewStatus === "approved" ? "good" : "warn"
+                  }
+                />
+              </span>
+              <span>{deployment.previewSide}</span>
+              <span>{deployment.estimatedCashImpact}</span>
+              <span>{deployment.projectedCashAllocation}</span>
+              <span>{deployment.gateSummary}</span>
+            </div>
+          ))}
+        </div>
+        <div className="data-list wide">
+          {deployments.flatMap((deployment) =>
+            deployment.rejectionReasons.map((reason) => (
+              <span key={`${deployment.id}-${reason}`}>{reason}</span>
+            )),
+          )}
+          <span>No order submitted from preview</span>
+        </div>
+      </section>
+    </div>
   );
 }
 

@@ -54,3 +54,19 @@ class BacktestJob:
             f"{self.strategy_version_id}:"
             f"{self.symbol.upper()}:{self.timeframe}:backtest"
         )
+
+
+@dataclass(frozen=True)
+class OrderPreviewJob:
+    context: JobContext
+    strategy_id: str
+    strategy_version_id: str
+    decision_id: str
+    connected_financial_account_id: str
+
+    def request_key(self) -> str:
+        return (
+            f"{self.context.platform_account_id}:"
+            f"{self.strategy_version_id}:"
+            f"{self.decision_id}:order_preview"
+        )
