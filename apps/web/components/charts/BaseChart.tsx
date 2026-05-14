@@ -1,0 +1,147 @@
+"use client";
+
+import {
+  createChart,
+  type IChartApi,
+  type DeepPartial,
+  type ChartOptions,
+  type Time,
+  ColorType,
+} from "lightweight-charts";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+
+export interface BaseChartProps {
+  height?: number;
+  loading?: boolean;
+  error?: string;
+  empty?: boolean;
+  emptyMessage?: string;
+  children?: (chart: IChartApi) => ReactNode;
+  options?: DeepPartial<ChartOptions>;
+}
+
+const defaultChartOptions: DeepPartial<ChartOptions> = {
+  layout: {
+    background: { type: ColorType.Solid, color: "transparent" },
+    textColor: "#5e534a",
+    fontFamily:
+      'var(--font-sans, "Instrument Sans", Inter, ui-sans-serif, system-ui)',
+    fontSize: 11,
+  },
+  grid: {
+    vertLines: { color: "rgba(218, 215, 208, 0.5)" },
+    horzLines: { color: "rgba(218, 215, 208, 0.5)" },
+  },
+  crosshair: {
+    vertLine: {
+      color: "#5e534a",
+      width: 1,
+      style: 2,
+      labelBackgroundColor: "#5e534a",
+    },
+    horzLine: {
+      color: "#5e534a",
+      width: 1,
+      style: 2,
+      labelBackgroundColor: "#5e534a",
+    },
+  },
+  timeScale: {
+    borderColor: "#dad7d0",
+    timeVisible: true,
+    secondsVisible: false,
+  },
+  rightPriceScale: {
+    borderColor: "#dad7d0",
+  },
+  handleScale: {
+    axisPressedMouseMove: true,
+  },
+  handleScroll: {
+    mouseWheel: true,
+    pressedMouseMove: true,
+    horzTouchDrag: true,
+    vertTouchDrag: true,
+  },
+};
+
+export function BaseChart({
+  height = 300,
+  loading,
+  error,
+  empty,
+  emptyMessage = "No data available",
+  children,
+  options,
+}: BaseChartProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const [chartReady, setChartReady] = useState(false);
+
+  useEffect(() => {
+    if (!containerRef.current) return;
+
+    const chart = createChart(containerRef.current, {
+      ...defaultChartOptions,
+      ...options,
+      width: containerRef.current.clientWidth,
+      height,
+    });
+
+    chartRef.current = chart;
+    setChartReady(true);
+
+    const handleResize = () => {
+      if (containerRef.current) {
+        chart.applyOptions({ width: containerRef.current.clientWidth });
+      }
+    };
+
+    const resizeObserver = new ResizeObserver(handleResize);
+    resizeObserver.observe(containerRef.current);
+
+    return () => {
+      resizeObserver.disconnect();
+      chart.remove();
+      chartRef.current = null;
+      setChartReady(false);
+    };
+  }, [height, options]);
+
+  if (loading) {
+    return (
+      <div className="chart-container chart-loading" style={{ height }}>
+        <div className="chart-skeleton" />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="chart-container chart-error" style={{ height }}>
+        <span>{error}</span>
+      </div>
+    );
+  }
+
+  if (empty) {
+    return (
+      <div className="chart-container chart-empty" style={{ height }}>
+        <span>{emptyMessage}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="chart-wrapper">
+      <div
+        ref={containerRef}
+        className="chart-container"
+        style={{ height }}
+      />
+      {chartReady && chartRef.current && children?.(chartRef.current)}
+    </div>
+  );
+}
+
+export type { Time, IChartApi };
