@@ -278,7 +278,9 @@ class BacktestDecisionCountsResponse(BaseModel):
 class BacktestResultResponse(BaseModel):
     backtest_id: str
     platform_account_id: str
+    strategy_id: str
     strategy_version_id: str
+    strategy_name: str
     strategy_type: Literal["single_stock_vs_cash"]
     symbol: str
     benchmark_symbol: str
@@ -298,6 +300,26 @@ class BacktestResultResponse(BaseModel):
     warnings: list[str]
     started_at: str
     completed_at: str | None
+
+
+class StrategyComparisonItemResponse(BaseModel):
+    rank: int
+    platform_account_id: str
+    strategy_id: str
+    strategy_version_id: str
+    strategy_name: str
+    backtest_id: str
+    symbol: str
+    status: Literal["queued", "running", "completed", "failed", "cancelled"]
+    total_return_pct: float
+    annualized_return_pct: float
+    max_drawdown_pct: float
+    turnover_pct: float
+    time_in_cash_pct: float
+    confidence_score: int
+    confidence_label: Literal["LOW", "MEDIUM", "HIGH", "VERY_HIGH"]
+    warnings: list[str]
+    input_hash: str
 
 
 class OrderPreviewGateResponse(BaseModel):

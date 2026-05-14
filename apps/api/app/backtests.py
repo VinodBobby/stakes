@@ -17,6 +17,17 @@ from app.schemas import (
     CreateBacktestRequest,
 )
 
+SAMPLE_BACKTEST_STRATEGIES = {
+    "strat-aapl-cash-v1": {
+        "strategy_id": "strat-aapl-cash",
+        "strategy_name": "AAPL vs Cash Momentum v1",
+    },
+    "strat-spy-cash-v2": {
+        "strategy_id": "strat-spy-cash",
+        "strategy_name": "SPY Cash Defense v2",
+    },
+}
+
 
 def _timestamp() -> str:
     return datetime(2026, 5, 13, 15, 25, tzinfo=UTC).isoformat().replace(
@@ -45,6 +56,16 @@ def _input_hash(platform_account_id: str, request: CreateBacktestRequest) -> str
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _strategy_metadata(strategy_version_id: str, symbol: str) -> dict[str, str]:
+    return SAMPLE_BACKTEST_STRATEGIES.get(
+        strategy_version_id,
+        {
+            "strategy_id": f"strat-{symbol.lower()}-cash",
+            "strategy_name": f"{symbol} vs Cash",
+        },
+    )
 
 
 def _max_drawdown_pct(bars: list[AlpacaBarRecord]) -> float:
@@ -103,11 +124,14 @@ def run_single_stock_backtest(
     )
     time_in_cash_pct = round((decision_counts.hold_cash / len(bars)) * 100, 2)
     time_in_stock_pct = round(100 - time_in_cash_pct, 2)
+    strategy_metadata = _strategy_metadata(request.strategy_version_id, symbol)
 
     return BacktestResultResponse(
         backtest_id=f"bt-{request.strategy_version_id}-{symbol.lower()}",
         platform_account_id=platform_account_id,
+        strategy_id=strategy_metadata["strategy_id"],
         strategy_version_id=request.strategy_version_id,
+        strategy_name=strategy_metadata["strategy_name"],
         strategy_type="single_stock_vs_cash",
         symbol=symbol,
         benchmark_symbol=benchmark_symbol,
@@ -141,6 +165,17 @@ def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResp
             CreateBacktestRequest(
                 strategy_version_id="strat-aapl-cash-v1",
                 symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        ),
+        run_single_stock_backtest(
+            platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-spy-cash-v2",
+                symbol="SPY",
                 start_date="2021-01-01",
                 end_date="2025-12-31",
                 initial_capital=100000,
