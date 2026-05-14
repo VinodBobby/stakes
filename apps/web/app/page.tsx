@@ -13,18 +13,46 @@ import type {
   StrategyRule,
   StrategyVersion,
 } from "@stakes/contracts";
+import { LoginScreen } from "../components/screens/LoginScreen";
+import {
+  LineChart,
+  AreaChart,
+  CandlestickChart,
+  HistogramChart,
+  generateLineChartData,
+  generateAreaChartData,
+  generateCandlestickData,
+  generateHistogramData,
+  generateConfidenceHistory,
+  generateDrawdownData,
+} from "../components/charts";
 
 type ScreenId =
+  | "login"
   | "admin-profile"
   | "regular-profile"
   | "account-dashboard"
   | "connected-accounts"
+  | "portfolio-snapshots"
   | "ai-foundry"
+  | "strategy-builder"
   | "strategy-registry"
+  | "strategy-detail"
+  | "decision-workspace"
+  | "decision-detail"
+  | "confidence-center"
   | "backtest-lab"
+  | "backtest-detail"
   | "leaderboard"
   | "paper-deployments"
-  | "audit-health";
+  | "order-preview"
+  | "order-approval"
+  | "paper-orders"
+  | "paper-order-detail"
+  | "risk-guardrails"
+  | "audit-health"
+  | "provider-requests"
+  | "settings-retention";
 
 type ScreenTemplate = {
   id: ScreenId;
@@ -32,6 +60,13 @@ type ScreenTemplate = {
   group: "Access" | "Portfolio" | "Research" | "Execution" | "Operations";
   api: string[];
   data: string[];
+};
+
+type AllocationDriftItem = {
+  symbol: string;
+  currentAllocationPct: number;
+  targetAllocationPct: number;
+  driftPct: number;
 };
 
 type UserProfile = {
@@ -222,6 +257,13 @@ type Job = {
 
 const screenTemplates: ScreenTemplate[] = [
   {
+    id: "login",
+    label: "Login",
+    group: "Access",
+    api: ["POST /auth/login", "POST /auth/logout"],
+    data: ["session", "auth_state", "error_state"],
+  },
+  {
     id: "admin-profile",
     label: "Admin Profile",
     group: "Access",
@@ -282,11 +324,9 @@ const screenTemplates: ScreenTemplate[] = [
     api: [
       "GET /accounts/:platformAccountId/connected-accounts",
       "GET /accounts/:platformAccountId/portfolio/current",
-      "GET /accounts/:platformAccountId/portfolio/snapshots",
       "POST /accounts/:platformAccountId/connected-accounts/alpaca/connect",
       "POST /accounts/:platformAccountId/connected-accounts/:connectedAccountId/sync",
       "GET /accounts/:platformAccountId/connected-accounts/:connectedAccountId/positions",
-      "GET /accounts/:platformAccountId/connected-accounts/:connectedAccountId/orders",
     ],
     data: [
       "provider",
@@ -296,11 +336,24 @@ const screenTemplates: ScreenTemplate[] = [
       "buying power",
       "positions",
       "cash holding",
-      "allocation percentages",
-      "reconciliation status",
-      "sync freshness",
       "Alpaca request metadata",
-      "raw provider payload omitted",
+    ],
+  },
+  {
+    id: "portfolio-snapshots",
+    label: "Portfolio Snapshots",
+    group: "Portfolio",
+    api: [
+      "GET /accounts/:platformAccountId/portfolio/snapshots",
+      "GET /accounts/:platformAccountId/portfolio/current",
+    ],
+    data: [
+      "snapshot timeline",
+      "holdings",
+      "cash position",
+      "freshness",
+      "reconciliation",
+      "linked decision runs",
     ],
   },
   {
@@ -318,8 +371,27 @@ const screenTemplates: ScreenTemplate[] = [
       "proposal",
       "strategy spec",
       "risk memo",
-      "artifact lineage",
+      "initial confidence cap",
+      "limitations",
       "save/reject state",
+    ],
+  },
+  {
+    id: "strategy-builder",
+    label: "Strategy Builder",
+    group: "Research",
+    api: [
+      "POST /accounts/:platformAccountId/strategies",
+      "POST /accounts/:platformAccountId/alpaca/assets/validate",
+      "GET /accounts/:platformAccountId/strategies",
+    ],
+    data: [
+      "strategy type",
+      "symbol",
+      "cash buffer",
+      "allocation rules",
+      "entry/exit rules",
+      "asset validation",
     ],
   },
   {
@@ -330,28 +402,85 @@ const screenTemplates: ScreenTemplate[] = [
       "GET /accounts/:platformAccountId/strategies",
       "GET /accounts/:platformAccountId/strategies/:strategyId",
       "GET /accounts/:platformAccountId/strategies/:strategyId/confidence-history",
-      "GET /accounts/:platformAccountId/strategies/:strategyId/decision/current",
-      "POST /accounts/:platformAccountId/alpaca/assets/validate",
-      "POST /accounts/:platformAccountId/strategies",
-      "POST /accounts/:platformAccountId/strategies/:strategyId/versions",
-      "PATCH /accounts/:platformAccountId/strategy-versions/:versionId/state",
     ],
     data: [
-      "strategy parent",
-      "single-stock universe",
-      "cash allocation rule",
-      "entry and exit rules",
-      "immutable versions",
+      "strategy versions",
       "lifecycle state",
-      "Alpaca asset validation",
-      "Alpaca request metadata",
-      "tradability state",
-      "current decision",
-      "allocation drift",
-      "risk and data gates",
+      "confidence score",
+      "confidence trend",
+      "validation status",
+    ],
+  },
+  {
+    id: "strategy-detail",
+    label: "Strategy Detail",
+    group: "Research",
+    api: [
+      "GET /accounts/:platformAccountId/strategy-versions/:strategyVersionId",
+      "GET /accounts/:platformAccountId/strategy-versions/:strategyVersionId/confidence-history",
+    ],
+    data: [
+      "version metadata",
+      "universe",
+      "rules",
+      "asset validations",
+      "confidence",
+      "backtests",
+      "deployments",
+    ],
+  },
+  {
+    id: "decision-workspace",
+    label: "Decision Run Workspace",
+    group: "Research",
+    api: [
+      "POST /accounts/:platformAccountId/strategy-versions/:strategyVersionId/decision-runs",
+      "GET /accounts/:platformAccountId/decision-runs/:decisionRunId",
+      "POST /market-data/snapshots/latest",
+      "POST /portfolio-state/alpaca/refresh",
+    ],
+    data: [
+      "strategy version",
+      "connected account",
+      "decision result",
+      "allocations",
+      "reason codes",
       "confidence snapshot",
-      "confidence history",
-      "confidence limitations",
+      "order intent",
+    ],
+  },
+  {
+    id: "decision-detail",
+    label: "Decision Run Detail",
+    group: "Research",
+    api: ["GET /accounts/:platformAccountId/decision-runs/:decisionRunId"],
+    data: [
+      "decision ID",
+      "action",
+      "allocations",
+      "risk result",
+      "confidence snapshot",
+      "provider metadata",
+      "reproducibility hash",
+    ],
+  },
+  {
+    id: "confidence-center",
+    label: "Confidence Center",
+    group: "Research",
+    api: [
+      "GET /accounts/:platformAccountId/strategy-versions/:strategyVersionId/confidence-history",
+      "POST /accounts/:platformAccountId/strategy-versions/:strategyVersionId/confidence-assessments",
+    ],
+    data: [
+      "score",
+      "label",
+      "status",
+      "trend",
+      "components",
+      "evidence",
+      "limitations",
+      "history timeline",
     ],
   },
   {
@@ -359,26 +488,36 @@ const screenTemplates: ScreenTemplate[] = [
     label: "Backtest Lab",
     group: "Research",
     api: [
-      "POST /accounts/:platformAccountId/backtests",
+      "POST /accounts/:platformAccountId/strategy-versions/:strategyVersionId/backtests",
       "GET /accounts/:platformAccountId/backtests",
-      "GET /accounts/:platformAccountId/backtests/:backtestId",
-      "GET /accounts/:platformAccountId/backtests/:backtestId/trades",
-      "GET /accounts/:platformAccountId/backtests/:backtestId/equity-curve",
+      "POST /market-data/bars/request",
     ],
     data: [
       "strategy version",
+      "symbols",
+      "timeframe",
       "date range",
-      "capital",
-      "fees",
-      "slippage",
-      "metrics",
-      "input hash",
-      "Alpaca bars request metadata",
+      "request hash",
       "bar count",
-      "decision counts",
+    ],
+  },
+  {
+    id: "backtest-detail",
+    label: "Backtest Detail",
+    group: "Research",
+    api: [
+      "GET /accounts/:platformAccountId/backtests/:backtestRunId",
+      "GET /accounts/:platformAccountId/backtests/:backtestRunId/trades",
+      "GET /accounts/:platformAccountId/backtests/:backtestRunId/equity-curve",
+    ],
+    data: [
+      "return metrics",
+      "sharpe",
+      "drawdown",
+      "turnover",
       "time in cash",
-      "equity curve",
-      "warnings",
+      "decision counts",
+      "confidence impact",
     ],
   },
   {
@@ -387,19 +526,14 @@ const screenTemplates: ScreenTemplate[] = [
     group: "Research",
     api: [
       "GET /accounts/:platformAccountId/strategy-comparisons",
-      "GET /accounts/:platformAccountId/strategy-comparisons?sort_by=total_return_pct",
-      "GET /accounts/:platformAccountId/strategy-comparisons?min_confidence_score=40",
+      "GET /accounts/:platformAccountId/strategy-comparisons?sort_by=...",
     ],
     data: [
-      "strategy version",
-      "return",
-      "max drawdown",
-      "turnover",
-      "time in cash",
-      "confidence score",
-      "confidence label",
-      "warnings",
-      "input hash",
+      "comparison table",
+      "filters",
+      "sort controls",
+      "confidence scores",
+      "readiness labels",
     ],
   },
   {
@@ -407,31 +541,100 @@ const screenTemplates: ScreenTemplate[] = [
     label: "Paper Deployment",
     group: "Execution",
     api: [
+      "GET /accounts/:platformAccountId/deployments",
+      "POST /accounts/:platformAccountId/paper-deployments",
+      "POST /accounts/:platformAccountId/paper-deployments/:deploymentId/pause",
+      "POST /accounts/:platformAccountId/paper-deployments/:deploymentId/resume",
+    ],
+    data: [
+      "running deployments",
+      "paused deployments",
+      "paper-ready strategies",
+      "open orders",
+    ],
+  },
+  {
+    id: "order-preview",
+    label: "Paper Order Preview",
+    group: "Execution",
+    api: [
+      "POST /accounts/:platformAccountId/decision-runs/:decisionRunId/order-preview",
       "POST /accounts/:platformAccountId/strategies/:strategyId/order-preview",
+    ],
+    data: [
+      "preview ID",
+      "order intent",
+      "cash impact",
+      "projected allocation",
+      "gate table",
+      "rejection reasons",
+    ],
+  },
+  {
+    id: "order-approval",
+    label: "Paper Order Approval",
+    group: "Execution",
+    api: [
       "POST /accounts/:platformAccountId/strategies/:strategyId/paper-orders",
+      "POST /paper-orders/alpaca/submit",
+    ],
+    data: [
+      "preview ID",
+      "decision run ID",
+      "confidence snapshot",
+      "risk check",
+      "approver",
+      "client order ID",
+    ],
+  },
+  {
+    id: "paper-orders",
+    label: "Paper Orders",
+    group: "Execution",
+    api: [
       "GET /accounts/:platformAccountId/paper-orders",
       "GET /accounts/:platformAccountId/paper-orders/:paperOrderId",
       "POST /accounts/:platformAccountId/paper-orders/:paperOrderId/reconcile",
-      "POST /accounts/:platformAccountId/deployments/paper",
-      "GET /accounts/:platformAccountId/deployments",
-      "POST /accounts/:platformAccountId/deployments/:deploymentId/pause",
-      "POST /accounts/:platformAccountId/deployments/:deploymentId/resume",
-      "POST /accounts/:platformAccountId/deployments/:deploymentId/rebalance-preview",
     ],
     data: [
-      "strategy version",
-      "Alpaca paper account",
-      "capital allocation",
-      "target holdings",
-      "order preview",
-      "risk gates",
-      "projected cash impact",
-      "rejection reasons",
-      "client order ID",
-      "approval evidence",
+      "order list",
+      "status",
       "fill summary",
-      "reconciliation status",
-      "pause/resume state",
+      "approval",
+      "reconciliation",
+    ],
+  },
+  {
+    id: "paper-order-detail",
+    label: "Paper Order Detail",
+    group: "Execution",
+    api: [
+      "GET /accounts/:platformAccountId/paper-orders/:paperOrderId",
+      "POST /accounts/:platformAccountId/paper-orders/:paperOrderId/reconcile",
+    ],
+    data: [
+      "paper order ID",
+      "client order ID",
+      "provider order ID",
+      "lineage",
+      "lifecycle timeline",
+    ],
+  },
+  {
+    id: "risk-guardrails",
+    label: "Risk and Guardrails",
+    group: "Operations",
+    api: [
+      "GET /accounts/:platformAccountId/risk-policy",
+      "GET /accounts/:platformAccountId/risk-checks",
+    ],
+    data: [
+      "no margin",
+      "no shorting",
+      "cash buffer",
+      "max allocation",
+      "freshness tolerance",
+      "confidence threshold",
     ],
   },
   {
@@ -441,26 +644,50 @@ const screenTemplates: ScreenTemplate[] = [
     api: [
       "GET /accounts/:platformAccountId/audit-events",
       "GET /accounts/:platformAccountId/jobs",
-      "GET /accounts/:platformAccountId/alerts",
       "GET /health",
       "POST /kill-switch/activate",
       "POST /kill-switch/deactivate",
     ],
     data: [
-      "actor",
-      "actor type",
-      "profile type",
-      "account context",
-      "action type",
-      "object type",
-      "outcome",
-      "reason codes",
-      "idempotency key",
-      "Alpaca request metadata",
-      "raw provider payload omitted",
-      "job state",
-      "data freshness",
-      "risk blocks",
+      "audit timeline",
+      "jobs",
+      "health status",
+      "kill switch",
+    ],
+  },
+  {
+    id: "provider-requests",
+    label: "Provider Requests",
+    group: "Operations",
+    api: [
+      "GET /accounts/:platformAccountId/provider-requests",
+      "GET /market-data/requests/:id",
+    ],
+    data: [
+      "provider",
+      "endpoint",
+      "request hash",
+      "bar count",
+      "freshness",
+      "errors",
+    ],
+  },
+  {
+    id: "settings-retention",
+    label: "Settings & Retention",
+    group: "Operations",
+    api: [
+      "GET /accounts/:platformAccountId/settings",
+      "PATCH /accounts/:platformAccountId/settings",
+      "GET /accounts/:platformAccountId/retention-policy",
+      "PATCH /accounts/:platformAccountId/retention-policy",
+    ],
+    data: [
+      "decision settings",
+      "risk settings",
+      "confidence thresholds",
+      "cache TTLs",
+      "retention policy",
     ],
   },
 ];
@@ -1341,7 +1568,7 @@ const getStrategyValidationStatus = (strategy: Strategy) => {
     return strategy.assetValidation.status;
   }
   return strategy.assetValidations.every(
-    (assetValidation) => assetValidation.status === "validated",
+    (assetValidation: { status: string }) => assetValidation.status === "validated",
   )
     ? "validated"
     : "unsupported";
@@ -1369,7 +1596,7 @@ const getAssetValidationLabel = (strategy: Strategy) => {
 
   return strategy.assetValidations
     .map(
-      (validation) =>
+      (validation: { symbol: string; exchange: string | null; tradable: boolean }) =>
         `${validation.symbol} ${validation.exchange ?? "unknown exchange"}, ${validation.tradable ? "tradable" : "not tradable"}`,
     )
     .join("; ");
@@ -1502,6 +1729,7 @@ const buildSingleStockDecisionSummary = (
 };
 
 export default function Home() {
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [profileType, setProfileType] = useState<ProfileType>("admin");
   const [selectedAdminAccountId, setSelectedAdminAccountId] = useState(
     platformAccounts[0]?.id ?? "",
@@ -1509,6 +1737,18 @@ export default function Home() {
   const [activeScreenId, setActiveScreenId] =
     useState<ScreenId>("account-dashboard");
   const [strategies, setStrategies] = useState<Strategy[]>(initialStrategies);
+
+  // Handle login
+  function handleLogin(_email: string, type: ProfileType) {
+    setProfileType(type);
+    setIsLoggedIn(true);
+    setActiveScreenId("account-dashboard");
+  }
+
+  // Show login screen if not logged in
+  if (!isLoggedIn) {
+    return <LoginScreen onLogin={handleLogin} />;
+  }
 
   const profile = profiles[profileType];
   const activeAccountId =
@@ -1556,6 +1796,8 @@ export default function Home() {
   const visibleScreens = useMemo(
     () =>
       screenTemplates.filter((screen) => {
+        // Always hide login from navigation (it's a separate view)
+        if (screen.id === "login") return false;
         if (profileType === "admin") {
           return screen.id !== "regular-profile";
         }
@@ -1754,16 +1996,20 @@ export default function Home() {
         </div>
       </header>
 
-      <div className="workspace">
-        <aside className="sidebar" aria-label="MVP templates">
-          <div className="sidebar-section">
-            <div className="eyebrow">Required Templates</div>
-            <div className="deferred-row">
-              <span>Login</span>
-              <span className="status-chip muted">deferred</span>
+        <div className="workspace">
+          <aside className="sidebar" aria-label="MVP templates">
+            <div className="sidebar-section">
+              <div className="eyebrow">Navigation</div>
+              <button
+                className="nav-item"
+                onClick={() => setIsLoggedIn(false)}
+                type="button"
+              >
+                <span>Sign out</span>
+                <span>Access</span>
+              </button>
             </div>
-          </div>
-          <nav className="nav-list">
+            <nav className="nav-list">
             {visibleScreens.map((screen) => (
               <button
                 className={
@@ -1875,6 +2121,71 @@ export default function Home() {
                   auditEvents={accountAuditEvents}
                   jobs={accountJobs}
                 />
+              )}
+              {activeScreenId === "portfolio-snapshots" && (
+                <PortfolioSnapshotsScreen
+                  connectedAccounts={accountConnectedAccounts}
+                />
+              )}
+              {activeScreenId === "strategy-builder" && (
+                <StrategyBuilderScreen
+                  connectedAccount={accountConnectedAccounts[0]}
+                  onCreateSingleStockStrategy={createSingleStockStrategy}
+                  onCreateTwoStockStrategy={createTwoStockStrategy}
+                />
+              )}
+              {activeScreenId === "strategy-detail" && (
+                <StrategyDetailScreen
+                  strategy={accountStrategies[0]}
+                  connectedAccount={accountConnectedAccounts[0]}
+                />
+              )}
+              {activeScreenId === "decision-workspace" && (
+                <DecisionWorkspaceScreen
+                  strategies={accountStrategies}
+                  connectedAccount={accountConnectedAccounts[0]}
+                />
+              )}
+              {activeScreenId === "decision-detail" && (
+                <DecisionDetailScreen
+                  strategy={accountStrategies[0]}
+                  connectedAccount={accountConnectedAccounts[0]}
+                />
+              )}
+              {activeScreenId === "confidence-center" && (
+                <ConfidenceCenterScreen strategy={accountStrategies[0]} />
+              )}
+              {activeScreenId === "backtest-detail" && (
+                <BacktestDetailScreen backtest={accountBacktests[0]} />
+              )}
+              {activeScreenId === "order-preview" && (
+                <OrderPreviewScreen
+                  strategy={accountStrategies[0]}
+                  connectedAccount={accountConnectedAccounts[0]}
+                />
+              )}
+              {activeScreenId === "order-approval" && (
+                <OrderApprovalScreen
+                  strategy={accountStrategies[0]}
+                  profile={profile}
+                />
+              )}
+              {activeScreenId === "paper-orders" && (
+                <PaperOrdersScreen deployments={accountDeployments} />
+              )}
+              {activeScreenId === "paper-order-detail" && (
+                <PaperOrderDetailScreen deployment={accountDeployments[0]} />
+              )}
+              {activeScreenId === "risk-guardrails" && (
+                <RiskGuardrailsScreen account={activeAccount} />
+              )}
+              {activeScreenId === "provider-requests" && (
+                <ProviderRequestsScreen
+                  connectedAccounts={accountConnectedAccounts}
+                />
+              )}
+              {activeScreenId === "settings-retention" && (
+                <SettingsRetentionScreen account={activeAccount} />
               )}
             </div>
 
@@ -2812,7 +3123,7 @@ function StrategyRegistryScreen({
               <dt>Confidence limits</dt>
               <dd className="status-stack">
                 {selectedStrategy.latestConfidence.limitations.map(
-                  (limitation) => (
+                  (limitation: string) => (
                     <StatusChip key={limitation} label={limitation} />
                   ),
                 )}
@@ -3370,4 +3681,1480 @@ function StatusChip({
   tone?: "neutral" | "good" | "warn";
 }) {
   return <span className={`status-chip ${tone}`}>{label}</span>;
+}
+
+// Portfolio Snapshots Screen
+function PortfolioSnapshotsScreen({
+  connectedAccounts,
+}: {
+  connectedAccounts: ConnectedAccount[];
+}) {
+  const snapshots = connectedAccounts.map((account) => ({
+    id: `snap-${account.id}`,
+    accountName: account.nickname,
+    totalEquity: account.equity,
+    cash: account.cash,
+    stockMarketValue: getStockMarketValue(account),
+    cashAllocationPct: getAllocationPct(account.cash, account.equity),
+    freshness: account.freshness,
+    reconciliation: account.reconciliationStatus,
+    holdings: getNormalizedHoldings(account),
+    asOf: "2026-05-13T15:20:00Z",
+  }));
+
+  return (
+    <div className="stack">
+      <section className="surface">
+        <h3>Snapshot Timeline</h3>
+        <div className="table">
+          <div className="table-row table-head">
+            <span>Account</span>
+            <span>Equity</span>
+            <span>Cash</span>
+            <span>Cash %</span>
+            <span>Freshness</span>
+            <span>Reconciled</span>
+          </div>
+          {snapshots.map((snap) => (
+            <div className="table-row" key={snap.id}>
+              <span>{snap.accountName}</span>
+              <span>{formatCurrency(snap.totalEquity)}</span>
+              <span>{formatCurrency(snap.cash)}</span>
+              <span>{formatPercent(snap.cashAllocationPct)}</span>
+              <span>
+                <StatusChip
+                  label={snap.freshness}
+                  tone={snap.freshness === "fresh" ? "good" : "warn"}
+                />
+              </span>
+              <span>
+                <StatusChip
+                  label={snap.reconciliation}
+                  tone={snap.reconciliation === "reconciled" ? "good" : "warn"}
+                />
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="surface">
+        <h3>Holdings Detail</h3>
+        <p className="body-copy">
+          Cash is shown as a first-class holding. Allocation over time charts
+          would use TradingView Lightweight Charts.
+        </p>
+        <div className="table positions">
+          <div className="table-row table-head">
+            <span>Account</span>
+            <span>Symbol</span>
+            <span>Qty</span>
+            <span>Value</span>
+            <span>Alloc</span>
+            <span>Status</span>
+          </div>
+          {snapshots.flatMap((snap) =>
+            snap.holdings.map((h) => (
+              <div className="table-row" key={`${snap.id}-${h.symbol}`}>
+                <span>{snap.accountName}</span>
+                <span>{h.symbol}</span>
+                <span>{h.quantity ?? "—"}</span>
+                <span>{formatCurrency(h.marketValue)}</span>
+                <span>{formatPercent(h.allocationPct)}</span>
+                <span>
+                  <StatusChip
+                    label={h.dataStatus}
+                    tone={h.dataStatus === "fresh" ? "good" : "warn"}
+                  />
+                </span>
+              </div>
+            )),
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// Strategy Builder Screen (moved from registry)
+function StrategyBuilderScreen({
+  connectedAccount,
+  onCreateSingleStockStrategy,
+  onCreateTwoStockStrategy,
+}: {
+  connectedAccount?: ConnectedAccount;
+  onCreateSingleStockStrategy: (input: SingleStockBuilderInput) => void;
+  onCreateTwoStockStrategy: (input: TwoStockBuilderInput) => void;
+}) {
+  const [singleBuilder, setSingleBuilder] = useState({
+    name: "AAPL vs Cash Momentum",
+    symbol: "AAPL",
+    source: "AI_GENERATED" as Strategy["source"],
+    cashBufferPct: "5",
+    maxStockAllocationPct: "95",
+    entryMovingAverageDays: "50",
+    exitMovingAverageDays: "50",
+    rebalanceDriftThresholdPct: "5",
+  });
+  const [twoBuilder, setTwoBuilder] = useState({
+    name: "AAPL MSFT Relative Strength",
+    primarySymbol: "AAPL",
+    secondarySymbol: "MSFT",
+    source: "MANUAL" as Strategy["source"],
+    cashBufferPct: "5",
+    primaryStockAllocationPct: "50",
+    secondaryStockAllocationPct: "45",
+    targetCashAllocationPct: "5",
+    relativeStrengthLookbackDays: "63",
+    cashDefenseMovingAverageDays: "100",
+    rebalanceDriftThresholdPct: "5",
+  });
+  const [singleBuilderError, setSingleBuilderError] = useState("");
+  const [twoBuilderError, setTwoBuilderError] = useState("");
+
+  function updateSingleBuilder(key: keyof typeof singleBuilder, value: string) {
+    setSingleBuilder((current) => ({ ...current, [key]: value }));
+    setSingleBuilderError("");
+  }
+
+  function updateTwoBuilder(key: keyof typeof twoBuilder, value: string) {
+    setTwoBuilder((current) => ({ ...current, [key]: value }));
+    setTwoBuilderError("");
+  }
+
+  function submitSingleBuilder() {
+    const symbol = singleBuilder.symbol.trim().toUpperCase();
+    const cashBufferPct = Number(singleBuilder.cashBufferPct);
+    const maxStockAllocationPct = Number(singleBuilder.maxStockAllocationPct);
+
+    if (!/^[A-Z]{1,5}$/.test(symbol) || symbol === "CASH") {
+      setSingleBuilderError("Unsupported symbol");
+      return;
+    }
+    if (maxStockAllocationPct > 100 - cashBufferPct) {
+      setSingleBuilderError("Cash buffer conflict");
+      return;
+    }
+
+    onCreateSingleStockStrategy({
+      name: singleBuilder.name,
+      symbol,
+      source: singleBuilder.source,
+      cashBufferPct,
+      maxStockAllocationPct,
+      entryMovingAverageDays: Number(singleBuilder.entryMovingAverageDays),
+      exitMovingAverageDays: Number(singleBuilder.exitMovingAverageDays),
+      rebalanceDriftThresholdPct: Number(singleBuilder.rebalanceDriftThresholdPct),
+    });
+  }
+
+  function submitTwoBuilder() {
+    const primarySymbol = twoBuilder.primarySymbol.trim().toUpperCase();
+    const secondarySymbol = twoBuilder.secondarySymbol.trim().toUpperCase();
+    const stockAllocations = [
+      Number(twoBuilder.primaryStockAllocationPct),
+      Number(twoBuilder.secondaryStockAllocationPct),
+    ];
+    const cashBufferPct = Number(twoBuilder.cashBufferPct);
+    const targetCashAllocationPct = Number(twoBuilder.targetCashAllocationPct);
+
+    if (
+      !/^[A-Z]{1,5}$/.test(primarySymbol) ||
+      !/^[A-Z]{1,5}$/.test(secondarySymbol)
+    ) {
+      setTwoBuilderError("Unsupported symbol");
+      return;
+    }
+    if (primarySymbol === secondarySymbol) {
+      setTwoBuilderError("Use two distinct symbols");
+      return;
+    }
+    const total = stockAllocations[0] + stockAllocations[1] + targetCashAllocationPct;
+    if (Math.abs(total - 100) > 0.01) {
+      setTwoBuilderError("Targets must sum to 100%");
+      return;
+    }
+    if (targetCashAllocationPct < cashBufferPct) {
+      setTwoBuilderError("Cash target below buffer");
+      return;
+    }
+
+    onCreateTwoStockStrategy({
+      name: twoBuilder.name,
+      primarySymbol,
+      secondarySymbol,
+      source: twoBuilder.source,
+      cashBufferPct,
+      primaryStockAllocationPct: stockAllocations[0],
+      secondaryStockAllocationPct: stockAllocations[1],
+      targetCashAllocationPct,
+      relativeStrengthLookbackDays: Number(twoBuilder.relativeStrengthLookbackDays),
+      cashDefenseMovingAverageDays: Number(twoBuilder.cashDefenseMovingAverageDays),
+      rebalanceDriftThresholdPct: Number(twoBuilder.rebalanceDriftThresholdPct),
+    });
+  }
+
+  return (
+    <div className="stack">
+      <section className="surface">
+        <h3>Single-Stock Strategy Builder</h3>
+        <p className="body-copy">
+          Create a strategy for one stock plus cash. Requires Alpaca asset
+          validation before promotion.
+        </p>
+        <div className="form-grid strategy-builder-grid">
+          <label>
+            <span>Name</span>
+            <input
+              onChange={(e) => updateSingleBuilder("name", e.target.value)}
+              value={singleBuilder.name}
+            />
+          </label>
+          <label>
+            <span>Stock symbol</span>
+            <input
+              onChange={(e) => updateSingleBuilder("symbol", e.target.value)}
+              value={singleBuilder.symbol}
+            />
+          </label>
+          <label>
+            <span>Source</span>
+            <select
+              onChange={(e) => updateSingleBuilder("source", e.target.value)}
+              value={singleBuilder.source}
+            >
+              <option value="AI_GENERATED">AI generated</option>
+              <option value="MANUAL">Manual</option>
+            </select>
+          </label>
+          <label>
+            <span>Cash buffer %</span>
+            <input
+              type="number"
+              onChange={(e) => updateSingleBuilder("cashBufferPct", e.target.value)}
+              value={singleBuilder.cashBufferPct}
+            />
+          </label>
+          <label>
+            <span>Max stock %</span>
+            <input
+              type="number"
+              onChange={(e) => updateSingleBuilder("maxStockAllocationPct", e.target.value)}
+              value={singleBuilder.maxStockAllocationPct}
+            />
+          </label>
+          <label>
+            <span>Entry MA days</span>
+            <input
+              type="number"
+              onChange={(e) => updateSingleBuilder("entryMovingAverageDays", e.target.value)}
+              value={singleBuilder.entryMovingAverageDays}
+            />
+          </label>
+          <label>
+            <span>Exit MA days</span>
+            <input
+              type="number"
+              onChange={(e) => updateSingleBuilder("exitMovingAverageDays", e.target.value)}
+              value={singleBuilder.exitMovingAverageDays}
+            />
+          </label>
+          <label>
+            <span>Rebalance drift %</span>
+            <input
+              type="number"
+              onChange={(e) => updateSingleBuilder("rebalanceDriftThresholdPct", e.target.value)}
+              value={singleBuilder.rebalanceDriftThresholdPct}
+            />
+          </label>
+        </div>
+        <div className="action-row">
+          <button onClick={submitSingleBuilder} type="button">
+            Create strategy version
+          </button>
+          {singleBuilderError && <StatusChip label={singleBuilderError} tone="warn" />}
+        </div>
+      </section>
+
+      <section className="surface">
+        <h3>Two-Stock Strategy Builder</h3>
+        <p className="body-copy">
+          Create a relative strength rotation strategy for two stocks plus cash.
+        </p>
+        <div className="form-grid strategy-builder-grid">
+          <label>
+            <span>Name</span>
+            <input
+              onChange={(e) => updateTwoBuilder("name", e.target.value)}
+              value={twoBuilder.name}
+            />
+          </label>
+          <label>
+            <span>Primary symbol</span>
+            <input
+              onChange={(e) => updateTwoBuilder("primarySymbol", e.target.value)}
+              value={twoBuilder.primarySymbol}
+            />
+          </label>
+          <label>
+            <span>Secondary symbol</span>
+            <input
+              onChange={(e) => updateTwoBuilder("secondarySymbol", e.target.value)}
+              value={twoBuilder.secondarySymbol}
+            />
+          </label>
+          <label>
+            <span>Source</span>
+            <select
+              onChange={(e) => updateTwoBuilder("source", e.target.value)}
+              value={twoBuilder.source}
+            >
+              <option value="AI_GENERATED">AI generated</option>
+              <option value="MANUAL">Manual</option>
+            </select>
+          </label>
+          <label>
+            <span>Cash buffer %</span>
+            <input
+              type="number"
+              onChange={(e) => updateTwoBuilder("cashBufferPct", e.target.value)}
+              value={twoBuilder.cashBufferPct}
+            />
+          </label>
+          <label>
+            <span>Primary target %</span>
+            <input
+              type="number"
+              onChange={(e) => updateTwoBuilder("primaryStockAllocationPct", e.target.value)}
+              value={twoBuilder.primaryStockAllocationPct}
+            />
+          </label>
+          <label>
+            <span>Secondary target %</span>
+            <input
+              type="number"
+              onChange={(e) => updateTwoBuilder("secondaryStockAllocationPct", e.target.value)}
+              value={twoBuilder.secondaryStockAllocationPct}
+            />
+          </label>
+          <label>
+            <span>Cash target %</span>
+            <input
+              type="number"
+              onChange={(e) => updateTwoBuilder("targetCashAllocationPct", e.target.value)}
+              value={twoBuilder.targetCashAllocationPct}
+            />
+          </label>
+        </div>
+        <div className="action-row">
+          <button onClick={submitTwoBuilder} type="button">
+            Create two-stock version
+          </button>
+          {twoBuilderError && <StatusChip label={twoBuilderError} tone="warn" />}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// Strategy Detail Screen
+function StrategyDetailScreen({
+  strategy,
+  connectedAccount,
+}: {
+  strategy?: Strategy;
+  connectedAccount?: ConnectedAccount;
+}) {
+  if (!strategy) {
+    return <EmptyState label="Select a strategy to view details." />;
+  }
+
+  const decision = buildSingleStockDecisionSummary(strategy, connectedAccount);
+
+  return (
+    <div className="stack">
+      <div className="summary-grid">
+        <Metric label="Strategy" value={strategy.name} />
+        <Metric label="Version" value={strategy.version} />
+        <Metric label="Type" value={strategy.strategyType} />
+        <Metric label="Lifecycle" value={strategy.lifecycle} />
+      </div>
+
+      <section className="surface">
+        <h3>Version Definition</h3>
+        <dl className="definition-list">
+          <div>
+            <dt>Source</dt>
+            <dd>{formatSource(strategy.source)}</dd>
+          </div>
+          <div>
+            <dt>Universe</dt>
+            <dd>{strategy.universeSymbols.join(" + ")}</dd>
+          </div>
+          <div>
+            <dt>Target allocation</dt>
+            <dd>{getTargetAllocationLabel(strategy)}</dd>
+          </div>
+          <div>
+            <dt>Asset validation</dt>
+            <dd>{getAssetValidationLabel(strategy)}</dd>
+          </div>
+          {getStrategyRuleDefinitions(strategy).map(([label, rule]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{formatRule(rule)}</dd>
+            </div>
+          ))}
+          <div>
+            <dt>Risk rules</dt>
+            <dd>{strategy.riskRules.join(", ")}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section className="surface">
+        <h3>Latest Confidence</h3>
+        <div className="summary-grid">
+          <Metric label="Score" value={`${strategy.latestConfidence.score}/100`} />
+          <Metric label="Label" value={strategy.latestConfidence.label} />
+          <Metric label="Status" value={strategy.latestConfidence.status} />
+          <Metric label="Source" value={strategy.latestConfidence.source} />
+        </div>
+        <dl className="definition-list">
+          <div>
+            <dt>Reason codes</dt>
+            <dd className="status-stack">
+              {strategy.latestConfidence.reasonCodes.map((code) => (
+                <StatusChip key={code} label={code} />
+              ))}
+            </dd>
+          </div>
+          <div>
+            <dt>Limitations</dt>
+            <dd className="status-stack">
+              {strategy.latestConfidence.limitations.map((lim) => (
+                <StatusChip key={lim} label={lim} />
+              ))}
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      {decision && (
+        <section className="surface">
+          <h3>Current Decision</h3>
+          <div className="summary-grid">
+            <Metric
+              label="Action"
+              value={
+                <StatusChip
+                  label={decision.action}
+                  tone={getDecisionTone(decision.action)}
+                />
+              }
+            />
+            <Metric label="Drift" value={formatPercent(decision.driftPct)} />
+            <Metric label="Data freshness" value={decision.dataFreshnessStatus} />
+            <Metric label="Risk gate" value={decision.riskCheckStatus} />
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+// Decision Run Workspace Screen
+function DecisionWorkspaceScreen({
+  strategies,
+  connectedAccount,
+}: {
+  strategies: Strategy[];
+  connectedAccount?: ConnectedAccount;
+}) {
+  const [selectedStrategyId, setSelectedStrategyId] = useState(
+    strategies[0]?.strategyVersionId ?? "",
+  );
+  const selectedStrategy = strategies.find(
+    (s) => s.strategyVersionId === selectedStrategyId,
+  );
+  const decision = selectedStrategy
+    ? buildSingleStockDecisionSummary(selectedStrategy, connectedAccount)
+    : undefined;
+
+  return (
+    <div className="stack">
+      <section className="surface">
+        <h3>Run Configuration</h3>
+        <div className="form-grid">
+          <label>
+            <span>Strategy version</span>
+            <select
+              value={selectedStrategyId}
+              onChange={(e) => setSelectedStrategyId(e.target.value)}
+            >
+              {strategies.map((s) => (
+                <option key={s.strategyVersionId} value={s.strategyVersionId}>
+                  {s.name} {s.version}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>Connected account</span>
+            <input readOnly value={connectedAccount?.nickname ?? "None"} />
+          </label>
+          <label>
+            <span>Data feed</span>
+            <input readOnly value="Alpaca paper" />
+          </label>
+          <label>
+            <span>Freshness tolerance</span>
+            <input readOnly value="15 min" />
+          </label>
+        </div>
+        <div className="action-row">
+          <button type="button">Run decision</button>
+          <button type="button">Refresh market data</button>
+        </div>
+      </section>
+
+      {decision && (
+        <>
+          <section className="surface">
+            <h3>Decision Result</h3>
+            <div className="summary-grid">
+              <Metric
+                label="Action"
+                value={
+                  <StatusChip
+                    label={decision.action}
+                    tone={getDecisionTone(decision.action)}
+                  />
+                }
+              />
+              <Metric label="Stock drift" value={formatPercent(decision.driftPct)} />
+              <Metric label="Data freshness" value={decision.dataFreshnessStatus} />
+              <Metric label="Risk gate" value={decision.riskCheckStatus} />
+            </div>
+          </section>
+
+          <section className="surface">
+            <h3>Allocation Detail</h3>
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Symbol</span>
+                <span>Current</span>
+                <span>Target</span>
+                <span>Drift</span>
+              </div>
+              {decision.allocationDrift.map((a) => (
+                <div className="table-row" key={a.symbol}>
+                  <span>{a.symbol}</span>
+                  <span>{formatPercent(a.currentAllocationPct)}</span>
+                  <span>{formatPercent(a.targetAllocationPct)}</span>
+                  <span>{formatPercent(a.driftPct)}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="surface">
+            <h3>Decision Evidence</h3>
+            <dl className="definition-list">
+              <div>
+                <dt>Reason codes</dt>
+                <dd className="status-stack">
+                  {decision.reasonCodes.map((code) => (
+                    <StatusChip key={code} label={code} />
+                  ))}
+                </dd>
+              </div>
+              <div>
+                <dt>Confidence snapshot</dt>
+                <dd>
+                  {decision.confidenceSnapshot.label}{" "}
+                  {decision.confidenceSnapshot.score}/100
+                </dd>
+              </div>
+              <div>
+                <dt>Order intent</dt>
+                <dd>
+                  {decision.orderIntentAllowed
+                    ? "Eligible for preview"
+                    : "Blocked - not generated"}
+                </dd>
+              </div>
+            </dl>
+            {decision.orderIntentAllowed && (
+              <div className="action-row">
+                <button type="button">Generate order preview</button>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </div>
+  );
+}
+
+// Decision Run Detail Screen
+function DecisionDetailScreen({
+  strategy,
+  connectedAccount,
+}: {
+  strategy?: Strategy;
+  connectedAccount?: ConnectedAccount;
+}) {
+  if (!strategy) {
+    return <EmptyState label="No decision run selected." />;
+  }
+
+  const decision = buildSingleStockDecisionSummary(strategy, connectedAccount);
+  if (!decision) {
+    return <EmptyState label="Unable to compute decision for this strategy." />;
+  }
+
+  return (
+    <div className="stack">
+      <div className="summary-grid">
+        <Metric label="Decision ID" value={decision.decisionId} />
+        <Metric
+          label="Action"
+          value={
+            <StatusChip
+              label={decision.action}
+              tone={getDecisionTone(decision.action)}
+            />
+          }
+        />
+        <Metric label="Evaluated at" value={formatDate(decision.evaluatedAt)} />
+        <Metric label="Risk gate" value={decision.riskCheckStatus} />
+      </div>
+
+      <section className="surface">
+        <h3>Allocation Snapshot</h3>
+        <div className="table compact">
+          <div className="table-row table-head">
+            <span>Symbol</span>
+            <span>Current</span>
+            <span>Target</span>
+            <span>Drift</span>
+          </div>
+          {decision.allocationDrift.map((a) => (
+            <div className="table-row" key={a.symbol}>
+              <span>{a.symbol}</span>
+              <span>{formatPercent(a.currentAllocationPct)}</span>
+              <span>{formatPercent(a.targetAllocationPct)}</span>
+              <span>{formatPercent(a.driftPct)}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="surface">
+        <h3>Lineage</h3>
+        <dl className="definition-list">
+          <div>
+            <dt>Strategy version</dt>
+            <dd>{decision.strategyVersionId}</dd>
+          </div>
+          <div>
+            <dt>Confidence snapshot</dt>
+            <dd>
+              {decision.confidenceSnapshot.confidenceId} -{" "}
+              {decision.confidenceSnapshot.label} {decision.confidenceSnapshot.score}/100
+            </dd>
+          </div>
+          <div>
+            <dt>Reason codes</dt>
+            <dd className="status-stack">
+              {decision.reasonCodes.map((code) => (
+                <StatusChip key={code} label={code} />
+              ))}
+            </dd>
+          </div>
+          {decision.riskReasonCodes.length > 0 && (
+            <div>
+              <dt>Risk reason codes</dt>
+              <dd className="status-stack">
+                {decision.riskReasonCodes.map((code) => (
+                  <StatusChip key={code} label={code} tone="warn" />
+                ))}
+              </dd>
+            </div>
+          )}
+        </dl>
+      </section>
+
+      <section className="surface">
+        <h3>Price Chart</h3>
+        <p className="body-copy">
+          Decision-time price chart showing recent price action for the strategy symbol.
+        </p>
+        <CandlestickChart
+          data={generateCandlestickData(60, 150, 0.02)}
+          height={220}
+        />
+      </section>
+    </div>
+  );
+}
+
+// Confidence Center Screen
+function ConfidenceCenterScreen({ strategy }: { strategy?: Strategy }) {
+  if (!strategy) {
+    return <EmptyState label="Select a strategy to view confidence." />;
+  }
+
+  const confidence = strategy.latestConfidence;
+
+  return (
+    <div className="stack">
+      <div className="summary-grid">
+        <Metric label="Score" value={`${confidence.score}/100`} />
+        <Metric label="Label" value={confidence.label} />
+        <Metric label="Status" value={confidence.status} />
+        <Metric label="Source" value={confidence.source} />
+      </div>
+
+      <section className="surface">
+        <h3>Confidence Trend</h3>
+        <p className="body-copy">
+          Confidence score trend over the past 60 days.
+        </p>
+        <LineChart
+          data={generateConfidenceHistory(60, confidence.score, 3)}
+          height={180}
+          color="#8a5a00"
+        />
+      </section>
+
+      <section className="surface">
+        <h3>Evidence</h3>
+        <div className="table compact">
+          <div className="table-row table-head">
+            <span>Type</span>
+            <span>Label</span>
+            <span>Created</span>
+          </div>
+          {confidence.evidence.map((ev) => (
+            <div className="table-row" key={ev.evidenceId}>
+              <span>{ev.evidenceType}</span>
+              <span>{ev.label}</span>
+              <span>{formatDate(ev.createdAt)}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="surface">
+        <h3>Assessment Details</h3>
+        <dl className="definition-list">
+          <div>
+            <dt>Confidence ID</dt>
+            <dd>{confidence.confidenceId}</dd>
+          </div>
+          <div>
+            <dt>Assessed at</dt>
+            <dd>{formatDate(confidence.assessedAt)}</dd>
+          </div>
+          <div>
+            <dt>Reason codes</dt>
+            <dd className="status-stack">
+              {confidence.reasonCodes.map((code) => (
+                <StatusChip key={code} label={code} />
+              ))}
+            </dd>
+          </div>
+          <div>
+            <dt>Limitations</dt>
+            <dd className="status-stack">
+              {confidence.limitations.map((lim) => (
+                <StatusChip key={lim} label={lim} />
+              ))}
+            </dd>
+          </div>
+        </dl>
+        <p className="body-copy" style={{ marginTop: 12 }}>
+          Confidence is never described as a guarantee of return. AI_INITIAL
+          confidence cannot make a strategy paper-ready alone.
+        </p>
+      </section>
+    </div>
+  );
+}
+
+// Backtest Detail Screen
+function BacktestDetailScreen({ backtest }: { backtest?: Backtest }) {
+  if (!backtest) {
+    return <EmptyState label="Select a backtest to view details." />;
+  }
+
+  return (
+    <div className="stack">
+      <div className="summary-grid">
+        <Metric label="Backtest ID" value={backtest.id} />
+        <Metric label="Status" value={backtest.status} />
+        <Metric label="Total return" value={backtest.totalReturn} />
+        <Metric label="Sharpe" value={backtest.sharpe} />
+      </div>
+
+      <div className="two-column">
+        <section className="surface">
+          <h3>Performance Metrics</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Total return</dt>
+              <dd>{backtest.totalReturn}</dd>
+            </div>
+            <div>
+              <dt>Annualized return</dt>
+              <dd>{backtest.annualizedReturn}</dd>
+            </div>
+            <div>
+              <dt>Sharpe ratio</dt>
+              <dd>{backtest.sharpe}</dd>
+            </div>
+            <div>
+              <dt>Max drawdown</dt>
+              <dd>{backtest.maxDrawdown}</dd>
+            </div>
+            <div>
+              <dt>Turnover</dt>
+              <dd>{backtest.turnover}</dd>
+            </div>
+            <div>
+              <dt>Benchmark delta</dt>
+              <dd>{backtest.benchmarkDelta}</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section className="surface">
+          <h3>Cash Exposure</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Time in cash</dt>
+              <dd>{backtest.timeInCash}</dd>
+            </div>
+            <div>
+              <dt>Decision counts</dt>
+              <dd>{backtest.decisionCounts}</dd>
+            </div>
+            <div>
+              <dt>Bar count</dt>
+              <dd>{backtest.barCount}</dd>
+            </div>
+            <div>
+              <dt>Warning</dt>
+              <dd>{backtest.warning}</dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+
+      <section className="surface">
+        <h3>Equity Curve</h3>
+        <p className="body-copy">
+          Simulated equity growth over the backtest period.
+        </p>
+        <AreaChart
+          data={generateAreaChartData(90, 10000, 0.0008, 0.012)}
+          height={200}
+          lineColor="#0b6035"
+        />
+      </section>
+
+      <section className="surface">
+        <h3>Drawdown Chart</h3>
+        <p className="body-copy">
+          Peak-to-trough drawdown percentage over time.
+        </p>
+        <HistogramChart
+          data={generateDrawdownData(generateAreaChartData(90, 10000, 0.0008, 0.012))}
+          height={150}
+        />
+      </section>
+
+      <section className="surface">
+        <h3>Provider Evidence</h3>
+        <dl className="definition-list">
+          <div>
+            <dt>Input hash</dt>
+            <dd>{backtest.inputHash}</dd>
+          </div>
+          <div>
+            <dt>Request ID</dt>
+            <dd>{backtest.requestId}</dd>
+          </div>
+          <div>
+            <dt>Missing data flags</dt>
+            <dd className="status-stack">
+              {backtest.missingDataFlags.length > 0 ? (
+                backtest.missingDataFlags.map((flag) => (
+                  <StatusChip key={flag} label={flag} tone="warn" />
+                ))
+              ) : (
+                <StatusChip label="None" />
+              )}
+            </dd>
+          </div>
+        </dl>
+      </section>
+    </div>
+  );
+}
+
+// Order Preview Screen
+function OrderPreviewScreen({
+  strategy,
+  connectedAccount,
+}: {
+  strategy?: Strategy;
+  connectedAccount?: ConnectedAccount;
+}) {
+  if (!strategy || !connectedAccount) {
+    return <EmptyState label="Select a strategy and account for preview." />;
+  }
+
+  const decision = buildSingleStockDecisionSummary(strategy, connectedAccount);
+  const previewApproved = decision?.orderIntentAllowed ?? false;
+
+  return (
+    <div className="stack">
+      <div className="summary-grid">
+        <Metric label="Strategy" value={strategy.name} />
+        <Metric label="Account" value={connectedAccount.nickname} />
+        <Metric
+          label="Preview status"
+          value={
+            <StatusChip
+              label={previewApproved ? "approved" : "rejected"}
+              tone={previewApproved ? "good" : "warn"}
+            />
+          }
+        />
+        <Metric label="Side" value={decision?.action ?? "—"} />
+      </div>
+
+      <section className="surface">
+        <h3>Order Intent</h3>
+        <dl className="definition-list">
+          <div>
+            <dt>Symbol</dt>
+            <dd>{strategy.universeSymbols[0]}</dd>
+          </div>
+          <div>
+            <dt>Side</dt>
+            <dd>{decision?.action === "BUY" ? "buy" : "sell"}</dd>
+          </div>
+          <div>
+            <dt>Estimated notional</dt>
+            <dd>{formatCurrency(connectedAccount.equity * 0.5)}</dd>
+          </div>
+          <div>
+            <dt>Estimated cash impact</dt>
+            <dd>{formatCurrency(-connectedAccount.equity * 0.5)}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section className="surface">
+        <h3>Projected Allocation</h3>
+        <div className="table compact">
+          <div className="table-row table-head">
+            <span>Symbol</span>
+            <span>Current</span>
+            <span>Projected</span>
+            <span>Target</span>
+          </div>
+          {decision?.allocationDrift.map((a) => (
+            <div className="table-row" key={a.symbol}>
+              <span>{a.symbol}</span>
+              <span>{formatPercent(a.currentAllocationPct)}</span>
+              <span>{formatPercent(a.targetAllocationPct)}</span>
+              <span>{formatPercent(a.targetAllocationPct)}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="surface">
+        <h3>Gate Summary</h3>
+        <div className="table compact">
+          <div className="table-row table-head">
+            <span>Gate</span>
+            <span>Status</span>
+            <span>Reason</span>
+          </div>
+          {["decision", "confidence", "portfolio", "account", "cash", "asset"].map(
+            (gate) => (
+              <div className="table-row" key={gate}>
+                <span>{gate}</span>
+                <span>
+                  <StatusChip
+                    label={previewApproved ? "passed" : gate === "cash" ? "blocked" : "passed"}
+                    tone={previewApproved ? "good" : gate === "cash" ? "warn" : "good"}
+                  />
+                </span>
+                <span>
+                  {!previewApproved && gate === "cash"
+                    ? "INSUFFICIENT_CASH_AFTER_BUFFER"
+                    : "—"}
+                </span>
+              </div>
+            ),
+          )}
+        </div>
+        {!previewApproved && (
+          <div className="data-list wide">
+            <span>INSUFFICIENT_CASH_AFTER_BUFFER</span>
+            <span>No submit action for rejected preview</span>
+          </div>
+        )}
+      </section>
+
+      {previewApproved && (
+        <div className="action-row">
+          <button type="button">Proceed to approval</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Order Approval Screen
+function OrderApprovalScreen({
+  strategy,
+  profile,
+}: {
+  strategy?: Strategy;
+  profile: UserProfile;
+}) {
+  if (!strategy) {
+    return <EmptyState label="No order preview available for approval." />;
+  }
+
+  return (
+    <div className="stack">
+      <section className="surface">
+        <h3>Approval Confirmation</h3>
+        <p className="body-copy">
+          Review the order details below. By clicking approve, you confirm this
+          paper order for submission to Alpaca.
+        </p>
+        <dl className="definition-list">
+          <div>
+            <dt>Preview ID</dt>
+            <dd>prev-{strategy.strategyVersionId}</dd>
+          </div>
+          <div>
+            <dt>Decision run ID</dt>
+            <dd>dec-{strategy.strategyVersionId}</dd>
+          </div>
+          <div>
+            <dt>Strategy version ID</dt>
+            <dd>{strategy.strategyVersionId}</dd>
+          </div>
+          <div>
+            <dt>Confidence snapshot ID</dt>
+            <dd>{strategy.latestConfidence.confidenceId}</dd>
+          </div>
+          <div>
+            <dt>Symbol</dt>
+            <dd>{strategy.universeSymbols[0]}</dd>
+          </div>
+          <div>
+            <dt>Side</dt>
+            <dd>buy</dd>
+          </div>
+          <div>
+            <dt>Approver</dt>
+            <dd>
+              {profile.displayName} ({profile.userId})
+            </dd>
+          </div>
+          <div>
+            <dt>Client order ID</dt>
+            <dd>co-prev-{strategy.strategyVersionId}</dd>
+          </div>
+        </dl>
+        <div className="action-row">
+          <button type="button">Approve and submit</button>
+          <button type="button">Cancel</button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// Paper Orders Screen
+function PaperOrdersScreen({ deployments }: { deployments: Deployment[] }) {
+  const allOrders = deployments.flatMap((d) =>
+    d.paperOrders.map((o) => ({ ...o, strategyName: d.strategyName })),
+  );
+
+  if (allOrders.length === 0) {
+    return <EmptyState label="No paper orders submitted yet." />;
+  }
+
+  return (
+    <div className="stack">
+      <section className="surface">
+        <h3>Paper Orders List</h3>
+        <div className="table paper-orders-table">
+          <div className="table-row table-head">
+            <span>Client order ID</span>
+            <span>Side</span>
+            <span>Notional</span>
+            <span>Status</span>
+            <span>Filled qty</span>
+            <span>Avg price</span>
+            <span>Approver</span>
+            <span>Reconciled</span>
+          </div>
+          {allOrders.map((order) => (
+            <div className="table-row" key={order.clientOrderId}>
+              <span>{order.clientOrderId}</span>
+              <span>{order.side}</span>
+              <span>{order.notional}</span>
+              <span>
+                <StatusChip
+                  label={order.status}
+                  tone={
+                    order.status === "filled"
+                      ? "good"
+                      : order.status === "rejected"
+                        ? "warn"
+                        : "neutral"
+                  }
+                />
+              </span>
+              <span>{order.filledQuantity}</span>
+              <span>{order.averageFillPrice}</span>
+              <span>{order.approverUserId}</span>
+              <span>{order.reconciledAt ?? "pending"}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// Paper Order Detail Screen
+function PaperOrderDetailScreen({ deployment }: { deployment?: Deployment }) {
+  if (!deployment || deployment.paperOrders.length === 0) {
+    return <EmptyState label="No paper order selected." />;
+  }
+
+  const order = deployment.paperOrders[0];
+
+  return (
+    <div className="stack">
+      <div className="summary-grid">
+        <Metric label="Client order ID" value={order.clientOrderId} />
+        <Metric
+          label="Status"
+          value={
+            <StatusChip
+              label={order.status}
+              tone={order.status === "filled" ? "good" : "neutral"}
+            />
+          }
+        />
+        <Metric label="Side" value={order.side} />
+        <Metric label="Notional" value={order.notional} />
+      </div>
+
+      <section className="surface">
+        <h3>Fill Summary</h3>
+        <dl className="definition-list">
+          <div>
+            <dt>Filled quantity</dt>
+            <dd>{order.filledQuantity}</dd>
+          </div>
+          <div>
+            <dt>Average fill price</dt>
+            <dd>{order.averageFillPrice}</dd>
+          </div>
+          <div>
+            <dt>Submitted at</dt>
+            <dd>{order.submittedAt}</dd>
+          </div>
+          <div>
+            <dt>Reconciled at</dt>
+            <dd>{order.reconciledAt ?? "pending"}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section className="surface">
+        <h3>Lineage</h3>
+        <dl className="definition-list">
+          <div>
+            <dt>Strategy</dt>
+            <dd>
+              {deployment.strategyName} {deployment.strategyVersion}
+            </dd>
+          </div>
+          <div>
+            <dt>Approver</dt>
+            <dd>{order.approverUserId}</dd>
+          </div>
+          <div>
+            <dt>Connected account</dt>
+            <dd>{deployment.connectedAccountName}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section className="surface">
+        <h3>Paper Performance</h3>
+        <p className="body-copy">
+          Price action with order fill marker for the paper trade.
+        </p>
+        <CandlestickChart
+          data={generateCandlestickData(30, 155, 0.015)}
+          height={180}
+        />
+      </section>
+
+      <div className="action-row">
+        <button type="button">Reconcile</button>
+      </div>
+    </div>
+  );
+}
+
+// Risk and Guardrails Screen
+function RiskGuardrailsScreen({ account }: { account?: PlatformAccountView }) {
+  if (!account) {
+    return <EmptyState label="No platform account selected." />;
+  }
+
+  return (
+    <div className="stack">
+      <section className="surface">
+        <h3>Platform Constraints</h3>
+        <div className="data-list wide">
+          <span>No margin trading</span>
+          <span>No short selling</span>
+          <span>No options</span>
+          <span>US equities and ETFs only</span>
+          <span>Paper accounts only (MVP)</span>
+          <span>Cash buffer required</span>
+        </div>
+      </section>
+
+      <section className="surface">
+        <h3>Account Risk Limits</h3>
+        <dl className="definition-list">
+          <div>
+            <dt>Max strategy allocation</dt>
+            <dd>{account.riskLimits.maxStrategyAllocation}</dd>
+          </div>
+          <div>
+            <dt>Max single position</dt>
+            <dd>{account.riskLimits.maxSinglePosition}</dd>
+          </div>
+          <div>
+            <dt>Minimum cash buffer</dt>
+            <dd>{account.riskLimits.minCashBuffer}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section className="surface">
+        <h3>Gate Definitions</h3>
+        <div className="table">
+          <div className="table-row table-head">
+            <span>Gate</span>
+            <span>Blocks when</span>
+            <span>Reason code</span>
+          </div>
+          {[
+            ["Decision", "Action is PAUSE", "DECISION_BLOCKED"],
+            ["Confidence", "Score below threshold", "CONFIDENCE_BELOW_THRESHOLD"],
+            ["Portfolio", "Data stale or unreconciled", "PORTFOLIO_STALE_OR_UNRECONCILED"],
+            ["Account", "Kill switch active", "KILL_SWITCH_ACTIVE"],
+            ["Cash", "Insufficient after buffer", "INSUFFICIENT_CASH_AFTER_BUFFER"],
+            ["Asset", "Asset not tradable", "ASSET_NOT_TRADABLE"],
+          ].map(([gate, condition, code]) => (
+            <div className="table-row" key={gate}>
+              <span>{gate}</span>
+              <span>{condition}</span>
+              <span>
+                <StatusChip label={code} />
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// Provider Requests Screen
+function ProviderRequestsScreen({
+  connectedAccounts,
+}: {
+  connectedAccounts: ConnectedAccount[];
+}) {
+  const allRequests = connectedAccounts.flatMap((a) =>
+    a.requestMetadata.map((r) => ({ ...r, accountName: a.nickname })),
+  );
+
+  return (
+    <div className="stack">
+      <section className="surface">
+        <h3>Alpaca Request Metadata</h3>
+        <p className="body-copy">
+          Provider request metadata is visible without exposing raw credentials
+          or raw provider payloads.
+        </p>
+        <div className="table">
+          <div className="table-row table-head">
+            <span>Account</span>
+            <span>Endpoint</span>
+            <span>Request ID</span>
+            <span>Requested at</span>
+            <span>Payload</span>
+          </div>
+          {allRequests.map((r) => (
+            <div className="table-row" key={`${r.accountName}-${r.requestId}`}>
+              <span>{r.accountName}</span>
+              <span>{r.endpoint}</span>
+              <span>{r.requestId}</span>
+              <span>{r.requestedAt}</span>
+              <span>
+                <StatusChip
+                  label={r.rawPayloadStored ? "stored" : "metadata only"}
+                  tone={r.rawPayloadStored ? "warn" : "neutral"}
+                />
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="surface">
+        <h3>Request Details</h3>
+        <dl className="definition-list">
+          <div>
+            <dt>Provider</dt>
+            <dd>ALPACA</dd>
+          </div>
+          <div>
+            <dt>Environment</dt>
+            <dd>paper</dd>
+          </div>
+          <div>
+            <dt>Raw payload storage</dt>
+            <dd>Disabled by default</dd>
+          </div>
+        </dl>
+        <p className="body-copy">
+          Raw provider payloads are not stored permanently. Request hashes and
+          metadata are retained for reproducibility.
+        </p>
+      </section>
+    </div>
+  );
+}
+
+// Settings and Retention Screen
+function SettingsRetentionScreen({ account }: { account?: PlatformAccountView }) {
+  if (!account) {
+    return <EmptyState label="No platform account selected." />;
+  }
+
+  return (
+    <div className="stack">
+      <div className="two-column">
+        <section className="surface">
+          <h3>Decision Settings</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Data freshness tolerance</dt>
+              <dd>15 minutes</dd>
+            </div>
+            <div>
+              <dt>Reconciliation required</dt>
+              <dd>Yes</dd>
+            </div>
+            <div>
+              <dt>Confidence threshold</dt>
+              <dd>40/100</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section className="surface">
+          <h3>Risk Settings</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Max strategy allocation</dt>
+              <dd>{account.riskLimits.maxStrategyAllocation}</dd>
+            </div>
+            <div>
+              <dt>Max single position</dt>
+              <dd>{account.riskLimits.maxSinglePosition}</dd>
+            </div>
+            <div>
+              <dt>Min cash buffer</dt>
+              <dd>{account.riskLimits.minCashBuffer}</dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+
+      <section className="surface">
+        <h3>Cache TTLs</h3>
+        <dl className="definition-list">
+          <div>
+            <dt>Market data cache</dt>
+            <dd>5 minutes</dd>
+          </div>
+          <div>
+            <dt>Portfolio snapshot cache</dt>
+            <dd>15 minutes</dd>
+          </div>
+          <div>
+            <dt>Asset validation cache</dt>
+            <dd>24 hours</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section className="surface">
+        <h3>Retention Policy</h3>
+        <dl className="definition-list">
+          <div>
+            <dt>Decision runs</dt>
+            <dd>90 days</dd>
+          </div>
+          <div>
+            <dt>Backtest results</dt>
+            <dd>180 days</dd>
+          </div>
+          <div>
+            <dt>Audit events</dt>
+            <dd>365 days</dd>
+          </div>
+          <div>
+            <dt>Raw debug payloads</dt>
+            <dd>Disabled (7 days if enabled)</dd>
+          </div>
+        </dl>
+        <p className="body-copy" style={{ marginTop: 12 }}>
+          Full historical OHLCV data is not stored permanently in OLTP tables.
+          Only request metadata, hashes, and result metrics are retained.
+        </p>
+      </section>
+
+      <div className="action-row">
+        <button type="button">Save settings</button>
+      </div>
+    </div>
+  );
 }

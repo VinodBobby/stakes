@@ -10,10 +10,18 @@
   --accent: #e7e4dd;
   --accent-strong: #080503;
   --amber: #8a5a00;
+  --success: #0b6035;
+  --success-bg: #eaf8ef;
+  --success-border: #b5dfc4;
+  --warning: #8a5a00;
+  --warning-bg: #fff6de;
+  --warning-border: #e8c675;
   --danger: #e40014;
+  --danger-bg: #ffeaec;
+  --danger-border: #ffbdc3;
   --shadow: none;
-  --font-display: "Instrument Serif", Georgia, "Times New Roman", serif;
-  --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+  --radius: 4px;
+  --radius-pill: 999px;
 }
 
 * {
@@ -24,15 +32,7 @@ body {
   margin: 0;
   background: var(--background);
   color: var(--foreground);
-  font-family:
-    "Instrument Sans",
-    Inter,
-    ui-sans-serif,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
+  font-family: var(--font-sans, "Instrument Sans", Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
 }
 
 button,
@@ -718,4 +718,144 @@ code {
   .context-band h1 {
     font-size: 24px;
   }
+}
+
+/* Chart Components */
+.chart-wrapper {
+  position: relative;
+  width: 100%;
+}
+
+.chart-container {
+  width: 100%;
+  min-height: 100px;
+}
+
+.chart-container.chart-loading,
+.chart-container.chart-error,
+.chart-container.chart-empty {
+  align-items: center;
+  background: var(--panel-soft);
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  display: flex;
+  justify-content: center;
+}
+
+.chart-container.chart-error span,
+.chart-container.chart-empty span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.chart-skeleton {
+  animation: skeleton-pulse 1.5s ease-in-out infinite;
+  background: linear-gradient(
+    90deg,
+    var(--panel-soft) 0%,
+    var(--accent) 50%,
+    var(--panel-soft) 100%
+  );
+  background-size: 200% 100%;
+  border-radius: 4px;
+  height: 60%;
+  width: 80%;
+}
+
+@keyframes skeleton-pulse {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.chart-legend-item {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+}
+
+.chart-legend-dot {
+  border-radius: 50%;
+  height: 8px;
+  width: 8px;
+}
+
+.chart-legend-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.multi-line-chart {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Login Screen */
+.login-shell {
+  align-items: center;
+  display: flex;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 24px;
+}
+
+.login-surface {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 24px;
+  max-width: 400px;
+  padding: 32px;
+  width: 100%;
+}
+
+.login-surface h1 {
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 400;
+  margin: 0;
+  text-align: center;
+}
+
+.login-surface p {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+  margin: 0;
+  text-align: center;
+}
+
+.login-form {
+  display: grid;
+  gap: 16px;
+}
+
+.login-form label {
+  display: grid;
+  gap: 6px;
+}
+
+.login-form label span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.login-error {
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  border-radius: 4px;
+  color: var(--danger);
+  font-size: 13px;
+  padding: 10px 12px;
 }

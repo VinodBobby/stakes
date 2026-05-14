@@ -1,0 +1,93 @@
+"use client";
+
+import { useState } from "react";
+
+interface LoginScreenProps {
+  onLogin: (email: string, profileType: "admin" | "regular_user") => void;
+}
+
+export function LoginScreen({ onLogin }: LoginScreenProps) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setIsLoading(true);
+
+    // Simulate authentication
+    setTimeout(() => {
+      if (!email || !password) {
+        setError("Email and password are required.");
+        setIsLoading(false);
+        return;
+      }
+
+      // Demo authentication logic
+      if (email.includes("admin")) {
+        onLogin(email, "admin");
+      } else {
+        onLogin(email, "regular_user");
+      }
+      setIsLoading(false);
+    }, 500);
+  };
+
+  return (
+    <div className="login-shell">
+      <div className="app-shell">
+        <div className="login-surface">
+          <header>
+            <div className="eyebrow" style={{ textAlign: "center" }}>
+              Internal Platform
+            </div>
+            <h1>Stakes</h1>
+            <p>
+              Stock/cash strategy decision platform. Sign in to access your
+              account context.
+            </p>
+          </header>
+
+          <form className="login-form" onSubmit={handleSubmit}>
+            <label>
+              <span>Email</span>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="admin@stakes.local"
+                autoComplete="email"
+                disabled={isLoading}
+              />
+            </label>
+            <label>
+              <span>Password</span>
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter your password"
+                autoComplete="current-password"
+                disabled={isLoading}
+              />
+            </label>
+
+            {error && <div className="login-error">{error}</div>}
+
+            <button type="submit" disabled={isLoading}>
+              {isLoading ? "Signing in..." : "Sign in"}
+            </button>
+          </form>
+
+          <div style={{ textAlign: "center" }}>
+            <p className="body-copy" style={{ fontSize: "12px" }}>
+              Demo credentials: admin@stakes.local or analyst@stakes.local
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
