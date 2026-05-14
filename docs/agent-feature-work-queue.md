@@ -29,22 +29,22 @@ Use these values in the queue:
 | Slice | Status | Notes |
 | --- | --- | --- |
 | `PORTFOLIO-STATE-FOUNDATION` | `merged` | Current portfolio state, stock/cash positions, snapshots, API contracts, and UI foundation. |
-| `SINGLE-STOCK-STRATEGY-BUILDER` | `in_review:codex/single-stock-strategy-builder` | Single-stock plus cash strategy creation/listing, validation contracts, API persistence, UI registry, and validation job foundation. |
+| `SINGLE-STOCK-STRATEGY-BUILDER` | `merged` | Single-stock plus cash strategy creation/listing, validation contracts, API persistence, UI registry, and validation job foundation. |
 
 ## Feature Queue
 
 | Priority | Slice | Status | Depends On | Primary Ownership | Acceptance Criteria |
 | --- | --- | --- | --- | --- | --- |
-| 1 | `TWO-STOCK-STRATEGY-BUILDER` | `in_review:codex/two-stock-strategy-builder` | `SINGLE-STOCK-STRATEGY-BUILDER` | Strategy API, contracts, strategy UI, validation tests | Supports exactly two stocks plus cash; validates target allocations sum to 100%; rejects shorts, margin, options, and more than two symbols; includes switch/cash-defense rule shape; UI can create and list two-stock strategies. |
-| 2 | `DECISION-ENGINE-SINGLE-STOCK` | `in_review:codex/single-stock-decision-engine` | `PORTFOLIO-STATE-FOUNDATION`, `SINGLE-STOCK-STRATEGY-BUILDER` | Decision API/module, contracts, tests, UI decision summary | Produces `BUY`, `HOLD_STOCK`, `SELL`, `HOLD_CASH`, `REBALANCE`, or `PAUSE`; includes current allocation, target allocation, drift, reason codes, confidence snapshot, and risk/data freshness status; does not create order intents when data or risk gates fail. |
-| 3 | `CONFIDENCE-FOUNDATION` | `in_review:codex/confidence-foundation` | `SINGLE-STOCK-STRATEGY-BUILDER` | Confidence model/API, contracts, tests, strategy card UI | Tracks score, label, status, source, reason codes, limitations, and evidence links; stores append-only confidence history; shows latest confidence on strategy cards; caps AI initial confidence until validation evidence exists. |
-| 4 | `ALPACA-ASSET-VALIDATION-GATEWAY` | `in_review:codex/alpaca-asset-validation-gateway` | none | Alpaca gateway module, API validation path, tests | Validates symbols and tradability through an Alpaca adapter shape; normalizes asset metadata; records request metadata; avoids logging or storing raw secrets and raw provider payloads; has test doubles for local validation. |
-| 5 | `PORTFOLIO-ALPACA-REFRESH` | `in_review:codex/portfolio-alpaca-refresh` | `PORTFOLIO-STATE-FOUNDATION`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Portfolio refresh endpoint/job, gateway adapter, tests | Pulls paper account state and positions; normalizes stocks plus cash; marks stale or unreconciled state; stores only portfolio state and request metadata, not raw provider payloads. |
-| 6 | `BACKTEST-LAB-SINGLE-STOCK` | `in_review:codex/backtest-lab-single-stock` | `DECISION-ENGINE-SINGLE-STOCK`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Backtest API/job, contracts, tests, UI results | Pulls historical bars on demand; stores request metadata, input hashes, metrics, and result summaries; reports return, drawdown, turnover, time in cash, decision counts, and warnings; avoids persisting full OHLCV history. |
-| 7 | `ORDER-PREVIEW-RISK-GATES` | `in_review:codex/order-preview-risk-gates` | `DECISION-ENGINE-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION`, `PORTFOLIO-STATE-FOUNDATION` | Order preview API/module, contracts, tests, UI preview | Generates deterministic paper order previews only when risk, confidence, data freshness, and account gates pass; includes projected allocation, estimated cash impact, and rejection reasons; does not submit orders. |
-| 8 | `PAPER-ORDER-SUBMIT-RECONCILE` | `in_review:claude/paper-order-submit-reconcile-impl` | `ORDER-PREVIEW-RISK-GATES`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Paper execution API/job, Alpaca adapter, tests, UI status | Submits paper orders only after explicit approval; uses deterministic client order IDs; reconciles status and fills; links every order to decision, confidence, risk gate, and user approval evidence. |
-| 9 | `STRATEGY-COMPARISON` | `in_review:codex/strategy-comparison` | `BACKTEST-LAB-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION` | Comparison API/UI, contracts, tests | Compares strategies by return, drawdown, turnover, time in cash, confidence, and warnings; supports sorting/filtering; keeps comparison derived from persisted result summaries. |
-| 10 | `AUDIT-EVENTS-FOUNDATION` | `in_review:codex/audit-events-foundation` | none | Audit event model/API helpers, tests | Records account-scoped audit events for strategy creation, validation, decisions, backtests, confidence changes, order previews, paper submissions, and Alpaca request metadata. |
+| 1 | `TWO-STOCK-STRATEGY-BUILDER` | `merged` | `SINGLE-STOCK-STRATEGY-BUILDER` | Strategy API, contracts, strategy UI, validation tests | Supports exactly two stocks plus cash; validates target allocations sum to 100%; rejects shorts, margin, options, and more than two symbols; includes switch/cash-defense rule shape; UI can create and list two-stock strategies. |
+| 2 | `DECISION-ENGINE-SINGLE-STOCK` | `merged` | `PORTFOLIO-STATE-FOUNDATION`, `SINGLE-STOCK-STRATEGY-BUILDER` | Decision API/module, contracts, tests, UI decision summary | Produces `BUY`, `HOLD_STOCK`, `SELL`, `HOLD_CASH`, `REBALANCE`, or `PAUSE`; includes current allocation, target allocation, drift, reason codes, confidence snapshot, and risk/data freshness status; does not create order intents when data or risk gates fail. |
+| 3 | `CONFIDENCE-FOUNDATION` | `merged` | `SINGLE-STOCK-STRATEGY-BUILDER` | Confidence model/API, contracts, tests, strategy card UI | Tracks score, label, status, source, reason codes, limitations, and evidence links; stores append-only confidence history; shows latest confidence on strategy cards; caps AI initial confidence until validation evidence exists. |
+| 4 | `ALPACA-ASSET-VALIDATION-GATEWAY` | `merged` | none | Alpaca gateway module, API validation path, tests | Validates symbols and tradability through an Alpaca adapter shape; normalizes asset metadata; records request metadata; avoids logging or storing raw secrets and raw provider payloads; has test doubles for local validation. |
+| 5 | `PORTFOLIO-ALPACA-REFRESH` | `merged` | `PORTFOLIO-STATE-FOUNDATION`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Portfolio refresh endpoint/job, gateway adapter, tests | Pulls paper account state and positions; normalizes stocks plus cash; marks stale or unreconciled state; stores only portfolio state and request metadata, not raw provider payloads. |
+| 6 | `BACKTEST-LAB-SINGLE-STOCK` | `merged` | `DECISION-ENGINE-SINGLE-STOCK`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Backtest API/job, contracts, tests, UI results | Pulls historical bars on demand; stores request metadata, input hashes, metrics, and result summaries; reports return, drawdown, turnover, time in cash, decision counts, and warnings; avoids persisting full OHLCV history. |
+| 7 | `ORDER-PREVIEW-RISK-GATES` | `merged` | `DECISION-ENGINE-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION`, `PORTFOLIO-STATE-FOUNDATION` | Order preview API/module, contracts, tests, UI preview | Generates deterministic paper order previews only when risk, confidence, data freshness, and account gates pass; includes projected allocation, estimated cash impact, and rejection reasons; does not submit orders. |
+| 8 | `PAPER-ORDER-SUBMIT-RECONCILE` | `merged` | `ORDER-PREVIEW-RISK-GATES`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Paper execution API/job, Alpaca adapter, tests, UI status | Submits paper orders only after explicit approval; uses deterministic client order IDs; reconciles status and fills; links every order to decision, confidence, risk gate, and user approval evidence. |
+| 9 | `STRATEGY-COMPARISON` | `merged` | `BACKTEST-LAB-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION` | Comparison API/UI, contracts, tests | Compares strategies by return, drawdown, turnover, time in cash, confidence, and warnings; supports sorting/filtering; keeps comparison derived from persisted result summaries. |
+| 10 | `AUDIT-EVENTS-FOUNDATION` | `merged` | none | Audit event model/API helpers, tests | Records account-scoped audit events for strategy creation, validation, decisions, backtests, confidence changes, order previews, paper submissions, and Alpaca request metadata. |
 
 ## Suggested File Boundaries
 
@@ -96,7 +96,7 @@ Notes:
 Slice: TWO-STOCK-STRATEGY-BUILDER
 Branch: codex/two-stock-strategy-builder
 Owner: Codex
-Status: in_review
+Status: merged
 Files changed: contracts, API schemas/routes, strategy builder module, API tests, Strategy Registry UI
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; browser validation on http://localhost:3000
 Notes: Existing strategy endpoint now accepts single-stock and exactly two-stock plus cash requests. UI creates/lists two-stock relative-strength strategies with switch, cash-defense, and rebalance rule definitions.
@@ -106,7 +106,7 @@ Notes: Existing strategy endpoint now accepts single-stock and exactly two-stock
 Slice: DECISION-ENGINE-SINGLE-STOCK
 Branch: codex/single-stock-decision-engine
 Owner: Codex
-Status: in_review
+Status: merged
 Files changed: contracts, API schemas/routes, decision engine module, API tests, Strategy Registry UI
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; browser validation on http://localhost:3000
 Notes: Existing strategy endpoint family now exposes current single-stock decisions. Decision output includes action, allocation drift, reason codes, data/risk gate state, order-intent eligibility, and confidence snapshot.
@@ -116,7 +116,7 @@ Notes: Existing strategy endpoint family now exposes current single-stock decisi
 Slice: CONFIDENCE-FOUNDATION
 Branch: codex/confidence-foundation
 Owner: Codex
-Status: in_review
+Status: merged
 Files changed: contracts, API schemas/routes, confidence module, API tests, Strategy Registry UI, CSS
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; browser validation on http://localhost:3000
 Notes: Strategy versions now include latest confidence. Confidence history endpoint returns append-only assessment history with AI initial cap, validation evidence, limitations, and reason codes.
@@ -126,7 +126,7 @@ Notes: Strategy versions now include latest confidence. Confidence history endpo
 Slice: ALPACA-ASSET-VALIDATION-GATEWAY
 Branch: codex/alpaca-asset-validation-gateway
 Owner: Codex
-Status: in_review
+Status: merged
 Files changed: contracts, API schemas/routes, Alpaca gateway module, strategy validation path, API tests, Strategy Registry UI
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; browser validation on http://localhost:3000
 Notes: Existing Alpaca module now exposes a testable asset validation adapter and endpoint. Strategy creation validates one/two stock symbols through the adapter, stores normalized asset metadata and request metadata only, and does not store raw provider payloads.
@@ -136,7 +136,7 @@ Notes: Existing Alpaca module now exposes a testable asset validation adapter an
 Slice: PORTFOLIO-ALPACA-REFRESH
 Branch: codex/portfolio-alpaca-refresh
 Owner: Codex
-Status: in_review
+Status: merged
 Files changed: contracts, API schemas/routes, Alpaca gateway module, portfolio module, worker job metadata, API tests, worker tests, Connected Accounts UI, CSS
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; git diff --check; browser validation on http://localhost:3000
 Notes: Existing portfolio and Alpaca modules now support a paper account refresh path that pulls account and positions through a testable adapter, normalizes stocks plus cash, flags stale or unreconciled state, and stores request metadata only. Existing worker job metadata now represents account sync work without adding a new queue component.
@@ -146,7 +146,7 @@ Notes: Existing portfolio and Alpaca modules now support a paper account refresh
 Slice: BACKTEST-LAB-SINGLE-STOCK
 Branch: codex/backtest-lab-single-stock
 Owner: Codex
-Status: in_review
+Status: merged
 Files changed: contracts, API schemas/routes, backtest module, Alpaca historical bars adapter, API tests, worker job metadata, worker tests, Backtest Lab UI
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; git diff --check; browser validation on http://localhost:3000
 Notes: Existing API and Alpaca modules now support single-stock backtest creation/list/detail with historical bars request metadata, input hashes, summary metrics, decision counts, time in cash, and no raw OHLCV persistence. Existing worker job metadata now represents backtest work.
@@ -156,7 +156,7 @@ Notes: Existing API and Alpaca modules now support single-stock backtest creatio
 Slice: ORDER-PREVIEW-RISK-GATES
 Branch: codex/order-preview-risk-gates
 Owner: Codex
-Status: in_review
+Status: merged
 Files changed: contracts, API schemas/routes, order preview module, API tests, worker job metadata, worker tests, Paper Deployment UI, CSS
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; git diff --check; browser validation on http://localhost:3000
 Notes: Existing strategy decision flow now produces deterministic paper order previews with decision, confidence, portfolio, account, cash, and asset gates. Preview includes projected allocation/cash impact and rejection reasons, and explicitly does not submit orders.
@@ -166,7 +166,7 @@ Notes: Existing strategy decision flow now produces deterministic paper order pr
 Slice: STRATEGY-COMPARISON
 Branch: codex/strategy-comparison
 Owner: Codex
-Status: in_review
+Status: merged
 Files changed: contracts, API schemas/routes, comparison module, backtest summaries, API tests, Strategy Comparison UI, CSS
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; git diff --check; browser validation on http://localhost:3000
 Notes: Existing backtest summaries now carry strategy identity, and the comparison endpoint derives rankings from backtest metrics plus confidence evidence. The existing leaderboard screen now supports sort/status/min-confidence controls and shows comparison lineage without adding new architecture components.
@@ -176,7 +176,7 @@ Notes: Existing backtest summaries now carry strategy identity, and the comparis
 Slice: AUDIT-EVENTS-FOUNDATION
 Branch: codex/audit-events-foundation
 Owner: Codex
-Status: in_review
+Status: merged
 Files changed: contracts, API schemas/routes, audit event helper module, API tests, Audit & Health UI, CSS
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; git diff --check; browser validation on http://localhost:3000
 Notes: Adds deterministic account-scoped audit event records for strategy creation, validation, decisions, backtests, confidence changes, order previews, paper submissions, and Alpaca request metadata. Audit events include actor, object, outcome, reason codes, idempotency key, and request metadata with raw provider payloads omitted.
@@ -186,7 +186,7 @@ Notes: Adds deterministic account-scoped audit event records for strategy creati
 Slice: PAPER-ORDER-SUBMIT-RECONCILE
 Branch: claude/paper-order-submit-reconcile-impl
 Owner: Claude
-Status: in_review
+Status: merged
 Files changed: contracts, API schemas/routes, paper orders module, Alpaca paper orders gateway, API tests, worker job metadata, worker tests, Paper Deployment UI, CSS, design spec
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; git diff --check; API smoke checks against /accounts/:id/strategies/:sid/paper-orders, /paper-orders, /paper-orders/:pid/reconcile; browser validation on http://localhost:8766
 Notes: Server re-builds the preview on submit and verifies preview_id and approved status before any gateway call. Deterministic client_order_id (co-{preview_id}) makes resubmits idempotent at both store and gateway. Reconcile endpoint pulls fresh status/fill via fetch_order and appends provider request metadata. Static gateway rejects non-paper mode at the boundary. Paper Orders UI section renders client_order_id, status chip, fill summary, and approver evidence.
