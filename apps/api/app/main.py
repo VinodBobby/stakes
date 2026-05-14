@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import FastAPI
 
 from app.alpaca import validate_alpaca_assets
@@ -6,6 +8,7 @@ from app.backtests import (
     run_single_stock_backtest,
     sample_backtest_results,
 )
+from app.comparisons import compare_strategies
 from app.confidence import sample_strategy_confidence_history
 from app.config import settings
 from app.decisions import sample_single_stock_decision
@@ -21,6 +24,7 @@ from app.schemas import (
     PaperOrderPreviewResponse,
     PortfolioSnapshotResponse,
     SingleStockDecisionResponse,
+    StrategyComparisonItemResponse,
     StrategyConfidenceAssessmentResponse,
     StrategyVersionResponse,
     ValidateAlpacaAssetsRequest,
@@ -144,6 +148,33 @@ def backtest_detail(
     backtest_id: str,
 ) -> BacktestResultResponse:
     return get_backtest_result(platform_account_id, backtest_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/strategy-comparisons",
+    response_model=list[StrategyComparisonItemResponse],
+)
+def strategy_comparisons(
+    platform_account_id: str,
+    sort_by: Literal[
+        "total_return_pct",
+        "max_drawdown_pct",
+        "turnover_pct",
+        "time_in_cash_pct",
+        "confidence_score",
+    ] = "total_return_pct",
+    sort_direction: Literal["asc", "desc"] = "desc",
+    status: Literal["queued", "running", "completed", "failed", "cancelled"]
+    | None = None,
+    min_confidence_score: int | None = None,
+) -> list[StrategyComparisonItemResponse]:
+    return compare_strategies(
+        platform_account_id,
+        sort_by=sort_by,
+        sort_direction=sort_direction,
+        status=status,
+        min_confidence_score=min_confidence_score,
+    )
 
 
 @app.get(

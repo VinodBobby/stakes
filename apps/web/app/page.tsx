@@ -134,6 +134,22 @@ type Backtest = {
   warning: string;
 };
 
+type ComparisonSort =
+  | "totalReturnPct"
+  | "maxDrawdownPct"
+  | "turnoverPct"
+  | "timeInCashPct"
+  | "confidenceScore";
+
+type StrategyComparison = {
+  rank: number;
+  backtest: Backtest;
+  strategy?: Strategy;
+  confidenceScore: number;
+  confidenceLabel: StrategyConfidenceAssessment["label"];
+  warnings: string[];
+};
+
 type Deployment = {
   id: string;
   platformAccountId: string;
@@ -333,19 +349,23 @@ const screenTemplates: ScreenTemplate[] = [
   },
   {
     id: "leaderboard",
-    label: "Experiment Leaderboard",
+    label: "Strategy Comparison",
     group: "Research",
     api: [
-      "GET /accounts/:platformAccountId/backtests",
-      "GET /accounts/:platformAccountId/strategies",
+      "GET /accounts/:platformAccountId/strategy-comparisons",
+      "GET /accounts/:platformAccountId/strategy-comparisons?sort_by=total_return_pct",
+      "GET /accounts/:platformAccountId/strategy-comparisons?min_confidence_score=40",
     ],
     data: [
       "strategy version",
       "return",
-      "Sharpe",
       "max drawdown",
       "turnover",
-      "paper eligibility",
+      "time in cash",
+      "confidence score",
+      "confidence label",
+      "warnings",
+      "input hash",
     ],
   },
   {
@@ -1744,7 +1764,10 @@ export default function Home() {
                 />
               )}
               {activeScreenId === "leaderboard" && (
-                <LeaderboardScreen backtests={accountBacktests} />
+                <LeaderboardScreen
+                  backtests={accountBacktests}
+                  strategies={accountStrategies}
+                />
               )}
               {activeScreenId === "paper-deployments" && (
                 <PaperDeploymentsScreen deployments={accountDeployments} />
@@ -2874,33 +2897,169 @@ function BacktestLabScreen({
   );
 }
 
-function LeaderboardScreen({ backtests }: { backtests: Backtest[] }) {
+function parsePercent(value: string) {
+  const parsed = Number(value.replace(/[+%,]/g, ""));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function comparisonMetric(
+  comparison: StrategyComparison,
+  sortBy: ComparisonSort,
+) {
+  if (sortBy === "confidenceScore") {
+    return comparison.confidenceScore;
+  }
+  if (sortBy === "maxDrawdownPct") {
+    return parsePercent(comparison.backtest.maxDrawdown);
+  }
+  if (sortBy === "turnoverPct") {
+    return parsePercent(comparison.backtest.turnover);
+  }
+  if (sortBy === "timeInCashPct") {
+    return parsePercent(comparison.backtest.timeInCash);
+  }
+  return parsePercent(comparison.backtest.totalReturn);
+}
+
+function LeaderboardScreen({
+  backtests,
+  strategies,
+}: {
+  backtests: Backtest[];
+  strategies: Strategy[];
+}) {
+  const [sortBy, setSortBy] = useState<ComparisonSort>("totalReturnPct");
+  const [statusFilter, setStatusFilter] = useState<JobStatus | "all">(
+    "completed",
+  );
+  const [minConfidenceScore, setMinConfidenceScore] = useState(40);
+
+  const comparisons = useMemo(() => {
+    const ranked = backtests
+      .map((backtest) => {
+        const strategy = strategies.find(
+          (candidate) => candidate.strategyId === backtest.strategyId,
+        );
+        const confidenceScore = strategy?.latestConfidence.score ?? 0;
+        const confidenceLabel = strategy?.latestConfidence.label ?? "LOW";
+        return {
+          rank: 1,
+          backtest,
+          strategy,
+          confidenceScore,
+          confidenceLabel,
+          warnings: [
+            backtest.warning,
+            ...(strategy?.latestConfidence.limitations ?? []),
+          ],
+        };
+      })
+      .filter((comparison) =>
+        statusFilter === "all"
+          ? true
+          : comparison.backtest.status === statusFilter,
+      )
+      .filter(
+        (comparison) => comparison.confidenceScore >= minConfidenceScore,
+      )
+      .sort(
+        (left, right) =>
+          comparisonMetric(right, sortBy) - comparisonMetric(left, sortBy),
+      );
+
+    return ranked.map((comparison, index) => ({
+      ...comparison,
+      rank: index + 1,
+    }));
+  }, [backtests, minConfidenceScore, sortBy, statusFilter, strategies]);
+
   return (
-    <section className="surface">
-      <h3>Experiment Comparison</h3>
-      <div className="table">
-        <div className="table-row table-head">
-          <span>Strategy</span>
-          <span>Total return</span>
-          <span>Annualized</span>
-          <span>Sharpe</span>
-          <span>Max drawdown</span>
-          <span>Benchmark</span>
-          <span>Turnover</span>
+    <div className="stack">
+      <section className="surface">
+        <h3>Comparison Controls</h3>
+        <div className="form-grid">
+          <label>
+            <span>Sort by</span>
+            <select
+              value={sortBy}
+              onChange={(event) =>
+                setSortBy(event.target.value as ComparisonSort)
+              }
+            >
+              <option value="totalReturnPct">Total return</option>
+              <option value="maxDrawdownPct">Max drawdown</option>
+              <option value="turnoverPct">Turnover</option>
+              <option value="timeInCashPct">Time in cash</option>
+              <option value="confidenceScore">Confidence</option>
+            </select>
+          </label>
+          <label>
+            <span>Status</span>
+            <select
+              value={statusFilter}
+              onChange={(event) =>
+                setStatusFilter(event.target.value as JobStatus | "all")
+              }
+            >
+              <option value="completed">Completed</option>
+              <option value="running">Running</option>
+              <option value="all">All</option>
+            </select>
+          </label>
+          <label>
+            <span>Min confidence</span>
+            <select
+              value={minConfidenceScore}
+              onChange={(event) =>
+                setMinConfidenceScore(Number(event.target.value))
+              }
+            >
+              <option value={0}>0</option>
+              <option value={40}>40</option>
+              <option value={60}>60</option>
+            </select>
+          </label>
         </div>
-        {backtests.map((backtest) => (
-          <div className="table-row" key={backtest.id}>
-            <span>{backtest.strategyName}</span>
-            <span>{backtest.totalReturn}</span>
-            <span>{backtest.annualizedReturn}</span>
-            <span>{backtest.sharpe}</span>
-            <span>{backtest.maxDrawdown}</span>
-            <span>{backtest.benchmarkDelta}</span>
-            <span>{backtest.turnover}</span>
+      </section>
+      <section className="surface">
+        <h3>Strategy Comparison</h3>
+        <div className="table comparison-table">
+          <div className="table-row table-head">
+            <span>Rank</span>
+            <span>Strategy</span>
+            <span>Total return</span>
+            <span>Drawdown</span>
+            <span>Turnover</span>
+            <span>Cash time</span>
+            <span>Confidence</span>
+            <span>Warnings</span>
           </div>
-        ))}
-      </div>
-    </section>
+          {comparisons.map((comparison) => (
+            <div className="table-row" key={comparison.backtest.id}>
+              <span>#{comparison.rank}</span>
+              <span>{comparison.backtest.strategyName}</span>
+              <span>{comparison.backtest.totalReturn}</span>
+              <span>{comparison.backtest.maxDrawdown}</span>
+              <span>{comparison.backtest.turnover}</span>
+              <span>{comparison.backtest.timeInCash}</span>
+              <span>
+                {comparison.confidenceLabel} {comparison.confidenceScore}/100
+              </span>
+              <span>{comparison.warnings[0]}</span>
+            </div>
+          ))}
+        </div>
+        <div className="data-list wide">
+          {comparisons.map((comparison) => (
+            <span key={`${comparison.backtest.id}-lineage`}>
+              {comparison.backtest.id}: {comparison.backtest.inputHash}
+            </span>
+          ))}
+          <span>Derived from persisted backtest summaries</span>
+          <span>Confidence evidence joined by strategy version</span>
+        </div>
+      </section>
+    </div>
   );
 }
 

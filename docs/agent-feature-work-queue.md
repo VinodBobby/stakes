@@ -43,7 +43,7 @@ Use these values in the queue:
 | 6 | `BACKTEST-LAB-SINGLE-STOCK` | `in_review:codex/backtest-lab-single-stock` | `DECISION-ENGINE-SINGLE-STOCK`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Backtest API/job, contracts, tests, UI results | Pulls historical bars on demand; stores request metadata, input hashes, metrics, and result summaries; reports return, drawdown, turnover, time in cash, decision counts, and warnings; avoids persisting full OHLCV history. |
 | 7 | `ORDER-PREVIEW-RISK-GATES` | `in_review:codex/order-preview-risk-gates` | `DECISION-ENGINE-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION`, `PORTFOLIO-STATE-FOUNDATION` | Order preview API/module, contracts, tests, UI preview | Generates deterministic paper order previews only when risk, confidence, data freshness, and account gates pass; includes projected allocation, estimated cash impact, and rejection reasons; does not submit orders. |
 | 8 | `PAPER-ORDER-SUBMIT-RECONCILE` | `ready` | `ORDER-PREVIEW-RISK-GATES`, `ALPACA-ASSET-VALIDATION-GATEWAY` | Paper execution API/job, Alpaca adapter, tests, UI status | Submits paper orders only after explicit approval; uses deterministic client order IDs; reconciles status and fills; links every order to decision, confidence, risk gate, and user approval evidence. |
-| 9 | `STRATEGY-COMPARISON` | `ready` | `BACKTEST-LAB-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION` | Comparison API/UI, contracts, tests | Compares strategies by return, drawdown, turnover, time in cash, confidence, and warnings; supports sorting/filtering; keeps comparison derived from persisted result summaries. |
+| 9 | `STRATEGY-COMPARISON` | `in_review:codex/strategy-comparison` | `BACKTEST-LAB-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION` | Comparison API/UI, contracts, tests | Compares strategies by return, drawdown, turnover, time in cash, confidence, and warnings; supports sorting/filtering; keeps comparison derived from persisted result summaries. |
 | 10 | `AUDIT-EVENTS-FOUNDATION` | `ready` | none | Audit event model/API helpers, tests | Records account-scoped audit events for strategy creation, validation, decisions, backtests, confidence changes, order previews, paper submissions, and Alpaca request metadata. |
 
 ## Suggested File Boundaries
@@ -160,4 +160,14 @@ Status: in_review
 Files changed: contracts, API schemas/routes, order preview module, API tests, worker job metadata, worker tests, Paper Deployment UI, CSS
 Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; git diff --check; browser validation on http://localhost:3000
 Notes: Existing strategy decision flow now produces deterministic paper order previews with decision, confidence, portfolio, account, cash, and asset gates. Preview includes projected allocation/cash impact and rejection reasons, and explicitly does not submit orders.
+```
+
+```text
+Slice: STRATEGY-COMPARISON
+Branch: codex/strategy-comparison
+Owner: Codex
+Status: in_review
+Files changed: contracts, API schemas/routes, comparison module, backtest summaries, API tests, Strategy Comparison UI, CSS
+Validation: pnpm -r lint; make lint-python; pnpm -r test; make test-python; pnpm build; git diff --check; browser validation on http://localhost:3000
+Notes: Existing backtest summaries now carry strategy identity, and the comparison endpoint derives rankings from backtest metrics plus confidence evidence. The existing leaderboard screen now supports sort/status/min-confidence controls and shows comparison lineage without adding new architecture components.
 ```

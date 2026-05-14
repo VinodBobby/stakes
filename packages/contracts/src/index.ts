@@ -380,7 +380,9 @@ export type BacktestDecisionCounts = z.infer<
 export const BacktestResultSchema = z.object({
   backtestId: z.string().min(1),
   platformAccountId: z.string().min(1),
+  strategyId: z.string().min(1),
   strategyVersionId: z.string().min(1),
+  strategyName: z.string().min(1),
   strategyType: z.literal("single_stock_vs_cash"),
   symbol: z.string().min(1),
   benchmarkSymbol: z.string().min(1),
@@ -402,6 +404,40 @@ export const BacktestResultSchema = z.object({
   completedAt: z.string().datetime().nullable(),
 });
 export type BacktestResult = z.infer<typeof BacktestResultSchema>;
+
+export const StrategyComparisonSortSchema = z.enum([
+  "totalReturnPct",
+  "maxDrawdownPct",
+  "turnoverPct",
+  "timeInCashPct",
+  "confidenceScore",
+]);
+export type StrategyComparisonSort = z.infer<
+  typeof StrategyComparisonSortSchema
+>;
+
+export const StrategyComparisonItemSchema = z.object({
+  rank: z.number().int().positive(),
+  platformAccountId: z.string().min(1),
+  strategyId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  strategyName: z.string().min(1),
+  backtestId: z.string().min(1),
+  symbol: z.string().min(1),
+  status: JobStatusSchema,
+  totalReturnPct: z.number(),
+  annualizedReturnPct: z.number(),
+  maxDrawdownPct: z.number().max(0),
+  turnoverPct: z.number().nonnegative(),
+  timeInCashPct: z.number().min(0).max(100),
+  confidenceScore: z.number().int().min(0).max(100),
+  confidenceLabel: ConfidenceLabelSchema,
+  warnings: z.array(z.string()),
+  inputHash: z.string().min(1),
+});
+export type StrategyComparisonItem = z.infer<
+  typeof StrategyComparisonItemSchema
+>;
 
 export const OrderPreviewSideSchema = z.enum(["buy", "sell"]);
 export type OrderPreviewSide = z.infer<typeof OrderPreviewSideSchema>;
