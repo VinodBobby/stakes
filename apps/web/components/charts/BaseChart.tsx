@@ -27,6 +27,7 @@ const defaultChartOptions: DeepPartial<ChartOptions> = {
     fontFamily:
       'var(--font-sans, "Instrument Sans", Inter, ui-sans-serif, system-ui)',
     fontSize: 11,
+    attributionLogo: false,
   },
   grid: {
     vertLines: { color: "rgba(218, 215, 208, 0.5)" },
