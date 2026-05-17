@@ -29,7 +29,7 @@ export function AreaChart({
   loading,
   error,
   emptyMessage,
-  lineColor = "#080503",
+  lineColor = "#50bb04",
   topColor,
   bottomColor,
   markers,

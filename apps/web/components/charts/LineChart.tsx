@@ -24,7 +24,7 @@ export interface LineChartProps {
 }
 
 const defaultLineOptions: LineSeriesPartialOptions = {
-  color: "#080503",
+  color: "#50bb04",
   lineWidth: 2,
   crosshairMarkerVisible: true,
   lastValueVisible: true,
@@ -37,7 +37,7 @@ export function LineChart({
   loading,
   error,
   emptyMessage,
-  color = "#080503",
+  color = "#50bb04",
   lineWidth = 2,
   markers,
   seriesOptions,

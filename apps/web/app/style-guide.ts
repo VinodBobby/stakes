@@ -4,7 +4,7 @@ export const optimusStyleGuide = {
     "Warm monochrome operational UI with sharp borders, restrained surfaces, serif display headings, mono labels, and pill controls.",
   color: {
     background: "#fafaf9",
-    foreground: "#080503",
+    foreground: "#50bb04",
     panel: "#ffffff",
     panelSoft: "#f3f2ee",
     muted: "#5e534a",
@@ -27,7 +27,7 @@ export const optimusStyleGuide = {
   },
   layout: {
     maxContentWidth: "1400px",
-    gridLineColor: "rgb(8 5 3 / 5%)",
+    gridLineColor: "rgb(80 187 4 / 5%)",
     surfaceShadow: "none",
     sectionGap: "18px",
   },

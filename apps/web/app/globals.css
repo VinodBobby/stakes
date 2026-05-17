@@ -2,13 +2,13 @@
   /* Optimus baseline style guide: apps/web/app/style-guide.ts */
   color-scheme: light;
   --background: #fafaf9;
-  --foreground: #080503;
+  --foreground: #50bb04;
   --muted: #5e534a;
   --border: #dad7d0;
   --panel: #ffffff;
   --panel-soft: #f3f2ee;
   --accent: #e7e4dd;
-  --accent-strong: #080503;
+  --accent-strong: #50bb04;
   --amber: #8a5a00;
   --success: #0b6035;
   --success-bg: #eaf8ef;
@@ -99,8 +99,8 @@ code {
 
 .app-shell::before {
   background-image:
-    linear-gradient(rgb(8 5 3 / 5%) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(8 5 3 / 5%) 1px, transparent 1px);
+    linear-gradient(rgb(80 187 4 / 5%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(80 187 4 / 5%) 1px, transparent 1px);
   background-size: 96px 96px;
   content: "";
   inset: 0;
@@ -722,13 +722,10 @@ code {
 
 .screen-layout {
   align-items: start;
-  display: grid;
-  gap: 18px;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  display: block;
 }
 
-.screen-content,
-.api-panel {
+.screen-content {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -738,14 +735,6 @@ code {
 .screen-content {
   min-width: 0;
   padding: 20px;
-}
-
-.api-panel {
-  display: grid;
-  gap: 16px;
-  padding: 18px;
-  position: sticky;
-  top: 96px;
 }
 
 .screen-header,
@@ -956,14 +945,9 @@ code {
   border-color: var(--border);
 }
 
-.api-list,
 .data-list {
   display: grid;
   gap: 8px;
-}
-
-.api-panel code {
-  overflow-wrap: anywhere;
 }
 
 .data-list {
@@ -1065,7 +1049,6 @@ code {
 }
 
 @media (max-width: 1180px) {
-  .screen-layout,
   .workspace {
     grid-template-columns: 1fr;
   }
@@ -1090,9 +1073,6 @@ code {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .api-panel {
-    position: static;
-  }
 }
 
 @media (max-width: 840px) {

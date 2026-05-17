@@ -73,8 +73,6 @@ type ScreenTemplate = {
   id: ScreenId;
   label: string;
   group: "Access" | "Portfolio" | "Research" | "Execution" | "Operations";
-  api: string[];
-  data: string[];
 };
 
 type NavigationGroup = Exclude<ScreenTemplate["group"], "Access">;
@@ -262,441 +260,116 @@ const screenTemplates: ScreenTemplate[] = [
     id: "login",
     label: "Login",
     group: "Access",
-    api: ["POST /auth/login", "POST /auth/logout"],
-    data: ["session", "auth_state", "error_state"],
   },
   {
     id: "admin-profile",
     label: "Admin Profile",
     group: "Access",
-    api: [
-      "GET /me",
-      "GET /me/profile",
-      "GET /me/accounts",
-      "POST /me/active-account",
-      "GET /platform-accounts/:accountId/users",
-    ],
-    data: [
-      "profile_type",
-      "accessible_account_ids",
-      "active_platform_account_id",
-      "account users",
-      "account settings",
-    ],
   },
   {
     id: "regular-profile",
     label: "Regular User Profile",
     group: "Access",
-    api: ["GET /me", "GET /me/profile", "GET /platform-accounts/:accountId"],
-    data: [
-      "assigned_platform_account_id",
-      "allowed actions",
-      "personal profile",
-      "platform account summary",
-    ],
   },
   {
     id: "account-dashboard",
     label: "Portfolio Management",
     group: "Portfolio",
-    api: [
-      "GET /platform-accounts/:accountId",
-      "GET /accounts/:platformAccountId/portfolio/current",
-      "GET /accounts/:platformAccountId/connected-accounts",
-      "GET /accounts/:platformAccountId/portfolio/snapshots",
-      "GET /accounts/:platformAccountId/connected-accounts/:connectedAccountId/positions",
-      "POST /accounts/:platformAccountId/connected-accounts/:connectedAccountId/sync",
-      "GET /accounts/:platformAccountId/backtests",
-      "GET /accounts/:platformAccountId/deployments",
-      "GET /accounts/:platformAccountId/jobs",
-      "GET /accounts/:platformAccountId/alerts",
-    ],
-    data: [
-      "selected platform account",
-      "total equity",
-      "stock market value",
-      "cash as holding",
-      "connected account state",
-      "snapshot timeline",
-      "holdings",
-      "latest strategies",
-      "failed jobs",
-      "risk and kill switch state",
-    ],
-  },
-  {
-    id: "connected-accounts",
-    label: "Connected Accounts",
-    group: "Portfolio",
-    api: [
-      "GET /accounts/:platformAccountId/connected-accounts",
-      "GET /accounts/:platformAccountId/portfolio/current",
-      "POST /accounts/:platformAccountId/connected-accounts/alpaca/connect",
-      "POST /accounts/:platformAccountId/connected-accounts/:connectedAccountId/sync",
-      "GET /accounts/:platformAccountId/connected-accounts/:connectedAccountId/positions",
-    ],
-    data: [
-      "provider",
-      "account kind",
-      "equity",
-      "cash",
-      "buying power",
-      "positions",
-      "cash holding",
-      "Alpaca request metadata",
-    ],
-  },
-  {
-    id: "portfolio-snapshots",
-    label: "Portfolio Snapshots",
-    group: "Portfolio",
-    api: [
-      "GET /accounts/:platformAccountId/portfolio/snapshots",
-      "GET /accounts/:platformAccountId/portfolio/current",
-    ],
-    data: [
-      "snapshot timeline",
-      "holdings",
-      "cash position",
-      "freshness",
-      "reconciliation",
-      "linked decision runs",
-    ],
   },
   {
     id: "ai-foundry",
     label: "AI Strategy Foundry",
     group: "Research",
-    api: [
-      "POST /accounts/:platformAccountId/ai/strategy-proposals",
-      "POST /accounts/:platformAccountId/ai/strategy-specs",
-      "GET /accounts/:platformAccountId/ai/artifacts",
-      "POST /accounts/:platformAccountId/strategies",
-    ],
-    data: [
-      "prompt",
-      "proposal",
-      "strategy spec",
-      "risk memo",
-      "initial confidence cap",
-      "limitations",
-      "save/reject state",
-    ],
   },
   {
     id: "strategy-builder",
     label: "Strategy Builder",
     group: "Research",
-    api: [
-      "POST /accounts/:platformAccountId/strategies",
-      "POST /accounts/:platformAccountId/alpaca/assets/validate",
-      "GET /accounts/:platformAccountId/strategies",
-    ],
-    data: [
-      "strategy type",
-      "symbol",
-      "cash buffer",
-      "allocation rules",
-      "entry/exit rules",
-      "asset validation",
-    ],
   },
   {
     id: "strategy-registry",
     label: "Strategy Registry",
     group: "Research",
-    api: [
-      "GET /accounts/:platformAccountId/strategies",
-      "GET /accounts/:platformAccountId/strategies/:strategyId",
-      "GET /accounts/:platformAccountId/strategies/:strategyId/confidence-history",
-    ],
-    data: [
-      "strategy versions",
-      "lifecycle state",
-      "confidence score",
-      "confidence trend",
-      "validation status",
-    ],
   },
   {
     id: "strategy-detail",
     label: "Strategy Detail",
     group: "Research",
-    api: [
-      "GET /accounts/:platformAccountId/strategy-versions/:strategyVersionId",
-      "GET /accounts/:platformAccountId/strategy-versions/:strategyVersionId/confidence-history",
-    ],
-    data: [
-      "version metadata",
-      "universe",
-      "rules",
-      "asset validations",
-      "confidence",
-      "backtests",
-      "deployments",
-    ],
   },
   {
     id: "decision-workspace",
     label: "Decision Run Workspace",
     group: "Research",
-    api: [
-      "POST /accounts/:platformAccountId/strategy-versions/:strategyVersionId/decision-runs",
-      "GET /accounts/:platformAccountId/decision-runs/:decisionRunId",
-      "POST /market-data/snapshots/latest",
-      "POST /portfolio-state/alpaca/refresh",
-    ],
-    data: [
-      "strategy version",
-      "connected account",
-      "decision result",
-      "allocations",
-      "reason codes",
-      "confidence snapshot",
-      "order intent",
-    ],
   },
   {
     id: "decision-detail",
     label: "Decision Run Detail",
     group: "Research",
-    api: ["GET /accounts/:platformAccountId/decision-runs/:decisionRunId"],
-    data: [
-      "decision ID",
-      "action",
-      "allocations",
-      "risk result",
-      "confidence snapshot",
-      "provider metadata",
-      "reproducibility hash",
-    ],
   },
   {
     id: "confidence-center",
     label: "Confidence Center",
     group: "Research",
-    api: [
-      "GET /accounts/:platformAccountId/strategy-versions/:strategyVersionId/confidence-history",
-      "POST /accounts/:platformAccountId/strategy-versions/:strategyVersionId/confidence-assessments",
-    ],
-    data: [
-      "score",
-      "label",
-      "status",
-      "trend",
-      "components",
-      "evidence",
-      "limitations",
-      "history timeline",
-    ],
   },
   {
     id: "backtest-lab",
     label: "Backtest Lab",
     group: "Research",
-    api: [
-      "POST /accounts/:platformAccountId/strategy-versions/:strategyVersionId/backtests",
-      "GET /accounts/:platformAccountId/backtests",
-      "POST /market-data/bars/request",
-    ],
-    data: [
-      "strategy version",
-      "symbols",
-      "timeframe",
-      "date range",
-      "request hash",
-      "bar count",
-    ],
   },
   {
     id: "backtest-detail",
     label: "Backtest Detail",
     group: "Research",
-    api: [
-      "GET /accounts/:platformAccountId/backtests/:backtestRunId",
-      "GET /accounts/:platformAccountId/backtests/:backtestRunId/trades",
-      "GET /accounts/:platformAccountId/backtests/:backtestRunId/equity-curve",
-    ],
-    data: [
-      "return metrics",
-      "sharpe",
-      "drawdown",
-      "turnover",
-      "time in cash",
-      "decision counts",
-      "confidence impact",
-    ],
   },
   {
     id: "leaderboard",
     label: "Strategy Comparison",
     group: "Research",
-    api: [
-      "GET /accounts/:platformAccountId/strategy-comparisons",
-      "GET /accounts/:platformAccountId/strategy-comparisons?sort_by=...",
-    ],
-    data: [
-      "comparison table",
-      "filters",
-      "sort controls",
-      "confidence scores",
-      "readiness labels",
-    ],
   },
   {
     id: "paper-deployments",
     label: "Paper Deployment",
     group: "Execution",
-    api: [
-      "GET /accounts/:platformAccountId/deployments",
-      "POST /accounts/:platformAccountId/paper-deployments",
-      "POST /accounts/:platformAccountId/paper-deployments/:deploymentId/pause",
-      "POST /accounts/:platformAccountId/paper-deployments/:deploymentId/resume",
-    ],
-    data: [
-      "running deployments",
-      "paused deployments",
-      "paper-ready strategies",
-      "open orders",
-    ],
   },
   {
     id: "order-preview",
     label: "Paper Order Preview",
     group: "Execution",
-    api: [
-      "POST /accounts/:platformAccountId/decision-runs/:decisionRunId/order-preview",
-      "POST /accounts/:platformAccountId/strategies/:strategyId/order-preview",
-    ],
-    data: [
-      "preview ID",
-      "order intent",
-      "cash impact",
-      "projected allocation",
-      "gate table",
-      "rejection reasons",
-    ],
   },
   {
     id: "order-approval",
     label: "Paper Order Approval",
     group: "Execution",
-    api: [
-      "POST /accounts/:platformAccountId/strategies/:strategyId/paper-orders",
-      "POST /paper-orders/alpaca/submit",
-    ],
-    data: [
-      "preview ID",
-      "decision run ID",
-      "confidence snapshot",
-      "risk check",
-      "approver",
-      "client order ID",
-    ],
   },
   {
     id: "paper-orders",
     label: "Paper Orders",
     group: "Execution",
-    api: [
-      "GET /accounts/:platformAccountId/paper-orders",
-      "GET /accounts/:platformAccountId/paper-orders/:paperOrderId",
-      "POST /accounts/:platformAccountId/paper-orders/:paperOrderId/reconcile",
-    ],
-    data: [
-      "order list",
-      "status",
-      "fill summary",
-      "approval",
-      "reconciliation",
-    ],
   },
   {
     id: "paper-order-detail",
     label: "Paper Order Detail",
     group: "Execution",
-    api: [
-      "GET /accounts/:platformAccountId/paper-orders/:paperOrderId",
-      "POST /accounts/:platformAccountId/paper-orders/:paperOrderId/reconcile",
-    ],
-    data: [
-      "paper order ID",
-      "client order ID",
-      "provider order ID",
-      "lineage",
-      "lifecycle timeline",
-    ],
   },
   {
     id: "risk-guardrails",
     label: "Risk and Guardrails",
     group: "Operations",
-    api: [
-      "GET /accounts/:platformAccountId/risk-policy",
-      "GET /accounts/:platformAccountId/risk-checks",
-    ],
-    data: [
-      "no margin",
-      "no shorting",
-      "cash buffer",
-      "max allocation",
-      "freshness tolerance",
-      "confidence threshold",
-    ],
   },
   {
     id: "audit-health",
     label: "Audit & Health",
     group: "Operations",
-    api: [
-      "GET /accounts/:platformAccountId/audit-events",
-      "GET /accounts/:platformAccountId/jobs",
-      "GET /health",
-      "POST /kill-switch/activate",
-      "POST /kill-switch/deactivate",
-    ],
-    data: [
-      "audit timeline",
-      "jobs",
-      "health status",
-      "kill switch",
-    ],
   },
   {
     id: "provider-requests",
     label: "Provider Requests",
     group: "Operations",
-    api: [
-      "GET /accounts/:platformAccountId/provider-requests",
-      "GET /market-data/requests/:id",
-    ],
-    data: [
-      "provider",
-      "endpoint",
-      "request hash",
-      "bar count",
-      "freshness",
-      "errors",
-    ],
   },
   {
     id: "settings-retention",
     label: "Settings & Retention",
     group: "Operations",
-    api: [
-      "GET /accounts/:platformAccountId/settings",
-      "PATCH /accounts/:platformAccountId/settings",
-      "GET /accounts/:platformAccountId/retention-policy",
-      "PATCH /accounts/:platformAccountId/retention-policy",
-    ],
-    data: [
-      "decision settings",
-      "risk settings",
-      "confidence thresholds",
-      "cache TTLs",
-      "retention policy",
-    ],
   },
 ];
 
@@ -2709,22 +2382,6 @@ export default function Home() {
               )}
             </div>
 
-            <aside className="api-panel" aria-label="API requirements">
-              <div className="panel-heading">
-                <div className="eyebrow">Service Needs</div>
-                <h3>{activeTemplate?.label}</h3>
-              </div>
-              <div className="api-list">
-                {activeTemplate?.api.map((endpoint) => (
-                  <code key={endpoint}>{endpoint}</code>
-                ))}
-              </div>
-              <div className="data-list">
-                {activeTemplate?.data.map((field) => (
-                  <span key={field}>{field}</span>
-                ))}
-              </div>
-            </aside>
           </section>
         </main>
       </div>
@@ -2775,9 +2432,9 @@ function PortfolioVisualSummary({
         <AreaChart
           data={trendData}
           height={168}
-          lineColor="#080503"
-          topColor="rgb(8 5 3 / 18%)"
-          bottomColor="rgb(8 5 3 / 2%)"
+          lineColor="#50bb04"
+          topColor="rgb(80 187 4 / 18%)"
+          bottomColor="rgb(80 187 4 / 2%)"
         />
       </div>
       <div className="allocation-meter" aria-label="Allocation mix">
