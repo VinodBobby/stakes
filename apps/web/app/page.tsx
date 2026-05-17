@@ -2085,35 +2085,25 @@ export default function Home() {
             </div>
             <nav className="nav-list" aria-label="Application navigation">
               {groupedNavigationScreens.map((navigationGroup) => (
-                <details
-                  className="nav-group"
-                  key={navigationGroup.group}
-                  open={
-                    navigationGroup.isActive ||
-                    navigationGroup.group === "Portfolio"
+                <button
+                  className={
+                    navigationGroup.isActive
+                      ? "nav-primary-item is-active"
+                      : "nav-primary-item"
                   }
+                  key={navigationGroup.group}
+                  onClick={() =>
+                    setActiveScreenId(navigationGroup.screens[0].id)
+                  }
+                  type="button"
                 >
-                  <summary>
-                    <span>{navigationGroup.group}</span>
-                    <span>{navigationGroup.screens.length}</span>
-                  </summary>
-                  <div className="nav-submenu">
-                    {navigationGroup.screens.map((screen) => (
-                      <button
-                        className={
-                          screen.id === activeScreenId
-                            ? "nav-item is-active"
-                            : "nav-item"
-                        }
-                        key={screen.id}
-                        onClick={() => setActiveScreenId(screen.id)}
-                        type="button"
-                      >
-                        <span>{screen.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </details>
+                  <span className="nav-primary-kicker">
+                    {navigationGroup.group}
+                  </span>
+                  <span className="nav-primary-label">
+                    {navigationGroup.screens[0].label}
+                  </span>
+                </button>
               ))}
             </nav>
           </aside>
@@ -2145,8 +2135,7 @@ export default function Home() {
                   <h2>{activeTemplate?.label}</h2>
                 </div>
                 <div className="step-indicator">
-                  {screenOrder.indexOf(activeScreenId) + 1} /{" "}
-                  {screenOrder.length}
+                  Workspace
                 </div>
               </div>
 
