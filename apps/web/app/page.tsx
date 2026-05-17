@@ -2237,6 +2237,12 @@ export default function Home() {
     }
     return screen.id !== "admin-profile";
   });
+  const profileScreenId: ScreenId =
+    profileType === "admin" ? "admin-profile" : "regular-profile";
+  const primaryNavigationScreens = visibleScreens.filter(
+    (screen) =>
+      screen.group !== "Access" && screen.id !== "settings-retention",
+  );
 
   function changeProfile(nextProfileType: ProfileType) {
     setProfileType(nextProfileType);
@@ -2263,6 +2269,14 @@ export default function Home() {
           : "Unable to switch active account.",
       );
     }
+  }
+
+  async function handleSignOut() {
+    await getSupabaseClient()?.auth.signOut({ scope: "local" });
+    setIsLoggedIn(false);
+    setSessionToken(null);
+    setProfile(null);
+    setStrategies([]);
   }
 
   async function createSingleStockStrategy(input: SingleStockBuilderInput) {
@@ -2372,8 +2386,55 @@ export default function Home() {
                     {account.name}
                   </option>
                 ))}
-            </select>
+              </select>
           </label>
+          <details className="profile-menu">
+            <summary aria-label="Profile menu">
+              <span className="profile-avatar" aria-hidden="true">
+                {profile.displayName.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="profile-menu-copy">
+                <span>{profile.displayName}</span>
+                <span>{profileType === "admin" ? "Admin" : "Regular"}</span>
+              </span>
+            </summary>
+            <div className="profile-menu-panel">
+              <button
+                className={
+                  activeScreenId === profileScreenId ? "is-active" : ""
+                }
+                onClick={(event) => {
+                  setActiveScreenId(profileScreenId);
+                  event.currentTarget
+                    .closest("details")
+                    ?.removeAttribute("open");
+                }}
+                type="button"
+              >
+                <span>Profile</span>
+                <span>Access</span>
+              </button>
+              <button
+                className={
+                  activeScreenId === "settings-retention" ? "is-active" : ""
+                }
+                onClick={(event) => {
+                  setActiveScreenId("settings-retention");
+                  event.currentTarget
+                    .closest("details")
+                    ?.removeAttribute("open");
+                }}
+                type="button"
+              >
+                <span>Settings & Retention</span>
+                <span>Operations</span>
+              </button>
+              <button onClick={() => void handleSignOut()} type="button">
+                <span>Sign out</span>
+                <span>Access</span>
+              </button>
+            </div>
+          </details>
         </div>
       </header>
 
@@ -2381,23 +2442,9 @@ export default function Home() {
           <aside className="sidebar" aria-label="MVP templates">
             <div className="sidebar-section">
               <div className="eyebrow">Navigation</div>
-              <button
-                className="nav-item"
-                onClick={async () => {
-                  await getSupabaseClient()?.auth.signOut({ scope: "local" });
-                  setIsLoggedIn(false);
-                  setSessionToken(null);
-                  setProfile(null);
-                  setStrategies([]);
-                }}
-                type="button"
-              >
-                <span>Sign out</span>
-                <span>Access</span>
-              </button>
             </div>
             <nav className="nav-list">
-            {visibleScreens.map((screen) => (
+            {primaryNavigationScreens.map((screen) => (
               <button
                 className={
                   screen.id === activeScreenId

@@ -182,6 +182,109 @@ code {
   font-size: 13px;
 }
 
+.profile-menu {
+  position: relative;
+}
+
+.profile-menu summary {
+  align-items: center;
+  background: var(--foreground);
+  border: 1px solid var(--foreground);
+  border-radius: 999px;
+  color: var(--background);
+  cursor: pointer;
+  display: flex;
+  gap: 8px;
+  min-height: 42px;
+  padding: 3px 12px 3px 4px;
+  transition:
+    background 180ms ease,
+    border-color 180ms ease;
+}
+
+.profile-menu summary:hover {
+  background: #2a2420;
+}
+
+.profile-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.profile-avatar {
+  align-items: center;
+  background: var(--background);
+  border-radius: 50%;
+  color: var(--foreground);
+  display: flex;
+  font-size: 13px;
+  font-weight: 760;
+  height: 32px;
+  justify-content: center;
+  width: 32px;
+}
+
+.profile-menu-copy {
+  display: grid;
+  gap: 1px;
+  min-width: 92px;
+}
+
+.profile-menu-copy span:first-child {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.1;
+}
+
+.profile-menu-copy span:last-child {
+  color: rgb(250 250 249 / 72%);
+  font-size: 11px;
+  line-height: 1.1;
+}
+
+.profile-menu-panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: var(--shadow);
+  display: grid;
+  gap: 4px;
+  min-width: 220px;
+  padding: 6px;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 30;
+}
+
+.profile-menu-panel button {
+  align-items: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--foreground);
+  display: flex;
+  justify-content: space-between;
+  min-height: 42px;
+  padding: 0 10px;
+  text-align: left;
+}
+
+.profile-menu-panel button span:first-child {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.profile-menu-panel button span:last-child {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.profile-menu-panel button:hover,
+.profile-menu-panel button.is-active {
+  background: var(--panel-soft);
+  border-color: var(--border);
+}
+
 .workspace {
   display: grid;
   grid-template-columns: 260px minmax(0, 1fr);
@@ -713,6 +816,16 @@ code {
   .account-select {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .profile-menu summary {
+    justify-content: flex-start;
+  }
+
+  .profile-menu-panel {
+    position: static;
+    margin-top: 8px;
+    width: 100%;
   }
 
   .context-band h1 {
