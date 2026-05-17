@@ -298,12 +298,15 @@ const screenTemplates: ScreenTemplate[] = [
   },
   {
     id: "account-dashboard",
-    label: "Platform Dashboard",
+    label: "Portfolio Management",
     group: "Portfolio",
     api: [
       "GET /platform-accounts/:accountId",
       "GET /accounts/:platformAccountId/portfolio/current",
       "GET /accounts/:platformAccountId/connected-accounts",
+      "GET /accounts/:platformAccountId/portfolio/snapshots",
+      "GET /accounts/:platformAccountId/connected-accounts/:connectedAccountId/positions",
+      "POST /accounts/:platformAccountId/connected-accounts/:connectedAccountId/sync",
       "GET /accounts/:platformAccountId/backtests",
       "GET /accounts/:platformAccountId/deployments",
       "GET /accounts/:platformAccountId/jobs",
@@ -314,6 +317,9 @@ const screenTemplates: ScreenTemplate[] = [
       "total equity",
       "stock market value",
       "cash as holding",
+      "connected account state",
+      "snapshot timeline",
+      "holdings",
       "latest strategies",
       "failed jobs",
       "risk and kill switch state",
@@ -2275,7 +2281,9 @@ export default function Home() {
     profileType === "admin" ? "admin-profile" : "regular-profile";
   const primaryNavigationScreens = visibleScreens.filter(
     (screen): screen is ScreenTemplate & { group: NavigationGroup } =>
-      screen.group !== "Access",
+      screen.group !== "Access" &&
+      screen.id !== "connected-accounts" &&
+      screen.id !== "portfolio-snapshots",
   );
   const groupedNavigationScreens = navigationGroupOrder
     .map((group) => {
@@ -2571,13 +2579,14 @@ export default function Home() {
                 />
               )}
               {activeScreenId === "account-dashboard" && (
-                <AccountDashboardScreen
+                <PortfolioManagementScreen
                   account={activeAccount}
                   backtest={latestBacktest}
                   connectedAccounts={accountConnectedAccounts}
                   deployments={accountDeployments}
                   alerts={accountAlerts}
                   jobs={accountJobs}
+                  snapshots={accountPortfolioSnapshots}
                   strategies={accountStrategies}
                   totalCash={totalCash}
                   totalEquity={totalEquity}
@@ -2994,13 +3003,14 @@ function RegularProfileScreen({
   );
 }
 
-function AccountDashboardScreen({
+function PortfolioManagementScreen({
   account,
   alerts,
   backtest,
   connectedAccounts,
   deployments,
   jobs,
+  snapshots: apiSnapshots,
   strategies,
   totalCash,
   totalEquity,
@@ -3012,6 +3022,7 @@ function AccountDashboardScreen({
   connectedAccounts: ConnectedAccount[];
   deployments: Deployment[];
   jobs: Job[];
+  snapshots: PortfolioSnapshot[];
   strategies: Strategy[];
   totalCash: number;
   totalEquity: number;
@@ -3024,6 +3035,38 @@ function AccountDashboardScreen({
   const failedJobs = jobs.filter((job) => job.status === "failed").length;
   const latestConfidence = strategies[0]?.latestConfidence;
   const normalizedHoldings = connectedAccounts.flatMap(getNormalizedHoldings);
+  const snapshots =
+    apiSnapshots.length > 0
+      ? apiSnapshots.map((snapshot) => ({
+          id: snapshot.id,
+          accountName:
+            connectedAccounts.find(
+              (connectedAccount) =>
+                connectedAccount.id === snapshot.connectedFinancialAccountId,
+            )?.nickname ?? snapshot.connectedFinancialAccountId,
+          totalEquity: snapshot.totalEquity,
+          cash: snapshot.cashBalance,
+          stockMarketValue: snapshot.stockMarketValue,
+          cashAllocationPct: snapshot.cashAllocationPct,
+          freshness: snapshot.freshnessStatus,
+          reconciliation: snapshot.reconciliationStatus,
+          holdings: snapshot.holdings,
+        }))
+      : connectedAccounts.map((connectedAccount) => ({
+          id: `snap-${connectedAccount.id}`,
+          accountName: connectedAccount.nickname,
+          totalEquity: connectedAccount.equity,
+          cash: connectedAccount.cash,
+          stockMarketValue: getStockMarketValue(connectedAccount),
+          cashAllocationPct: getAllocationPct(
+            connectedAccount.cash,
+            connectedAccount.equity,
+          ),
+          freshness: connectedAccount.freshness,
+          reconciliation: connectedAccount.reconciliationStatus,
+          holdings: getNormalizedHoldings(connectedAccount),
+        }));
+  const snapshotHoldings = snapshots.flatMap((snapshot) => snapshot.holdings);
 
   return (
     <div className="stack">
@@ -3109,6 +3152,198 @@ function AccountDashboardScreen({
           </div>
         </section>
       </div>
+      <section className="surface portfolio-unified-section">
+        <div className="panel-heading">
+          <h3>Accounts</h3>
+          <span className="step-indicator">
+            {connectedAccounts.length} connected
+          </span>
+        </div>
+        <div className="account-card-grid">
+          {connectedAccounts.map((connectedAccount) => (
+            <section className="account-card" key={connectedAccount.id}>
+              <div className="account-card-header">
+                <div>
+                  <span>{connectedAccount.provider}</span>
+                  <strong>{connectedAccount.nickname}</strong>
+                </div>
+                <StatusChip
+                  label={connectedAccount.freshness}
+                  tone={
+                    connectedAccount.freshness === "fresh" ? "good" : "warn"
+                  }
+                />
+              </div>
+              <div className="account-card-value">
+                <span>Equity</span>
+                <strong>{formatCurrency(connectedAccount.equity)}</strong>
+              </div>
+              <div className="allocation-meter compact-meter">
+                <div
+                  className="allocation-meter-bar"
+                  style={{
+                    gridTemplateColumns: `${Math.max(
+                      getAllocationPct(
+                        getStockMarketValue(connectedAccount),
+                        connectedAccount.equity,
+                      ),
+                      0.01,
+                    )}fr ${Math.max(
+                      getAllocationPct(
+                        connectedAccount.cash,
+                        connectedAccount.equity,
+                      ),
+                      0.01,
+                    )}fr`,
+                  }}
+                >
+                  <span className="allocation-stock" />
+                  <span className="allocation-cash" />
+                </div>
+                <div className="allocation-meter-legend">
+                  <span>
+                    {formatCurrency(getStockMarketValue(connectedAccount))}
+                  </span>
+                  <span>{formatCurrency(connectedAccount.cash)} cash</span>
+                </div>
+              </div>
+            </section>
+          ))}
+        </div>
+        <div className="table account-table">
+          <div className="table-row table-head">
+            <span>Name</span>
+            <span>Kind</span>
+            <span>Equity</span>
+            <span>Cash</span>
+            <span>Latest request</span>
+            <span>State</span>
+          </div>
+          {connectedAccounts.map((connectedAccount) => (
+            <div className="table-row" key={connectedAccount.id}>
+              <span>{connectedAccount.nickname}</span>
+              <span>{connectedAccount.kind}</span>
+              <span>{formatCurrency(connectedAccount.equity)}</span>
+              <span>{formatCurrency(connectedAccount.cash)}</span>
+              <span>
+                {connectedAccount.requestMetadata.find(
+                  (metadata) => metadata.endpoint === "/v2/positions",
+                )?.requestId ?? "not synced"}
+              </span>
+              <span className="status-stack">
+                <StatusChip
+                  label={connectedAccount.freshness}
+                  tone={
+                    connectedAccount.freshness === "fresh" ? "good" : "warn"
+                  }
+                />
+                <StatusChip
+                  label={connectedAccount.reconciliationStatus}
+                  tone={
+                    connectedAccount.reconciliationStatus === "reconciled"
+                      ? "good"
+                      : "warn"
+                  }
+                />
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="surface portfolio-unified-section">
+        <div className="panel-heading">
+          <h3>Snapshot Evidence</h3>
+          <span className="step-indicator">{snapshots.length} snapshots</span>
+        </div>
+        <HoldingAllocationList holdings={snapshotHoldings} />
+        <div className="table snapshot-table">
+          <div className="table-row table-head">
+            <span>Account</span>
+            <span>Equity</span>
+            <span>Cash</span>
+            <span>Cash %</span>
+            <span>Freshness</span>
+            <span>Reconciled</span>
+          </div>
+          {snapshots.map((snapshot) => (
+            <div className="table-row" key={snapshot.id}>
+              <span>{snapshot.accountName}</span>
+              <span>{formatCurrency(snapshot.totalEquity)}</span>
+              <span>{formatCurrency(snapshot.cash)}</span>
+              <span>{formatPercent(snapshot.cashAllocationPct)}</span>
+              <span>
+                <StatusChip
+                  label={snapshot.freshness}
+                  tone={snapshot.freshness === "fresh" ? "good" : "warn"}
+                />
+              </span>
+              <span>
+                <StatusChip
+                  label={snapshot.reconciliation}
+                  tone={
+                    snapshot.reconciliation === "reconciled" ? "good" : "warn"
+                  }
+                />
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="surface portfolio-unified-section">
+        <div className="panel-heading">
+          <h3>Holdings Detail</h3>
+          <span className="step-indicator">{snapshotHoldings.length} rows</span>
+        </div>
+        <div className="portfolio-position-list">
+          {getTopHoldings(snapshotHoldings, 6).map((holding, index) => (
+            <div
+              className="portfolio-position-card"
+              key={`${holding.symbol}-${index}`}
+            >
+              <div>
+                <strong>{holding.symbol}</strong>
+                <span>{holding.holdingType}</span>
+              </div>
+              <div className="holding-row-meter">
+                <span
+                  style={{ width: `${Math.min(holding.allocationPct, 100)}%` }}
+                />
+              </div>
+              <strong>{formatPercent(holding.allocationPct)}</strong>
+            </div>
+          ))}
+        </div>
+        <div className="table positions portfolio-table">
+          <div className="table-row table-head">
+            <span>Account</span>
+            <span>Symbol</span>
+            <span>Qty</span>
+            <span>Value</span>
+            <span>Alloc</span>
+            <span>Status</span>
+          </div>
+          {snapshots.flatMap((snapshot) =>
+            snapshot.holdings.map((holding) => (
+              <div
+                className="table-row"
+                key={`${snapshot.id}-${holding.symbol}`}
+              >
+                <span>{snapshot.accountName}</span>
+                <span>{holding.symbol}</span>
+                <span>{holding.quantity ?? "-"}</span>
+                <span>{formatCurrency(holding.marketValue)}</span>
+                <span>{formatPercent(holding.allocationPct)}</span>
+                <span>
+                  <StatusChip
+                    label={holding.dataStatus}
+                    tone={holding.dataStatus === "fresh" ? "good" : "warn"}
+                  />
+                </span>
+              </div>
+            )),
+          )}
+        </div>
+      </section>
     </div>
   );
 }
