@@ -77,6 +77,15 @@ type ScreenTemplate = {
   data: string[];
 };
 
+type NavigationGroup = Exclude<ScreenTemplate["group"], "Access">;
+
+const navigationGroupOrder: NavigationGroup[] = [
+  "Portfolio",
+  "Research",
+  "Execution",
+  "Operations",
+];
+
 type AllocationDriftItem = {
   symbol: string;
   currentAllocationPct: number;
@@ -2240,9 +2249,26 @@ export default function Home() {
   const profileScreenId: ScreenId =
     profileType === "admin" ? "admin-profile" : "regular-profile";
   const primaryNavigationScreens = visibleScreens.filter(
-    (screen) =>
-      screen.group !== "Access" && screen.id !== "settings-retention",
+    (screen): screen is ScreenTemplate & { group: NavigationGroup } =>
+      screen.group !== "Access",
   );
+  const groupedNavigationScreens = navigationGroupOrder
+    .map((group) => {
+      const screens = primaryNavigationScreens.filter(
+        (screen) => screen.group === group,
+      );
+      return {
+        group,
+        isActive: screens.some((screen) => screen.id === activeScreenId),
+        screens,
+      };
+    })
+    .filter(
+      (navigationGroup) => navigationGroup.screens.length > 0,
+    );
+  const profileDisplayName =
+    profile.displayName?.trim() || profile.email || "User";
+  const profileInitial = profileDisplayName.slice(0, 1).toUpperCase();
 
   function changeProfile(nextProfileType: ProfileType) {
     setProfileType(nextProfileType);
@@ -2391,10 +2417,10 @@ export default function Home() {
           <details className="profile-menu">
             <summary aria-label="Profile menu">
               <span className="profile-avatar" aria-hidden="true">
-                {profile.displayName.slice(0, 1).toUpperCase()}
+                {profileInitial}
               </span>
               <span className="profile-menu-copy">
-                <span>{profile.displayName}</span>
+                <span>{profileDisplayName}</span>
                 <span>{profileType === "admin" ? "Admin" : "Regular"}</span>
               </span>
             </summary>
@@ -2414,21 +2440,6 @@ export default function Home() {
                 <span>Profile</span>
                 <span>Access</span>
               </button>
-              <button
-                className={
-                  activeScreenId === "settings-retention" ? "is-active" : ""
-                }
-                onClick={(event) => {
-                  setActiveScreenId("settings-retention");
-                  event.currentTarget
-                    .closest("details")
-                    ?.removeAttribute("open");
-                }}
-                type="button"
-              >
-                <span>Settings & Retention</span>
-                <span>Operations</span>
-              </button>
               <button onClick={() => void handleSignOut()} type="button">
                 <span>Sign out</span>
                 <span>Access</span>
@@ -2443,24 +2454,40 @@ export default function Home() {
             <div className="sidebar-section">
               <div className="eyebrow">Navigation</div>
             </div>
-            <nav className="nav-list">
-            {primaryNavigationScreens.map((screen) => (
-              <button
-                className={
-                  screen.id === activeScreenId
-                    ? "nav-item is-active"
-                    : "nav-item"
-                }
-                key={screen.id}
-                onClick={() => setActiveScreenId(screen.id)}
-                type="button"
-              >
-                <span>{screen.label}</span>
-                <span>{screen.group}</span>
-              </button>
-            ))}
-          </nav>
-        </aside>
+            <nav className="nav-list" aria-label="Application navigation">
+              {groupedNavigationScreens.map((navigationGroup) => (
+                <details
+                  className="nav-group"
+                  key={navigationGroup.group}
+                  open={
+                    navigationGroup.isActive ||
+                    navigationGroup.group === "Portfolio"
+                  }
+                >
+                  <summary>
+                    <span>{navigationGroup.group}</span>
+                    <span>{navigationGroup.screens.length}</span>
+                  </summary>
+                  <div className="nav-submenu">
+                    {navigationGroup.screens.map((screen) => (
+                      <button
+                        className={
+                          screen.id === activeScreenId
+                            ? "nav-item is-active"
+                            : "nav-item"
+                        }
+                        key={screen.id}
+                        onClick={() => setActiveScreenId(screen.id)}
+                        type="button"
+                      >
+                        <span>{screen.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </details>
+              ))}
+            </nav>
+          </aside>
 
         <main className="main">
           <section className="context-band" aria-label="Active context">
