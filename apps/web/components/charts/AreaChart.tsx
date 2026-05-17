@@ -93,7 +93,11 @@ function AreaChartSeries({
     chart.timeScale().fitContent();
 
     return () => {
-      chart.removeSeries(series);
+      try {
+        chart.removeSeries(series);
+      } catch {
+        // The chart may already be disposed during fast route/screen changes.
+      }
     };
   }, [chart, data, lineColor, topColor, bottomColor, markers, seriesOptions]);
 

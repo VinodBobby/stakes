@@ -476,7 +476,7 @@ code {
   border-radius: 4px;
   display: grid;
   gap: 6px;
-  min-height: 72px;
+  min-height: 76px;
   padding: 12px;
 }
 
@@ -487,8 +487,237 @@ code {
 
 .metric strong {
   font-size: 16px;
+  font-variant-numeric: tabular-nums;
   line-height: 1.2;
   overflow-wrap: anywhere;
+}
+
+.portfolio-hero {
+  align-items: stretch;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(160px, 0.75fr) minmax(220px, 1.25fr);
+  min-height: 228px;
+  padding: 18px;
+}
+
+.portfolio-hero-copy {
+  align-content: center;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.portfolio-hero-copy span {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.portfolio-hero-copy strong {
+  font-family: var(--font-display);
+  font-size: 36px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  overflow-wrap: anywhere;
+}
+
+.portfolio-chart {
+  min-height: 168px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.allocation-meter {
+  align-content: center;
+  display: grid;
+  gap: 10px;
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.allocation-meter-bar {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  display: grid;
+  height: 16px;
+  overflow: hidden;
+}
+
+.allocation-meter-bar span {
+  min-width: 0;
+}
+
+.allocation-stock {
+  background: var(--foreground);
+}
+
+.allocation-cash {
+  background: var(--success-bg);
+}
+
+.allocation-meter-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.allocation-meter-legend span,
+.account-card-header span,
+.account-card-value span,
+.holding-row span,
+.portfolio-position-card span,
+.portfolio-stat-list span,
+.guardrail-list span {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.portfolio-metrics .metric {
+  min-height: 68px;
+}
+
+.portfolio-metrics {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.portfolio-dashboard-grid {
+  align-items: stretch;
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.holding-list,
+.portfolio-stat-list,
+.guardrail-list {
+  display: grid;
+  gap: 10px;
+}
+
+.holding-row {
+  align-items: center;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(92px, 0.75fr) minmax(120px, 1fr) 64px;
+  min-height: 42px;
+}
+
+.holding-row > div:first-child {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.holding-row strong,
+.portfolio-stat-list strong,
+.guardrail-list strong,
+.account-card strong,
+.portfolio-position-card strong {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.holding-row-meter {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  height: 8px;
+  overflow: hidden;
+}
+
+.holding-row-meter span {
+  background: var(--foreground);
+  display: block;
+  height: 100%;
+}
+
+.portfolio-stat-list,
+.guardrail-list {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.portfolio-stat-list div,
+.guardrail-list div {
+  border-top: 1px solid var(--panel-soft);
+  display: grid;
+  gap: 4px;
+  min-height: 48px;
+  padding-top: 10px;
+}
+
+.portfolio-stat-list div:nth-child(-n + 2),
+.guardrail-list div:nth-child(-n + 2) {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.account-card-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.account-card {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 16px;
+  min-height: 178px;
+  padding: 16px;
+}
+
+.account-card-header {
+  align-items: flex-start;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.account-card-header div,
+.account-card-value {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.account-card-value strong {
+  font-size: 26px;
+  line-height: 1;
+}
+
+.compact-meter {
+  align-content: end;
+  grid-column: auto;
+}
+
+.portfolio-position-list {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-bottom: 4px;
+}
+
+.portfolio-position-card {
+  align-items: center;
+  border-top: 1px solid var(--panel-soft);
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(64px, 0.7fr) minmax(96px, 1fr) 58px;
+  min-height: 54px;
+  padding-top: 10px;
+}
+
+.portfolio-position-card div:first-child {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
 
 .screen-layout {
@@ -608,6 +837,7 @@ code {
   display: grid;
   min-width: 0;
   overflow-x: auto;
+  scrollbar-gutter: stable;
 }
 
 .table-row {
@@ -616,6 +846,7 @@ code {
   display: grid;
   gap: 12px;
   grid-template-columns: 1.3fr 1fr 0.9fr 0.8fr;
+  min-height: 44px;
   min-width: 680px;
   padding: 11px 0;
 }
@@ -626,6 +857,7 @@ code {
 
 .table-row span {
   font-size: 14px;
+  line-height: 1.3;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -655,12 +887,17 @@ code {
 
 .account-table .table-row {
   grid-template-columns: 1.35fr 0.7fr 0.75fr 0.75fr 1.25fr 1fr;
-  min-width: 0;
+  min-width: 760px;
 }
 
 .positions .table-row {
   grid-template-columns: 1.35fr 0.55fr 0.55fr 0.85fr 0.6fr 0.8fr;
-  min-width: 0;
+  min-width: 720px;
+}
+
+.portfolio-table .table-row,
+.snapshot-table .table-row {
+  min-width: 720px;
 }
 
 .strategy-table .table-row {
@@ -723,6 +960,10 @@ code {
 .data-list {
   display: grid;
   gap: 8px;
+}
+
+.api-panel code {
+  overflow-wrap: anywhere;
 }
 
 .data-list {
@@ -829,6 +1070,16 @@ code {
     grid-template-columns: 1fr;
   }
 
+  .portfolio-hero,
+  .portfolio-dashboard-grid,
+  .account-card-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .portfolio-position-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .sidebar {
     border-bottom: 1px solid var(--border);
     border-right: 0;
@@ -870,9 +1121,21 @@ code {
   .two-column,
   .form-grid,
   .data-list,
-  .data-list.wide {
+  .data-list.wide,
+  .portfolio-position-list,
+  .portfolio-stat-list,
+  .guardrail-list {
     grid-template-columns: 1fr;
     min-width: 0;
+  }
+
+  .portfolio-hero-copy strong {
+    font-size: 30px;
+  }
+
+  .holding-row,
+  .portfolio-position-card {
+    grid-template-columns: 1fr;
   }
 
   .nav-list {
@@ -901,11 +1164,15 @@ code {
 
 /* Chart Components */
 .chart-wrapper {
+  min-width: 0;
+  overflow: hidden;
   position: relative;
   width: 100%;
 }
 
 .chart-container {
+  min-width: 0;
+  overflow: hidden;
   width: 100%;
   min-height: 100px;
 }
