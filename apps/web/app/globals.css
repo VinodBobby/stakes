@@ -2,7 +2,7 @@
   /* Optimus baseline style guide: apps/web/app/style-guide.ts */
   color-scheme: light;
   --background: #fafaf9;
-  --theme-foreground: #1e7002;
+  --theme-foreground: #308902;
   --foreground: var(--theme-foreground);
   --muted: #5e534a;
   --border: #dad7d0;
