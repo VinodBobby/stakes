@@ -69,7 +69,18 @@ class StrategyTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 422)
-        self.assertEqual(response.json()["detail"], "ALPACA_ASSET_NOT_FOUND")
+        self.assertEqual(
+            response.json()["detail"],
+            {
+                "code": "ASSET_NOT_FOUND",
+                "provider": "ALPACA",
+                "provider_status_code": 404,
+                "symbol": "ZZZZZ",
+                "message": (
+                    "ZZZZZ was not found as a tradable Alpaca paper equity or ETF."
+                ),
+            },
+        )
 
     def test_rejects_allocation_that_violates_cash_buffer(self) -> None:
         client = TestClient(app)

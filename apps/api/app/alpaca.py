@@ -898,11 +898,24 @@ def validate_tradable_alpaca_asset(
 ) -> AssetValidationResponse:
     validation = validate_alpaca_assets([symbol], mode=mode, gateway=gateway)[0]
     if validation.status != "validated":
+        warning = validation.warnings[0] if validation.warnings else None
+        code = "ASSET_NOT_FOUND" if warning == "ALPACA_ASSET_NOT_FOUND" else (
+            warning or "ASSET_UNSUPPORTED"
+        )
+        detail: dict[str, str | int] = {
+            "code": code,
+            "provider": "ALPACA",
+            "symbol": validation.symbol,
+            "message": (
+                f"{validation.symbol} was not found as a tradable Alpaca "
+                "paper equity or ETF."
+            ),
+        }
+        if warning == "ALPACA_ASSET_NOT_FOUND":
+            detail["provider_status_code"] = 404
         raise HTTPException(
             status_code=422,
-            detail=validation.warnings[0]
-            if validation.warnings
-            else "ALPACA_ASSET_UNSUPPORTED",
+            detail=detail,
         )
     return validation
 

@@ -253,6 +253,40 @@ function toSnake(value: JsonValue): JsonValue {
   return transformKeys(value, snakifyKey);
 }
 
+function formatApiError(detail: string, fallback: string) {
+  try {
+    const parsed = JSON.parse(detail) as { detail?: unknown };
+    const apiDetail = parsed.detail;
+    if (apiDetail && typeof apiDetail === "object" && !Array.isArray(apiDetail)) {
+      const fields = apiDetail as {
+        code?: unknown;
+        message?: unknown;
+        symbol?: unknown;
+      };
+      if (typeof fields.message === "string") {
+        return fields.message;
+      }
+      if (
+        fields.code === "ASSET_NOT_FOUND" ||
+        fields.code === "ALPACA_ASSET_NOT_FOUND"
+      ) {
+        return typeof fields.symbol === "string"
+          ? `${fields.symbol} was not found as a tradable Alpaca paper equity or ETF.`
+          : "The selected symbol was not found as a tradable Alpaca paper equity or ETF.";
+      }
+      if (typeof fields.code === "string") {
+        return fields.code;
+      }
+    }
+    if (typeof apiDetail === "string") {
+      return apiDetail;
+    }
+  } catch {
+    // Fall back to the raw response text below.
+  }
+  return detail || fallback;
+}
+
 async function apiFetch<T>(
   path: string,
   options: {
@@ -273,7 +307,9 @@ async function apiFetch<T>(
 
   if (!response.ok) {
     const detail = await response.text();
-    throw new Error(detail || `API request failed: ${response.status}`);
+    throw new Error(
+      formatApiError(detail, `API request failed: ${response.status}`),
+    );
   }
 
   if (response.status === 204) {
