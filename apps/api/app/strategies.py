@@ -4,7 +4,11 @@ from datetime import UTC, datetime
 
 from fastapi import HTTPException
 
-from app.alpaca import normalize_alpaca_symbol, validate_tradable_alpaca_asset
+from app.alpaca import (
+    StaticAlpacaAssetGateway,
+    normalize_alpaca_symbol,
+    validate_tradable_alpaca_asset,
+)
 from app.confidence import latest_strategy_confidence
 from app.schemas import (
     AssetValidationResponse,
@@ -28,8 +32,12 @@ def normalize_strategy_symbol(symbol: str) -> str:
     return normalize_alpaca_symbol(symbol)
 
 
-def validate_asset(symbol: str) -> AssetValidationResponse:
-    return validate_tradable_alpaca_asset(symbol)
+def validate_asset(
+    symbol: str,
+    *,
+    gateway: StaticAlpacaAssetGateway | None = None,
+) -> AssetValidationResponse:
+    return validate_tradable_alpaca_asset(symbol, gateway=gateway)
 
 
 def validate_two_stock_allocations(
@@ -63,6 +71,8 @@ def validate_two_stock_allocations(
 def build_single_stock_strategy_version(
     platform_account_id: str,
     request: CreateSingleStockStrategyRequest,
+    *,
+    asset_gateway: StaticAlpacaAssetGateway | None = None,
 ) -> SingleStockStrategyVersionResponse:
     symbol = normalize_strategy_symbol(request.symbol)
     if request.max_stock_allocation_pct > 100 - request.cash_buffer_pct:
@@ -110,7 +120,7 @@ def build_single_stock_strategy_version(
             "US_EQUITIES_AND_ETFS_ONLY",
             "CASH_BUFFER_REQUIRED",
         ],
-        asset_validation=validate_asset(symbol),
+        asset_validation=validate_asset(symbol, gateway=asset_gateway),
         latest_confidence=latest_strategy_confidence(
             platform_account_id=platform_account_id,
             strategy_id=strategy_id,
@@ -125,6 +135,8 @@ def build_single_stock_strategy_version(
 def build_two_stock_strategy_version(
     platform_account_id: str,
     request: CreateTwoStockStrategyRequest,
+    *,
+    asset_gateway: StaticAlpacaAssetGateway | None = None,
 ) -> TwoStockStrategyVersionResponse:
     symbols = [normalize_strategy_symbol(symbol) for symbol in request.symbols]
     if symbols[0] == symbols[1]:
@@ -182,8 +194,8 @@ def build_two_stock_strategy_version(
             "CASH_BUFFER_REQUIRED",
         ],
         asset_validations=[
-            validate_asset(symbols[0]),
-            validate_asset(symbols[1]),
+            validate_asset(symbols[0], gateway=asset_gateway),
+            validate_asset(symbols[1], gateway=asset_gateway),
         ],
         latest_confidence=latest_strategy_confidence(
             platform_account_id=platform_account_id,
@@ -208,6 +220,7 @@ def build_strategy_version(
 def sample_strategy_versions(
     platform_account_id: str,
 ) -> list[StrategyVersionResponse]:
+    asset_gateway = StaticAlpacaAssetGateway()
     return [
         build_single_stock_strategy_version(
             platform_account_id,
@@ -221,6 +234,7 @@ def sample_strategy_versions(
                 exit_moving_average_days=50,
                 rebalance_drift_threshold_pct=5,
             ),
+            asset_gateway=asset_gateway,
         ),
         build_two_stock_strategy_version(
             platform_account_id,
@@ -235,5 +249,6 @@ def sample_strategy_versions(
                 cash_defense_moving_average_days=100,
                 rebalance_drift_threshold_pct=5,
             ),
+            asset_gateway=asset_gateway,
         ),
     ]

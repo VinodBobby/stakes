@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from app.alpaca import (
     AlpacaBarRecord,
+    StaticAlpacaAssetGateway,
     StaticAlpacaHistoricalBarsGateway,
     validate_tradable_alpaca_asset,
 )
@@ -213,6 +214,7 @@ def run_single_stock_backtest(
     platform_account_id: str,
     request: CreateBacktestRequest,
     *,
+    asset_gateway: StaticAlpacaAssetGateway | None = None,
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
 ) -> BacktestResultResponse:
     start = _parse_date(request.start_date)
@@ -220,8 +222,14 @@ def run_single_stock_backtest(
     if start >= end:
         raise HTTPException(status_code=422, detail="BACKTEST_DATE_RANGE_INVALID")
 
-    symbol = validate_tradable_alpaca_asset(request.symbol).symbol
-    benchmark_symbol = validate_tradable_alpaca_asset(request.benchmark_symbol).symbol
+    symbol = validate_tradable_alpaca_asset(
+        request.symbol,
+        gateway=asset_gateway,
+    ).symbol
+    benchmark_symbol = validate_tradable_alpaca_asset(
+        request.benchmark_symbol,
+        gateway=asset_gateway,
+    ).symbol
     adapter = gateway or StaticAlpacaHistoricalBarsGateway()
     bars, request_metadata = adapter.fetch_bars(
         symbol=symbol,
@@ -284,6 +292,7 @@ def run_single_stock_backtest(
 
 
 def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResponse]:
+    asset_gateway = StaticAlpacaAssetGateway()
     return [
         run_single_stock_backtest(
             platform_account_id,
@@ -295,6 +304,7 @@ def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResp
                 initial_capital=100000,
                 benchmark_symbol="SPY",
             ),
+            asset_gateway=asset_gateway,
         ),
         run_single_stock_backtest(
             platform_account_id,
@@ -306,6 +316,7 @@ def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResp
                 initial_capital=100000,
                 benchmark_symbol="SPY",
             ),
+            asset_gateway=asset_gateway,
         )
     ]
 

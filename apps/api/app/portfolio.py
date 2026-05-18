@@ -160,4 +160,8 @@ def refresh_alpaca_portfolio(
 
 
 def sample_current_portfolio(platform_account_id: str) -> PortfolioSnapshotResponse:
-    return refresh_alpaca_portfolio(platform_account_id, "cfa-paper-lab")
+    return refresh_alpaca_portfolio(
+        platform_account_id,
+        "cfa-paper-lab",
+        gateway=StaticAlpacaPortfolioGateway(),
+    )
