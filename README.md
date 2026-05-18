@@ -89,7 +89,7 @@ The intended flow is:
 4. The worker consumes account-scoped jobs such as `account_sync`, `data_ingestion`, `backtest`, `paper_execution`, and `reconciliation`, then calls Alpaca from the server side.
 5. Results, snapshots, job state, and audit records are persisted in Postgres.
 
-The current codebase has the configuration and credential-header layer in place. Higher-level Alpaca workflows should build on that adapter so paper, real, and market-data access remain separated and backend-only.
+The API currently calls Alpaca paper trading endpoints for account, positions, asset validation, paper order submission, and paper order reconciliation when `ALPACA_PAPER_API_KEY` and `ALPACA_PAPER_API_SECRET` are configured. Local static sample adapters remain available for tests and offline demos by setting `ALPACA_USE_STATIC_DATA=true`. Live-money trading and live market-data ingestion are still deferred; those workflows should build on the same backend-only adapter boundary so paper, real, and market-data access remain separated.
 
 ### Data And Secrets
 
@@ -132,6 +132,17 @@ pnpm lint
 pnpm test
 pnpm build
 ```
+
+Runtime checks:
+
+```sh
+curl http://localhost:8000/health
+curl http://localhost:8000/health/ready
+bash infra/scripts/smoke-check.sh
+docker compose -f infra/docker-compose.yml ps
+```
+
+`/health` only verifies that the API process is alive. `/health/ready` verifies Postgres, Redis, and Alpaca paper runtime configuration, and reports missing environment variable names when Doppler injection is not working. Docker Compose health checks use readiness, and the `autoheal` service restarts containers labeled `autoheal=true` when Docker marks them unhealthy.
 
 ## Database
 

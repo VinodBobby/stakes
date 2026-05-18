@@ -20,9 +20,11 @@ The deploy script uses this order:
 3. Create a `pg_dump --format=custom` backup.
 4. Run `alembic upgrade head` in a one-off API container.
 5. Restart `api` and `worker`.
-6. Run the API smoke check.
+6. Run the API smoke check against `/health/ready`.
 
 This keeps the database available before the new application containers start and gives each deploy a point-in-time rollback artifact.
+
+The Compose stack also defines container health checks and an `autoheal` service. `restart: unless-stopped` handles process crashes; `autoheal` watches Docker health status and restarts unhealthy containers. Use `docker compose -f infra/docker-compose.yml ps` and `bash infra/scripts/smoke-check.sh` to see container state plus the API readiness payload when something is not working.
 
 ## Migrations
 

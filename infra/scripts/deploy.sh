@@ -37,4 +37,5 @@ compose up -d postgres redis
 run_with_env bash ./infra/scripts/backup-postgres.sh
 compose run --rm --no-deps api alembic upgrade head
 compose up -d api worker
+API_BASE_URL="${API_BASE_URL:-http://localhost:8000}" bash ./infra/scripts/smoke-check.sh
 docker image prune -f

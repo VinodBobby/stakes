@@ -1,6 +1,6 @@
 from typing import Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.alpaca import validate_alpaca_assets
@@ -16,6 +16,7 @@ from app.comparisons import compare_strategies
 from app.confidence import sample_strategy_confidence_history
 from app.config import settings
 from app.decisions import sample_single_stock_decision
+from app.health import build_readiness
 from app.identity import (
     current_me,
     current_user_profile,
@@ -67,6 +68,7 @@ from app.schemas import (
     PlatformAccountResponse,
     PortfolioSnapshotResponse,
     ProviderRequestResponse,
+    ReadinessResponse,
     RetentionPolicyResponse,
     RiskCheckResponse,
     RiskPolicyResponse,
@@ -107,6 +109,14 @@ def health() -> HealthResponse:
         status="ok",
         version=settings.app_version,
     )
+
+
+@app.get("/health/ready", response_model=ReadinessResponse)
+def readiness(response: Response) -> ReadinessResponse:
+    readiness_response = build_readiness()
+    if readiness_response.status == "fail":
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return readiness_response
 
 
 @app.get("/me", response_model=MeResponse)

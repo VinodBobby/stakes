@@ -2,15 +2,27 @@
 set -euo pipefail
 
 API_BASE_URL="${API_BASE_URL:-http://localhost:8000}"
+COMPOSE_FILE="${COMPOSE_FILE:-infra/docker-compose.yml}"
 retries="${SMOKE_CHECK_RETRIES:-30}"
 interval_seconds="${SMOKE_CHECK_INTERVAL_SECONDS:-2}"
+ready_url="${API_BASE_URL}/health/ready"
 
 for ((attempt = 1; attempt <= retries; attempt++)); do
-  if curl --fail --silent --show-error "${API_BASE_URL}/health"; then
+  if curl --fail --silent --show-error "${ready_url}"; then
     exit 0
   fi
 
   sleep "${interval_seconds}"
 done
+
+echo "API readiness check failed after ${retries} attempts: ${ready_url}" >&2
+echo "Last readiness response:" >&2
+curl --silent --show-error "${ready_url}" >&2 || true
+echo >&2
+
+if command -v docker >/dev/null 2>&1; then
+  echo "Docker Compose service state:" >&2
+  docker compose -f "${COMPOSE_FILE}" ps >&2 || true
+fi
 
 exit 1

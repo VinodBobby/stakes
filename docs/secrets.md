@@ -48,6 +48,8 @@ Server-only values:
 | `ALPACA_REAL_API_SECRET` | API, worker | Backend only. Live Trading API secret. |
 | `ALPACA_REAL_API_URL` | API, worker | Live Trading API URL, usually `https://api.alpaca.markets`. |
 | `ALPACA_MARKET_DATA_API_URL` | API, worker | Market Data API URL, usually `https://data.alpaca.markets`. |
+| `ALPACA_USE_STATIC_DATA` | API | Optional local/test override. Set to `true` only when intentionally using static sample data instead of paper Trading API calls. |
+| `ALPACA_REQUEST_TIMEOUT_SECONDS` | API | Optional Alpaca HTTP timeout. Defaults to `10`. |
 | `OPENAI_API_KEY` | API, worker | Backend only. |
 | `OBJECT_STORAGE_ENDPOINT` | API, worker | R2/S3/MinIO endpoint. |
 | `OBJECT_STORAGE_BUCKET` | API, worker | Usually non-secret. |
@@ -79,6 +81,7 @@ ALPACA_REAL_API_KEY
 ALPACA_REAL_API_SECRET
 ALPACA_REAL_API_URL
 ALPACA_MARKET_DATA_API_URL
+ALPACA_USE_STATIC_DATA
 ```
 
 Requests are authenticated with Alpaca's documented legacy headers:
@@ -87,3 +90,7 @@ Requests are authenticated with Alpaca's documented legacy headers:
 APCA-API-KEY-ID
 APCA-API-SECRET-KEY
 ```
+
+When paper credentials are configured, the API calls Alpaca paper trading endpoints for account snapshots, positions, asset validation, paper order submission, and order reconciliation. `ALPACA_USE_STATIC_DATA=true` is only for local offline demos and tests; do not enable it in shared or production environments that should show real Alpaca paper account data.
+
+Use `/health/ready` to verify Doppler injection without exposing secret values. The readiness response lists missing secret names, for example `ALPACA_PAPER_API_KEY`, but never returns secret contents.

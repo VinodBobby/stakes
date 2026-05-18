@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -7,12 +8,27 @@ from app.alpaca import (
     ALPACA_PAPER_API_URL_DEFAULT,
     ALPACA_REAL_API_URL_DEFAULT,
     AlpacaAssetRecord,
+    AlpacaPaperTradingGateway,
     StaticAlpacaAssetGateway,
     load_alpaca_settings,
     validate_alpaca_assets,
 )
 from app.main import app
 from fastapi.testclient import TestClient
+
+
+class _MockAlpacaResponse:
+    def __init__(self, payload: dict | list) -> None:
+        self.payload = payload
+
+    def __enter__(self) -> "_MockAlpacaResponse":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return json.dumps(self.payload).encode("utf-8")
 
 
 class AlpacaSettingsTests(unittest.TestCase):
@@ -118,6 +134,143 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(validation.exchange, "NYSE")
         self.assertEqual(validation.status, "unsupported")
         self.assertEqual(validation.warnings, ["ALPACA_ASSET_NOT_TRADABLE"])
+
+    def test_live_gateway_fetches_paper_account_and_positions(self) -> None:
+        responses = [
+            _MockAlpacaResponse(
+                {
+                    "id": "alpaca-paper-account",
+                    "currency": "USD",
+                    "equity": "100000.50",
+                    "cash": "25000.25",
+                    "buying_power": "50000.50",
+                    "status": "ACTIVE",
+                }
+            ),
+            _MockAlpacaResponse(
+                [
+                    {
+                        "symbol": "SPY",
+                        "qty": "10",
+                        "market_value": "5000.25",
+                        "avg_entry_price": "500.025",
+                    }
+                ]
+            ),
+        ]
+        requests = []
+
+        def fake_urlopen(request, timeout=10):  # type: ignore[no-untyped-def]
+            requests.append(request)
+            return responses.pop(0)
+
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+                "ALPACA_PAPER_API_URL": "https://paper.example.test",
+            },
+            clear=True,
+        ), patch("app.alpaca.urlopen", side_effect=fake_urlopen):
+            gateway = AlpacaPaperTradingGateway()
+            account, account_metadata = gateway.fetch_account("cfa-paper-lab")
+            positions, positions_metadata = gateway.fetch_positions("cfa-paper-lab")
+
+        self.assertEqual(requests[0].full_url, "https://paper.example.test/v2/account")
+        self.assertEqual(
+            requests[0].headers["Apca-api-key-id"],
+            "paper-key",
+        )
+        self.assertEqual(account.account_id, "alpaca-paper-account")
+        self.assertEqual(account.equity, 100000.50)
+        self.assertEqual(account.cash, 25000.25)
+        self.assertEqual(account_metadata.endpoint, "/v2/account")
+        self.assertEqual(
+            requests[1].full_url,
+            "https://paper.example.test/v2/positions",
+        )
+        self.assertEqual(positions[0].symbol, "SPY")
+        self.assertEqual(positions[0].quantity, 10)
+        self.assertEqual(positions_metadata.endpoint, "/v2/positions")
+
+    def test_live_gateway_submits_paper_market_notional_order(self) -> None:
+        responses = [
+            _MockAlpacaResponse(
+                {
+                    "id": "alpaca-order-id",
+                    "client_order_id": "co-test",
+                    "symbol": "AAPL",
+                    "side": "buy",
+                    "notional": "1000",
+                    "qty": None,
+                    "filled_qty": "0",
+                    "filled_avg_price": None,
+                    "status": "accepted",
+                    "submitted_at": "2026-05-17T15:00:00Z",
+                    "filled_at": None,
+                }
+            )
+        ]
+        requests = []
+
+        def fake_request_json(credentials, *, method, path, body=None, query=None):
+            requests.append(
+                {
+                    "api_url": credentials.api_url,
+                    "method": method,
+                    "path": path,
+                    "body": body,
+                    "query": query,
+                }
+            )
+            if method == "GET":
+                from app.alpaca import AlpacaRequestError
+
+                raise AlpacaRequestError(
+                    status_code=502,
+                    detail="ALPACA_REQUEST_FAILED",
+                    provider_status_code=404,
+                )
+            return json.loads(responses.pop(0).read().decode("utf-8"))
+
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+                "ALPACA_PAPER_API_URL": "https://paper.example.test",
+            },
+            clear=True,
+        ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
+            record, metadata = AlpacaPaperTradingGateway().submit_order(
+                client_order_id="co-test",
+                symbol="aapl",
+                side="buy",
+                notional=1000,
+            )
+
+        self.assertEqual(requests[0]["method"], "GET")
+        self.assertEqual(
+            requests[0]["path"],
+            "/v2/orders/by_client_order_id/co-test",
+        )
+        self.assertEqual(requests[1]["method"], "POST")
+        self.assertEqual(requests[1]["path"], "/v2/orders")
+        self.assertEqual(
+            requests[1]["body"],
+            {
+                "symbol": "AAPL",
+                "notional": "1000",
+                "side": "buy",
+                "type": "market",
+                "time_in_force": "day",
+                "client_order_id": "co-test",
+            },
+        )
+        self.assertEqual(record.provider_order_id, "alpaca-order-id")
+        self.assertEqual(record.status, "accepted")
+        self.assertEqual(metadata.endpoint, "/v2/orders")
 
     def test_validate_alpaca_assets_endpoint(self) -> None:
         client = TestClient(app)

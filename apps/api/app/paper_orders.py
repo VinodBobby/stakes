@@ -5,7 +5,11 @@ from datetime import UTC, datetime
 
 from fastapi import HTTPException
 
-from app.alpaca import StaticAlpacaPaperOrdersGateway
+from app.alpaca import (
+    AlpacaPaperTradingGateway,
+    StaticAlpacaPaperOrdersGateway,
+    default_alpaca_paper_orders_gateway,
+)
 from app.decisions import sample_single_stock_decision
 from app.order_previews import sample_paper_order_preview
 from app.schemas import (
@@ -59,7 +63,7 @@ class PaperOrderStore:
 
 
 _default_store = PaperOrderStore()
-_default_gateway = StaticAlpacaPaperOrdersGateway()
+_default_gateway = default_alpaca_paper_orders_gateway()
 
 
 def submit_paper_order(
@@ -69,7 +73,7 @@ def submit_paper_order(
     request: PaperOrderApprovalRequest,
     preview_builder: PreviewBuilder | None = None,
     store: PaperOrderStore | None = None,
-    gateway: StaticAlpacaPaperOrdersGateway | None = None,
+    gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
 ) -> PaperOrderResponse:
     builder = preview_builder or sample_paper_order_preview
     active_store = store or _default_store
@@ -146,7 +150,7 @@ def reconcile_paper_order(
     platform_account_id: str,
     paper_order_id: str,
     store: PaperOrderStore | None = None,
-    gateway: StaticAlpacaPaperOrdersGateway | None = None,
+    gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
 ) -> PaperOrderResponse:
     active_store = store or _default_store
     active_gateway = gateway or _default_gateway

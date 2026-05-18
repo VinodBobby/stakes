@@ -11,6 +11,20 @@ class HealthResponse(BaseModel):
     version: str
 
 
+class ComponentHealthResponse(BaseModel):
+    name: str
+    status: Literal["ok", "warn", "fail"]
+    message: str
+    details: dict[str, str | list[str]]
+
+
+class ReadinessResponse(BaseModel):
+    service: str
+    status: Literal["ok", "degraded", "fail"]
+    version: str
+    checks: list[ComponentHealthResponse]
+
+
 class MeResponse(BaseModel):
     user_id: str
     email: EmailStr

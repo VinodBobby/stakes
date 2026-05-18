@@ -3,7 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from app.alpaca import StaticAlpacaPortfolioGateway
+from app.alpaca import (
+    AlpacaPaperTradingGateway,
+    StaticAlpacaPortfolioGateway,
+    default_alpaca_portfolio_gateway,
+)
 from app.schemas import (
     AlpacaRequestMetadataResponse,
     PortfolioHoldingResponse,
@@ -112,9 +116,9 @@ def refresh_alpaca_portfolio(
     platform_account_id: str,
     connected_financial_account_id: str,
     *,
-    gateway: StaticAlpacaPortfolioGateway | None = None,
+    gateway: StaticAlpacaPortfolioGateway | AlpacaPaperTradingGateway | None = None,
 ) -> PortfolioSnapshotResponse:
-    adapter = gateway or StaticAlpacaPortfolioGateway()
+    adapter = gateway or default_alpaca_portfolio_gateway()
     account, account_metadata = adapter.fetch_account(connected_financial_account_id)
     positions, positions_metadata = adapter.fetch_positions(
         connected_financial_account_id
@@ -147,7 +151,9 @@ def refresh_alpaca_portfolio(
             )
             for position in positions
         ],
-        as_of=datetime(2026, 5, 13, 15, 20, tzinfo=UTC),
+        as_of=datetime.now(UTC)
+        if isinstance(adapter, AlpacaPaperTradingGateway)
+        else datetime(2026, 5, 13, 15, 20, tzinfo=UTC),
         request_metadata=[account_metadata, positions_metadata],
         extra_warnings=warnings,
     )
