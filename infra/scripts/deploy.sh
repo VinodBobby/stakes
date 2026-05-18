@@ -21,6 +21,9 @@ export DOPPLER_CONFIG="${DOPPLER_CONFIG:-prd}"
 run_with_env() {
   if command -v doppler >/dev/null 2>&1; then
     doppler run --project "${DOPPLER_PROJECT}" --config "${DOPPLER_CONFIG}" -- "$@"
+  elif [[ "${REQUIRE_DOPPLER:-false}" == "true" ]]; then
+    echo "doppler CLI is required when REQUIRE_DOPPLER=true" >&2
+    exit 1
   else
     "$@"
   fi

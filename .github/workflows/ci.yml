@@ -88,6 +88,10 @@ jobs:
     environment: production
     env:
       COMPOSE_PROJECT_NAME: stakes
+      DOPPLER_PROJECT: stakes
+      DOPPLER_CONFIG: prd
+      DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+      REQUIRE_DOPPLER: true
     steps:
       - uses: actions/checkout@v4
 
@@ -114,9 +118,17 @@ jobs:
           WORKER_IMAGE: ghcr.io/vinodbobby/stakes/worker:${{ github.sha }}
         shell: cmd
         run: |
-          set "COMPOSE=docker compose -f infra/docker-compose.yml"
+          if "%DOPPLER_TOKEN%"=="" (
+            echo DOPPLER_TOKEN is required in the GitHub production environment.
+            exit /b 1
+          )
           where doppler >nul 2>nul
-          if not errorlevel 1 set "COMPOSE=doppler run -- docker compose -f infra/docker-compose.yml"
+          if errorlevel 1 (
+            echo Doppler CLI is required on the self-hosted Windows runner.
+            exit /b 1
+          )
+          set "COMPOSE=docker compose -f infra/docker-compose.yml"
+          set "COMPOSE=doppler run --project %DOPPLER_PROJECT% --config %DOPPLER_CONFIG% -- docker compose -f infra/docker-compose.yml"
           if "%POSTGRES_BACKUP_DIR%"=="" set "POSTGRES_BACKUP_DIR=C:\stakes\backups\postgres"
           if not exist "%POSTGRES_BACKUP_DIR%" mkdir "%POSTGRES_BACKUP_DIR%"
           for /f %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Date -Format yyyyMMddTHHmmss"') do set "POSTGRES_BACKUP_STAMP=%%i"
@@ -126,11 +138,11 @@ jobs:
           %COMPOSE% up -d postgres redis || exit /b 1
           %COMPOSE% exec -T postgres sh -c "pg_dump -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --format=custom --no-owner --no-privileges" > "%POSTGRES_BACKUP_FILE%" || exit /b 1
           %COMPOSE% run --rm --no-deps api alembic upgrade head || exit /b 1
-          %COMPOSE% up -d api worker || exit /b 1
+          %COMPOSE% up -d --force-recreate api worker || exit /b 1
           docker image prune -f || exit /b 1
           if "%API_BASE_URL%"=="" set "API_BASE_URL=http://localhost:8000"
           for /l %%i in (1,1,30) do (
-            curl.exe -fsS "%API_BASE_URL%/health" && goto health_ok
+            curl.exe -fsS "%API_BASE_URL%/health/ready" && goto health_ok
             powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Sleep -Seconds 2"
           )
           exit /b 1

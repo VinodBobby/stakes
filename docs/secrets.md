@@ -6,6 +6,8 @@ Do not store real values in `.env`, `.env.local`, GitHub Actions secrets, Docker
 
 The production deploy job runs in the repo's main CI/CD workflow on the self-hosted runner on the target server, so it does not require SSH deployment secrets such as `DEPLOY_HOST`, `DEPLOY_USER`, or `DEPLOY_SSH_KEY`.
 
+The GitHub `production` environment must define a `DOPPLER_TOKEN` secret. Use a Doppler service token scoped to the `stakes` project and `prd` config, because the deploy workflow injects it into `doppler run --project stakes --config prd`.
+
 ## Doppler Configs
 
 Use separate Doppler configs:
