@@ -67,6 +67,8 @@ doppler run -- docker compose -f infra/docker-compose.yml up api worker
 
 For local work that does not touch integrations, the defaults in application config and `.env.example` are enough.
 
+Production deploys default to `DOPPLER_PROJECT=stakes` and `DOPPLER_CONFIG=prd` in `infra/scripts/deploy.sh`. Override those environment variables only when intentionally deploying another project or config.
+
 ## Alpaca Notes
 
 Alpaca paper and live accounts have separate credentials. Do not use live credentials against the paper API or paper credentials against the live API.

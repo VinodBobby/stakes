@@ -15,10 +15,12 @@ export API_IMAGE="${IMAGE_PREFIX}/api:${IMAGE_TAG}"
 export WORKER_IMAGE="${IMAGE_PREFIX}/worker:${IMAGE_TAG}"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-stakes}"
 export POSTGRES_BACKUP_DIR="${POSTGRES_BACKUP_DIR:-/var/backups/stakes/postgres}"
+export DOPPLER_PROJECT="${DOPPLER_PROJECT:-stakes}"
+export DOPPLER_CONFIG="${DOPPLER_CONFIG:-prd}"
 
 run_with_env() {
   if command -v doppler >/dev/null 2>&1; then
-    doppler run -- "$@"
+    doppler run --project "${DOPPLER_PROJECT}" --config "${DOPPLER_CONFIG}" -- "$@"
   else
     "$@"
   fi
