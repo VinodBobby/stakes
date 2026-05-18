@@ -87,6 +87,32 @@ const navigationGroupOrder: NavigationGroup[] = [
   "Operations",
 ];
 
+const navigationJourney: Record<
+  NavigationGroup,
+  { description: string; phase: string; step: string }
+> = {
+  Portfolio: {
+    description: "Confirm account health, holdings, cash, and readiness.",
+    phase: "Assess",
+    step: "01",
+  },
+  Research: {
+    description: "Design, validate, and compare strategy candidates.",
+    phase: "Design",
+    step: "02",
+  },
+  Execution: {
+    description: "Preview gates, approve intent, and track paper orders.",
+    phase: "Execute",
+    step: "03",
+  },
+  Operations: {
+    description: "Monitor risk, audit evidence, providers, and retention.",
+    phase: "Control",
+    step: "04",
+  },
+};
+
 type AllocationDriftItem = {
   symbol: string;
   currentAllocationPct: number;
@@ -1895,6 +1921,23 @@ export default function Home() {
     .filter(
       (navigationGroup) => navigationGroup.screens.length > 0,
     );
+  const activeNavigationGroup =
+    activeTemplate?.group !== "Access" ? activeTemplate?.group : null;
+  const activeJourney = activeNavigationGroup
+    ? navigationJourney[activeNavigationGroup]
+    : null;
+  const nextNavigationGroup =
+    activeNavigationGroup === null
+      ? null
+      : navigationGroupOrder[
+          (navigationGroupOrder.indexOf(activeNavigationGroup) + 1) %
+            navigationGroupOrder.length
+        ];
+  const nextNavigationScreen = nextNavigationGroup
+    ? groupedNavigationScreens.find(
+        (navigationGroup) => navigationGroup.group === nextNavigationGroup,
+      )?.screens[0]
+    : undefined;
   const profileDisplayName =
     profile.displayName?.trim() || profile.email || "User";
   const profileInitial = profileDisplayName.slice(0, 1).toUpperCase();
@@ -2098,10 +2141,14 @@ export default function Home() {
                   type="button"
                 >
                   <span className="nav-primary-kicker">
-                    {navigationGroup.group}
+                    {navigationJourney[navigationGroup.group].step} /{" "}
+                    {navigationJourney[navigationGroup.group].phase}
                   </span>
                   <span className="nav-primary-label">
                     {navigationGroup.screens[0].label}
+                  </span>
+                  <span className="nav-primary-description">
+                    {navigationJourney[navigationGroup.group].description}
                   </span>
                 </button>
               ))}
@@ -2130,13 +2177,27 @@ export default function Home() {
           <section className="screen-layout">
             <div className="screen-content">
               <div className="screen-header">
-                <div>
-                  <div className="eyebrow">{activeTemplate?.group}</div>
+                <div className="screen-title-copy">
+                  <div className="eyebrow">
+                    {activeJourney
+                      ? `${activeJourney.step} / ${activeJourney.phase}`
+                      : activeTemplate?.group}
+                  </div>
                   <h2>{activeTemplate?.label}</h2>
+                  {activeJourney && (
+                    <p>{activeJourney.description}</p>
+                  )}
                 </div>
-                <div className="step-indicator">
-                  Workspace
-                </div>
+                {nextNavigationScreen && (
+                  <button
+                    className="journey-next-button"
+                    onClick={() => setActiveScreenId(nextNavigationScreen.id)}
+                    type="button"
+                  >
+                    <span>Next</span>
+                    <strong>{nextNavigationScreen.label}</strong>
+                  </button>
+                )}
               </div>
 
               {isLoadingAccount && (
@@ -2373,9 +2434,6 @@ function PortfolioVisualSummary({
         <AreaChart
           data={trendData}
           height={168}
-          lineColor="#50bb04"
-          topColor="rgb(80 187 4 / 18%)"
-          bottomColor="rgb(80 187 4 / 2%)"
         />
       </div>
       <div className="allocation-meter" aria-label="Allocation mix">
@@ -4930,7 +4988,7 @@ function ResearchManagementScreen({
           </div>
         </div>
         <div className="research-chart">
-          <LineChart data={confidenceHistory} height={210} color="#50bb04" />
+          <LineChart data={confidenceHistory} height={210} />
         </div>
       </section>
 
@@ -6276,7 +6334,6 @@ function BacktestDetailScreen({
           error={detailError}
           emptyMessage="No equity curve returned"
           height={200}
-          lineColor="#0b6035"
         />
       </section>
 

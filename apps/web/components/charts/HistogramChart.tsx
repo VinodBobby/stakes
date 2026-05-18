@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { BaseChart, type IChartApi, type Time } from "./BaseChart";
 import { HistogramSeries, type HistogramSeriesPartialOptions, type HistogramData } from "lightweight-charts";
+import { getThemeForeground } from "./theme";
 
 export interface HistogramChartProps {
   data: HistogramData<Time>[];
@@ -21,7 +22,7 @@ export function HistogramChart({
   loading,
   error,
   emptyMessage,
-  positiveColor = "#0b6035",
+  positiveColor,
   negativeColor = "#e40014",
   seriesOptions,
 }: HistogramChartProps) {
@@ -57,11 +58,12 @@ function HistogramChartSeries({
 }: {
   chart: IChartApi;
   data: HistogramData<Time>[];
-  positiveColor: string;
+  positiveColor?: string;
   negativeColor: string;
   seriesOptions?: HistogramSeriesPartialOptions;
 }) {
   useEffect(() => {
+    const resolvedPositiveColor = positiveColor ?? getThemeForeground();
     const series = chart.addSeries(HistogramSeries, {
       priceFormat: { type: "percent" },
       ...seriesOptions,
@@ -69,7 +71,7 @@ function HistogramChartSeries({
 
     const coloredData = data.map((d) => ({
       ...d,
-      color: d.value >= 0 ? positiveColor : negativeColor,
+      color: d.value >= 0 ? resolvedPositiveColor : negativeColor,
     }));
 
     series.setData(coloredData);

@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { BaseChart, type IChartApi, type Time } from "./BaseChart";
 import { CandlestickSeries, type CandlestickSeriesPartialOptions, type CandlestickData } from "lightweight-charts";
+import { getThemeForeground } from "./theme";
 
 export interface CandlestickChartProps {
   data: CandlestickData<Time>[];
@@ -23,11 +24,8 @@ export interface CandlestickChartProps {
 }
 
 const defaultCandlestickOptions: CandlestickSeriesPartialOptions = {
-  upColor: "#0b6035",
   downColor: "#e40014",
-  borderUpColor: "#0b6035",
   borderDownColor: "#e40014",
-  wickUpColor: "#0b6035",
   wickDownColor: "#e40014",
 };
 
@@ -37,7 +35,7 @@ export function CandlestickChart({
   loading,
   error,
   emptyMessage,
-  upColor = "#0b6035",
+  upColor,
   downColor = "#e40014",
   markers,
   seriesOptions,
@@ -76,19 +74,20 @@ function CandlestickChartSeries({
 }: {
   chart: IChartApi;
   data: CandlestickData<Time>[];
-  upColor: string;
+  upColor?: string;
   downColor: string;
   markers?: CandlestickChartProps["markers"];
   seriesOptions?: CandlestickSeriesPartialOptions;
 }) {
   useEffect(() => {
+    const resolvedUpColor = upColor ?? getThemeForeground();
     const series = chart.addSeries(CandlestickSeries, {
       ...defaultCandlestickOptions,
-      upColor,
+      upColor: resolvedUpColor,
       downColor,
-      borderUpColor: upColor,
+      borderUpColor: resolvedUpColor,
       borderDownColor: downColor,
-      wickUpColor: upColor,
+      wickUpColor: resolvedUpColor,
       wickDownColor: downColor,
       ...seriesOptions,
     });

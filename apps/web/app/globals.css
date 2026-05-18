@@ -2,15 +2,16 @@
   /* Optimus baseline style guide: apps/web/app/style-guide.ts */
   color-scheme: light;
   --background: #fafaf9;
-  --foreground: #50bb04;
+  --theme-foreground: #1e7002;
+  --foreground: var(--theme-foreground);
   --muted: #5e534a;
   --border: #dad7d0;
   --panel: #ffffff;
   --panel-soft: #f3f2ee;
   --accent: #e7e4dd;
-  --accent-strong: #50bb04;
+  --accent-strong: var(--theme-foreground);
   --amber: #8a5a00;
-  --success: #0b6035;
+  --success: var(--theme-foreground);
   --success-bg: #eaf8ef;
   --success-border: #b5dfc4;
   --warning: #8a5a00;
@@ -99,8 +100,15 @@ code {
 
 .app-shell::before {
   background-image:
-    linear-gradient(rgb(80 187 4 / 5%) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(80 187 4 / 5%) 1px, transparent 1px);
+    linear-gradient(
+      color-mix(in srgb, var(--theme-foreground) 5%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--theme-foreground) 5%, transparent) 1px,
+      transparent 1px
+    );
   background-size: 96px 96px;
   content: "";
   inset: 0;
@@ -336,7 +344,7 @@ code {
   color: var(--foreground);
   display: grid;
   gap: 4px;
-  min-height: 58px;
+  min-height: 82px;
   padding: 10px;
   text-align: left;
   width: 100%;
@@ -356,6 +364,12 @@ code {
   font-size: 14px;
   font-weight: 700;
   line-height: 1.25;
+}
+
+.nav-primary-description {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
 }
 
 .nav-primary-item:hover,
@@ -957,6 +971,53 @@ code {
   font-size: 22px;
 }
 
+.screen-title-copy {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.screen-title-copy p {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.45;
+  margin: 0;
+  max-width: 680px;
+}
+
+.journey-next-button {
+  align-items: flex-start;
+  background: #ffffff;
+  border-color: var(--border);
+  border-radius: 4px;
+  color: var(--foreground);
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+  min-height: 52px;
+  min-width: 180px;
+  padding: 8px 10px;
+}
+
+.journey-next-button span {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
+.journey-next-button strong {
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+.journey-next-button:hover {
+  background: var(--panel-soft);
+  border-color: var(--foreground);
+}
+
 .panel-heading h3 {
   font-size: 16px;
 }
@@ -1137,7 +1198,7 @@ code {
 .status-chip.good {
   background: #eaf8ef;
   border-color: #b5dfc4;
-  color: #0b6035;
+  color: var(--success);
 }
 
 .status-chip.warn {
@@ -1337,6 +1398,15 @@ code {
 
   .nav-list {
     grid-template-columns: 1fr;
+  }
+
+  .screen-header {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .journey-next-button {
+    width: 100%;
   }
 
   .account-select {

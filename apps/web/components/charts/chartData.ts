@@ -112,7 +112,7 @@ export function generateHistogramData(
     data.push({
       time: date.toISOString().split("T")[0] as Time,
       value: Math.round(value * 100) / 100,
-      color: value >= 0 ? "#0b6035" : "#e40014",
+      color: value < 0 ? "#e40014" : undefined,
     });
   }
 

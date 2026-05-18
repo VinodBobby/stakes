@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { BaseChart, type IChartApi, type Time } from "./BaseChart";
 import { LineSeries, type LineSeriesPartialOptions, type LineData } from "lightweight-charts";
+import { getThemeForeground } from "./theme";
 
 export interface LineChartProps {
   data: LineData<Time>[];
@@ -24,7 +25,6 @@ export interface LineChartProps {
 }
 
 const defaultLineOptions: LineSeriesPartialOptions = {
-  color: "#50bb04",
   lineWidth: 2,
   crosshairMarkerVisible: true,
   lastValueVisible: true,
@@ -37,7 +37,7 @@ export function LineChart({
   loading,
   error,
   emptyMessage,
-  color = "#50bb04",
+  color,
   lineWidth = 2,
   markers,
   seriesOptions,
@@ -76,15 +76,16 @@ function LineChartSeries({
 }: {
   chart: IChartApi;
   data: LineData<Time>[];
-  color: string;
+  color?: string;
   lineWidth: 1 | 2 | 3 | 4;
   markers?: LineChartProps["markers"];
   seriesOptions?: LineSeriesPartialOptions;
 }) {
   useEffect(() => {
+    const resolvedColor = color ?? getThemeForeground();
     const series = chart.addSeries(LineSeries, {
       ...defaultLineOptions,
-      color,
+      color: resolvedColor,
       lineWidth,
       ...seriesOptions,
     });
