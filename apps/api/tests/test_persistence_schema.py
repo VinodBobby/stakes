@@ -1,0 +1,74 @@
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+ALEMBIC_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202605270600_create_trading_persistence_schema.py"
+)
+SUPABASE_MIGRATION = (
+    REPO_ROOT
+    / "supabase/migrations/20260527060000_create_platform_accounts_memberships.sql"
+)
+
+
+class PersistenceSchemaTests(unittest.TestCase):
+    def test_local_migration_defines_trading_domain_tables(self) -> None:
+        migration = ALEMBIC_MIGRATION.read_text()
+        expected_tables = [
+            "strategy_specs",
+            "strategy_versions",
+            "ai_strategy_proposals",
+            "strategy_reviews",
+            "backtest_runs",
+            "backtest_artifacts",
+            "optimization_runs",
+            "optimization_trials",
+            "evaluation_scorecards",
+            "automation_deployments",
+            "automation_events",
+            "decision_runs",
+            "order_previews",
+            "paper_orders",
+            "provider_requests",
+            "risk_policy_versions",
+            "account_settings",
+            "retention_policies",
+            "audit_events",
+            "market_data_cache_index",
+            "worker_jobs",
+        ]
+
+        for table_name in expected_tables:
+            with self.subTest(table_name=table_name):
+                self.assertIn(f'"{table_name}"', migration)
+
+    def test_local_migration_keeps_broker_secrets_out(self) -> None:
+        migration = ALEMBIC_MIGRATION.read_text().lower()
+
+        for disallowed in (
+            "api_key",
+            "api_secret",
+            "api_secret_secret",
+            "api_key_secret",
+            "raw_secret",
+            "secret_ref",
+        ):
+            with self.subTest(disallowed=disallowed):
+                self.assertNotIn(disallowed, migration)
+
+    def test_supabase_migration_defines_account_membership_tables(self) -> None:
+        migration = SUPABASE_MIGRATION.read_text().lower()
+
+        for expected in (
+            "public.platform_accounts",
+            "public.account_memberships",
+            "alter table public.platform_accounts enable row level security",
+            "alter table public.account_memberships enable row level security",
+            "grant select on public.platform_accounts to authenticated",
+            "grant select on public.account_memberships to authenticated",
+            "users can read accounts they belong to",
+            "users can read their own memberships",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
