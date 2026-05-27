@@ -56,8 +56,10 @@ from app.schemas import (
     BacktestEquityCurvePointResponse,
     BacktestResultResponse,
     BacktestTradeResponse,
+    BrokerCredentialResolutionResponse,
     BrokerCredentialResponse,
     BrokerCredentialValidationResponse,
+    BrokerFallbackPolicyResponse,
     ConnectedAccountPositionResponse,
     ConnectedAccountResponse,
     CreateAlpacaBrokerCredentialRequest,
@@ -81,6 +83,7 @@ from app.schemas import (
     StrategyComparisonItemResponse,
     StrategyConfidenceAssessmentResponse,
     StrategyVersionResponse,
+    UpdateBrokerFallbackPolicyRequest,
     UserProfileResponse,
     ValidateAlpacaAssetsRequest,
     ValidateAlpacaBrokerCredentialRequest,
@@ -93,6 +96,11 @@ from app.supabase_broker_credentials import (
     create_alpaca_broker_credential,
     list_broker_credentials,
     validate_alpaca_broker_credential,
+)
+from app.supabase_fallback_policies import (
+    get_broker_fallback_policy,
+    resolve_broker_credential_source,
+    update_broker_fallback_policy,
 )
 
 app = FastAPI(
@@ -229,6 +237,41 @@ def connect_alpaca_paper_account(
 def broker_credentials(platform_account_id: str) -> list[BrokerCredentialResponse]:
     profile = current_user_profile()
     return list_broker_credentials(profile, platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/broker-fallback-policy",
+    response_model=BrokerFallbackPolicyResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def broker_fallback_policy(platform_account_id: str) -> BrokerFallbackPolicyResponse:
+    profile = current_user_profile()
+    return get_broker_fallback_policy(profile, platform_account_id)
+
+
+@app.patch(
+    "/accounts/{platform_account_id}/broker-fallback-policy",
+    response_model=BrokerFallbackPolicyResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def patch_broker_fallback_policy(
+    platform_account_id: str,
+    request: UpdateBrokerFallbackPolicyRequest,
+) -> BrokerFallbackPolicyResponse:
+    profile = current_user_profile()
+    return update_broker_fallback_policy(profile, platform_account_id, request)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/broker-credential-resolution",
+    response_model=BrokerCredentialResolutionResponse,
+    dependencies=ACCOUNT_OPERATOR_DEPENDENCIES,
+)
+def broker_credential_resolution(
+    platform_account_id: str,
+) -> BrokerCredentialResolutionResponse:
+    profile = current_user_profile()
+    return resolve_broker_credential_source(profile, platform_account_id)
 
 
 @app.get(

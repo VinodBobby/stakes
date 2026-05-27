@@ -136,6 +136,47 @@ class BrokerCredentialValidationResponse(BaseModel):
     created_at: str
 
 
+class UpdateBrokerFallbackPolicyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: Literal["paper", "live"] = "paper"
+    fallback_allowed: bool
+    reason: str | None = Field(default=None, max_length=240)
+
+
+class BrokerFallbackPolicyResponse(BaseModel):
+    id: str | None
+    platform_account_id: str
+    provider: Literal["alpaca"]
+    environment: Literal["paper", "live"]
+    fallback_source: Literal["env_paper_fallback"]
+    fallback_allowed: bool
+    fallback_available: bool
+    status: Literal["active", "disabled"]
+    reason: str | None
+    display_label: str
+    raw_credentials_exposed: Literal[False]
+    last_used_at: str | None
+    updated_at: str | None
+
+
+class BrokerCredentialResolutionResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["alpaca"]
+    environment: Literal["paper", "live"]
+    credential_source: Literal["user_supplied", "env_paper_fallback", "none"]
+    broker_credential_id: str | None
+    connected_broker_account_id: str | None
+    fallback_policy_id: str | None
+    fallback_allowed: bool
+    fallback_available: bool
+    display_label: str
+    reason_codes: list[str]
+    credential_audit_event_id: str | None
+    local_audit_event_id: str | None
+    raw_credentials_exposed: Literal[False]
+
+
 class ConnectedAccountPositionResponse(BaseModel):
     connected_financial_account_id: str
     symbol: str
@@ -538,6 +579,7 @@ class AuditEventResponse(BaseModel):
         "order_preview.created",
         "paper_order.submitted",
         "alpaca.request_recorded",
+        "broker_fallback.used",
     ]
     object_type: Literal[
         "strategy",
@@ -548,6 +590,7 @@ class AuditEventResponse(BaseModel):
         "order_preview",
         "paper_order",
         "alpaca_request",
+        "broker_fallback_policy",
     ]
     object_id: str
     outcome: Literal["succeeded", "blocked", "failed"]

@@ -4,9 +4,12 @@ import type {
   AuditEvent,
   BacktestResult,
   BrokerCredential,
+  BrokerCredentialResolution,
   BrokerCredentialValidation,
+  BrokerFallbackPolicy,
   CreateAlpacaBrokerCredentialRequest,
   ValidateAlpacaBrokerCredentialRequest,
+  UpdateBrokerFallbackPolicyRequest,
   PaperOrder,
   PaperOrderPreview,
   PortfolioSnapshot,
@@ -348,6 +351,25 @@ export const stakesApi = {
     apiFetch<BrokerCredential[]>(
       `/accounts/${accountId}/broker-credentials`,
       { token },
+    ),
+  brokerFallbackPolicy: (accountId: string, token?: string | null) =>
+    apiFetch<BrokerFallbackPolicy>(
+      `/accounts/${accountId}/broker-fallback-policy`,
+      { token },
+    ),
+  updateBrokerFallbackPolicy: (
+    accountId: string,
+    body: UpdateBrokerFallbackPolicyRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<BrokerFallbackPolicy>(
+      `/accounts/${accountId}/broker-fallback-policy`,
+      { method: "PATCH", token, body },
+    ),
+  resolveBrokerCredential: (accountId: string, token?: string | null) =>
+    apiFetch<BrokerCredentialResolution>(
+      `/accounts/${accountId}/broker-credential-resolution`,
+      { method: "POST", token },
     ),
   validateAlpacaBrokerCredential: (
     accountId: string,

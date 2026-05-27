@@ -214,6 +214,52 @@ export type BrokerCredentialValidation = z.infer<
   typeof BrokerCredentialValidationSchema
 >;
 
+export const UpdateBrokerFallbackPolicyRequestSchema = z.object({
+  environment: BrokerEnvironmentSchema.default("paper"),
+  fallbackAllowed: z.boolean(),
+  reason: z.string().max(240).nullable().optional(),
+});
+export type UpdateBrokerFallbackPolicyRequest = z.infer<
+  typeof UpdateBrokerFallbackPolicyRequestSchema
+>;
+
+export const BrokerFallbackPolicySchema = z.object({
+  id: z.string().uuid().nullable(),
+  platformAccountId: z.string().min(1),
+  provider: z.literal("alpaca"),
+  environment: BrokerEnvironmentSchema,
+  fallbackSource: z.literal("env_paper_fallback"),
+  fallbackAllowed: z.boolean(),
+  fallbackAvailable: z.boolean(),
+  status: z.enum(["active", "disabled"]),
+  reason: z.string().nullable(),
+  displayLabel: z.string().min(1),
+  rawCredentialsExposed: z.literal(false),
+  lastUsedAt: z.string().datetime().nullable(),
+  updatedAt: z.string().datetime().nullable(),
+});
+export type BrokerFallbackPolicy = z.infer<typeof BrokerFallbackPolicySchema>;
+
+export const BrokerCredentialResolutionSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: z.literal("alpaca"),
+  environment: BrokerEnvironmentSchema,
+  credentialSource: z.enum(["user_supplied", "env_paper_fallback", "none"]),
+  brokerCredentialId: z.string().uuid().nullable(),
+  connectedBrokerAccountId: z.string().uuid().nullable(),
+  fallbackPolicyId: z.string().uuid().nullable(),
+  fallbackAllowed: z.boolean(),
+  fallbackAvailable: z.boolean(),
+  displayLabel: z.string().min(1),
+  reasonCodes: z.array(z.string()),
+  credentialAuditEventId: z.string().uuid().nullable(),
+  localAuditEventId: z.string().min(1).nullable(),
+  rawCredentialsExposed: z.literal(false),
+});
+export type BrokerCredentialResolution = z.infer<
+  typeof BrokerCredentialResolutionSchema
+>;
+
 export const StrategyRuleSchema = z.object({
   ruleType: z.enum([
     "trend_following",
@@ -631,6 +677,7 @@ export const AuditEventActionSchema = z.enum([
   "order_preview.created",
   "paper_order.submitted",
   "alpaca.request_recorded",
+  "broker_fallback.used",
 ]);
 export type AuditEventAction = z.infer<typeof AuditEventActionSchema>;
 
@@ -643,6 +690,7 @@ export const AuditEventObjectTypeSchema = z.enum([
   "order_preview",
   "paper_order",
   "alpaca_request",
+  "broker_fallback_policy",
 ]);
 export type AuditEventObjectType = z.infer<
   typeof AuditEventObjectTypeSchema

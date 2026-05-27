@@ -15,6 +15,7 @@ AuditAction = Literal[
     "order_preview.created",
     "paper_order.submitted",
     "alpaca.request_recorded",
+    "broker_fallback.used",
 ]
 AuditObjectType = Literal[
     "strategy",
@@ -25,6 +26,7 @@ AuditObjectType = Literal[
     "order_preview",
     "paper_order",
     "alpaca_request",
+    "broker_fallback_policy",
 ]
 AuditOutcome = Literal["succeeded", "blocked", "failed"]
 

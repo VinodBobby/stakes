@@ -259,7 +259,8 @@ type AuditEvent = {
     | "confidence.changed"
     | "order_preview.created"
     | "paper_order.submitted"
-    | "alpaca.request_recorded";
+    | "alpaca.request_recorded"
+    | "broker_fallback.used";
   objectType:
     | "strategy"
     | "validation"
@@ -268,7 +269,8 @@ type AuditEvent = {
     | "confidence"
     | "order_preview"
     | "paper_order"
-    | "alpaca_request";
+    | "alpaca_request"
+    | "broker_fallback_policy";
   objectId: string;
   outcome: "succeeded" | "blocked" | "failed";
   reasonCodes: string[];
