@@ -32,6 +32,7 @@ from app.identity import (
     set_active_platform_account,
 )
 from app.operations import (
+    create_automation_deployment,
     get_account_settings,
     get_retention_policy,
     get_risk_policy,
@@ -75,6 +76,7 @@ from app.schemas import (
     ConnectedAccountResponse,
     CreateAlpacaBrokerCredentialRequest,
     CreateBacktestRequest,
+    CreateDeploymentRequest,
     CreateEvaluationScorecardRequest,
     CreateStrategyRequest,
     DeploymentResponse,
@@ -420,6 +422,23 @@ def alerts(platform_account_id: str) -> list[AlertResponse]:
 )
 def deployments(platform_account_id: str) -> list[DeploymentResponse]:
     return list_deployments(platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/deployments",
+    response_model=DeploymentResponse,
+    status_code=201,
+    dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+)
+def create_deployment(
+    platform_account_id: str,
+    request: CreateDeploymentRequest,
+) -> DeploymentResponse:
+    return create_automation_deployment(
+        platform_account_id,
+        request,
+        approved_by_user_id=current_user_profile().user_id,
+    )
 
 
 @app.get(

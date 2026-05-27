@@ -229,11 +229,21 @@ type PaperOrderRow = {
 type Deployment = {
   id: string;
   platformAccountId: string;
+  strategyVersionId: string;
   strategyName: string;
   strategyVersion: string;
   connectedAccountName: string;
   allocation: string;
+  environment: "paper" | "live";
+  mode: "supervised" | "automatic";
+  schedule: string;
   status: "running" | "paused" | "ready";
+  caps: {
+    maxNotionalPerOrder: number;
+    maxDailyNotional: number;
+    maxDailyOrders: number;
+  };
+  approvedByUserId: string | null;
   drift: string;
   lastRun: string;
   nextRun: string;
@@ -977,11 +987,21 @@ const deployments: Deployment[] = [
   {
     id: "dep-001",
     platformAccountId: platformAccounts[0]?.id ?? "",
+    strategyVersionId: "strat-spy-cash-v2",
     strategyName: "SPY Cash Defense",
     strategyVersion: "v2",
     connectedAccountName: "Lab Alpaca Paper",
     allocation: "$50,000",
+    environment: "paper",
+    mode: "supervised",
+    schedule: "daily market open",
     status: "running",
+    caps: {
+      maxNotionalPerOrder: 50_000,
+      maxDailyNotional: 50_000,
+      maxDailyOrders: 1,
+    },
+    approvedByUserId: "usr-admin",
     drift: "1.8%",
     lastRun: "2026-05-10 08:00",
     nextRun: "2026-05-11 08:00",
@@ -1174,6 +1194,12 @@ const jobStatusTone = (status: JobStatus): "neutral" | "good" | "warn" => {
 
 const formatJobResultKey = (key: string) =>
   key.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ").toLowerCase();
+
+const formatDeploymentMode = (mode: Deployment["mode"]) =>
+  mode === "automatic" ? "Automatic" : "Supervised";
+
+const formatDeploymentCap = (deployment: Deployment) =>
+  `${formatCurrency(deployment.caps.maxNotionalPerOrder)} / order`;
 
 const getStockMarketValue = (account: ConnectedAccount) =>
   account.positions.reduce(
@@ -1536,11 +1562,27 @@ function deploymentsFromPaperOrders(orders: PaperOrder[]): Deployment[] {
     {
       id: "dep-api-paper-orders",
       platformAccountId: orders[0]?.platformAccountId ?? "",
+      strategyVersionId: orders[0]?.strategyVersionId ?? "current",
       strategyName: "API paper orders",
       strategyVersion: "current",
       connectedAccountName: orders[0]?.connectedFinancialAccountId ?? "paper",
       allocation: "API managed",
+      environment: "paper",
+      mode: "supervised",
+      schedule: "manual",
       status: "running",
+      caps: {
+        maxNotionalPerOrder: orders.reduce(
+          (max, order) => Math.max(max, order.notional),
+          0,
+        ),
+        maxDailyNotional: orders.reduce(
+          (total, order) => total + order.notional,
+          0,
+        ),
+        maxDailyOrders: orders.length,
+      },
+      approvedByUserId: orders[0]?.approval.approverUserId ?? null,
       drift: "n/a",
       lastRun: orders[0]?.submittedAt ?? "n/a",
       nextRun: "n/a",
@@ -4393,8 +4435,22 @@ function ExecutionManagementScreen({
             value={selectedDeployment?.nextRun ?? "n/a"}
           />
           <Metric
-            label="Cash impact"
-            value={selectedDeployment?.estimatedCashImpact ?? "n/a"}
+            label="Mode"
+            value={
+              selectedDeployment
+                ? formatDeploymentMode(selectedDeployment.mode)
+                : "n/a"
+            }
+          />
+          <Metric
+            label="Schedule"
+            value={selectedDeployment?.schedule ?? "n/a"}
+          />
+          <Metric
+            label="Order cap"
+            value={
+              selectedDeployment ? formatDeploymentCap(selectedDeployment) : "n/a"
+            }
           />
         </div>
       </section>
@@ -4408,13 +4464,14 @@ function ExecutionManagementScreen({
           {deployments.length === 0 ? (
             <EmptyState label="No paper deployments for this account." />
           ) : (
-            <div className="table">
+            <div className="table deployment-table">
               <div className="table-row table-head">
                 <span>Strategy</span>
                 <span>Account</span>
-                <span>Allocation</span>
+                <span>Mode</span>
+                <span>Schedule</span>
+                <span>Cap</span>
                 <span>Status</span>
-                <span>Drift</span>
                 <span>Next run</span>
               </div>
               {deployments.map((deployment) => (
@@ -4423,9 +4480,10 @@ function ExecutionManagementScreen({
                     {deployment.strategyName} {deployment.strategyVersion}
                   </span>
                   <span>{deployment.connectedAccountName}</span>
-                  <span>{deployment.allocation}</span>
+                  <span>{formatDeploymentMode(deployment.mode)}</span>
+                  <span>{deployment.schedule}</span>
+                  <span>{formatDeploymentCap(deployment)}</span>
                   <span>{deployment.status}</span>
-                  <span>{deployment.drift}</span>
                   <span>{deployment.nextRun}</span>
                 </div>
               ))}
@@ -4599,13 +4657,14 @@ function PaperDeploymentsScreen({
     <div className="stack">
       <section className="surface">
         <h3>Paper Deployment Runs</h3>
-        <div className="table">
+        <div className="table deployment-table">
           <div className="table-row table-head">
             <span>Strategy</span>
             <span>Account</span>
-            <span>Allocation</span>
+            <span>Mode</span>
+            <span>Schedule</span>
+            <span>Cap</span>
             <span>Status</span>
-            <span>Drift</span>
             <span>Next run</span>
           </div>
           {deployments.map((deployment) => (
@@ -4614,9 +4673,10 @@ function PaperDeploymentsScreen({
                 {deployment.strategyName} {deployment.strategyVersion}
               </span>
               <span>{deployment.connectedAccountName}</span>
-              <span>{deployment.allocation}</span>
+              <span>{formatDeploymentMode(deployment.mode)}</span>
+              <span>{deployment.schedule}</span>
+              <span>{formatDeploymentCap(deployment)}</span>
               <span>{deployment.status}</span>
-              <span>{deployment.drift}</span>
               <span>{deployment.nextRun}</span>
             </div>
           ))}

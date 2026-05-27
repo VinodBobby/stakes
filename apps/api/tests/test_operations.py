@@ -5,13 +5,19 @@ from app.main import app
 from app.operations import (
     MemoryOperationsStore,
     PostgresOperationsStore,
+    create_automation_deployment,
     get_account_settings,
     get_retention_policy,
     get_risk_policy,
     update_account_settings,
     update_retention_policy,
 )
-from app.schemas import AccountSettingsUpdateRequest, RetentionPolicyUpdateRequest
+from app.schemas import (
+    AccountSettingsUpdateRequest,
+    CreateDeploymentRequest,
+    DeploymentCapsResponse,
+    RetentionPolicyUpdateRequest,
+)
 from fastapi.testclient import TestClient
 
 
@@ -96,6 +102,78 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(deployment["next_run"], "blocked by kill switch")
         self.assertIn("KILL_SWITCH_ACTIVE", deployment["rejection_reasons"])
 
+    def test_deployments_include_automation_controls(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(f"/accounts/{self.account_id}/deployments")
+
+        self.assertEqual(response.status_code, 200)
+        deployment = response.json()[0]
+        self.assertEqual(deployment["strategy_version_id"], "strat-aapl-cash-v1")
+        self.assertEqual(deployment["environment"], "paper")
+        self.assertEqual(deployment["mode"], "supervised")
+        self.assertEqual(deployment["schedule"], "manual")
+        self.assertEqual(deployment["caps"]["max_daily_orders"], 1)
+
+    def test_create_deployment_persists_schedule_mode_status_caps(self) -> None:
+        store = MemoryOperationsStore()
+        request = CreateDeploymentRequest(
+            strategy_version_id="strat-aapl-cash-v1",
+            strategy_name="AAPL vs Cash Momentum",
+            strategy_version="v1",
+            mode="automatic",
+            schedule="daily market open",
+            caps=DeploymentCapsResponse(
+                max_notional_per_order=25_000,
+                max_daily_notional=50_000,
+                max_daily_orders=2,
+            ),
+        )
+
+        created = create_automation_deployment(
+            self.account_id,
+            request,
+            approved_by_user_id="usr-admin",
+            store=store,
+        )
+        listed = store.list_deployments(self.account_id)
+
+        self.assertEqual(created.status, "ready")
+        self.assertEqual(listed[0].strategy_version_id, "strat-aapl-cash-v1")
+        self.assertEqual(listed[0].mode, "automatic")
+        self.assertEqual(listed[0].schedule, "daily market open")
+        self.assertEqual(listed[0].caps.max_notional_per_order, 25_000)
+        self.assertEqual(listed[0].approved_by_user_id, "usr-admin")
+
+    def test_create_deployment_endpoint_persists_controls(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.post(
+            "/accounts/7e15af42-8e5c-471f-bb25-8ef38cdd6887/deployments",
+            json={
+                "strategy_version_id": "strat-spy-cash-v2",
+                "strategy_name": "SPY Cash Defense",
+                "strategy_version": "v2",
+                "mode": "automatic",
+                "schedule": "daily market open",
+                "caps": {
+                    "max_notional_per_order": 20_000,
+                    "max_daily_notional": 40_000,
+                    "max_daily_orders": 2,
+                },
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+        body = response.json()
+        self.assertEqual(body["strategy_version_id"], "strat-spy-cash-v2")
+        self.assertEqual(body["mode"], "automatic")
+        self.assertEqual(body["schedule"], "daily market open")
+        self.assertEqual(body["status"], "paused")
+        self.assertEqual(body["next_run"], "blocked by kill switch")
+        self.assertEqual(body["caps"]["max_notional_per_order"], 20_000)
+        self.assertEqual(body["approved_by_user_id"], "usr-admin")
+
     def test_settings_patch_persists_and_updates_risk_policy(self) -> None:
         store = MemoryOperationsStore()
 
@@ -140,8 +218,21 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(fetched.decision_runs_days, 90)
 
     def test_postgres_store_writes_settings_risk_and_retention(self) -> None:
-        state: dict[str, object] = {"settings": {}, "risk": {}, "retention": {}}
+        state: dict[str, object] = {
+            "deployments": {},
+            "settings": {},
+            "risk": {},
+            "retention": {},
+        }
         store = PostgresOperationsStore("postgresql://db/stakes")
+        deployment = create_automation_deployment(
+            self.account_id,
+            CreateDeploymentRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                strategy_name="AAPL vs Cash Momentum",
+            ),
+            store=MemoryOperationsStore(),
+        )
         settings_response = get_account_settings(
             self.account_id,
             store=MemoryOperationsStore(),
@@ -153,10 +244,15 @@ class OperationsTests(unittest.TestCase):
         )
 
         with patch("app.operations.psycopg.connect", _connect_stub(state)):
+            store.upsert_deployment(deployment)
             store.upsert_account_settings(settings_response)
             store.upsert_risk_policy(risk_response)
             store.upsert_retention_policy(retention_response)
 
+            self.assertEqual(
+                store.list_deployments(self.account_id)[0].strategy_version_id,
+                "strat-aapl-cash-v1",
+            )
             self.assertEqual(
                 store.get_account_settings(self.account_id).platform_account_id,
                 self.account_id,
@@ -175,6 +271,7 @@ class _CursorStub:
     def __init__(self, state: dict[str, object]) -> None:
         self.state = state
         self._row: tuple[dict[str, object]] | None = None
+        self._rows: list[tuple[dict[str, object]]] = []
 
     def __enter__(self) -> "_CursorStub":
         return self
@@ -184,24 +281,43 @@ class _CursorStub:
 
     def execute(self, query: str, params: object = None) -> None:
         normalized = " ".join(query.lower().split())
+        if normalized.startswith("insert into automation_deployments"):
+            self.state["deployments"][params["id"]] = params["deployment_config"].obj
+            self._row = None
+            self._rows = []
+            return
+
         if normalized.startswith("insert into account_settings"):
             self.state["settings"][params[1]] = params[4].obj
             self._row = None
+            self._rows = []
             return
 
         if normalized.startswith("insert into risk_policy_versions"):
             self.state["risk"][params[1]] = params[6].obj
             self._row = None
+            self._rows = []
             return
 
         if normalized.startswith("insert into retention_policies"):
             self.state["retention"][params[1]] = params[7].obj
+            self._row = None
+            self._rows = []
+            return
+
+        if normalized.startswith("select deployment_config"):
+            self._rows = [
+                (payload,)
+                for payload in self.state["deployments"].values()
+                if payload["platform_account_id"] == params[0]
+            ]
             self._row = None
             return
 
         if normalized.startswith("select settings"):
             payload = self.state["settings"].get(params[0])
             self._row = (payload,) if payload is not None else None
+            self._rows = []
             return
 
         if (
@@ -210,6 +326,7 @@ class _CursorStub:
         ):
             payload = self.state["risk"].get(params[0])
             self._row = (payload,) if payload is not None else None
+            self._rows = []
             return
 
         if (
@@ -218,9 +335,13 @@ class _CursorStub:
         ):
             payload = self.state["retention"].get(params[0])
             self._row = (payload,) if payload is not None else None
+            self._rows = []
 
     def fetchone(self) -> tuple[dict[str, object]] | None:
         return self._row
+
+    def fetchall(self) -> list[tuple[dict[str, object]]]:
+        return self._rows
 
 
 class _ConnectionStub:

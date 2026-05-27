@@ -8,6 +8,7 @@ import type {
   BrokerCredentialValidation,
   BrokerFallbackPolicy,
   CreateAlpacaBrokerCredentialRequest,
+  CreateAutomationDeploymentRequest,
   ValidateAlpacaBrokerCredentialRequest,
   UpdateBrokerFallbackPolicyRequest,
   PaperOrder,
@@ -86,11 +87,21 @@ export type ConnectedAccountSummary = {
 export type DeploymentSummary = {
   id: string;
   platformAccountId: string;
+  strategyVersionId: string;
   strategyName: string;
   strategyVersion: string;
   connectedAccountName: string;
   allocation: string;
+  environment: "paper" | "live";
+  mode: "supervised" | "automatic";
+  schedule: string;
   status: "running" | "paused" | "ready";
+  caps: {
+    maxNotionalPerOrder: number;
+    maxDailyNotional: number;
+    maxDailyOrders: number;
+  };
+  approvedByUserId: string | null;
   drift: string;
   lastRun: string;
   nextRun: string;
@@ -402,6 +413,16 @@ export const stakesApi = {
     }),
   deployments: (accountId: string, token?: string | null) =>
     apiFetch<DeploymentSummary[]>(`/accounts/${accountId}/deployments`, { token }),
+  createDeployment: (
+    accountId: string,
+    body: CreateAutomationDeploymentRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<DeploymentSummary>(`/accounts/${accountId}/deployments`, {
+      method: "POST",
+      token,
+      body,
+    }),
   jobs: (accountId: string, token?: string | null) =>
     apiFetch<JobSummary[]>(`/accounts/${accountId}/jobs`, { token }),
   alerts: (accountId: string, token?: string | null) =>

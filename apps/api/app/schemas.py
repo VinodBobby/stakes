@@ -736,14 +736,26 @@ class DeploymentPaperOrderResponse(BaseModel):
     reconciled_at: str | None
 
 
+class DeploymentCapsResponse(BaseModel):
+    max_notional_per_order: float = Field(gt=0)
+    max_daily_notional: float = Field(gt=0)
+    max_daily_orders: int = Field(gt=0)
+
+
 class DeploymentResponse(BaseModel):
     id: str
     platform_account_id: str
+    strategy_version_id: str
     strategy_name: str
     strategy_version: str
     connected_account_name: str
     allocation: str
+    environment: Literal["paper", "live"]
+    mode: Literal["supervised", "automatic"]
+    schedule: str
     status: Literal["running", "paused", "ready"]
+    caps: DeploymentCapsResponse
+    approved_by_user_id: str | None = None
     drift: str
     last_run: str
     next_run: str
@@ -754,6 +766,25 @@ class DeploymentResponse(BaseModel):
     gate_summary: str
     rejection_reasons: list[str]
     paper_orders: list[DeploymentPaperOrderResponse]
+
+
+class CreateDeploymentRequest(BaseModel):
+    strategy_version_id: str
+    strategy_name: str
+    strategy_version: str = "v1"
+    connected_account_name: str = "Lab Alpaca Paper"
+    allocation: str = "$50,000"
+    environment: Literal["paper", "live"] = "paper"
+    mode: Literal["supervised", "automatic"] = "supervised"
+    schedule: str = "manual"
+    status: Literal["ready", "running", "paused"] = "ready"
+    caps: DeploymentCapsResponse = Field(
+        default_factory=lambda: DeploymentCapsResponse(
+            max_notional_per_order=50_000,
+            max_daily_notional=50_000,
+            max_daily_orders=1,
+        )
+    )
 
 
 class JobResponse(BaseModel):

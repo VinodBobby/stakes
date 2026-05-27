@@ -479,6 +479,107 @@ export const JobSummarySchema = z.object({
 });
 export type JobSummary = z.infer<typeof JobSummarySchema>;
 
+export const AutomationDeploymentModeSchema = z.enum([
+  "supervised",
+  "automatic",
+]);
+export type AutomationDeploymentMode = z.infer<
+  typeof AutomationDeploymentModeSchema
+>;
+
+export const AutomationDeploymentEnvironmentSchema = z.enum(["paper", "live"]);
+export type AutomationDeploymentEnvironment = z.infer<
+  typeof AutomationDeploymentEnvironmentSchema
+>;
+
+export const AutomationDeploymentStatusSchema = z.enum([
+  "running",
+  "paused",
+  "ready",
+]);
+export type AutomationDeploymentStatus = z.infer<
+  typeof AutomationDeploymentStatusSchema
+>;
+
+export const AutomationDeploymentCapsSchema = z.object({
+  maxNotionalPerOrder: z.number().positive(),
+  maxDailyNotional: z.number().positive(),
+  maxDailyOrders: z.number().int().positive(),
+});
+export type AutomationDeploymentCaps = z.infer<
+  typeof AutomationDeploymentCapsSchema
+>;
+
+export const AutomationDeploymentPaperOrderSchema = z.object({
+  clientOrderId: z.string().min(1),
+  side: z.enum(["buy", "sell"]),
+  notional: z.string().min(1),
+  status: z.enum([
+    "accepted",
+    "filled",
+    "partially_filled",
+    "rejected",
+    "cancelled",
+  ]),
+  filledQuantity: z.string().min(1),
+  averageFillPrice: z.string().min(1),
+  approverUserId: z.string().min(1),
+  submittedAt: z.string().min(1),
+  reconciledAt: z.string().nullable(),
+});
+export type AutomationDeploymentPaperOrder = z.infer<
+  typeof AutomationDeploymentPaperOrderSchema
+>;
+
+export const CreateAutomationDeploymentRequestSchema = z.object({
+  strategyVersionId: z.string().min(1),
+  strategyName: z.string().min(1),
+  strategyVersion: z.string().min(1).default("v1"),
+  connectedAccountName: z.string().min(1).default("Lab Alpaca Paper"),
+  allocation: z.string().min(1).default("$50,000"),
+  environment: AutomationDeploymentEnvironmentSchema.default("paper"),
+  mode: AutomationDeploymentModeSchema.default("supervised"),
+  schedule: z.string().min(1).default("manual"),
+  status: AutomationDeploymentStatusSchema.default("ready"),
+  caps: AutomationDeploymentCapsSchema.default({
+    maxNotionalPerOrder: 50_000,
+    maxDailyNotional: 50_000,
+    maxDailyOrders: 1,
+  }),
+});
+export type CreateAutomationDeploymentRequest = z.infer<
+  typeof CreateAutomationDeploymentRequestSchema
+>;
+
+export const AutomationDeploymentSummarySchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  strategyName: z.string().min(1),
+  strategyVersion: z.string().min(1),
+  connectedAccountName: z.string().min(1),
+  allocation: z.string().min(1),
+  environment: AutomationDeploymentEnvironmentSchema,
+  mode: AutomationDeploymentModeSchema,
+  schedule: z.string().min(1),
+  status: AutomationDeploymentStatusSchema,
+  caps: AutomationDeploymentCapsSchema,
+  approvedByUserId: z.string().min(1).nullable().default(null),
+  drift: z.string().min(1),
+  lastRun: z.string().min(1),
+  nextRun: z.string().min(1),
+  previewStatus: z.enum(["approved", "rejected"]),
+  previewSide: z.enum(["buy", "sell", "none"]),
+  estimatedCashImpact: z.string().min(1),
+  projectedCashAllocation: z.string().min(1),
+  gateSummary: z.string().min(1),
+  rejectionReasons: z.array(z.string()),
+  paperOrders: z.array(AutomationDeploymentPaperOrderSchema),
+});
+export type AutomationDeploymentSummary = z.infer<
+  typeof AutomationDeploymentSummarySchema
+>;
+
 export const CreateBacktestRequestSchema = z.object({
   strategyVersionId: z.string().min(1),
   symbol: z.string().min(1).max(10),

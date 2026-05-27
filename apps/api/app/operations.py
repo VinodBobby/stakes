@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -19,9 +20,12 @@ from app.schemas import (
     AccountSettingsUpdateRequest,
     AlertResponse,
     ConnectedAccountPositionResponse,
+    CreateDeploymentRequest,
+    DeploymentCapsResponse,
     DeploymentPaperOrderResponse,
     DeploymentResponse,
     JobResponse,
+    PaperOrderResponse,
     ProviderRequestResponse,
     RetentionPolicyResponse,
     RetentionPolicyUpdateRequest,
@@ -66,6 +70,13 @@ def _yes_no(value: str, fallback: bool) -> bool:
 
 
 class OperationsRepository(Protocol):
+    def list_deployments(
+        self,
+        platform_account_id: str,
+    ) -> list[DeploymentResponse]: ...
+
+    def upsert_deployment(self, deployment: DeploymentResponse) -> None: ...
+
     def get_account_settings(
         self,
         platform_account_id: str,
@@ -90,9 +101,23 @@ class OperationsRepository(Protocol):
 
 class MemoryOperationsStore:
     def __init__(self) -> None:
+        self.deployments: dict[str, DeploymentResponse] = {}
         self.account_settings: dict[str, AccountSettingsResponse] = {}
         self.risk_policies: dict[str, RiskPolicyResponse] = {}
         self.retention_policies: dict[str, RetentionPolicyResponse] = {}
+
+    def list_deployments(self, platform_account_id: str) -> list[DeploymentResponse]:
+        return sorted(
+            (
+                deployment
+                for deployment in self.deployments.values()
+                if deployment.platform_account_id == platform_account_id
+            ),
+            key=lambda deployment: deployment.id,
+        )
+
+    def upsert_deployment(self, deployment: DeploymentResponse) -> None:
+        self.deployments[deployment.id] = deployment
 
     def get_account_settings(
         self,
@@ -122,6 +147,82 @@ class MemoryOperationsStore:
 class PostgresOperationsStore:
     def __init__(self, database_url: str) -> None:
         self.database_url = database_url
+
+    def list_deployments(self, platform_account_id: str) -> list[DeploymentResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select deployment_config
+                    from automation_deployments
+                    where platform_account_id = %s
+                    order by created_at, id
+                    """,
+                    (platform_account_id,),
+                )
+                rows = cursor.fetchall()
+        return [DeploymentResponse.model_validate(row[0]) for row in rows]
+
+    def upsert_deployment(self, deployment: DeploymentResponse) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into automation_deployments (
+                      id,
+                      platform_account_id,
+                      supabase_user_id,
+                      supabase_profile_id,
+                      connected_broker_account_id,
+                      broker_credential_id,
+                      credential_source,
+                      strategy_version_id,
+                      environment,
+                      mode,
+                      schedule,
+                      caps,
+                      status,
+                      deployment_config,
+                      approved_by_user_id,
+                      started_at,
+                      paused_at,
+                      stopped_at
+                    )
+                    values (
+                      %(id)s,
+                      %(platform_account_id)s,
+                      %(supabase_user_id)s,
+                      %(supabase_profile_id)s,
+                      %(connected_broker_account_id)s,
+                      %(broker_credential_id)s,
+                      %(credential_source)s,
+                      %(strategy_version_id)s,
+                      %(environment)s,
+                      %(mode)s,
+                      %(schedule)s,
+                      %(caps)s,
+                      %(status)s,
+                      %(deployment_config)s,
+                      %(approved_by_user_id)s,
+                      %(started_at)s,
+                      %(paused_at)s,
+                      %(stopped_at)s
+                    )
+                    on conflict (id) do update
+                    set environment = excluded.environment,
+                        mode = excluded.mode,
+                        schedule = excluded.schedule,
+                        caps = excluded.caps,
+                        status = excluded.status,
+                        deployment_config = excluded.deployment_config,
+                        approved_by_user_id = excluded.approved_by_user_id,
+                        started_at = excluded.started_at,
+                        paused_at = excluded.paused_at,
+                        stopped_at = excluded.stopped_at,
+                        updated_at = now()
+                    """,
+                    _deployment_row(deployment),
+                )
 
     def get_account_settings(
         self,
@@ -395,54 +496,193 @@ def list_connected_account_positions(
     ]
 
 
-def list_deployments(platform_account_id: str) -> list[DeploymentResponse]:
-    account = get_platform_account(platform_account_id)
-    orders = list_paper_orders(platform_account_id)
-    kill_switch_armed = account.kill_switch == "armed"
-    rejection_reasons = ["INSUFFICIENT_CASH_AFTER_BUFFER"]
-    if kill_switch_armed:
-        rejection_reasons.insert(0, KILL_SWITCH_REASON_CODE)
+def _currency(value: float) -> str:
+    return f"${value:,.0f}"
+
+
+def _deployment_id(
+    platform_account_id: str,
+    strategy_version_id: str,
+    environment: str,
+    mode: str,
+    schedule: str,
+) -> str:
+    key = ":".join(
+        (platform_account_id, strategy_version_id, environment, mode, schedule)
+    )
+    digest = hashlib.sha256(key.encode()).hexdigest()[:12]
+    return f"dep-{platform_account_id[:8]}-{digest}"
+
+
+def _paper_order_rows(
+    orders: list[PaperOrderResponse],
+) -> list[DeploymentPaperOrderResponse]:
     return [
-        DeploymentResponse(
-            id=f"dep-paper-{platform_account_id[:8]}",
-            platform_account_id=platform_account_id,
-            strategy_name="AAPL vs Cash Momentum",
-            strategy_version="v1",
-            connected_account_name="Lab Alpaca Paper",
-            allocation="$50,000",
-            status="paused"
-            if kill_switch_armed
-            else "ready"
-            if not orders
-            else "running",
-            drift="n/a" if not orders else "1.8%",
-            last_run="2026-05-13T15:05:00Z",
-            next_run="blocked by kill switch" if kill_switch_armed else "manual",
-            preview_status="rejected",
-            preview_side="buy",
-            estimated_cash_impact="$236,189",
-            projected_cash_allocation="0.0%",
-            gate_summary="5 passed, 1 blocked",
-            rejection_reasons=rejection_reasons,
-            paper_orders=[
-                DeploymentPaperOrderResponse(
-                    client_order_id=order.client_order_id,
-                    side=order.side,
-                    notional=f"${order.notional:,.0f}",
-                    status=order.status,
-                    filled_quantity=f"{order.filled.filled_quantity:g}",
-                    average_fill_price=(
-                        f"${order.filled.average_fill_price:,.2f}"
-                        if order.filled.average_fill_price
-                        else "pending"
-                    ),
-                    approver_user_id=order.approval.approver_user_id,
-                    submitted_at=order.submitted_at,
-                    reconciled_at=order.reconciled_at,
-                )
-                for order in orders
-            ],
+        DeploymentPaperOrderResponse(
+            client_order_id=order.client_order_id,
+            side=order.side,
+            notional=f"${order.notional:,.0f}",
+            status=order.status,
+            filled_quantity=f"{order.filled.filled_quantity:g}",
+            average_fill_price=(
+                f"${order.filled.average_fill_price:,.2f}"
+                if order.filled.average_fill_price
+                else "pending"
+            ),
+            approver_user_id=order.approval.approver_user_id,
+            submitted_at=order.submitted_at,
+            reconciled_at=order.reconciled_at,
         )
+        for order in orders
+    ]
+
+
+def _deployment_for_kill_switch(
+    deployment: DeploymentResponse,
+    *,
+    kill_switch_armed: bool,
+) -> DeploymentResponse:
+    if not kill_switch_armed:
+        return deployment
+
+    rejection_reasons = list(deployment.rejection_reasons)
+    if KILL_SWITCH_REASON_CODE not in rejection_reasons:
+        rejection_reasons.insert(0, KILL_SWITCH_REASON_CODE)
+
+    return deployment.model_copy(
+        update={
+            "status": "paused",
+            "next_run": "blocked by kill switch",
+            "rejection_reasons": rejection_reasons,
+        }
+    )
+
+
+def _default_deployment(platform_account_id: str) -> DeploymentResponse:
+    orders = list_paper_orders(platform_account_id)
+    rejection_reasons = ["INSUFFICIENT_CASH_AFTER_BUFFER"]
+
+    return DeploymentResponse(
+        id=f"dep-paper-{platform_account_id[:8]}",
+        platform_account_id=platform_account_id,
+        strategy_version_id="strat-aapl-cash-v1",
+        strategy_name="AAPL vs Cash Momentum",
+        strategy_version="v1",
+        connected_account_name="Lab Alpaca Paper",
+        allocation="$50,000",
+        environment="paper",
+        mode="supervised",
+        schedule="manual",
+        status="ready" if not orders else "running",
+        caps=DeploymentCapsResponse(
+            max_notional_per_order=50_000,
+            max_daily_notional=50_000,
+            max_daily_orders=1,
+        ),
+        drift="n/a" if not orders else "1.8%",
+        last_run="2026-05-13T15:05:00Z",
+        next_run="manual",
+        preview_status="rejected",
+        preview_side="buy",
+        estimated_cash_impact="$236,189",
+        projected_cash_allocation="0.0%",
+        gate_summary="5 passed, 1 blocked",
+        rejection_reasons=rejection_reasons,
+        paper_orders=_paper_order_rows(orders),
+    )
+
+
+def _db_deployment_status(status: str) -> str:
+    if status == "running":
+        return "active"
+    if status == "paused":
+        return "paused"
+    return "draft"
+
+
+def _deployment_row(deployment: DeploymentResponse) -> dict[str, object]:
+    return {
+        "id": deployment.id,
+        "platform_account_id": deployment.platform_account_id,
+        "supabase_user_id": None,
+        "supabase_profile_id": None,
+        "connected_broker_account_id": None,
+        "broker_credential_id": None,
+        "credential_source": "none",
+        "strategy_version_id": deployment.strategy_version_id,
+        "environment": deployment.environment,
+        "mode": deployment.mode,
+        "schedule": deployment.schedule,
+        "caps": Jsonb(deployment.caps.model_dump(mode="json")),
+        "status": _db_deployment_status(deployment.status),
+        "deployment_config": Jsonb(deployment.model_dump(mode="json")),
+        "approved_by_user_id": deployment.approved_by_user_id,
+        "started_at": None,
+        "paused_at": None,
+        "stopped_at": None,
+    }
+
+
+def create_automation_deployment(
+    platform_account_id: str,
+    request: CreateDeploymentRequest,
+    *,
+    approved_by_user_id: str | None = None,
+    store: OperationsRepository | None = None,
+) -> DeploymentResponse:
+    account = get_platform_account(platform_account_id)
+    deployment = DeploymentResponse(
+        id=_deployment_id(
+            platform_account_id,
+            request.strategy_version_id,
+            request.environment,
+            request.mode,
+            request.schedule,
+        ),
+        platform_account_id=platform_account_id,
+        strategy_version_id=request.strategy_version_id,
+        strategy_name=request.strategy_name,
+        strategy_version=request.strategy_version,
+        connected_account_name=request.connected_account_name,
+        allocation=request.allocation,
+        environment=request.environment,
+        mode=request.mode,
+        schedule=request.schedule,
+        status=request.status,
+        caps=request.caps,
+        approved_by_user_id=approved_by_user_id,
+        drift="n/a",
+        last_run="not started",
+        next_run=request.schedule,
+        preview_status="rejected",
+        preview_side="none",
+        estimated_cash_impact=_currency(0),
+        projected_cash_allocation="n/a",
+        gate_summary="Pending preview",
+        rejection_reasons=["ORDER_PREVIEW_REQUIRED"],
+        paper_orders=[],
+    )
+    _active_store(store).upsert_deployment(deployment)
+    return _deployment_for_kill_switch(
+        deployment,
+        kill_switch_armed=account.kill_switch == "armed",
+    )
+
+
+def list_deployments(
+    platform_account_id: str,
+    *,
+    store: OperationsRepository | None = None,
+) -> list[DeploymentResponse]:
+    account = get_platform_account(platform_account_id)
+    persisted = _active_store(store).list_deployments(platform_account_id)
+    deployments = persisted or [_default_deployment(platform_account_id)]
+    return [
+        _deployment_for_kill_switch(
+            deployment,
+            kill_switch_armed=account.kill_switch == "armed",
+        )
+        for deployment in deployments
     ]
 
 

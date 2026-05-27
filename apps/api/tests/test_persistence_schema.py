@@ -19,6 +19,11 @@ BACKTEST_REPRODUCIBILITY_MIGRATION = (
     / "apps/api/migrations/versions/"
     "202605270730_add_backtest_reproducibility_metadata.py"
 )
+AUTOMATION_DEPLOYMENT_CONTROLS_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/"
+    "202605270800_add_automation_deployment_controls.py"
+)
 
 
 class PersistenceSchemaTests(unittest.TestCase):
@@ -105,6 +110,19 @@ class PersistenceSchemaTests(unittest.TestCase):
             '"parameters"',
             '"reproducibility_manifest"',
             "backtest_runs_reproducibility_idx",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+    def test_automation_deployment_controls_are_queryable(self) -> None:
+        migration = AUTOMATION_DEPLOYMENT_CONTROLS_MIGRATION.read_text()
+
+        for expected in (
+            '"mode"',
+            '"schedule"',
+            '"caps"',
+            "automation_deployments_mode_check",
+            "automation_deployments_schedule_idx",
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, migration)
