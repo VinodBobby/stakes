@@ -12,6 +12,10 @@ class Settings:
         )
         self.redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
         self.auth_mode = os.getenv("STAKES_AUTH_MODE", "supabase").lower()
+        self.paper_order_store = os.getenv(
+            "STAKES_PAPER_ORDER_STORE",
+            "memory" if self.auth_mode == "local" else "postgres",
+        ).lower()
         self.local_auth_token = os.getenv("STAKES_LOCAL_AUTH_TOKEN", "")
         self.local_auth_user_id = os.getenv("STAKES_LOCAL_AUTH_USER_ID", "usr-admin")
         self.local_auth_email = os.getenv(

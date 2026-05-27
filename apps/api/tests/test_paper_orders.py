@@ -1,5 +1,6 @@
 import unittest
 from datetime import UTC, datetime
+from unittest.mock import patch
 
 from app.alpaca import (
     AlpacaOrderRecord,
@@ -10,6 +11,7 @@ from app.main import app
 from app.order_previews import build_paper_order_preview
 from app.paper_orders import (
     PaperOrderStore,
+    PostgresPaperOrderStore,
     get_paper_order,
     list_paper_orders,
     reconcile_paper_order,
@@ -243,6 +245,143 @@ class PaperOrderReconcileTests(unittest.TestCase):
 
         self.assertEqual(ctx.exception.status_code, 404)
         self.assertEqual(ctx.exception.detail, "PAPER_ORDER_NOT_FOUND")
+
+
+class PostgresPaperOrderStoreTests(unittest.TestCase):
+    def test_submit_uses_postgres_store_for_idempotent_paper_orders(self) -> None:
+        preview = _approved_preview()
+        state: dict[str, object] = {"orders": {}, "executed": []}
+        store = PostgresPaperOrderStore("postgresql://db/stakes")
+        gateway = StaticAlpacaPaperOrdersGateway()
+        builder = lambda *_a, **_k: preview  # noqa: E731
+
+        with patch("app.paper_orders.psycopg.connect", _connect_stub(state)):
+            first = submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval(preview.preview_id),
+                preview_builder=builder,
+                store=store,
+                gateway=gateway,
+            )
+            second = submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval(preview.preview_id),
+                preview_builder=builder,
+                store=store,
+                gateway=gateway,
+            )
+            listed = list_paper_orders(preview.platform_account_id, store=store)
+            fetched = get_paper_order(
+                preview.platform_account_id,
+                first.paper_order_id,
+                store=store,
+            )
+
+        self.assertEqual(first.paper_order_id, second.paper_order_id)
+        self.assertEqual(fetched.paper_order_id, first.paper_order_id)
+        self.assertEqual(
+            [order.paper_order_id for order in listed],
+            [first.paper_order_id],
+        )
+        self.assertEqual(len(gateway.submitted_orders), 1)
+
+        insert_params = [
+            params
+            for query, params in state["executed"]
+            if "insert into paper_orders" in query.lower()
+        ][0]
+        self.assertEqual(insert_params["client_order_id"], first.client_order_id)
+        self.assertEqual(insert_params["credential_source"], "none")
+        self.assertIsNone(insert_params["broker_credential_id"])
+        self.assertEqual(
+            insert_params["order_payload"].obj["paper_order_id"],
+            first.paper_order_id,
+        )
+
+
+class _CursorStub:
+    def __init__(self, state: dict[str, object]) -> None:
+        self.state = state
+        self._rows: list[tuple[dict[str, object]]] = []
+
+    def __enter__(self) -> "_CursorStub":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def execute(self, query: str, params: object = None) -> None:
+        self.state["executed"].append((query, params))
+        normalized = " ".join(query.lower().split())
+        orders = self.state["orders"]
+
+        if (
+            normalized.startswith("select order_payload")
+            and "client_order_id" in normalized
+        ):
+            client_order_id = params[0]
+            payload = orders.get(client_order_id)
+            self._rows = [(payload,)] if payload is not None else []
+            return
+
+        if normalized.startswith("select order_payload") and "where id =" in normalized:
+            paper_order_id = params[0]
+            payload = next(
+                (
+                    order
+                    for order in orders.values()
+                    if order["paper_order_id"] == paper_order_id
+                ),
+                None,
+            )
+            self._rows = [(payload,)] if payload is not None else []
+            return
+
+        if (
+            normalized.startswith("select order_payload")
+            and "platform_account_id" in normalized
+        ):
+            platform_account_id = params[0]
+            self._rows = [
+                (order,)
+                for order in orders.values()
+                if order["platform_account_id"] == platform_account_id
+            ]
+            return
+
+        if "insert into paper_orders" in normalized:
+            assert isinstance(params, dict)
+            orders[params["client_order_id"]] = params["order_payload"].obj
+            self._rows = []
+
+    def fetchone(self) -> tuple[dict[str, object]] | None:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[tuple[dict[str, object]]]:
+        return self._rows
+
+
+class _ConnectionStub:
+    def __init__(self, state: dict[str, object]) -> None:
+        self.state = state
+
+    def __enter__(self) -> "_ConnectionStub":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def cursor(self) -> _CursorStub:
+        return _CursorStub(self.state)
+
+
+def _connect_stub(state: dict[str, object]):
+    def connect(*_args: object, **_kwargs: object) -> _ConnectionStub:
+        return _ConnectionStub(state)
+
+    return connect
 
 
 class StaticAlpacaPaperOrdersGatewayTests(unittest.TestCase):

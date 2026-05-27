@@ -2,14 +2,18 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Protocol
 
+import psycopg
 from fastapi import HTTPException
+from psycopg.types.json import Jsonb
 
 from app.alpaca import (
     AlpacaPaperTradingGateway,
     StaticAlpacaPaperOrdersGateway,
     default_alpaca_paper_orders_gateway,
 )
+from app.config import settings
 from app.decisions import sample_single_stock_decision
 from app.order_previews import sample_paper_order_preview
 from app.schemas import (
@@ -23,14 +27,31 @@ from app.schemas import (
 PreviewBuilder = Callable[[str, str], PaperOrderPreviewResponse]
 
 
+class PaperOrderRepository(Protocol):
+    def get_by_client_order_id(
+        self,
+        client_order_id: str,
+    ) -> PaperOrderResponse | None: ...
+
+    def get_by_paper_order_id(
+        self,
+        paper_order_id: str,
+    ) -> PaperOrderResponse | None: ...
+
+    def upsert(self, order: PaperOrderResponse) -> None: ...
+
+    def list_for_account(
+        self,
+        platform_account_id: str,
+    ) -> list[PaperOrderResponse]: ...
+
+
 def _timestamp() -> str:
-    return datetime(2026, 5, 13, 15, 35, tzinfo=UTC).isoformat().replace(
-        "+00:00", "Z"
-    )
+    return datetime(2026, 5, 13, 15, 35, tzinfo=UTC).isoformat().replace("+00:00", "Z")
 
 
 class PaperOrderStore:
-    """In-process store for paper orders, keyed by client_order_id."""
+    """In-process paper order store for unit tests and local auth mode."""
 
     def __init__(self) -> None:
         self._orders: dict[str, PaperOrderResponse] = {}
@@ -62,8 +83,212 @@ class PaperOrderStore:
         )
 
 
-_default_store = PaperOrderStore()
+class PostgresPaperOrderStore:
+    """Postgres-backed paper order store keyed by client_order_id."""
+
+    def __init__(self, database_url: str) -> None:
+        self.database_url = database_url
+
+    def get_by_client_order_id(self, client_order_id: str) -> PaperOrderResponse | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select order_payload
+                    from paper_orders
+                    where client_order_id = %s
+                    """,
+                    (client_order_id,),
+                )
+                row = cursor.fetchone()
+        return _order_from_row(row)
+
+    def get_by_paper_order_id(self, paper_order_id: str) -> PaperOrderResponse | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select order_payload
+                    from paper_orders
+                    where id = %s
+                    """,
+                    (paper_order_id,),
+                )
+                row = cursor.fetchone()
+        return _order_from_row(row)
+
+    def upsert(self, order: PaperOrderResponse) -> None:
+        row = _paper_order_row(order)
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into paper_orders (
+                      id,
+                      platform_account_id,
+                      supabase_user_id,
+                      supabase_profile_id,
+                      connected_broker_account_id,
+                      broker_credential_id,
+                      credential_source,
+                      order_preview_id,
+                      client_order_id,
+                      provider,
+                      provider_order_id,
+                      strategy_id,
+                      strategy_version_id,
+                      decision_id,
+                      preview_id,
+                      confidence_id,
+                      connected_financial_account_id,
+                      symbol,
+                      side,
+                      notional,
+                      quantity,
+                      status,
+                      submitted_at,
+                      filled_at,
+                      provider_response,
+                      order_payload,
+                      risk_check_status,
+                      reconciled_at
+                    )
+                    values (
+                      %(id)s,
+                      %(platform_account_id)s,
+                      %(supabase_user_id)s,
+                      %(supabase_profile_id)s,
+                      %(connected_broker_account_id)s,
+                      %(broker_credential_id)s,
+                      %(credential_source)s,
+                      %(order_preview_id)s,
+                      %(client_order_id)s,
+                      %(provider)s,
+                      %(provider_order_id)s,
+                      %(strategy_id)s,
+                      %(strategy_version_id)s,
+                      %(decision_id)s,
+                      %(preview_id)s,
+                      %(confidence_id)s,
+                      %(connected_financial_account_id)s,
+                      %(symbol)s,
+                      %(side)s,
+                      %(notional)s,
+                      %(quantity)s,
+                      %(status)s,
+                      %(submitted_at)s,
+                      %(filled_at)s,
+                      %(provider_response)s,
+                      %(order_payload)s,
+                      %(risk_check_status)s,
+                      %(reconciled_at)s
+                    )
+                    on conflict (client_order_id) do update
+                    set provider_order_id = excluded.provider_order_id,
+                        quantity = excluded.quantity,
+                        status = excluded.status,
+                        filled_at = excluded.filled_at,
+                        provider_response = excluded.provider_response,
+                        order_payload = excluded.order_payload,
+                        reconciled_at = excluded.reconciled_at
+                    """,
+                    row,
+                )
+
+    def list_for_account(self, platform_account_id: str) -> list[PaperOrderResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select order_payload
+                    from paper_orders
+                    where platform_account_id = %s
+                    order by submitted_at, id
+                    """,
+                    (platform_account_id,),
+                )
+                rows = cursor.fetchall()
+        return [PaperOrderResponse.model_validate(row[0]) for row in rows]
+
+    def _connect(self) -> psycopg.Connection:
+        return psycopg.connect(self.database_url, connect_timeout=2)
+
+
+_memory_store = PaperOrderStore()
+_postgres_store: PostgresPaperOrderStore | None = None
 _default_gateway = default_alpaca_paper_orders_gateway()
+
+
+def default_paper_order_store() -> PaperOrderRepository:
+    if settings.paper_order_store == "memory":
+        return _memory_store
+    if settings.paper_order_store != "postgres":
+        raise RuntimeError("STAKES_PAPER_ORDER_STORE must be memory or postgres")
+
+    global _postgres_store
+    if _postgres_store is None:
+        _postgres_store = PostgresPaperOrderStore(settings.database_url)
+    return _postgres_store
+
+
+def _active_store(store: PaperOrderRepository | None) -> PaperOrderRepository:
+    return store or default_paper_order_store()
+
+
+def _parse_timestamp(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _provider_response(order: PaperOrderResponse) -> dict[str, object]:
+    return {
+        "provider_order_id": order.provider_order_id,
+        "provider_request_metadata": [
+            metadata.model_dump(mode="json")
+            for metadata in order.provider_request_metadata
+        ],
+    }
+
+
+def _paper_order_row(order: PaperOrderResponse) -> dict[str, object]:
+    payload = order.model_dump(mode="json")
+    return {
+        "id": order.paper_order_id,
+        "platform_account_id": order.platform_account_id,
+        "supabase_user_id": None,
+        "supabase_profile_id": None,
+        "connected_broker_account_id": None,
+        "broker_credential_id": None,
+        "credential_source": "none",
+        "order_preview_id": None,
+        "client_order_id": order.client_order_id,
+        "provider": "alpaca",
+        "provider_order_id": order.provider_order_id,
+        "strategy_id": order.strategy_id,
+        "strategy_version_id": order.strategy_version_id,
+        "decision_id": order.decision_id,
+        "preview_id": order.preview_id,
+        "confidence_id": order.confidence_id,
+        "connected_financial_account_id": order.connected_financial_account_id,
+        "symbol": order.symbol,
+        "side": order.side,
+        "notional": order.notional,
+        "quantity": order.filled.filled_quantity or None,
+        "status": order.status,
+        "submitted_at": _parse_timestamp(order.submitted_at),
+        "filled_at": _parse_timestamp(order.filled.filled_at),
+        "provider_response": Jsonb(_provider_response(order)),
+        "order_payload": Jsonb(payload),
+        "risk_check_status": order.risk_check_status,
+        "reconciled_at": _parse_timestamp(order.reconciled_at),
+    }
+
+
+def _order_from_row(row: tuple[object] | None) -> PaperOrderResponse | None:
+    if row is None:
+        return None
+    return PaperOrderResponse.model_validate(row[0])
 
 
 def submit_paper_order(
@@ -72,11 +297,11 @@ def submit_paper_order(
     strategy_id: str,
     request: PaperOrderApprovalRequest,
     preview_builder: PreviewBuilder | None = None,
-    store: PaperOrderStore | None = None,
+    store: PaperOrderRepository | None = None,
     gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
 ) -> PaperOrderResponse:
     builder = preview_builder or sample_paper_order_preview
-    active_store = store or _default_store
+    active_store = _active_store(store)
     active_gateway = gateway or _default_gateway
 
     preview = builder(platform_account_id, strategy_id)
@@ -149,10 +374,10 @@ def reconcile_paper_order(
     *,
     platform_account_id: str,
     paper_order_id: str,
-    store: PaperOrderStore | None = None,
+    store: PaperOrderRepository | None = None,
     gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
 ) -> PaperOrderResponse:
-    active_store = store or _default_store
+    active_store = _active_store(store)
     active_gateway = gateway or _default_gateway
 
     order = active_store.get_by_paper_order_id(paper_order_id)
@@ -179,9 +404,9 @@ def reconcile_paper_order(
 def list_paper_orders(
     platform_account_id: str,
     *,
-    store: PaperOrderStore | None = None,
+    store: PaperOrderRepository | None = None,
 ) -> list[PaperOrderResponse]:
-    active_store = store or _default_store
+    active_store = _active_store(store)
     return active_store.list_for_account(platform_account_id)
 
 
@@ -189,9 +414,9 @@ def get_paper_order(
     platform_account_id: str,
     paper_order_id: str,
     *,
-    store: PaperOrderStore | None = None,
+    store: PaperOrderRepository | None = None,
 ) -> PaperOrderResponse:
-    active_store = store or _default_store
+    active_store = _active_store(store)
     order = active_store.get_by_paper_order_id(paper_order_id)
     if order is None or order.platform_account_id != platform_account_id:
         raise HTTPException(status_code=404, detail="PAPER_ORDER_NOT_FOUND")
