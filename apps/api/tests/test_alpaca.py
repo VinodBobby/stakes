@@ -276,7 +276,7 @@ class AlpacaSettingsTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/alpaca/assets/validate",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/alpaca/assets/validate",
             json={"symbols": ["aapl", "msft"]},
         )
 
@@ -289,7 +289,7 @@ class AlpacaSettingsTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/alpaca/assets/validate",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/alpaca/assets/validate",
             json={"symbols": ["AAPL", "MSFT", "SPY"]},
         )
 

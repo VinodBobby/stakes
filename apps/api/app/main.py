@@ -46,6 +46,7 @@ from app.paper_orders import (
     submit_paper_order,
 )
 from app.portfolio import refresh_alpaca_portfolio, sample_current_portfolio
+from app.rbac import Role, require_account_access, require_account_role
 from app.schemas import (
     AccountSettingsResponse,
     ActiveAccountRequest,
@@ -106,6 +107,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+ACCOUNT_READ_DEPENDENCIES = [Depends(require_account_access)]
+ACCOUNT_ADMIN_DEPENDENCIES = [Depends(require_account_role(Role.ADMIN))]
+ACCOUNT_OPERATOR_DEPENDENCIES = [Depends(require_account_role(Role.OPERATOR))]
+ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES = [
+    Depends(require_account_role(Role.STRATEGY_AUTHOR))
+]
+ACCOUNT_TRADER_APPROVER_DEPENDENCIES = [
+    Depends(require_account_role(Role.TRADER_APPROVER))
+]
+ACCOUNT_AUDITOR_DEPENDENCIES = [Depends(require_account_role(Role.AUDITOR))]
+
 
 @app.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
@@ -147,6 +159,7 @@ def me_active_account(request: ActiveAccountRequest) -> MeResponse:
 @app.get(
     "/platform-accounts/{platform_account_id}",
     response_model=PlatformAccountResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def platform_account(platform_account_id: str) -> PlatformAccountResponse:
     return get_platform_account(platform_account_id)
@@ -155,6 +168,7 @@ def platform_account(platform_account_id: str) -> PlatformAccountResponse:
 @app.get(
     "/platform-accounts/{platform_account_id}/users",
     response_model=list[UserProfileResponse],
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
 )
 def platform_account_users(platform_account_id: str) -> list[UserProfileResponse]:
     return list_platform_account_users(platform_account_id)
@@ -163,6 +177,7 @@ def platform_account_users(platform_account_id: str) -> list[UserProfileResponse
 @app.get(
     "/accounts/{platform_account_id}/connected-accounts",
     response_model=list[ConnectedAccountResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def connected_accounts(
     platform_account_id: str,
@@ -174,6 +189,7 @@ def connected_accounts(
     "/accounts/{platform_account_id}/connected-accounts/alpaca/connect",
     response_model=ConnectedAccountResponse,
     status_code=201,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
 )
 def connect_alpaca_paper_account(
     platform_account_id: str,
@@ -185,6 +201,7 @@ def connect_alpaca_paper_account(
     "/accounts/{platform_account_id}/connected-accounts/"
     "{connected_financial_account_id}/positions",
     response_model=list[ConnectedAccountPositionResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def connected_account_positions(
     platform_account_id: str,
@@ -199,6 +216,7 @@ def connected_account_positions(
 @app.get(
     "/accounts/{platform_account_id}/portfolio/current",
     response_model=PortfolioSnapshotResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def current_portfolio(platform_account_id: str) -> PortfolioSnapshotResponse:
     return sample_current_portfolio(platform_account_id)
@@ -207,6 +225,7 @@ def current_portfolio(platform_account_id: str) -> PortfolioSnapshotResponse:
 @app.get(
     "/accounts/{platform_account_id}/portfolio/snapshots",
     response_model=list[PortfolioSnapshotResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def portfolio_snapshots(platform_account_id: str) -> list[PortfolioSnapshotResponse]:
     return [sample_current_portfolio(platform_account_id)]
@@ -216,6 +235,7 @@ def portfolio_snapshots(platform_account_id: str) -> list[PortfolioSnapshotRespo
     "/accounts/{platform_account_id}/connected-accounts/"
     "{connected_financial_account_id}/sync",
     response_model=PortfolioSnapshotResponse,
+    dependencies=ACCOUNT_OPERATOR_DEPENDENCIES,
 )
 def sync_connected_account(
     platform_account_id: str,
@@ -230,6 +250,7 @@ def sync_connected_account(
 @app.get(
     "/accounts/{platform_account_id}/strategies",
     response_model=list[StrategyVersionResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def strategies(platform_account_id: str) -> list[StrategyVersionResponse]:
     return sample_strategy_versions(platform_account_id)
@@ -239,6 +260,7 @@ def strategies(platform_account_id: str) -> list[StrategyVersionResponse]:
     "/accounts/{platform_account_id}/strategies",
     response_model=StrategyVersionResponse,
     status_code=201,
+    dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
 )
 def create_strategy(
     platform_account_id: str,
@@ -250,6 +272,7 @@ def create_strategy(
 @app.post(
     "/accounts/{platform_account_id}/alpaca/assets/validate",
     response_model=list[AssetValidationResponse],
+    dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
 )
 def validate_assets(
     platform_account_id: str,
@@ -262,6 +285,7 @@ def validate_assets(
     "/accounts/{platform_account_id}/backtests",
     response_model=BacktestResultResponse,
     status_code=201,
+    dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
 )
 def create_backtest(
     platform_account_id: str,
@@ -273,6 +297,7 @@ def create_backtest(
 @app.get(
     "/accounts/{platform_account_id}/backtests",
     response_model=list[BacktestResultResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def backtests(platform_account_id: str) -> list[BacktestResultResponse]:
     return sample_backtest_results(platform_account_id)
@@ -281,6 +306,7 @@ def backtests(platform_account_id: str) -> list[BacktestResultResponse]:
 @app.get(
     "/accounts/{platform_account_id}/jobs",
     response_model=list[JobResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def jobs(platform_account_id: str) -> list[JobResponse]:
     return list_jobs(platform_account_id)
@@ -289,6 +315,7 @@ def jobs(platform_account_id: str) -> list[JobResponse]:
 @app.get(
     "/accounts/{platform_account_id}/alerts",
     response_model=list[AlertResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def alerts(platform_account_id: str) -> list[AlertResponse]:
     return list_alerts(platform_account_id)
@@ -297,6 +324,7 @@ def alerts(platform_account_id: str) -> list[AlertResponse]:
 @app.get(
     "/accounts/{platform_account_id}/deployments",
     response_model=list[DeploymentResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def deployments(platform_account_id: str) -> list[DeploymentResponse]:
     return list_deployments(platform_account_id)
@@ -305,6 +333,7 @@ def deployments(platform_account_id: str) -> list[DeploymentResponse]:
 @app.get(
     "/accounts/{platform_account_id}/risk-policy",
     response_model=RiskPolicyResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def risk_policy(platform_account_id: str) -> RiskPolicyResponse:
     return get_risk_policy(platform_account_id)
@@ -313,6 +342,7 @@ def risk_policy(platform_account_id: str) -> RiskPolicyResponse:
 @app.get(
     "/accounts/{platform_account_id}/risk-checks",
     response_model=list[RiskCheckResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def risk_checks(platform_account_id: str) -> list[RiskCheckResponse]:
     return list_risk_checks(platform_account_id)
@@ -321,6 +351,7 @@ def risk_checks(platform_account_id: str) -> list[RiskCheckResponse]:
 @app.get(
     "/accounts/{platform_account_id}/provider-requests",
     response_model=list[ProviderRequestResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def provider_requests(platform_account_id: str) -> list[ProviderRequestResponse]:
     return list_provider_requests(platform_account_id)
@@ -329,6 +360,7 @@ def provider_requests(platform_account_id: str) -> list[ProviderRequestResponse]
 @app.get(
     "/accounts/{platform_account_id}/settings",
     response_model=AccountSettingsResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def account_settings(platform_account_id: str) -> AccountSettingsResponse:
     return get_account_settings(platform_account_id)
@@ -337,6 +369,7 @@ def account_settings(platform_account_id: str) -> AccountSettingsResponse:
 @app.patch(
     "/accounts/{platform_account_id}/settings",
     response_model=AccountSettingsResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
 )
 def update_account_settings(platform_account_id: str) -> AccountSettingsResponse:
     return get_account_settings(platform_account_id)
@@ -345,6 +378,7 @@ def update_account_settings(platform_account_id: str) -> AccountSettingsResponse
 @app.get(
     "/accounts/{platform_account_id}/retention-policy",
     response_model=RetentionPolicyResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def retention_policy(platform_account_id: str) -> RetentionPolicyResponse:
     return get_retention_policy(platform_account_id)
@@ -353,6 +387,7 @@ def retention_policy(platform_account_id: str) -> RetentionPolicyResponse:
 @app.patch(
     "/accounts/{platform_account_id}/retention-policy",
     response_model=RetentionPolicyResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
 )
 def update_retention_policy(platform_account_id: str) -> RetentionPolicyResponse:
     return get_retention_policy(platform_account_id)
@@ -361,6 +396,7 @@ def update_retention_policy(platform_account_id: str) -> RetentionPolicyResponse
 @app.get(
     "/accounts/{platform_account_id}/backtests/{backtest_id}",
     response_model=BacktestResultResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def backtest_detail(
     platform_account_id: str,
@@ -372,6 +408,7 @@ def backtest_detail(
 @app.get(
     "/accounts/{platform_account_id}/backtests/{backtest_id}/trades",
     response_model=list[BacktestTradeResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def backtest_trades(
     platform_account_id: str,
@@ -383,6 +420,7 @@ def backtest_trades(
 @app.get(
     "/accounts/{platform_account_id}/backtests/{backtest_id}/equity-curve",
     response_model=list[BacktestEquityCurvePointResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def backtest_equity_curve(
     platform_account_id: str,
@@ -394,6 +432,7 @@ def backtest_equity_curve(
 @app.get(
     "/accounts/{platform_account_id}/strategy-comparisons",
     response_model=list[StrategyComparisonItemResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def strategy_comparisons(
     platform_account_id: str,
@@ -421,6 +460,7 @@ def strategy_comparisons(
 @app.get(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/confidence-history",
     response_model=list[StrategyConfidenceAssessmentResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def strategy_confidence_history(
     platform_account_id: str,
@@ -432,6 +472,7 @@ def strategy_confidence_history(
 @app.get(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/decision/current",
     response_model=SingleStockDecisionResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def current_strategy_decision(
     platform_account_id: str,
@@ -443,6 +484,7 @@ def current_strategy_decision(
 @app.post(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/order-preview",
     response_model=PaperOrderPreviewResponse,
+    dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
 )
 def strategy_order_preview(
     platform_account_id: str,
@@ -455,6 +497,7 @@ def strategy_order_preview(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/paper-orders",
     response_model=PaperOrderResponse,
     status_code=201,
+    dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
 )
 def submit_strategy_paper_order(
     platform_account_id: str,
@@ -471,6 +514,7 @@ def submit_strategy_paper_order(
 @app.get(
     "/accounts/{platform_account_id}/paper-orders",
     response_model=list[PaperOrderResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def list_account_paper_orders(
     platform_account_id: str,
@@ -481,6 +525,7 @@ def list_account_paper_orders(
 @app.get(
     "/accounts/{platform_account_id}/paper-orders/{paper_order_id}",
     response_model=PaperOrderResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def paper_order_detail(
     platform_account_id: str,
@@ -492,6 +537,7 @@ def paper_order_detail(
 @app.post(
     "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/reconcile",
     response_model=PaperOrderResponse,
+    dependencies=ACCOUNT_OPERATOR_DEPENDENCIES,
 )
 def reconcile_account_paper_order(
     platform_account_id: str,
@@ -506,6 +552,7 @@ def reconcile_account_paper_order(
 @app.get(
     "/accounts/{platform_account_id}/audit-events",
     response_model=list[AuditEventResponse],
+    dependencies=ACCOUNT_AUDITOR_DEPENDENCIES,
 )
 def audit_events(
     platform_account_id: str,

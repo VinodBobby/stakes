@@ -22,7 +22,9 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 
-def _approved_preview(platform_account_id: str = "platform-account-id"):
+def _approved_preview(
+    platform_account_id: str = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+):
     strategy = sample_strategy_versions(platform_account_id)[0].model_copy(
         update={
             "target_stock_allocation_pct": 30,
@@ -145,7 +147,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/strategies/strat-aapl-cash/paper-orders",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies/strat-aapl-cash/paper-orders",
             json={
                 "preview_id": "op-dec-strat-aapl-cash-v1",
                 "approver_user_id": "user-admin-operator",
@@ -235,7 +237,9 @@ class PaperOrderReconcileTests(unittest.TestCase):
         store = PaperOrderStore()
 
         with self.assertRaises(HTTPException) as ctx:
-            get_paper_order("platform-account-id", "po-missing", store=store)
+            get_paper_order(
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1", "po-missing", store=store
+            )
 
         self.assertEqual(ctx.exception.status_code, 404)
         self.assertEqual(ctx.exception.detail, "PAPER_ORDER_NOT_FOUND")

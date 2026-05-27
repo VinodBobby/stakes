@@ -19,11 +19,15 @@ class PortfolioTests(unittest.TestCase):
     def test_current_portfolio_includes_cash_as_holding(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
-        response = client.get("/accounts/platform-account-id/portfolio/current")
+        response = client.get(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/portfolio/current"
+        )
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
-        self.assertEqual(body["platform_account_id"], "platform-account-id")
+        self.assertEqual(
+            body["platform_account_id"], "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+        )
         self.assertEqual(body["stock_market_value"], 195220)
         self.assertEqual(body["cash_balance"], 53400)
         self.assertEqual(body["reconciliation_status"], "reconciled")
@@ -51,7 +55,7 @@ class PortfolioTests(unittest.TestCase):
 
     def test_portfolio_snapshot_flags_unreconciled_totals(self) -> None:
         snapshot = build_portfolio_snapshot(
-            platform_account_id="platform-account-id",
+            platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             connected_financial_account_id="connected-account-id",
             provider_environment="paper",
             total_equity=100000,
@@ -65,7 +69,7 @@ class PortfolioTests(unittest.TestCase):
 
     def test_refresh_alpaca_portfolio_normalizes_paper_account(self) -> None:
         snapshot = refresh_alpaca_portfolio(
-            "platform-account-id",
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             "cfa-paper-lab",
         )
 
@@ -90,7 +94,7 @@ class PortfolioTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/connected-accounts/cfa-paper-lab/sync",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/connected-accounts/cfa-paper-lab/sync",
         )
 
         self.assertEqual(response.status_code, 200)
@@ -137,7 +141,7 @@ class PortfolioTests(unittest.TestCase):
         )
 
         snapshot = refresh_alpaca_portfolio(
-            "platform-account-id",
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             "cfa-stale",
             gateway=gateway,
         )

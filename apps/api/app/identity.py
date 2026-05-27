@@ -112,17 +112,16 @@ def current_user_profile() -> UserProfileResponse:
         email=auth_context.email,
         display_name=_display_name_from_email(auth_context.email),
         profile_type="regular_user",
-        status="active",
-        assigned_platform_account_id=PLATFORM_ACCOUNTS[0].id,
-        accessible_platform_account_ids=[PLATFORM_ACCOUNTS[0].id],
-        allowed_actions=[
+        status="invited",
+        assigned_platform_account_id=None,
+        accessible_platform_account_ids=[],
+        allowed_actions=[],
+        restricted_actions=[
             "View assigned account",
+            "Switch account context",
             "Create strategy drafts",
             "Run decisions and backtests",
             "View paper orders",
-        ],
-        restricted_actions=[
-            "Switch account context",
             "Manage account users",
             "Manage settings",
             "Submit live-money orders",
@@ -142,7 +141,9 @@ def current_me() -> MeResponse:
         user_id=profile.user_id,
         email=profile.email,
         profile_type=profile.profile_type,
-        active_platform_account_id=profile.accessible_platform_account_ids[0],
+        active_platform_account_id=profile.accessible_platform_account_ids[0]
+        if profile.accessible_platform_account_ids
+        else None,
         accessible_platform_account_ids=profile.accessible_platform_account_ids,
     )
 

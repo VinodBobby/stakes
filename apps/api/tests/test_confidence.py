@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 class ConfidenceTests(unittest.TestCase):
     def test_caps_ai_initial_confidence_until_validation_evidence_exists(self) -> None:
         confidence = build_ai_initial_confidence(
-            platform_account_id="platform-account-id",
+            platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             strategy_id="strat-aapl-cash",
             strategy_version_id="strat-aapl-cash-v1",
             proposed_score=95,
@@ -29,7 +29,7 @@ class ConfidenceTests(unittest.TestCase):
 
     def test_confidence_history_is_append_only(self) -> None:
         history = build_strategy_confidence_history(
-            platform_account_id="platform-account-id",
+            platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             strategy_id="strat-aapl-cash",
             strategy_version_id="strat-aapl-cash-v1",
             source="AI_GENERATED",
@@ -39,7 +39,7 @@ class ConfidenceTests(unittest.TestCase):
             history,
             StrategyConfidenceAssessmentResponse(
                 confidence_id="conf-strat-aapl-cash-v1-backtest",
-                platform_account_id="platform-account-id",
+                platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
                 strategy_id="strat-aapl-cash",
                 strategy_version_id="strat-aapl-cash-v1",
                 score=68,
@@ -62,7 +62,9 @@ class ConfidenceTests(unittest.TestCase):
     def test_strategy_list_includes_latest_confidence(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
-        response = client.get("/accounts/platform-account-id/strategies")
+        response = client.get(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies"
+        )
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
@@ -80,7 +82,7 @@ class ConfidenceTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
-            "/accounts/platform-account-id/strategies/strat-aapl-cash/confidence-history"
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies/strat-aapl-cash/confidence-history"
         )
 
         self.assertEqual(response.status_code, 200)

@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 class OrderPreviewTests(unittest.TestCase):
     def test_builds_approved_paper_order_preview_when_gates_pass(self) -> None:
-        platform_account_id = "platform-account-id"
+        platform_account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
         strategy = sample_strategy_versions(platform_account_id)[0].model_copy(
             update={
                 "target_stock_allocation_pct": 30,
@@ -58,7 +58,7 @@ class OrderPreviewTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/strategies/strat-aapl-cash/order-preview"
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies/strat-aapl-cash/order-preview"
         )
 
         self.assertEqual(response.status_code, 200)
@@ -69,7 +69,7 @@ class OrderPreviewTests(unittest.TestCase):
         self.assertFalse(body["submitted"])
 
     def test_blocks_preview_when_portfolio_is_stale(self) -> None:
-        platform_account_id = "platform-account-id"
+        platform_account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
         strategy = sample_strategy_versions(platform_account_id)[0]
         portfolio = build_portfolio_snapshot(
             platform_account_id=platform_account_id,

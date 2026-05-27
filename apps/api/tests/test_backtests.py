@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 class BacktestTests(unittest.TestCase):
     def test_run_single_stock_backtest_returns_summary_only(self) -> None:
         result = run_single_stock_backtest(
-            "platform-account-id",
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             CreateBacktestRequest(
                 strategy_version_id="strat-aapl-cash-v1",
                 symbol="aapl",
@@ -45,7 +45,7 @@ class BacktestTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/backtests",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/backtests",
             json={
                 "strategy_version_id": "strat-aapl-cash-v1",
                 "symbol": "AAPL",
@@ -58,7 +58,9 @@ class BacktestTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 201)
         body = response.json()
-        self.assertEqual(body["platform_account_id"], "platform-account-id")
+        self.assertEqual(
+            body["platform_account_id"], "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+        )
         self.assertEqual(body["strategy_id"], "strat-aapl-cash")
         self.assertEqual(body["symbol"], "AAPL")
         self.assertEqual(body["start_date"], "2021-01-01")
@@ -73,20 +75,22 @@ class BacktestTests(unittest.TestCase):
     def test_lists_and_reads_backtest_results(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
-        list_response = client.get("/accounts/platform-account-id/backtests")
+        list_response = client.get(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/backtests"
+        )
 
         self.assertEqual(list_response.status_code, 200)
         body = list_response.json()
         self.assertEqual(len(body), 2)
         detail_response = client.get(
-            f"/accounts/platform-account-id/backtests/{body[0]['backtest_id']}"
+            f"/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/backtests/{body[0]['backtest_id']}"
         )
         self.assertEqual(detail_response.status_code, 200)
         self.assertEqual(detail_response.json()["backtest_id"], body[0]["backtest_id"])
 
     def test_builds_backtest_trades_and_equity_curve(self) -> None:
         result = run_single_stock_backtest(
-            "platform-account-id",
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             CreateBacktestRequest(
                 strategy_version_id="strat-aapl-cash-v1",
                 symbol="AAPL",
@@ -111,7 +115,7 @@ class BacktestTests(unittest.TestCase):
     def test_backtest_detail_series_uses_result_date_range(self) -> None:
         gateway = StaticAlpacaHistoricalBarsGateway()
         result = run_single_stock_backtest(
-            "platform-account-id",
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             CreateBacktestRequest(
                 strategy_version_id="strat-aapl-cash-v1",
                 symbol="AAPL",
@@ -139,10 +143,10 @@ class BacktestTests(unittest.TestCase):
         backtest_id = "bt-strat-aapl-cash-v1-aapl"
 
         trades_response = client.get(
-            f"/accounts/platform-account-id/backtests/{backtest_id}/trades"
+            f"/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/backtests/{backtest_id}/trades"
         )
         curve_response = client.get(
-            f"/accounts/platform-account-id/backtests/{backtest_id}/equity-curve"
+            f"/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/backtests/{backtest_id}/equity-curve"
         )
 
         self.assertEqual(trades_response.status_code, 200)
@@ -155,7 +159,7 @@ class BacktestTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/backtests",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/backtests",
             json={
                 "strategy_version_id": "strat-aapl-cash-v1",
                 "symbol": "AAPL",

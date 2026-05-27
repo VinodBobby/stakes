@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 class AuditEventTests(unittest.TestCase):
     def test_sample_events_cover_required_audit_actions(self) -> None:
-        events = list_audit_events("platform-account-id")
+        events = list_audit_events("6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1")
 
         self.assertEqual(len(events), 8)
         self.assertEqual(
@@ -24,13 +24,16 @@ class AuditEventTests(unittest.TestCase):
             },
         )
         self.assertTrue(
-            all(event.platform_account_id == "platform-account-id" for event in events)
+            all(
+                event.platform_account_id == "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+                for event in events
+            )
         )
         self.assertEqual(len({event.idempotency_key for event in events}), len(events))
 
     def test_records_deterministic_account_scoped_audit_event(self) -> None:
         event = record_audit_event(
-            platform_account_id="platform-account-id",
+            platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             actor_type="system",
             actor_id="stakes-api",
             action="decision.evaluated",
@@ -41,7 +44,7 @@ class AuditEventTests(unittest.TestCase):
             occurred_at="2026-05-13T15:40:00Z",
         )
         duplicate = record_audit_event(
-            platform_account_id="platform-account-id",
+            platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             actor_type="system",
             actor_id="stakes-api",
             action="decision.evaluated",
@@ -60,7 +63,7 @@ class AuditEventTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
-            "/accounts/platform-account-id/audit-events",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/audit-events",
             params={"action": "alpaca.request_recorded"},
         )
 
@@ -76,7 +79,7 @@ class AuditEventTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
-            "/accounts/platform-account-id/audit-events",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/audit-events",
             params={"outcome": "blocked"},
         )
 

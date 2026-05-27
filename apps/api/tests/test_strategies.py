@@ -9,7 +9,7 @@ class StrategyTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/strategies",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies",
             json={
                 "name": "AAPL vs Cash Momentum",
                 "symbol": "aapl",
@@ -24,7 +24,9 @@ class StrategyTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 201)
         body = response.json()
-        self.assertEqual(body["platform_account_id"], "platform-account-id")
+        self.assertEqual(
+            body["platform_account_id"], "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+        )
         self.assertEqual(body["strategy_type"], "single_stock_vs_cash")
         self.assertEqual(body["universe_symbols"], ["AAPL", "CASH"])
         self.assertEqual(body["cash_buffer_pct"], 5)
@@ -40,7 +42,7 @@ class StrategyTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/strategies",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies",
             json={
                 "name": "Crypto attempt",
                 "symbol": "BTC/USD",
@@ -59,7 +61,7 @@ class StrategyTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/strategies",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies",
             json={
                 "name": "Unknown equity attempt",
                 "symbol": "ZZZZZ",
@@ -86,7 +88,7 @@ class StrategyTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/strategies",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies",
             json={
                 "name": "Overallocated strategy",
                 "symbol": "AAPL",
@@ -105,7 +107,7 @@ class StrategyTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/strategies",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies",
             json={
                 "name": "AAPL MSFT Relative Strength",
                 "symbols": ["aapl", "msft"],
@@ -121,7 +123,9 @@ class StrategyTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 201)
         body = response.json()
-        self.assertEqual(body["platform_account_id"], "platform-account-id")
+        self.assertEqual(
+            body["platform_account_id"], "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+        )
         self.assertEqual(body["strategy_type"], "two_stock_relative_strength_vs_cash")
         self.assertEqual(body["universe_symbols"], ["AAPL", "MSFT", "CASH"])
         self.assertEqual(body["target_stock_allocations_pct"], [50, 45])
@@ -142,7 +146,7 @@ class StrategyTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/strategies",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies",
             json={
                 "name": "Three-stock attempt",
                 "symbols": ["AAPL", "MSFT", "QQQ"],
@@ -158,7 +162,7 @@ class StrategyTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/strategies",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies",
             json={
                 "name": "Duplicate attempt",
                 "symbols": ["AAPL", "aapl"],
@@ -180,7 +184,7 @@ class StrategyTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/strategies",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies",
             json={
                 "name": "Bad allocation attempt",
                 "symbols": ["AAPL", "MSFT"],
@@ -200,7 +204,7 @@ class StrategyTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/platform-account-id/strategies",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies",
             json={
                 "name": "Cash buffer attempt",
                 "symbols": ["AAPL", "MSFT"],
@@ -219,12 +223,18 @@ class StrategyTests(unittest.TestCase):
     def test_lists_account_scoped_strategy_versions(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
-        response = client.get("/accounts/platform-account-id/strategies")
+        response = client.get(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies"
+        )
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertEqual(len(body), 2)
-        self.assertEqual(body[0]["platform_account_id"], "platform-account-id")
+        self.assertEqual(
+            body[0]["platform_account_id"], "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+        )
         self.assertEqual(body[0]["universe_symbols"], ["AAPL", "CASH"])
-        self.assertEqual(body[1]["platform_account_id"], "platform-account-id")
+        self.assertEqual(
+            body[1]["platform_account_id"], "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+        )
         self.assertEqual(body[1]["universe_symbols"], ["AAPL", "MSFT", "CASH"])

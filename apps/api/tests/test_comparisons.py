@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 class StrategyComparisonTests(unittest.TestCase):
     def test_compares_strategy_summaries_with_confidence(self) -> None:
-        results = compare_strategies("platform-account-id")
+        results = compare_strategies("6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1")
 
         self.assertEqual(len(results), 2)
         self.assertEqual(results[0].rank, 1)
@@ -19,7 +19,7 @@ class StrategyComparisonTests(unittest.TestCase):
 
     def test_sorts_by_drawdown_and_filters_by_confidence(self) -> None:
         results = compare_strategies(
-            "platform-account-id",
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             sort_by="max_drawdown_pct",
             min_confidence_score=60,
         )
@@ -33,7 +33,7 @@ class StrategyComparisonTests(unittest.TestCase):
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
-            "/accounts/platform-account-id/strategy-comparisons",
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategy-comparisons",
             params={
                 "sort_by": "max_drawdown_pct",
                 "sort_direction": "desc",
