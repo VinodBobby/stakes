@@ -92,12 +92,18 @@ services:
     build:
       context: ..
       dockerfile: apps/worker/Dockerfile
+      args:
+        LEAN_ENGINE_IMAGE: ${LEAN_ENGINE_IMAGE:-quantconnect/lean:17748}
+        LEAN_ENGINE_VERSION: ${LEAN_ENGINE_VERSION:-17748}
     environment:
       DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://stakes:stakes@postgres:5432/stakes}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       SUPABASE_URL: ${SUPABASE_URL:-}
       SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
       SUPABASE_TIMEOUT_SECONDS: ${SUPABASE_TIMEOUT_SECONDS:-5}
+      LEAN_ENGINE_IMAGE: ${LEAN_ENGINE_IMAGE:-quantconnect/lean:17748}
+      LEAN_ENGINE_VERSION: ${LEAN_ENGINE_VERSION:-17748}
+      LEAN_WORKSPACE_ROOT: ${LEAN_WORKSPACE_ROOT:-/var/lib/stakes/lean}
       ALPACA_PAPER_API_KEY: ${ALPACA_PAPER_API_KEY:-}
       ALPACA_PAPER_API_SECRET: ${ALPACA_PAPER_API_SECRET:-}
       ALPACA_PAPER_API_URL: ${ALPACA_PAPER_API_URL:-https://paper-api.alpaca.markets}

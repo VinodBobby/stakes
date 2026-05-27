@@ -2,6 +2,11 @@ import os
 import socket
 
 from app.alpaca import AlpacaSettings, load_alpaca_settings
+from app.lean import (
+    DEFAULT_LEAN_ENGINE_IMAGE,
+    DEFAULT_LEAN_ENGINE_VERSION,
+    DEFAULT_LEAN_WORKSPACE_ROOT,
+)
 
 
 class Settings:
@@ -28,6 +33,18 @@ class Settings:
         self.supabase_service_role_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
         self.supabase_timeout_seconds = float(
             os.getenv("SUPABASE_TIMEOUT_SECONDS", "5")
+        )
+        self.lean_engine_image = os.getenv(
+            "LEAN_ENGINE_IMAGE",
+            DEFAULT_LEAN_ENGINE_IMAGE,
+        )
+        self.lean_engine_version = os.getenv(
+            "LEAN_ENGINE_VERSION",
+            DEFAULT_LEAN_ENGINE_VERSION,
+        )
+        self.lean_workspace_root = os.getenv(
+            "LEAN_WORKSPACE_ROOT",
+            DEFAULT_LEAN_WORKSPACE_ROOT,
         )
         self.alpaca: AlpacaSettings = load_alpaca_settings()
 
