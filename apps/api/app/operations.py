@@ -1,16 +1,21 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Protocol
 
+import psycopg
 from fastapi import HTTPException
+from psycopg.types.json import Jsonb
 
 from app.audit_events import list_audit_events
 from app.backtests import sample_backtest_results
+from app.config import settings
 from app.identity import get_platform_account
 from app.paper_orders import list_paper_orders
 from app.portfolio import sample_current_portfolio
 from app.schemas import (
     AccountSettingsResponse,
+    AccountSettingsUpdateRequest,
     AlertResponse,
     ConnectedAccountPositionResponse,
     DeploymentPaperOrderResponse,
@@ -18,6 +23,7 @@ from app.schemas import (
     JobResponse,
     ProviderRequestResponse,
     RetentionPolicyResponse,
+    RetentionPolicyUpdateRequest,
     RiskCheckResponse,
     RiskPolicyResponse,
 )
@@ -40,6 +46,254 @@ def _pct_value(percent: str, fallback: float) -> float:
         return float(percent.replace("%", ""))
     except ValueError:
         return fallback
+
+
+def _minutes_value(value: str, fallback: int) -> int:
+    try:
+        return int(value.split(maxsplit=1)[0])
+    except (IndexError, ValueError):
+        return fallback
+
+
+def _yes_no(value: str, fallback: bool) -> bool:
+    normalized = value.strip().lower()
+    if normalized in {"yes", "true", "enabled"}:
+        return True
+    if normalized in {"no", "false", "disabled"}:
+        return False
+    return fallback
+
+
+class OperationsRepository(Protocol):
+    def get_account_settings(
+        self,
+        platform_account_id: str,
+    ) -> AccountSettingsResponse | None: ...
+
+    def upsert_account_settings(self, settings: AccountSettingsResponse) -> None: ...
+
+    def get_risk_policy(
+        self,
+        platform_account_id: str,
+    ) -> RiskPolicyResponse | None: ...
+
+    def upsert_risk_policy(self, policy: RiskPolicyResponse) -> None: ...
+
+    def get_retention_policy(
+        self,
+        platform_account_id: str,
+    ) -> RetentionPolicyResponse | None: ...
+
+    def upsert_retention_policy(self, policy: RetentionPolicyResponse) -> None: ...
+
+
+class MemoryOperationsStore:
+    def __init__(self) -> None:
+        self.account_settings: dict[str, AccountSettingsResponse] = {}
+        self.risk_policies: dict[str, RiskPolicyResponse] = {}
+        self.retention_policies: dict[str, RetentionPolicyResponse] = {}
+
+    def get_account_settings(
+        self,
+        platform_account_id: str,
+    ) -> AccountSettingsResponse | None:
+        return self.account_settings.get(platform_account_id)
+
+    def upsert_account_settings(self, settings: AccountSettingsResponse) -> None:
+        self.account_settings[settings.platform_account_id] = settings
+
+    def get_risk_policy(self, platform_account_id: str) -> RiskPolicyResponse | None:
+        return self.risk_policies.get(platform_account_id)
+
+    def upsert_risk_policy(self, policy: RiskPolicyResponse) -> None:
+        self.risk_policies[policy.platform_account_id] = policy
+
+    def get_retention_policy(
+        self,
+        platform_account_id: str,
+    ) -> RetentionPolicyResponse | None:
+        return self.retention_policies.get(platform_account_id)
+
+    def upsert_retention_policy(self, policy: RetentionPolicyResponse) -> None:
+        self.retention_policies[policy.platform_account_id] = policy
+
+
+class PostgresOperationsStore:
+    def __init__(self, database_url: str) -> None:
+        self.database_url = database_url
+
+    def get_account_settings(
+        self,
+        platform_account_id: str,
+    ) -> AccountSettingsResponse | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select settings
+                    from account_settings
+                    where platform_account_id = %s
+                    """,
+                    (platform_account_id,),
+                )
+                row = cursor.fetchone()
+        return AccountSettingsResponse.model_validate(row[0]) if row else None
+
+    def upsert_account_settings(self, settings: AccountSettingsResponse) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into account_settings (
+                      id,
+                      platform_account_id,
+                      supabase_user_id,
+                      supabase_profile_id,
+                      settings,
+                      updated_by_user_id
+                    )
+                    values (%s, %s, %s, %s, %s, %s)
+                    on conflict (platform_account_id) do update
+                    set settings = excluded.settings,
+                        updated_by_user_id = excluded.updated_by_user_id,
+                        updated_at = now()
+                    """,
+                    (
+                        f"settings-{settings.platform_account_id}",
+                        settings.platform_account_id,
+                        None,
+                        None,
+                        Jsonb(settings.model_dump(mode="json")),
+                        None,
+                    ),
+                )
+
+    def get_risk_policy(self, platform_account_id: str) -> RiskPolicyResponse | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select policy
+                    from risk_policy_versions
+                    where platform_account_id = %s
+                    order by version_number desc
+                    limit 1
+                    """,
+                    (platform_account_id,),
+                )
+                row = cursor.fetchone()
+        return RiskPolicyResponse.model_validate(row[0]) if row else None
+
+    def upsert_risk_policy(self, policy: RiskPolicyResponse) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into risk_policy_versions (
+                      id,
+                      platform_account_id,
+                      supabase_user_id,
+                      supabase_profile_id,
+                      version_number,
+                      status,
+                      policy
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s)
+                    on conflict (platform_account_id, version_number) do update
+                    set status = excluded.status,
+                        policy = excluded.policy
+                    """,
+                    (
+                        f"risk-{policy.platform_account_id}-v1",
+                        policy.platform_account_id,
+                        None,
+                        None,
+                        1,
+                        "active",
+                        Jsonb(policy.model_dump(mode="json")),
+                    ),
+                )
+
+    def get_retention_policy(
+        self,
+        platform_account_id: str,
+    ) -> RetentionPolicyResponse | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select policy
+                    from retention_policies
+                    where platform_account_id = %s
+                      and data_domain = 'account_retention'
+                    """,
+                    (platform_account_id,),
+                )
+                row = cursor.fetchone()
+        return RetentionPolicyResponse.model_validate(row[0]) if row else None
+
+    def upsert_retention_policy(self, policy: RetentionPolicyResponse) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into retention_policies (
+                      id,
+                      platform_account_id,
+                      supabase_user_id,
+                      supabase_profile_id,
+                      data_domain,
+                      retention_days,
+                      status,
+                      policy
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s, %s)
+                    on conflict (platform_account_id, data_domain) do update
+                    set retention_days = excluded.retention_days,
+                        status = excluded.status,
+                        policy = excluded.policy,
+                        updated_at = now()
+                    """,
+                    (
+                        f"retention-{policy.platform_account_id}",
+                        policy.platform_account_id,
+                        None,
+                        None,
+                        "account_retention",
+                        max(
+                            policy.decision_runs_days,
+                            policy.backtest_results_days,
+                            policy.audit_events_days,
+                            policy.provider_request_metadata_days,
+                            policy.raw_debug_payload_days,
+                        ),
+                        "active",
+                        Jsonb(policy.model_dump(mode="json")),
+                    ),
+                )
+
+    def _connect(self) -> psycopg.Connection:
+        return psycopg.connect(self.database_url, connect_timeout=2)
+
+
+_memory_operations_store = MemoryOperationsStore()
+_postgres_operations_store: PostgresOperationsStore | None = None
+
+
+def default_operations_store() -> OperationsRepository:
+    if settings.operations_store == "memory":
+        return _memory_operations_store
+    if settings.operations_store != "postgres":
+        raise RuntimeError("STAKES_OPERATIONS_STORE must be memory or postgres")
+
+    global _postgres_operations_store
+    if _postgres_operations_store is None:
+        _postgres_operations_store = PostgresOperationsStore(settings.database_url)
+    return _postgres_operations_store
+
+
+def _active_store(store: OperationsRepository | None) -> OperationsRepository:
+    return store or default_operations_store()
 
 
 def list_jobs(platform_account_id: str) -> list[JobResponse]:
@@ -152,7 +406,7 @@ def list_deployments(platform_account_id: str) -> list[DeploymentResponse]:
     ]
 
 
-def get_risk_policy(platform_account_id: str) -> RiskPolicyResponse:
+def _default_risk_policy(platform_account_id: str) -> RiskPolicyResponse:
     account = get_platform_account(platform_account_id)
     return RiskPolicyResponse(
         platform_account_id=platform_account_id,
@@ -172,6 +426,16 @@ def get_risk_policy(platform_account_id: str) -> RiskPolicyResponse:
         data_freshness_tolerance_minutes=15,
         confidence_threshold=40,
     )
+
+
+def get_risk_policy(
+    platform_account_id: str,
+    *,
+    store: OperationsRepository | None = None,
+) -> RiskPolicyResponse:
+    get_platform_account(platform_account_id)
+    persisted = _active_store(store).get_risk_policy(platform_account_id)
+    return persisted or _default_risk_policy(platform_account_id)
 
 
 def list_risk_checks(platform_account_id: str) -> list[RiskCheckResponse]:
@@ -289,14 +553,13 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
     return requests
 
 
-def get_account_settings(platform_account_id: str) -> AccountSettingsResponse:
-    policy = get_risk_policy(platform_account_id)
+def _settings_from_risk_policy(policy: RiskPolicyResponse) -> AccountSettingsResponse:
     return AccountSettingsResponse(
-        platform_account_id=platform_account_id,
+        platform_account_id=policy.platform_account_id,
         decision_settings={
             "freshnessTolerance": f"{policy.data_freshness_tolerance_minutes} minutes",
             "reconciliationRequired": "yes",
-            "paperOnly": "yes",
+            "paperOnly": "yes" if policy.paper_only else "no",
         },
         risk_settings={
             "maxStrategyAllocation": f"{policy.max_strategy_allocation_pct:g}%",
@@ -321,8 +584,103 @@ def get_account_settings(platform_account_id: str) -> AccountSettingsResponse:
     )
 
 
-def get_retention_policy(platform_account_id: str) -> RetentionPolicyResponse:
+def get_account_settings(
+    platform_account_id: str,
+    *,
+    store: OperationsRepository | None = None,
+) -> AccountSettingsResponse:
     get_platform_account(platform_account_id)
+    active_store = _active_store(store)
+    persisted = active_store.get_account_settings(platform_account_id)
+    if persisted is not None:
+        return persisted
+    return _settings_from_risk_policy(get_risk_policy(platform_account_id, store=store))
+
+
+def _risk_policy_from_settings(
+    current: RiskPolicyResponse,
+    settings_response: AccountSettingsResponse,
+) -> RiskPolicyResponse:
+    decision_settings = settings_response.decision_settings
+    risk_settings = settings_response.risk_settings
+    confidence_thresholds = settings_response.confidence_thresholds
+
+    return current.model_copy(
+        update={
+            "paper_only": _yes_no(
+                decision_settings.get("paperOnly", ""),
+                current.paper_only,
+            ),
+            "cash_buffer_pct": _pct_value(
+                risk_settings.get("minCashBuffer", ""),
+                current.cash_buffer_pct,
+            ),
+            "max_single_position_pct": _pct_value(
+                risk_settings.get("maxSinglePosition", ""),
+                current.max_single_position_pct,
+            ),
+            "max_strategy_allocation_pct": _pct_value(
+                risk_settings.get("maxStrategyAllocation", ""),
+                current.max_strategy_allocation_pct,
+            ),
+            "data_freshness_tolerance_minutes": _minutes_value(
+                decision_settings.get("freshnessTolerance", ""),
+                current.data_freshness_tolerance_minutes,
+            ),
+            "confidence_threshold": int(
+                confidence_thresholds.get(
+                    "paperPreview",
+                    current.confidence_threshold,
+                )
+            ),
+        }
+    )
+
+
+def _merge_account_settings(
+    current: AccountSettingsResponse,
+    request: AccountSettingsUpdateRequest | None,
+) -> AccountSettingsResponse:
+    if request is None:
+        return current
+
+    updates: dict[str, object] = {}
+    for field_name in (
+        "decision_settings",
+        "risk_settings",
+        "alpaca_data_settings",
+        "confidence_thresholds",
+        "cache_ttls",
+    ):
+        value = getattr(request, field_name)
+        if value is not None:
+            updates[field_name] = {**getattr(current, field_name), **value}
+
+    if request.raw_debug_payloads_enabled is not None:
+        updates["raw_debug_payloads_enabled"] = request.raw_debug_payloads_enabled
+
+    return current.model_copy(update=updates)
+
+
+def update_account_settings(
+    platform_account_id: str,
+    request: AccountSettingsUpdateRequest | None = None,
+    *,
+    store: OperationsRepository | None = None,
+) -> AccountSettingsResponse:
+    active_store = _active_store(store)
+    current = get_account_settings(platform_account_id, store=active_store)
+    updated = _merge_account_settings(current, request)
+    updated_policy = _risk_policy_from_settings(
+        get_risk_policy(platform_account_id, store=active_store),
+        updated,
+    )
+    active_store.upsert_account_settings(updated)
+    active_store.upsert_risk_policy(updated_policy)
+    return updated
+
+
+def _default_retention_policy(platform_account_id: str) -> RetentionPolicyResponse:
     return RetentionPolicyResponse(
         platform_account_id=platform_account_id,
         decision_runs_days=90,
@@ -333,3 +691,27 @@ def get_retention_policy(platform_account_id: str) -> RetentionPolicyResponse:
         raw_debug_payloads_enabled=False,
         full_historical_ohlcv_persisted=False,
     )
+
+
+def get_retention_policy(
+    platform_account_id: str,
+    *,
+    store: OperationsRepository | None = None,
+) -> RetentionPolicyResponse:
+    get_platform_account(platform_account_id)
+    persisted = _active_store(store).get_retention_policy(platform_account_id)
+    return persisted or _default_retention_policy(platform_account_id)
+
+
+def update_retention_policy(
+    platform_account_id: str,
+    request: RetentionPolicyUpdateRequest | None = None,
+    *,
+    store: OperationsRepository | None = None,
+) -> RetentionPolicyResponse:
+    active_store = _active_store(store)
+    current = get_retention_policy(platform_account_id, store=active_store)
+    data = request.model_dump(exclude_none=True) if request else {}
+    updated = current.model_copy(update=data)
+    active_store.upsert_retention_policy(updated)
+    return updated

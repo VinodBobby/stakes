@@ -762,6 +762,17 @@ class AccountSettingsResponse(BaseModel):
     raw_debug_payloads_enabled: bool
 
 
+class AccountSettingsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision_settings: dict[str, str] | None = None
+    risk_settings: dict[str, str] | None = None
+    alpaca_data_settings: dict[str, str] | None = None
+    confidence_thresholds: dict[str, str] | None = None
+    cache_ttls: dict[str, str] | None = None
+    raw_debug_payloads_enabled: bool | None = None
+
+
 class RetentionPolicyResponse(BaseModel):
     platform_account_id: str
     decision_runs_days: int
@@ -771,3 +782,15 @@ class RetentionPolicyResponse(BaseModel):
     raw_debug_payload_days: int
     raw_debug_payloads_enabled: bool
     full_historical_ohlcv_persisted: bool
+
+
+class RetentionPolicyUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision_runs_days: int | None = Field(default=None, ge=1)
+    backtest_results_days: int | None = Field(default=None, ge=1)
+    audit_events_days: int | None = Field(default=None, ge=1)
+    provider_request_metadata_days: int | None = Field(default=None, ge=1)
+    raw_debug_payload_days: int | None = Field(default=None, ge=1)
+    raw_debug_payloads_enabled: bool | None = None
+    full_historical_ohlcv_persisted: bool | None = None

@@ -38,6 +38,12 @@ from app.operations import (
     list_provider_requests,
     list_risk_checks,
 )
+from app.operations import (
+    update_account_settings as persist_account_settings,
+)
+from app.operations import (
+    update_retention_policy as persist_retention_policy,
+)
 from app.order_previews import sample_paper_order_preview
 from app.paper_orders import (
     get_paper_order,
@@ -49,6 +55,7 @@ from app.portfolio import refresh_alpaca_portfolio, sample_current_portfolio
 from app.rbac import Role, require_account_access, require_account_role
 from app.schemas import (
     AccountSettingsResponse,
+    AccountSettingsUpdateRequest,
     ActiveAccountRequest,
     AlertResponse,
     AssetValidationResponse,
@@ -77,6 +84,7 @@ from app.schemas import (
     ProviderRequestResponse,
     ReadinessResponse,
     RetentionPolicyResponse,
+    RetentionPolicyUpdateRequest,
     RiskCheckResponse,
     RiskPolicyResponse,
     SingleStockDecisionResponse,
@@ -448,8 +456,11 @@ def account_settings(platform_account_id: str) -> AccountSettingsResponse:
     response_model=AccountSettingsResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
 )
-def update_account_settings(platform_account_id: str) -> AccountSettingsResponse:
-    return get_account_settings(platform_account_id)
+def update_account_settings(
+    platform_account_id: str,
+    request: AccountSettingsUpdateRequest | None = None,
+) -> AccountSettingsResponse:
+    return persist_account_settings(platform_account_id, request)
 
 
 @app.get(
@@ -466,8 +477,11 @@ def retention_policy(platform_account_id: str) -> RetentionPolicyResponse:
     response_model=RetentionPolicyResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
 )
-def update_retention_policy(platform_account_id: str) -> RetentionPolicyResponse:
-    return get_retention_policy(platform_account_id)
+def update_retention_policy(
+    platform_account_id: str,
+    request: RetentionPolicyUpdateRequest | None = None,
+) -> RetentionPolicyResponse:
+    return persist_retention_policy(platform_account_id, request)
 
 
 @app.get(
