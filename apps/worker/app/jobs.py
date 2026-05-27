@@ -9,6 +9,7 @@ JobName = Literal[
     "connector_sandbox",
     "data_ingestion",
     "notification",
+    "optimization",
     "paper_execution",
     "reconciliation",
     "strategy_validation",
@@ -156,6 +157,19 @@ class BacktestJob:
             f"{self.context.platform_account_id}:"
             f"{self.strategy_version_id}:"
             f"{self.symbol.upper()}:{self.timeframe}:backtest"
+        )
+
+
+@dataclass(frozen=True)
+class OptimizationJob:
+    context: JobContext
+    optimization_run_id: str
+    strategy_version_id: str
+
+    def request_key(self) -> str:
+        return (
+            f"{self.context.platform_account_id}:"
+            f"{self.optimization_run_id}:optimization"
         )
 
 

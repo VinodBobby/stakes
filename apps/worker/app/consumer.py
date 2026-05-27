@@ -214,6 +214,7 @@ def default_job_handlers(logger: logging.Logger) -> dict[JobName, JobHandler]:
         "connector_sandbox": handle,
         "data_ingestion": handle,
         "notification": handle,
+        "optimization": handle,
         "paper_execution": handle,
         "reconciliation": handle,
         "strategy_validation": handle,

@@ -4,6 +4,7 @@ from app.jobs import (
     AccountSyncJob,
     BacktestJob,
     JobContext,
+    OptimizationJob,
     OrderPreviewJob,
     PaperOrderReconcileJob,
     PaperOrderSubmitJob,
@@ -23,6 +24,7 @@ class JobContextTests(unittest.TestCase):
                 "stakes:connector_sandbox",
                 "stakes:data_ingestion",
                 "stakes:notification",
+                "stakes:optimization",
                 "stakes:paper_execution",
                 "stakes:reconciliation",
                 "stakes:strategy_validation",
@@ -130,6 +132,25 @@ class JobContextTests(unittest.TestCase):
         self.assertEqual(
             job.request_key(),
             "platform-account-id:strat-aapl-cash-v1:AAPL:1Day:backtest",
+        )
+
+    def test_optimization_job_request_key(self) -> None:
+        context = JobContext(
+            job_name="optimization",
+            platform_account_id="platform-account-id",
+            requested_by_user_id="user-id",
+            trace_id="trace-id",
+        )
+        job = OptimizationJob(
+            context=context,
+            optimization_run_id="opt-strat-aapl-cash-v1",
+            strategy_version_id="strat-aapl-cash-v1",
+        )
+
+        self.assertEqual(job.context.queue_name(), "stakes:optimization")
+        self.assertEqual(
+            job.request_key(),
+            "platform-account-id:opt-strat-aapl-cash-v1:optimization",
         )
 
     def test_order_preview_job_request_key(self) -> None:
