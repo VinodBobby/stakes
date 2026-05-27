@@ -13,6 +13,7 @@ from app.alpaca import (
     StaticAlpacaPaperOrdersGateway,
     default_alpaca_paper_orders_gateway,
 )
+from app.audit_events import record_audit_event
 from app.config import settings
 from app.decisions import sample_single_stock_decision
 from app.order_previews import sample_paper_order_preview
@@ -367,6 +368,16 @@ def submit_paper_order(
         reconciled_at=None,
     )
     active_store.upsert(order)
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        actor_type="user",
+        actor_id=request.approver_user_id,
+        action="paper_order.submitted",
+        object_type="paper_order",
+        object_id=order.paper_order_id,
+        reason_codes=["CLIENT_ORDER_ID_RECORDED"],
+        occurred_at=order.submitted_at,
+    )
     return order
 
 

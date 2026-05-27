@@ -656,6 +656,7 @@ def audit_events(
         "order_preview.created",
         "paper_order.submitted",
         "alpaca.request_recorded",
+        "broker_fallback.used",
     ]
     | None = None,
     object_type: Literal[
@@ -667,6 +668,7 @@ def audit_events(
         "order_preview",
         "paper_order",
         "alpaca_request",
+        "broker_fallback_policy",
     ]
     | None = None,
     outcome: Literal["succeeded", "blocked", "failed"] | None = None,

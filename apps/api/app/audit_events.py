@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Literal, Protocol
 
+import psycopg
+from psycopg.types.json import Jsonb
+
+from app.config import settings
 from app.schemas import AlpacaRequestMetadataResponse, AuditEventResponse
 
 AuditAction = Literal[
@@ -31,6 +35,110 @@ AuditObjectType = Literal[
 AuditOutcome = Literal["succeeded", "blocked", "failed"]
 
 
+class AuditEventRepository(Protocol):
+    def upsert(self, event: AuditEventResponse) -> None: ...
+
+    def list_for_account(
+        self,
+        platform_account_id: str,
+    ) -> list[AuditEventResponse]: ...
+
+
+class MemoryAuditEventStore:
+    """In-process audit event store for unit tests and local auth mode."""
+
+    def __init__(self) -> None:
+        self._events: dict[str, AuditEventResponse] = {}
+
+    def upsert(self, event: AuditEventResponse) -> None:
+        self._events.setdefault(event.audit_event_id, event)
+
+    def list_for_account(self, platform_account_id: str) -> list[AuditEventResponse]:
+        return sorted(
+            (
+                event
+                for event in self._events.values()
+                if event.platform_account_id == platform_account_id
+            ),
+            key=lambda event: (event.occurred_at, event.audit_event_id),
+        )
+
+    def clear(self) -> None:
+        self._events.clear()
+
+
+class PostgresAuditEventStore:
+    """Postgres-backed trading audit event store."""
+
+    def __init__(self, database_url: str) -> None:
+        self.database_url = database_url
+
+    def upsert(self, event: AuditEventResponse) -> None:
+        row = _audit_event_row(event)
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into audit_events (
+                      id,
+                      platform_account_id,
+                      supabase_user_id,
+                      supabase_profile_id,
+                      connected_broker_account_id,
+                      broker_credential_id,
+                      credential_source,
+                      event_type,
+                      actor_user_id,
+                      action,
+                      resource_type,
+                      resource_id,
+                      metadata,
+                      created_at
+                    )
+                    values (
+                      %(id)s,
+                      %(platform_account_id)s,
+                      %(supabase_user_id)s,
+                      %(supabase_profile_id)s,
+                      %(connected_broker_account_id)s,
+                      %(broker_credential_id)s,
+                      %(credential_source)s,
+                      %(event_type)s,
+                      %(actor_user_id)s,
+                      %(action)s,
+                      %(resource_type)s,
+                      %(resource_id)s,
+                      %(metadata)s,
+                      %(created_at)s
+                    )
+                    on conflict (id) do nothing
+                    """,
+                    row,
+                )
+
+    def list_for_account(self, platform_account_id: str) -> list[AuditEventResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select metadata
+                    from audit_events
+                    where platform_account_id = %s
+                    order by created_at, id
+                    """,
+                    (platform_account_id,),
+                )
+                rows = cursor.fetchall()
+        return [AuditEventResponse.model_validate(row[0]) for row in rows]
+
+    def _connect(self) -> psycopg.Connection:
+        return psycopg.connect(self.database_url, connect_timeout=2)
+
+
+_memory_audit_event_store = MemoryAuditEventStore()
+_postgres_audit_event_store: PostgresAuditEventStore | None = None
+
+
 def _timestamp(minutes: int = 0) -> str:
     return (
         datetime(2026, 5, 13, 15, 40, tzinfo=UTC) + timedelta(minutes=minutes)
@@ -42,7 +150,27 @@ def _stable_key(parts: list[str]) -> str:
     return hashlib.sha256(encoded).hexdigest()[:16]
 
 
-def record_audit_event(
+def default_audit_event_store() -> AuditEventRepository:
+    if settings.audit_event_store == "memory":
+        return _memory_audit_event_store
+    if settings.audit_event_store != "postgres":
+        raise RuntimeError("STAKES_AUDIT_EVENT_STORE must be memory or postgres")
+
+    global _postgres_audit_event_store
+    if _postgres_audit_event_store is None:
+        _postgres_audit_event_store = PostgresAuditEventStore(settings.database_url)
+    return _postgres_audit_event_store
+
+
+def reset_audit_event_store() -> None:
+    _memory_audit_event_store.clear()
+
+
+def _active_store(store: AuditEventRepository | None) -> AuditEventRepository:
+    return store or default_audit_event_store()
+
+
+def _build_audit_event(
     *,
     platform_account_id: str,
     action: AuditAction,
@@ -83,6 +211,36 @@ def record_audit_event(
     )
 
 
+def record_audit_event(
+    *,
+    platform_account_id: str,
+    action: AuditAction,
+    object_type: AuditObjectType,
+    object_id: str,
+    actor_type: Literal["user", "system", "provider"] = "system",
+    actor_id: str = "stakes-api",
+    outcome: AuditOutcome = "succeeded",
+    reason_codes: list[str] | None = None,
+    request_metadata: AlpacaRequestMetadataResponse | None = None,
+    occurred_at: str | None = None,
+    store: AuditEventRepository | None = None,
+) -> AuditEventResponse:
+    event = _build_audit_event(
+        platform_account_id=platform_account_id,
+        action=action,
+        object_type=object_type,
+        object_id=object_id,
+        actor_type=actor_type,
+        actor_id=actor_id,
+        outcome=outcome,
+        reason_codes=reason_codes,
+        request_metadata=request_metadata,
+        occurred_at=occurred_at,
+    )
+    _active_store(store).upsert(event)
+    return event
+
+
 def _alpaca_request_metadata() -> AlpacaRequestMetadataResponse:
     return AlpacaRequestMetadataResponse(
         provider="ALPACA",
@@ -96,7 +254,7 @@ def _alpaca_request_metadata() -> AlpacaRequestMetadataResponse:
 
 def sample_audit_events(platform_account_id: str) -> list[AuditEventResponse]:
     return [
-        record_audit_event(
+        _build_audit_event(
             platform_account_id=platform_account_id,
             actor_type="user",
             actor_id="admin-operator",
@@ -106,7 +264,7 @@ def sample_audit_events(platform_account_id: str) -> list[AuditEventResponse]:
             reason_codes=["STRATEGY_VERSION_CREATED"],
             occurred_at=_timestamp(0),
         ),
-        record_audit_event(
+        _build_audit_event(
             platform_account_id=platform_account_id,
             action="strategy.validation_completed",
             object_type="validation",
@@ -114,7 +272,7 @@ def sample_audit_events(platform_account_id: str) -> list[AuditEventResponse]:
             reason_codes=["RULE_SCHEMA_VALIDATED", "ASSET_VALIDATION_PASSED"],
             occurred_at=_timestamp(1),
         ),
-        record_audit_event(
+        _build_audit_event(
             platform_account_id=platform_account_id,
             action="decision.evaluated",
             object_type="decision",
@@ -123,7 +281,7 @@ def sample_audit_events(platform_account_id: str) -> list[AuditEventResponse]:
             reason_codes=["PORTFOLIO_STALE_OR_UNRECONCILED"],
             occurred_at=_timestamp(2),
         ),
-        record_audit_event(
+        _build_audit_event(
             platform_account_id=platform_account_id,
             action="backtest.completed",
             object_type="backtest",
@@ -131,7 +289,7 @@ def sample_audit_events(platform_account_id: str) -> list[AuditEventResponse]:
             reason_codes=["RAW_ALPACA_BARS_NOT_STORED"],
             occurred_at=_timestamp(3),
         ),
-        record_audit_event(
+        _build_audit_event(
             platform_account_id=platform_account_id,
             action="confidence.changed",
             object_type="confidence",
@@ -139,7 +297,7 @@ def sample_audit_events(platform_account_id: str) -> list[AuditEventResponse]:
             reason_codes=["CONFIDENCE_HISTORY_APPENDED"],
             occurred_at=_timestamp(4),
         ),
-        record_audit_event(
+        _build_audit_event(
             platform_account_id=platform_account_id,
             action="order_preview.created",
             object_type="order_preview",
@@ -148,7 +306,7 @@ def sample_audit_events(platform_account_id: str) -> list[AuditEventResponse]:
             reason_codes=["INSUFFICIENT_CASH_AFTER_BUFFER"],
             occurred_at=_timestamp(5),
         ),
-        record_audit_event(
+        _build_audit_event(
             platform_account_id=platform_account_id,
             action="paper_order.submitted",
             object_type="paper_order",
@@ -156,7 +314,7 @@ def sample_audit_events(platform_account_id: str) -> list[AuditEventResponse]:
             reason_codes=["CLIENT_ORDER_ID_RECORDED"],
             occurred_at=_timestamp(6),
         ),
-        record_audit_event(
+        _build_audit_event(
             platform_account_id=platform_account_id,
             actor_type="provider",
             actor_id="alpaca-paper",
@@ -176,8 +334,11 @@ def list_audit_events(
     action: AuditAction | None = None,
     object_type: AuditObjectType | None = None,
     outcome: AuditOutcome | None = None,
+    store: AuditEventRepository | None = None,
 ) -> list[AuditEventResponse]:
-    events = sample_audit_events(platform_account_id)
+    events = _active_store(store).list_for_account(platform_account_id)
+    if not events and store is None and settings.audit_event_store == "memory":
+        events = sample_audit_events(platform_account_id)
     if action is not None:
         events = [event for event in events if event.action == action]
     if object_type is not None:
@@ -185,3 +346,33 @@ def list_audit_events(
     if outcome is not None:
         events = [event for event in events if event.outcome == outcome]
     return events
+
+
+def _parse_timestamp(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _credential_source(event: AuditEventResponse) -> str:
+    if event.action == "broker_fallback.used":
+        return "env_paper_fallback"
+    return "none"
+
+
+def _audit_event_row(event: AuditEventResponse) -> dict[str, object]:
+    payload = event.model_dump(mode="json")
+    return {
+        "id": event.audit_event_id,
+        "platform_account_id": event.platform_account_id,
+        "supabase_user_id": event.actor_id if event.actor_type == "user" else None,
+        "supabase_profile_id": None,
+        "connected_broker_account_id": None,
+        "broker_credential_id": None,
+        "credential_source": _credential_source(event),
+        "event_type": event.action,
+        "actor_user_id": event.actor_id if event.actor_type == "user" else None,
+        "action": event.action,
+        "resource_type": event.object_type,
+        "resource_id": event.object_id,
+        "metadata": Jsonb(payload),
+        "created_at": _parse_timestamp(event.occurred_at),
+    }

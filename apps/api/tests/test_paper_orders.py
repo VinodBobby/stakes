@@ -6,6 +6,7 @@ from app.alpaca import (
     AlpacaOrderRecord,
     StaticAlpacaPaperOrdersGateway,
 )
+from app.audit_events import list_audit_events, reset_audit_event_store
 from app.decisions import build_single_stock_decision
 from app.main import app
 from app.order_previews import build_paper_order_preview
@@ -66,6 +67,9 @@ def _approval(preview_id: str) -> PaperOrderApprovalRequest:
 
 
 class PaperOrderSubmitTests(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_audit_event_store()
+
     def test_submits_paper_order_with_deterministic_client_order_id(self) -> None:
         preview = _approved_preview()
         store = PaperOrderStore()
@@ -95,6 +99,14 @@ class PaperOrderSubmitTests(unittest.TestCase):
         self.assertEqual(len(order.gate_summary), len(preview.gates))
         self.assertEqual(len(order.provider_request_metadata), 1)
         self.assertIsNone(order.reconciled_at)
+        audit_events = list_audit_events(
+            preview.platform_account_id,
+            action="paper_order.submitted",
+        )
+        self.assertEqual(
+            [event.object_id for event in audit_events],
+            [order.paper_order_id],
+        )
 
     def test_submit_is_idempotent_for_same_preview(self) -> None:
         preview = _approved_preview()
