@@ -14,22 +14,70 @@ PROFILE_COLUMNS = (
     "supabase_user_id,email,display_name,profile_type,status,"
     "assigned_platform_account_id,updated_at,created_at"
 )
+MEMBERSHIP_COLUMNS = "supabase_user_id,platform_account_id,role,status,created_at"
+PLATFORM_ACCOUNT_COLUMNS = (
+    "id,name,status,default_currency,created_at,allowed_asset_classes,"
+    "feature_flags,risk_limits,kill_switch"
+)
 
 
-def resolve_or_create_profile(
-    auth_context: AuthContext,
-    platform_accounts: list[PlatformAccountResponse],
-) -> UserProfileResponse:
-    if not settings.supabase_url or not settings.supabase_service_role_key:
-        raise HTTPException(
-            status_code=503,
-            detail="SUPABASE_PROFILE_STORE_NOT_CONFIGURED",
-        )
-
+def resolve_or_create_profile(auth_context: AuthContext) -> UserProfileResponse:
+    _require_profile_store()
     row = _get_profile(auth_context.user_id)
     if row is None:
         row = _create_profile(auth_context)
-    return _profile_from_row(row, platform_accounts)
+    memberships = _get_active_memberships(auth_context.user_id)
+    return _profile_from_row(row, memberships)
+
+
+def list_accessible_platform_accounts(
+    auth_context: AuthContext,
+) -> list[PlatformAccountResponse]:
+    _require_profile_store()
+    memberships = _get_active_memberships(auth_context.user_id)
+    platform_account_ids = _membership_account_ids(memberships)
+    if not platform_account_ids:
+        return []
+
+    rows = _get_platform_accounts(platform_account_ids)
+    member_counts = _get_member_counts(platform_account_ids)
+    accounts_by_id = {
+        row["id"]: _platform_account_from_row(row, member_counts.get(row["id"], 0))
+        for row in rows
+    }
+    return [
+        accounts_by_id[platform_account_id]
+        for platform_account_id in platform_account_ids
+        if platform_account_id in accounts_by_id
+    ]
+
+
+def list_account_membership_profiles(
+    platform_account_id: str,
+) -> list[UserProfileResponse]:
+    _require_profile_store()
+    memberships = _get_account_memberships(platform_account_id)
+    user_ids = _unique_ordered(
+        [membership["supabase_user_id"] for membership in memberships]
+    )
+    if not user_ids:
+        return []
+
+    profile_rows = _get_profiles_for_users(user_ids)
+    profiles_by_user_id = {row["supabase_user_id"]: row for row in profile_rows}
+    memberships_by_user_id = {
+        user_id: [
+            membership
+            for membership in memberships
+            if membership["supabase_user_id"] == user_id
+        ]
+        for user_id in user_ids
+    }
+    return [
+        _profile_from_row(profiles_by_user_id[user_id], memberships_by_user_id[user_id])
+        for user_id in user_ids
+        if user_id in profiles_by_user_id
+    ]
 
 
 def _get_profile(supabase_user_id: str) -> dict[str, Any] | None:
@@ -69,6 +117,80 @@ def _create_profile(auth_context: AuthContext) -> dict[str, Any]:
     return rows[0]
 
 
+def _get_active_memberships(supabase_user_id: str) -> list[dict[str, Any]]:
+    with _client() as client:
+        response = client.get(
+            "/rest/v1/account_memberships",
+            params={
+                "supabase_user_id": f"eq.{supabase_user_id}",
+                "status": "eq.active",
+                "select": MEMBERSHIP_COLUMNS,
+                "order": "created_at.asc",
+            },
+        )
+    _raise_profile_store_error(response)
+    return response.json()
+
+
+def _get_account_memberships(platform_account_id: str) -> list[dict[str, Any]]:
+    with _client() as client:
+        response = client.get(
+            "/rest/v1/account_memberships",
+            params={
+                "platform_account_id": f"eq.{platform_account_id}",
+                "status": "eq.active",
+                "select": MEMBERSHIP_COLUMNS,
+                "order": "created_at.asc",
+            },
+        )
+    _raise_profile_store_error(response)
+    return response.json()
+
+
+def _get_platform_accounts(platform_account_ids: list[str]) -> list[dict[str, Any]]:
+    with _client() as client:
+        response = client.get(
+            "/rest/v1/platform_accounts",
+            params={
+                "id": _in_filter(platform_account_ids),
+                "select": PLATFORM_ACCOUNT_COLUMNS,
+            },
+        )
+    _raise_profile_store_error(response)
+    return response.json()
+
+
+def _get_member_counts(platform_account_ids: list[str]) -> dict[str, int]:
+    with _client() as client:
+        response = client.get(
+            "/rest/v1/account_memberships",
+            params={
+                "platform_account_id": _in_filter(platform_account_ids),
+                "status": "eq.active",
+                "select": "platform_account_id",
+            },
+        )
+    _raise_profile_store_error(response)
+    counts = dict.fromkeys(platform_account_ids, 0)
+    for row in response.json():
+        platform_account_id = row["platform_account_id"]
+        counts[platform_account_id] = counts.get(platform_account_id, 0) + 1
+    return counts
+
+
+def _get_profiles_for_users(supabase_user_ids: list[str]) -> list[dict[str, Any]]:
+    with _client() as client:
+        response = client.get(
+            "/rest/v1/app_user_profiles",
+            params={
+                "supabase_user_id": _in_filter(supabase_user_ids),
+                "select": PROFILE_COLUMNS,
+            },
+        )
+    _raise_profile_store_error(response)
+    return response.json()
+
+
 def _client() -> httpx.Client:
     return httpx.Client(
         base_url=settings.supabase_url,
@@ -83,18 +205,17 @@ def _client() -> httpx.Client:
 
 def _profile_from_row(
     row: dict[str, Any],
-    platform_accounts: list[PlatformAccountResponse],
+    memberships: list[dict[str, Any]],
 ) -> UserProfileResponse:
     profile_type = row["profile_type"]
     assigned_account_id = row.get("assigned_platform_account_id")
-    accessible_account_ids = (
-        [account.id for account in platform_accounts]
-        if profile_type == "admin"
-        else [assigned_account_id]
-        if assigned_account_id
-        else []
+    accessible_account_ids = _membership_account_ids(memberships)
+    membership_roles = _membership_roles(memberships)
+    allowed_actions = _allowed_actions(
+        profile_type,
+        membership_roles,
+        bool(accessible_account_ids),
     )
-    allowed_actions = _allowed_actions(profile_type, bool(assigned_account_id))
     return UserProfileResponse(
         user_id=row["supabase_user_id"],
         email=row["email"],
@@ -109,8 +230,14 @@ def _profile_from_row(
     )
 
 
-def _allowed_actions(profile_type: str, has_assigned_account: bool) -> list[str]:
-    if profile_type == "admin":
+def _allowed_actions(
+    profile_type: str,
+    membership_roles: set[str],
+    has_account_access: bool,
+) -> list[str]:
+    if not has_account_access:
+        return []
+    if profile_type == "admin" or "admin" in membership_roles:
         return [
             "Switch account context",
             "Manage account users",
@@ -119,14 +246,16 @@ def _allowed_actions(profile_type: str, has_assigned_account: bool) -> list[str]
             "Approve paper orders",
             "Manage settings",
         ]
-    if not has_assigned_account:
-        return []
-    return [
-        "View assigned account",
-        "Create strategy drafts",
-        "Run decisions and backtests",
-        "View paper orders",
-    ]
+    allowed_actions = ["View assigned account"]
+    if membership_roles.intersection({"strategy_author", "reviewer"}):
+        allowed_actions.extend(
+            ["Create strategy drafts", "Run decisions and backtests"]
+        )
+    if membership_roles.intersection({"operator", "trader_approver", "auditor"}):
+        allowed_actions.append("View paper orders")
+    if "trader_approver" in membership_roles:
+        allowed_actions.append("Approve paper orders")
+    return allowed_actions
 
 
 def _restricted_actions(allowed_actions: list[str]) -> list[str]:
@@ -152,6 +281,56 @@ def _display_name_from_email(email: str) -> str:
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _platform_account_from_row(
+    row: dict[str, Any],
+    member_count: int,
+) -> PlatformAccountResponse:
+    return PlatformAccountResponse(
+        id=row["id"],
+        name=row["name"],
+        status=row["status"],
+        default_currency=row["default_currency"],
+        created_at=row["created_at"],
+        allowed_asset_classes=list(row["allowed_asset_classes"]),
+        feature_flags=list(row["feature_flags"]),
+        risk_limits=dict(row["risk_limits"]),
+        member_count=member_count,
+        kill_switch=row["kill_switch"],
+    )
+
+
+def _membership_account_ids(memberships: list[dict[str, Any]]) -> list[str]:
+    return _unique_ordered(
+        [membership["platform_account_id"] for membership in memberships]
+    )
+
+
+def _membership_roles(memberships: list[dict[str, Any]]) -> set[str]:
+    return {membership["role"] for membership in memberships}
+
+
+def _unique_ordered(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    unique_values: list[str] = []
+    for value in values:
+        if value not in seen:
+            seen.add(value)
+            unique_values.append(value)
+    return unique_values
+
+
+def _in_filter(values: list[str]) -> str:
+    return f"in.({','.join(values)})"
+
+
+def _require_profile_store() -> None:
+    if not settings.supabase_url or not settings.supabase_service_role_key:
+        raise HTTPException(
+            status_code=503,
+            detail="SUPABASE_PROFILE_STORE_NOT_CONFIGURED",
+        )
 
 
 def _raise_profile_store_error(response: httpx.Response) -> None:

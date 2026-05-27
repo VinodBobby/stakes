@@ -5,7 +5,11 @@ import httpx
 from app.auth import AuthContext
 from app.config import settings
 from app.identity import PLATFORM_ACCOUNTS
-from app.supabase_profiles import resolve_or_create_profile
+from app.supabase_profiles import (
+    list_accessible_platform_accounts,
+    list_account_membership_profiles,
+    resolve_or_create_profile,
+)
 from fastapi import HTTPException
 
 
@@ -45,30 +49,18 @@ class SupabaseProfileTests(unittest.TestCase):
                 path: str,
                 params: dict[str, str],
             ) -> httpx.Response:
-                return httpx.Response(
-                    200,
-                    json=[
-                        {
-                            "supabase_user_id": "00000000-0000-0000-0000-000000000001",
-                            "email": "analyst@example.com",
-                            "display_name": "Analyst",
-                            "profile_type": "regular_user",
-                            "status": "active",
-                            "assigned_platform_account_id": PLATFORM_ACCOUNTS[0].id,
-                            "updated_at": "2026-05-27T04:00:00Z",
-                            "created_at": "2026-05-27T04:00:00Z",
-                        }
-                    ],
-                    request=httpx.Request("GET", f"https://project-ref.supabase.co{path}"),
-                )
+                if path == "/rest/v1/app_user_profiles":
+                    return _response(path, [_profile_row()])
+                if path == "/rest/v1/account_memberships":
+                    return _response(path, [_membership_row(role="strategy_author")])
+                return _response(path, [])
 
         with patch("app.supabase_profiles.httpx.Client", ProfileClientStub):
             profile = resolve_or_create_profile(
                 auth_context(
                     "00000000-0000-0000-0000-000000000001",
                     "analyst@example.com",
-                ),
-                PLATFORM_ACCOUNTS,
+                )
             )
 
         self.assertEqual(profile.profile_type, "regular_user")
@@ -76,7 +68,85 @@ class SupabaseProfileTests(unittest.TestCase):
             profile.accessible_platform_account_ids,
             [PLATFORM_ACCOUNTS[0].id],
         )
-        self.assertIn("View assigned account", profile.allowed_actions)
+        self.assertIn("Create strategy drafts", profile.allowed_actions)
+
+    def test_lists_only_membership_scoped_platform_accounts(self) -> None:
+        class ProfileClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "ProfileClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                path: str,
+                params: dict[str, str],
+            ) -> httpx.Response:
+                if (
+                    path == "/rest/v1/account_memberships"
+                    and "supabase_user_id" in params
+                ):
+                    return _response(path, [_membership_row()])
+                if path == "/rest/v1/platform_accounts":
+                    return _response(
+                        path,
+                        [_platform_account_row(PLATFORM_ACCOUNTS[0])],
+                    )
+                if path == "/rest/v1/account_memberships":
+                    return _response(path, [_membership_row()])
+                return _response(path, [])
+
+        with patch("app.supabase_profiles.httpx.Client", ProfileClientStub):
+            accounts = list_accessible_platform_accounts(
+                auth_context(
+                    "00000000-0000-0000-0000-000000000001",
+                    "analyst@example.com",
+                )
+            )
+
+        self.assertEqual(
+            [account.id for account in accounts],
+            [PLATFORM_ACCOUNTS[0].id],
+        )
+        self.assertEqual(accounts[0].member_count, 1)
+
+    def test_lists_account_users_from_memberships(self) -> None:
+        class ProfileClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "ProfileClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                path: str,
+                params: dict[str, str],
+            ) -> httpx.Response:
+                if path == "/rest/v1/account_memberships":
+                    return _response(path, [_membership_row(role="auditor")])
+                if path == "/rest/v1/app_user_profiles":
+                    return _response(path, [_profile_row()])
+                return _response(path, [])
+
+        with patch("app.supabase_profiles.httpx.Client", ProfileClientStub):
+            profiles = list_account_membership_profiles(PLATFORM_ACCOUNTS[0].id)
+
+        self.assertEqual(
+            [profile.user_id for profile in profiles],
+            [_profile_row()["supabase_user_id"]],
+        )
+        self.assertEqual(
+            profiles[0].accessible_platform_account_ids,
+            [PLATFORM_ACCOUNTS[0].id],
+        )
 
     def test_creates_profile_when_missing(self) -> None:
         class ProfileClientStub:
@@ -96,11 +166,7 @@ class SupabaseProfileTests(unittest.TestCase):
                 path: str,
                 params: dict[str, str],
             ) -> httpx.Response:
-                return httpx.Response(
-                    200,
-                    json=[],
-                    request=httpx.Request("GET", f"https://project-ref.supabase.co{path}"),
-                )
+                return _response(path, [])
 
             def post(
                 self,
@@ -110,21 +176,17 @@ class SupabaseProfileTests(unittest.TestCase):
                 headers: dict[str, str],
             ) -> httpx.Response:
                 self.__class__.posts.append(json)
-                return httpx.Response(
-                    201,
-                    json=[
-                        {
-                            "supabase_user_id": json["supabase_user_id"],
-                            "email": json["email"],
-                            "display_name": json["display_name"],
-                            "profile_type": "regular_user",
-                            "status": "active",
-                            "assigned_platform_account_id": None,
-                            "updated_at": "2026-05-27T04:00:00Z",
-                            "created_at": "2026-05-27T04:00:00Z",
-                        }
+                return _response(
+                    path,
+                    [
+                        _profile_row(
+                            supabase_user_id=json["supabase_user_id"],
+                            email=json["email"],
+                            display_name=json["display_name"],
+                            assigned_platform_account_id=None,
+                        )
                     ],
-                    request=httpx.Request("POST", f"https://project-ref.supabase.co{path}"),
+                    method="POST",
                 )
 
         with patch("app.supabase_profiles.httpx.Client", ProfileClientStub):
@@ -132,8 +194,7 @@ class SupabaseProfileTests(unittest.TestCase):
                 auth_context(
                     "00000000-0000-0000-0000-000000000002",
                     "new.user@example.com",
-                ),
-                PLATFORM_ACCOUNTS,
+                )
             )
 
         self.assertEqual(ProfileClientStub.posts[0]["display_name"], "New User")
@@ -148,8 +209,7 @@ class SupabaseProfileTests(unittest.TestCase):
                 auth_context(
                     "00000000-0000-0000-0000-000000000003",
                     "blocked@example.com",
-                ),
-                PLATFORM_ACCOUNTS,
+                )
             )
 
         self.assertEqual(error.exception.status_code, 503)
@@ -157,3 +217,53 @@ class SupabaseProfileTests(unittest.TestCase):
             error.exception.detail,
             "SUPABASE_PROFILE_STORE_NOT_CONFIGURED",
         )
+
+
+def _profile_row(
+    *,
+    supabase_user_id: str = "00000000-0000-0000-0000-000000000001",
+    email: str = "analyst@example.com",
+    display_name: str = "Analyst",
+    assigned_platform_account_id: str | None = None,
+) -> dict[str, object]:
+    return {
+        "supabase_user_id": supabase_user_id,
+        "email": email,
+        "display_name": display_name,
+        "profile_type": "regular_user",
+        "status": "active",
+        "assigned_platform_account_id": assigned_platform_account_id,
+        "updated_at": "2026-05-27T04:00:00Z",
+        "created_at": "2026-05-27T04:00:00Z",
+    }
+
+
+def _membership_row(
+    *,
+    role: str = "auditor",
+    platform_account_id: str = PLATFORM_ACCOUNTS[0].id,
+) -> dict[str, object]:
+    return {
+        "supabase_user_id": "00000000-0000-0000-0000-000000000001",
+        "platform_account_id": platform_account_id,
+        "role": role,
+        "status": "active",
+        "created_at": "2026-05-27T04:00:00Z",
+    }
+
+
+def _platform_account_row(account) -> dict[str, object]:
+    return account.model_dump(mode="json", exclude={"member_count"})
+
+
+def _response(
+    path: str,
+    payload: list[dict[str, object]],
+    *,
+    method: str = "GET",
+) -> httpx.Response:
+    return httpx.Response(
+        200 if method == "GET" else 201,
+        json=payload,
+        request=httpx.Request(method, f"https://project-ref.supabase.co{path}"),
+    )

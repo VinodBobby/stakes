@@ -10,7 +10,11 @@ from app.schemas import (
     PlatformAccountResponse,
     UserProfileResponse,
 )
-from app.supabase_profiles import resolve_or_create_profile
+from app.supabase_profiles import (
+    list_accessible_platform_accounts,
+    list_account_membership_profiles,
+    resolve_or_create_profile,
+)
 
 PLATFORM_ACCOUNTS = [
     PlatformAccountResponse(
@@ -97,7 +101,7 @@ def current_user_profile() -> UserProfileResponse:
     if auth_context is None:
         return USER_PROFILES[0]
     if settings.auth_mode == "supabase":
-        return resolve_or_create_profile(auth_context, PLATFORM_ACCOUNTS)
+        return resolve_or_create_profile(auth_context)
 
     for profile in USER_PROFILES:
         if (
@@ -166,6 +170,10 @@ def set_active_platform_account(platform_account_id: str) -> MeResponse:
 
 
 def list_platform_accounts() -> list[PlatformAccountResponse]:
+    auth_context = get_current_auth_context()
+    if settings.auth_mode == "supabase" and auth_context is not None:
+        return list_accessible_platform_accounts(auth_context)
+
     profile = current_user_profile()
     return [
         account
@@ -183,6 +191,8 @@ def get_platform_account(platform_account_id: str) -> PlatformAccountResponse:
 
 def list_platform_account_users(platform_account_id: str) -> list[UserProfileResponse]:
     get_platform_account(platform_account_id)
+    if settings.auth_mode == "supabase" and get_current_auth_context() is not None:
+        return list_account_membership_profiles(platform_account_id)
     return [
         profile
         for profile in USER_PROFILES

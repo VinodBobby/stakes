@@ -113,6 +113,15 @@ class AuthTests(unittest.TestCase):
                 path: str,
                 params: dict[str, str],
             ) -> httpx.Response:
+                if path == "/rest/v1/account_memberships":
+                    return httpx.Response(
+                        200,
+                        json=[],
+                        request=httpx.Request(
+                            "GET",
+                            f"https://project-ref.supabase.co{path}",
+                        ),
+                    )
                 return httpx.Response(
                     200,
                     json=[
