@@ -26,8 +26,12 @@ class Settings:
             "SUPABASE_PUBLISHABLE_KEY",
             os.getenv("NEXT_PUBLIC_SUPABASE_ANON_KEY", ""),
         )
+        self.supabase_service_role_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
         self.supabase_auth_timeout_seconds = float(
             os.getenv("SUPABASE_AUTH_TIMEOUT_SECONDS", "5")
+        )
+        self.supabase_profile_timeout_seconds = float(
+            os.getenv("SUPABASE_PROFILE_TIMEOUT_SECONDS", "5")
         )
         self.alpaca: AlpacaSettings = load_alpaca_settings()
 

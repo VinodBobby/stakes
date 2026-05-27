@@ -3,12 +3,14 @@ from __future__ import annotations
 from fastapi import HTTPException
 
 from app.auth import get_current_auth_context
+from app.config import settings
 from app.schemas import (
     ConnectedAccountResponse,
     MeResponse,
     PlatformAccountResponse,
     UserProfileResponse,
 )
+from app.supabase_profiles import resolve_or_create_profile
 
 PLATFORM_ACCOUNTS = [
     PlatformAccountResponse(
@@ -94,6 +96,8 @@ def current_user_profile() -> UserProfileResponse:
     auth_context = get_current_auth_context()
     if auth_context is None:
         return USER_PROFILES[0]
+    if settings.auth_mode == "supabase":
+        return resolve_or_create_profile(auth_context, PLATFORM_ACCOUNTS)
 
     for profile in USER_PROFILES:
         if (

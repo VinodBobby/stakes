@@ -13,6 +13,7 @@ class AuthTests(unittest.TestCase):
         self.original_local_auth_token = settings.local_auth_token
         self.original_supabase_url = settings.supabase_url
         self.original_supabase_publishable_key = settings.supabase_publishable_key
+        self.original_supabase_service_role_key = settings.supabase_service_role_key
         settings.auth_mode = "local"
         settings.local_auth_token = "local-test-token"
 
@@ -21,6 +22,7 @@ class AuthTests(unittest.TestCase):
         settings.local_auth_token = self.original_local_auth_token
         settings.supabase_url = self.original_supabase_url
         settings.supabase_publishable_key = self.original_supabase_publishable_key
+        settings.supabase_service_role_key = self.original_supabase_service_role_key
 
     def test_health_remains_public(self) -> None:
         client = TestClient(app)
@@ -63,6 +65,7 @@ class AuthTests(unittest.TestCase):
         settings.auth_mode = "supabase"
         settings.supabase_url = "https://project-ref.supabase.co"
         settings.supabase_publishable_key = "sb_publishable_test"
+        settings.supabase_service_role_key = "sb_service_role_test"
         client = TestClient(app)
         auth_response = httpx.Response(
             200,
@@ -95,7 +98,42 @@ class AuthTests(unittest.TestCase):
                 self.__class__.last_headers = headers
                 return auth_response
 
-        with patch("app.auth.httpx.AsyncClient", SupabaseAuthClientStub):
+        class SupabaseProfileClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SupabaseProfileClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                path: str,
+                params: dict[str, str],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "supabase_user_id": "user-123",
+                            "email": "operator@example.com",
+                            "display_name": "Operator",
+                            "profile_type": "regular_user",
+                            "status": "active",
+                            "assigned_platform_account_id": None,
+                            "updated_at": "2026-05-27T04:00:00Z",
+                            "created_at": "2026-05-27T04:00:00Z",
+                        }
+                    ],
+                    request=httpx.Request("GET", f"https://project-ref.supabase.co{path}"),
+                )
+
+        with (
+            patch("app.auth.httpx.AsyncClient", SupabaseAuthClientStub),
+            patch("app.supabase_profiles.httpx.Client", SupabaseProfileClientStub),
+        ):
             response = client.get(
                 "/me",
                 headers={"Authorization": "Bearer supabase-session-jwt"},
