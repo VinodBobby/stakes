@@ -1,0 +1,95 @@
+from AlgorithmImports import *
+
+
+class StakesMaterializedStrategy(QCAlgorithm):
+    def Initialize(self):
+        self.SetStartDate(2021, 1, 1)
+        self.SetEndDate(2025, 12, 31)
+        self.SetCash(100000)
+
+        self.primary_symbol = self.AddEquity(
+            $PRIMARY_SYMBOL,
+            Resolution.Daily,
+        ).Symbol
+        self.secondary_symbol = self.AddEquity(
+            $SECONDARY_SYMBOL,
+            Resolution.Daily,
+        ).Symbol
+        self.cash_buffer = $CASH_BUFFER / 100
+        self.primary_target_allocation = $PRIMARY_TARGET_ALLOCATION / 100
+        self.secondary_target_allocation = $SECONDARY_TARGET_ALLOCATION / 100
+        self.rebalance_threshold = $REBALANCE_DRIFT_THRESHOLD / 100
+
+        self.primary_momentum = self.ROC(
+            self.primary_symbol,
+            $RELATIVE_STRENGTH_LOOKBACK_DAYS,
+            Resolution.Daily,
+        )
+        self.secondary_momentum = self.ROC(
+            self.secondary_symbol,
+            $RELATIVE_STRENGTH_LOOKBACK_DAYS,
+            Resolution.Daily,
+        )
+        self.cash_defense_average = self.SMA(
+            self.primary_symbol,
+            $CASH_DEFENSE_MOVING_AVERAGE_DAYS,
+            Resolution.Daily,
+        )
+        self.SetWarmUp(
+            max(
+                $RELATIVE_STRENGTH_LOOKBACK_DAYS,
+                $CASH_DEFENSE_MOVING_AVERAGE_DAYS,
+            )
+        )
+
+    def OnData(self, data):
+        if self.IsWarmingUp:
+            return
+        if not self.primary_momentum.IsReady or not self.secondary_momentum.IsReady:
+            return
+        if not self.cash_defense_average.IsReady:
+            return
+        if not data.ContainsKey(self.primary_symbol):
+            return
+
+        primary_price = self.Securities[self.primary_symbol].Price
+        if primary_price <= 0:
+            return
+
+        if primary_price < self.cash_defense_average.Current.Value:
+            self.Liquidate(self.primary_symbol)
+            self.Liquidate(self.secondary_symbol)
+            return
+
+        available_allocation = 1 - self.cash_buffer
+        if (
+            self.primary_momentum.Current.Value
+            >= self.secondary_momentum.Current.Value
+        ):
+            self._set_targets(
+                min(self.primary_target_allocation, available_allocation),
+                0,
+            )
+            return
+
+        self._set_targets(
+            0,
+            min(self.secondary_target_allocation, available_allocation),
+        )
+
+    def _set_targets(self, primary_target, secondary_target):
+        primary_current = self._current_allocation(self.primary_symbol)
+        secondary_current = self._current_allocation(self.secondary_symbol)
+
+        if abs(primary_current - primary_target) >= self.rebalance_threshold:
+            self.SetHoldings(self.primary_symbol, primary_target)
+        if abs(secondary_current - secondary_target) >= self.rebalance_threshold:
+            self.SetHoldings(self.secondary_symbol, secondary_target)
+
+    def _current_allocation(self, symbol):
+        if self.Portfolio.TotalPortfolioValue <= 0:
+            return 0
+        return (
+            self.Portfolio[symbol].HoldingsValue
+            / self.Portfolio.TotalPortfolioValue
+        )

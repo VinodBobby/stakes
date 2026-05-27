@@ -1,0 +1,56 @@
+from AlgorithmImports import *
+
+
+class StakesMaterializedStrategy(QCAlgorithm):
+    def Initialize(self):
+        self.SetStartDate(2021, 1, 1)
+        self.SetEndDate(2025, 12, 31)
+        self.SetCash(100000)
+
+        self.symbol = self.AddEquity($SYMBOL, Resolution.Daily).Symbol
+        self.cash_buffer = $CASH_BUFFER / 100
+        self.target_stock_allocation = $TARGET_STOCK_ALLOCATION / 100
+        self.rebalance_threshold = $REBALANCE_DRIFT_THRESHOLD / 100
+
+        self.entry_average = self.SMA(
+            self.symbol,
+            $ENTRY_MOVING_AVERAGE_DAYS,
+            Resolution.Daily,
+        )
+        self.exit_average = self.SMA(
+            self.symbol,
+            $EXIT_MOVING_AVERAGE_DAYS,
+            Resolution.Daily,
+        )
+        self.SetWarmUp(max($ENTRY_MOVING_AVERAGE_DAYS, $EXIT_MOVING_AVERAGE_DAYS))
+
+    def OnData(self, data):
+        if self.IsWarmingUp or not data.ContainsKey(self.symbol):
+            return
+        if not self.entry_average.IsReady or not self.exit_average.IsReady:
+            return
+
+        price = self.Securities[self.symbol].Price
+        if price <= 0:
+            return
+
+        holding = self.Portfolio[self.symbol]
+        max_stock_allocation = min(self.target_stock_allocation, 1 - self.cash_buffer)
+
+        if not holding.Invested and price > self.entry_average.Current.Value:
+            self.SetHoldings(self.symbol, max_stock_allocation)
+            return
+
+        if holding.Invested and price < self.exit_average.Current.Value:
+            self.Liquidate(self.symbol)
+            return
+
+        if holding.Invested and self.Portfolio.TotalPortfolioValue > 0:
+            current_allocation = (
+                holding.HoldingsValue / self.Portfolio.TotalPortfolioValue
+            )
+            if (
+                abs(current_allocation - max_stock_allocation)
+                >= self.rebalance_threshold
+            ):
+                self.SetHoldings(self.symbol, max_stock_allocation)
