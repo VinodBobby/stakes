@@ -762,6 +762,9 @@ class JobResponse(BaseModel):
     name: str
     status: Literal["queued", "running", "completed", "failed", "cancelled"]
     updated_at: str
+    progress_pct: int = Field(default=0, ge=0, le=100)
+    log_lines: list[str] = Field(default_factory=list)
+    result_summary: dict[str, str] = Field(default_factory=dict)
 
 
 class AlertResponse(BaseModel):

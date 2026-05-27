@@ -306,13 +306,35 @@ def list_jobs(platform_account_id: str) -> list[JobResponse]:
             name="Alpaca account sync",
             status="completed",
             updated_at="2026-05-13T15:20:00Z",
+            progress_pct=100,
+            log_lines=[
+                "Resolved account-scoped Alpaca credential reference",
+                "Fetched account cash, equity, and positions",
+                "Stored normalized portfolio snapshot",
+            ],
+            result_summary={
+                "freshness": "fresh",
+                "positions": "2",
+                "raw_payload_stored": "false",
+            },
         ),
         JobResponse(
             id=f"job-backtest-{platform_account_id[:8]}",
             platform_account_id=platform_account_id,
-            name="Backtest summary refresh",
-            status="completed",
+            name="LEAN backtest result refresh",
+            status="running",
             updated_at="2026-05-13T15:25:00Z",
+            progress_pct=72,
+            log_lines=[
+                "Queued LEAN backtest worker job",
+                "Materialized strategy project and historical data workspace",
+                "Waiting for normalized metrics and artifacts",
+            ],
+            result_summary={
+                "strategy_version": "strat-aapl-cash-v1",
+                "latest_stage": "parse_results",
+                "artifacts": "pending",
+            },
         ),
         JobResponse(
             id=f"job-confidence-{platform_account_id[:8]}",
@@ -320,6 +342,15 @@ def list_jobs(platform_account_id: str) -> list[JobResponse]:
             name="Confidence assessment refresh",
             status="running",
             updated_at="2026-05-13T15:30:00Z",
+            progress_pct=55,
+            log_lines=[
+                "Loaded latest validation evidence",
+                "Waiting for backtest scorecard input",
+            ],
+            result_summary={
+                "source": "SYSTEM_VALIDATION",
+                "score": "pending",
+            },
         ),
     ]
 

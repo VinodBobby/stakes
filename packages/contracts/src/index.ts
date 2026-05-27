@@ -467,6 +467,18 @@ export const JobStatusSchema = z.enum([
 ]);
 export type JobStatus = z.infer<typeof JobStatusSchema>;
 
+export const JobSummarySchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  name: z.string().min(1),
+  status: JobStatusSchema,
+  updatedAt: z.string().datetime(),
+  progressPct: z.number().int().min(0).max(100).default(0),
+  logLines: z.array(z.string()).default([]),
+  resultSummary: z.record(z.string()).default({}),
+});
+export type JobSummary = z.infer<typeof JobSummarySchema>;
+
 export const CreateBacktestRequestSchema = z.object({
   strategyVersionId: z.string().min(1),
   symbol: z.string().min(1).max(10),

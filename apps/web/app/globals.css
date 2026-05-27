@@ -1176,6 +1176,40 @@ code {
   min-width: 880px;
 }
 
+.progress-table .table-row {
+  grid-template-columns: 1.25fr 0.6fr 0.9fr 0.75fr 1.35fr 1.35fr;
+  min-width: 920px;
+}
+
+.progress-value {
+  display: block;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.progress-track {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  display: block;
+  height: 8px;
+  overflow: hidden;
+  width: 100%;
+}
+
+.progress-track span {
+  background: var(--success);
+  border-radius: inherit;
+  display: block;
+  height: 100%;
+}
+
+.job-log-cell,
+.job-result-cell {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .status-stack {
   display: flex;
   flex-wrap: wrap;

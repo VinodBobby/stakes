@@ -32,6 +32,18 @@ class OperationsTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, path)
             self.assertIsInstance(response.json(), list)
 
+    def test_jobs_include_progress_logs_and_result_summary(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(f"/accounts/{self.account_id}/jobs")
+
+        self.assertEqual(response.status_code, 200)
+        job = response.json()[1]
+        self.assertEqual(job["status"], "running")
+        self.assertGreater(job["progress_pct"], 0)
+        self.assertIn("Materialized strategy project", " ".join(job["log_lines"]))
+        self.assertEqual(job["result_summary"]["latest_stage"], "parse_results")
+
     def test_risk_settings_and_retention_are_account_scoped(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 

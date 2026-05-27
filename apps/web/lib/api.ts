@@ -119,6 +119,9 @@ export type JobSummary = {
   name: string;
   status: "queued" | "running" | "completed" | "failed" | "cancelled";
   updatedAt: string;
+  progressPct: number;
+  logLines: string[];
+  resultSummary: Record<string, string>;
 };
 
 export type AlertSummary = {

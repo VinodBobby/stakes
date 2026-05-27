@@ -284,6 +284,9 @@ type Job = {
   name: string;
   status: JobStatus;
   updatedAt: string;
+  progressPct?: number;
+  logLines?: string[];
+  resultSummary?: Record<string, string>;
 };
 
 const screenTemplates: ScreenTemplate[] = [
@@ -1075,6 +1078,9 @@ const jobs: Job[] = [
     name: "Alpaca account sync",
     status: "completed",
     updatedAt: "2026-05-10 13:35",
+    progressPct: 100,
+    logLines: ["Account metadata fetched", "Portfolio snapshot refreshed"],
+    resultSummary: { freshness: "fresh", positions: "2" },
   },
   {
     id: "job-backtest",
@@ -1082,6 +1088,9 @@ const jobs: Job[] = [
     name: "Backtest bt-001",
     status: "completed",
     updatedAt: "2026-05-10 12:48",
+    progressPct: 100,
+    logLines: ["LEAN project materialized", "Results parsed"],
+    resultSummary: { totalReturn: "18.4%", artifacts: "5" },
   },
   {
     id: "job-strategy-validation",
@@ -1089,6 +1098,9 @@ const jobs: Job[] = [
     name: "Strategy validation AAPL v1",
     status: "completed",
     updatedAt: "2026-05-13 15:00",
+    progressPct: 100,
+    logLines: ["Schema validated", "Risk policy evidence attached"],
+    resultSummary: { stage: "validated" },
   },
   {
     id: "job-etf-backtest",
@@ -1096,6 +1108,9 @@ const jobs: Job[] = [
     name: "Backtest bt-003",
     status: "running",
     updatedAt: "2026-05-10 13:39",
+    progressPct: 64,
+    logLines: ["Historical data cached", "LEAN runner active"],
+    resultSummary: { stage: "backtest_running" },
   },
 ];
 
@@ -1129,6 +1144,36 @@ const formatDate = (value: string) => {
     year: "numeric",
   }).format(dateValue);
 };
+
+const formatTime = (value: string) => {
+  const dateValue = new Date(value);
+  if (Number.isNaN(dateValue.getTime())) {
+    return value;
+  }
+  return new Intl.DateTimeFormat("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(dateValue);
+};
+
+const jobProgressPct = (job: Job) =>
+  Math.min(
+    Math.max(job.progressPct ?? (job.status === "completed" ? 100 : 0), 0),
+    100,
+  );
+
+const jobStatusTone = (status: JobStatus): "neutral" | "good" | "warn" => {
+  if (status === "completed") {
+    return "good";
+  }
+  if (status === "failed" || status === "cancelled") {
+    return "warn";
+  }
+  return "neutral";
+};
+
+const formatJobResultKey = (key: string) =>
+  key.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ").toLowerCase();
 
 const getStockMarketValue = (account: ConnectedAccount) =>
   account.positions.reduce(
@@ -1544,6 +1589,9 @@ export default function Home() {
     Deployment[]
   >([]);
   const [accountJobsState, setAccountJobsState] = useState<Job[]>([]);
+  const [isPollingProgress, setIsPollingProgress] = useState(false);
+  const [progressLastUpdatedAt, setProgressLastUpdatedAt] = useState("");
+  const [progressPollError, setProgressPollError] = useState("");
   const [accountAlertsState, setAccountAlertsState] = useState<AlertSummary[]>(
     [],
   );
@@ -1627,6 +1675,8 @@ export default function Home() {
           : deploymentsFromPaperOrders(paperOrderRows),
       );
       setAccountJobsState(jobRows as Job[]);
+      setProgressLastUpdatedAt(new Date().toISOString());
+      setProgressPollError("");
       setAccountAlertsState(alertRows);
       setAccountRiskPolicyState(riskPolicy);
       setAccountRiskChecksState(riskCheckRows);
@@ -1646,6 +1696,9 @@ export default function Home() {
       setAccountBacktestsState([]);
       setAccountDeploymentsState([]);
       setAccountJobsState([]);
+      setIsPollingProgress(false);
+      setProgressLastUpdatedAt("");
+      setProgressPollError("");
       setAccountAlertsState([]);
       setAccountRiskPolicyState(null);
       setAccountRiskChecksState([]);
@@ -1786,6 +1839,9 @@ export default function Home() {
         setSessionToken(null);
         setProfile(null);
         setStrategies([]);
+        setIsPollingProgress(false);
+        setProgressLastUpdatedAt("");
+        setProgressPollError("");
         return;
       }
 
@@ -1803,6 +1859,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!isLoggedIn || !profile) {
+      setIsPollingProgress(false);
       return;
     }
 
@@ -1814,6 +1871,61 @@ export default function Home() {
     if (accountId) {
       void loadAccountResources(accountId, sessionToken);
     }
+  }, [isLoggedIn, profile, selectedAdminAccountId, sessionToken]);
+
+  useEffect(() => {
+    if (!isLoggedIn || !profile) {
+      return;
+    }
+
+    const accountId =
+      profile.profileType === "admin"
+        ? selectedAdminAccountId
+        : profile.assignedPlatformAccountId;
+
+    if (!accountId) {
+      setIsPollingProgress(false);
+      return;
+    }
+
+    const resolvedAccountId = accountId;
+    let isCurrent = true;
+
+    async function pollProgress() {
+      setIsPollingProgress(true);
+      try {
+        const [jobRows, backtestRows] = await Promise.all([
+          stakesApi.jobs(resolvedAccountId, sessionToken),
+          stakesApi.backtests(resolvedAccountId, sessionToken),
+        ]);
+        if (!isCurrent) {
+          return;
+        }
+        setAccountJobsState(jobRows as Job[]);
+        setAccountBacktestsState(backtestRows.map(backtestFromApi));
+        setProgressLastUpdatedAt(new Date().toISOString());
+        setProgressPollError("");
+      } catch (error) {
+        if (!isCurrent) {
+          return;
+        }
+        setProgressPollError(
+          error instanceof Error ? error.message : "Unable to poll job progress.",
+        );
+      } finally {
+        if (isCurrent) {
+          setIsPollingProgress(false);
+        }
+      }
+    }
+
+    void pollProgress();
+    const intervalId = window.setInterval(pollProgress, 15000);
+
+    return () => {
+      isCurrent = false;
+      window.clearInterval(intervalId);
+    };
   }, [isLoggedIn, profile, selectedAdminAccountId, sessionToken]);
 
   // Show login screen if not logged in
@@ -2254,9 +2366,13 @@ export default function Home() {
                   account={activeAccount}
                   backtests={accountBacktests}
                   connectedAccount={accountConnectedAccounts[0]}
+                  isPollingProgress={isPollingProgress}
+                  jobs={accountJobs}
                   onCreateSingleStockStrategy={createSingleStockStrategy}
                   onCreateTwoStockStrategy={createTwoStockStrategy}
                   profile={profile}
+                  progressLastUpdatedAt={progressLastUpdatedAt}
+                  progressPollError={progressPollError}
                   strategies={accountStrategies}
                 />
               )}
@@ -2271,6 +2387,10 @@ export default function Home() {
               {activeScreenId === "backtest-lab" && (
                 <BacktestLabScreen
                   backtests={accountBacktests}
+                  isPollingProgress={isPollingProgress}
+                  jobs={accountJobs}
+                  progressLastUpdatedAt={progressLastUpdatedAt}
+                  progressPollError={progressPollError}
                   strategies={accountStrategies}
                 />
               )}
@@ -3810,9 +3930,17 @@ function StrategyRegistryScreen({
 
 function BacktestLabScreen({
   backtests,
+  isPollingProgress,
+  jobs,
+  progressLastUpdatedAt,
+  progressPollError,
   strategies,
 }: {
   backtests: Backtest[];
+  isPollingProgress: boolean;
+  jobs: Job[];
+  progressLastUpdatedAt: string;
+  progressPollError: string;
   strategies: Strategy[];
 }) {
   return (
@@ -3844,6 +3972,13 @@ function BacktestLabScreen({
           </label>
         </div>
       </section>
+      <JobProgressSection
+        backtests={backtests}
+        isPollingProgress={isPollingProgress}
+        jobs={jobs}
+        progressLastUpdatedAt={progressLastUpdatedAt}
+        progressPollError={progressPollError}
+      />
       <section className="surface">
         <h3>Recent Results</h3>
         <div className="table">
@@ -3904,6 +4039,107 @@ function BacktestLabScreen({
         </div>
       </section>
     </div>
+  );
+}
+
+function JobProgressSection({
+  backtests,
+  isPollingProgress,
+  jobs,
+  progressLastUpdatedAt,
+  progressPollError,
+}: {
+  backtests: Backtest[];
+  isPollingProgress: boolean;
+  jobs: Job[];
+  progressLastUpdatedAt: string;
+  progressPollError: string;
+}) {
+  const progressJobs = jobs.filter((job) =>
+    /backtest|confidence|optimization/i.test(job.name),
+  );
+  const activeJobs = progressJobs.filter((job) =>
+    job.status === "queued" || job.status === "running",
+  );
+  const completedJobs = progressJobs.filter((job) => job.status === "completed");
+  const failedJobs = progressJobs.filter(
+    (job) => job.status === "failed" || job.status === "cancelled",
+  );
+  const latestCompletedBacktest = backtests.find(
+    (backtest) => backtest.status === "completed",
+  );
+
+  return (
+    <section className="surface">
+      <div className="panel-heading">
+        <h3>Job Progress</h3>
+        <span className="step-indicator">
+          {isPollingProgress ? "Polling" : "Updated"}{" "}
+          {progressLastUpdatedAt
+            ? formatTime(progressLastUpdatedAt)
+            : "pending"}
+        </span>
+      </div>
+      <div className="summary-grid">
+        <Metric label="Active jobs" value={String(activeJobs.length)} />
+        <Metric label="Completed jobs" value={String(completedJobs.length)} />
+        <Metric label="Failed jobs" value={String(failedJobs.length)} />
+        <Metric
+          label="Latest result"
+          value={latestCompletedBacktest?.id ?? "pending"}
+        />
+      </div>
+      {progressPollError && (
+        <div className="login-error">{progressPollError}</div>
+      )}
+      <div className="table progress-table">
+        <div className="table-row table-head">
+          <span>Job</span>
+          <span>Status</span>
+          <span>Progress</span>
+          <span>Updated</span>
+          <span>Logs</span>
+          <span>Result</span>
+        </div>
+        {progressJobs.length === 0 ? (
+          <div className="table-row">
+            <span>No backtest jobs returned by the API</span>
+            <span />
+            <span />
+            <span />
+            <span />
+            <span />
+          </div>
+        ) : (
+          progressJobs.map((job) => (
+            <div className="table-row" key={job.id}>
+              <span>{job.name}</span>
+              <span>
+                <StatusChip
+                  label={job.status}
+                  tone={jobStatusTone(job.status)}
+                />
+              </span>
+              <span>
+                <span className="progress-value">{jobProgressPct(job)}%</span>
+                <span className="progress-track" aria-hidden="true">
+                  <span style={{ width: `${jobProgressPct(job)}%` }} />
+                </span>
+              </span>
+              <span>{formatDate(job.updatedAt)}</span>
+              <span className="job-log-cell">
+                {(job.logLines ?? []).slice(-2).join(" | ") || "No logs"}
+              </span>
+              <span className="job-result-cell">
+                {Object.entries(job.resultSummary ?? {})
+                  .map(([key, value]) => `${formatJobResultKey(key)}: ${value}`)
+                  .join(" | ") || "Pending"}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -4707,17 +4943,25 @@ function ResearchManagementScreen({
   account,
   backtests,
   connectedAccount,
+  isPollingProgress,
+  jobs,
   onCreateSingleStockStrategy,
   onCreateTwoStockStrategy,
   profile,
+  progressLastUpdatedAt,
+  progressPollError,
   strategies,
 }: {
   account?: PlatformAccountView;
   backtests: Backtest[];
   connectedAccount?: ConnectedAccount;
+  isPollingProgress: boolean;
+  jobs: Job[];
   onCreateSingleStockStrategy: (input: SingleStockBuilderInput) => void;
   onCreateTwoStockStrategy: (input: TwoStockBuilderInput) => void;
   profile: UserProfile;
+  progressLastUpdatedAt: string;
+  progressPollError: string;
   strategies: Strategy[];
 }) {
   const [selectedStrategyVersionId, setSelectedStrategyVersionId] = useState("");
@@ -5426,6 +5670,14 @@ function ResearchManagementScreen({
           )}
         </section>
       </div>
+
+      <JobProgressSection
+        backtests={backtests}
+        isPollingProgress={isPollingProgress}
+        jobs={jobs}
+        progressLastUpdatedAt={progressLastUpdatedAt}
+        progressPollError={progressPollError}
+      />
     </div>
   );
 }
