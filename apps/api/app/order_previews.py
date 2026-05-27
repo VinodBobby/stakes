@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import HTTPException
 
 from app.decisions import sample_single_stock_decision
+from app.kill_switch import kill_switch_reason_codes
 from app.portfolio import sample_current_portfolio
 from app.schemas import (
     OrderPreviewAllocationResponse,
@@ -111,6 +112,13 @@ def build_paper_order_preview(
         and portfolio.reconciliation_status == "reconciled"
         and all(holding.data_status == "fresh" for holding in portfolio.holdings)
     )
+    account_reason_codes = kill_switch_reason_codes(platform_account_id)
+    if (
+        portfolio.provider != "Alpaca"
+        or portfolio.provider_environment != "paper"
+        or portfolio.connected_financial_account_id != connected_financial_account_id
+    ):
+        account_reason_codes.append("ALPACA_PAPER_ACCOUNT_REQUIRED")
 
     gates = [
         _gate(
@@ -131,14 +139,7 @@ def build_paper_order_preview(
         ),
         _gate(
             "account",
-            []
-            if (
-                portfolio.provider == "Alpaca"
-                and portfolio.provider_environment == "paper"
-                and portfolio.connected_financial_account_id
-                == connected_financial_account_id
-            )
-            else ["ALPACA_PAPER_ACCOUNT_REQUIRED"],
+            account_reason_codes,
         ),
         _gate(
             "cash",

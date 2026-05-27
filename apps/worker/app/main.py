@@ -8,6 +8,7 @@ from app.consumer import RedisQueueConsumer, default_job_handlers
 from app.health import check_worker_readiness
 from app.job_store import PostgresWorkerJobStore
 from app.jobs import supported_queue_names
+from app.kill_switch import SupabaseKillSwitchGuard
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(settings.app_name)
@@ -34,6 +35,11 @@ def main() -> None:
         max_attempts=settings.worker_max_attempts,
         lock_ttl_seconds=settings.worker_lock_ttl_seconds,
         job_store=PostgresWorkerJobStore(settings.database_url),
+        kill_switch_guard=SupabaseKillSwitchGuard(
+            supabase_url=settings.supabase_url,
+            service_role_key=settings.supabase_service_role_key,
+            timeout_seconds=settings.supabase_timeout_seconds,
+        ),
         logger=logger,
     )
     logger.info("%s started queues=%s", settings.app_name, ",".join(consumer.queues))

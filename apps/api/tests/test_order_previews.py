@@ -68,6 +68,21 @@ class OrderPreviewTests(unittest.TestCase):
         self.assertIn("INSUFFICIENT_CASH_AFTER_BUFFER", body["rejection_reasons"])
         self.assertFalse(body["submitted"])
 
+    def test_endpoint_rejects_preview_when_kill_switch_is_armed(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.post(
+            "/accounts/7e15af42-8e5c-471f-bb25-8ef38cdd6887/strategies/strat-aapl-cash/order-preview"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["status"], "rejected")
+        self.assertIn("KILL_SWITCH_ACTIVE", body["rejection_reasons"])
+        account_gate = next(gate for gate in body["gates"] if gate["gate"] == "account")
+        self.assertEqual(account_gate["status"], "blocked")
+        self.assertIn("KILL_SWITCH_ACTIVE", account_gate["reason_codes"])
+
     def test_blocks_preview_when_portfolio_is_stale(self) -> None:
         platform_account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
         strategy = sample_strategy_versions(platform_account_id)[0]

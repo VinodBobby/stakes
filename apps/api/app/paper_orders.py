@@ -16,6 +16,7 @@ from app.alpaca import (
 from app.audit_events import record_audit_event
 from app.config import settings
 from app.decisions import sample_single_stock_decision
+from app.kill_switch import require_kill_switch_inactive
 from app.order_previews import sample_paper_order_preview
 from app.schemas import (
     PaperOrderApprovalRequest,
@@ -301,6 +302,10 @@ def submit_paper_order(
     store: PaperOrderRepository | None = None,
     gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
 ) -> PaperOrderResponse:
+    require_kill_switch_inactive(
+        platform_account_id,
+        blocked_action="paper_order.submit",
+    )
     builder = preview_builder or sample_paper_order_preview
     active_store = _active_store(store)
     active_gateway = gateway or _default_gateway

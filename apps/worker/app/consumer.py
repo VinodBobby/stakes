@@ -14,6 +14,7 @@ from app.jobs import (
     parse_worker_job,
     worker_job_retry_payload,
 )
+from app.kill_switch import KillSwitchActiveError, KillSwitchGuard
 
 JobHandler = Callable[[WorkerJobEnvelope], None]
 
@@ -50,6 +51,7 @@ class RedisQueueConsumer:
         max_attempts: int = 3,
         lock_ttl_seconds: int = 300,
         job_store: WorkerJobStore | None = None,
+        kill_switch_guard: KillSwitchGuard | None = None,
         dead_letter_queue: str = "stakes:dead_letter",
         logger: logging.Logger | None = None,
     ) -> None:
@@ -63,6 +65,7 @@ class RedisQueueConsumer:
         self.max_attempts = max_attempts
         self.lock_ttl_seconds = lock_ttl_seconds
         self.job_store = job_store
+        self.kill_switch_guard = kill_switch_guard
         self.dead_letter_queue = dead_letter_queue
         self.logger = logger or logging.getLogger(__name__)
 
@@ -100,6 +103,7 @@ class RedisQueueConsumer:
             handler = self.handlers.get(envelope.job_name)
             if handler is None:
                 raise ValueError(f"No handler registered for {envelope.job_name}")
+            self._enforce_kill_switch(envelope)
             handler(envelope)
             if self.job_store is not None:
                 self.job_store.succeed(envelope)
@@ -160,7 +164,10 @@ class RedisQueueConsumer:
             return True
 
         attempts = envelope.attempts + 1
-        final = attempts >= self.max_attempts
+        final = (
+            isinstance(error, KillSwitchActiveError)
+            or attempts >= self.max_attempts
+        )
         if self.job_store is not None:
             self.job_store.fail(envelope, error, attempts=attempts, final=final)
 
@@ -184,6 +191,11 @@ class RedisQueueConsumer:
                 nx=True,
             )
         )
+
+    def _enforce_kill_switch(self, envelope: WorkerJobEnvelope) -> None:
+        if envelope.job_name != "paper_execution" or self.kill_switch_guard is None:
+            return
+        self.kill_switch_guard.ensure_not_armed(envelope.platform_account_id)
 
 
 def default_job_handlers(logger: logging.Logger) -> dict[JobName, JobHandler]:

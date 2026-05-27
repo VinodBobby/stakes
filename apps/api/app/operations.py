@@ -11,6 +11,7 @@ from app.audit_events import list_audit_events
 from app.backtests import sample_backtest_results
 from app.config import settings
 from app.identity import get_platform_account
+from app.kill_switch import KILL_SWITCH_REASON_CODE
 from app.paper_orders import list_paper_orders
 from app.portfolio import sample_current_portfolio
 from app.schemas import (
@@ -364,8 +365,12 @@ def list_connected_account_positions(
 
 
 def list_deployments(platform_account_id: str) -> list[DeploymentResponse]:
-    get_platform_account(platform_account_id)
+    account = get_platform_account(platform_account_id)
     orders = list_paper_orders(platform_account_id)
+    kill_switch_armed = account.kill_switch == "armed"
+    rejection_reasons = ["INSUFFICIENT_CASH_AFTER_BUFFER"]
+    if kill_switch_armed:
+        rejection_reasons.insert(0, KILL_SWITCH_REASON_CODE)
     return [
         DeploymentResponse(
             id=f"dep-paper-{platform_account_id[:8]}",
@@ -374,16 +379,20 @@ def list_deployments(platform_account_id: str) -> list[DeploymentResponse]:
             strategy_version="v1",
             connected_account_name="Lab Alpaca Paper",
             allocation="$50,000",
-            status="ready" if not orders else "running",
+            status="paused"
+            if kill_switch_armed
+            else "ready"
+            if not orders
+            else "running",
             drift="n/a" if not orders else "1.8%",
             last_run="2026-05-13T15:05:00Z",
-            next_run="manual",
+            next_run="blocked by kill switch" if kill_switch_armed else "manual",
             preview_status="rejected",
             preview_side="buy",
             estimated_cash_impact="$236,189",
             projected_cash_allocation="0.0%",
             gate_summary="5 passed, 1 blocked",
-            rejection_reasons=["INSUFFICIENT_CASH_AFTER_BUFFER"],
+            rejection_reasons=rejection_reasons,
             paper_orders=[
                 DeploymentPaperOrderResponse(
                     client_order_id=order.client_order_id,

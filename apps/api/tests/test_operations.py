@@ -71,6 +71,19 @@ class OperationsTests(unittest.TestCase):
             all(not request["raw_payload_stored"] for request in response.json())
         )
 
+    def test_deployments_show_paused_when_kill_switch_is_armed(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(
+            "/accounts/7e15af42-8e5c-471f-bb25-8ef38cdd6887/deployments"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        deployment = response.json()[0]
+        self.assertEqual(deployment["status"], "paused")
+        self.assertEqual(deployment["next_run"], "blocked by kill switch")
+        self.assertIn("KILL_SWITCH_ACTIVE", deployment["rejection_reasons"])
+
     def test_settings_patch_persists_and_updates_risk_policy(self) -> None:
         store = MemoryOperationsStore()
 

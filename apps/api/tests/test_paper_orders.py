@@ -157,6 +157,29 @@ class PaperOrderSubmitTests(unittest.TestCase):
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertEqual(ctx.exception.detail["code"], "PREVIEW_STALE_OR_MISMATCHED")
 
+    def test_rejects_submit_when_kill_switch_is_armed_before_gateway_call(
+        self,
+    ) -> None:
+        store = PaperOrderStore()
+        gateway = StaticAlpacaPaperOrdersGateway()
+
+        def fail_if_called(_platform_account_id: str, _strategy_id: str):
+            self.fail("preview builder should not run when kill switch is armed")
+
+        with self.assertRaises(HTTPException) as ctx:
+            submit_paper_order(
+                platform_account_id="7e15af42-8e5c-471f-bb25-8ef38cdd6887",
+                strategy_id="strat-aapl-cash",
+                request=_approval("op-dec-strat-aapl-cash-v1"),
+                preview_builder=fail_if_called,
+                store=store,
+                gateway=gateway,
+            )
+
+        self.assertEqual(ctx.exception.status_code, 423)
+        self.assertEqual(ctx.exception.detail["code"], "KILL_SWITCH_ACTIVE")
+        self.assertEqual(gateway.submitted_orders, {})
+
     def test_rejects_submit_when_current_preview_is_rejected(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 

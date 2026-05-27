@@ -5,6 +5,7 @@ import unittest
 from app.consumer import RedisQueueConsumer
 from app.job_store import MemoryWorkerJobStore, WorkerJobRecord
 from app.jobs import WorkerJobEnvelope
+from app.kill_switch import KillSwitchActiveError
 
 
 class RedisQueueConsumerTests(unittest.TestCase):
@@ -256,11 +257,57 @@ class RedisQueueConsumerTests(unittest.TestCase):
 
         self.assertEqual(handled, ["job-1", "job-2"])
 
+    def test_paper_execution_job_is_blocked_when_kill_switch_is_armed(self) -> None:
+        handled: list[str] = []
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:paper_execution",
+                    json.dumps(
+                        {
+                            "id": "job-1",
+                            "job_name": "paper_execution",
+                            "request_key": "request-key",
+                            "platform_account_id": "platform-account-id",
+                            "requested_by_user_id": "user-id",
+                            "trace_id": "trace-id",
+                        }
+                    ),
+                )
+            ]
+        )
+        store = MemoryWorkerJobStore()
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:paper_execution"],
+            handlers={
+                "paper_execution": lambda envelope: handled.append(envelope.job_id)
+            },
+            poll_timeout_seconds=1,
+            job_store=store,
+            kill_switch_guard=ArmedKillSwitchGuard(),
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(handled, [])
+        self.assertEqual(store.records["request-key"].status, "failed")
+        self.assertEqual(store.records["request-key"].attempts, 1)
+        self.assertEqual(len(client.dead_letters), 1)
+        dead_letter = json.loads(client.dead_letters[0][1])
+        self.assertEqual(dead_letter["error_type"], "KillSwitchActiveError")
+
 
 def test_logger() -> logging.Logger:
     logger = logging.getLogger("worker-consumer-tests")
     logger.disabled = True
     return logger
+
+
+class ArmedKillSwitchGuard:
+    def ensure_not_armed(self, platform_account_id: str) -> None:
+        raise KillSwitchActiveError(platform_account_id)
 
 
 class FakeRedisClient:
