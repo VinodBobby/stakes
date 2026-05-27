@@ -1,0 +1,108 @@
+import json
+import unittest
+from datetime import UTC, datetime
+
+from app.automation.scheduler import (
+    AutomationDeploymentRecord,
+    AutomationScheduler,
+    MemoryAutomationDeploymentRepository,
+    build_automation_tick,
+)
+
+
+class AutomationSchedulerTests(unittest.TestCase):
+    now = datetime(2026, 5, 27, 14, 30, tzinfo=UTC)
+
+    def test_scheduler_enqueues_due_paper_deployment_once_per_tick_window(self) -> None:
+        deployment = _deployment(schedule="daily market open")
+        repository = MemoryAutomationDeploymentRepository([deployment])
+        queue = FakeRedisPushClient()
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
+
+        self.assertEqual(len(queue.items), 1)
+        queue_name, raw_payload = queue.items[0]
+        payload = json.loads(raw_payload)
+        self.assertEqual(queue_name, "stakes:paper_execution")
+        self.assertEqual(payload["job_name"], "paper_execution")
+        self.assertEqual(payload["platform_account_id"], "platform-account-id")
+        self.assertEqual(payload["requested_by_user_id"], "usr-admin")
+        self.assertEqual(
+            payload["request_key"],
+            "platform-account-id:dep-1:daily-market-open:2026-05-27:automation_tick",
+        )
+        self.assertEqual(
+            payload["payload"],
+            {
+                "automation_deployment_id": "dep-1",
+                "strategy_version_id": "strat-aapl-cash-v1",
+                "environment": "paper",
+                "mode": "automatic",
+                "schedule": "daily market open",
+                "tick_window": "daily-market-open:2026-05-27",
+                "trigger": "automation_scheduler",
+            },
+        )
+        self.assertEqual(len(repository.events), 1)
+
+    def test_scheduler_skips_manual_and_live_deployments(self) -> None:
+        repository = MemoryAutomationDeploymentRepository(
+            [
+                _deployment(deployment_id="dep-manual", schedule="manual"),
+                _deployment(deployment_id="dep-live", environment="live"),
+            ]
+        )
+        queue = FakeRedisPushClient()
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
+        self.assertEqual(queue.items, [])
+        self.assertEqual(repository.events, {})
+
+    def test_build_automation_tick_uses_system_actor_when_user_is_missing(self) -> None:
+        deployment = _deployment(supabase_user_id=None, schedule="hourly")
+
+        tick = build_automation_tick(deployment, self.now)
+
+        self.assertEqual(tick.job_payload["requested_by_user_id"], "system")
+        self.assertEqual(
+            tick.job_payload["request_key"],
+            "platform-account-id:dep-1:hourly:2026-05-27T14:automation_tick",
+        )
+        self.assertEqual(tick.event_payload["tick_window"], "hourly:2026-05-27T14")
+
+
+class FakeRedisPushClient:
+    def __init__(self) -> None:
+        self.items: list[tuple[str, str]] = []
+
+    def rpush(self, name: str, value: str) -> int:
+        self.items.append((name, value))
+        return len(self.items)
+
+
+def _deployment(
+    *,
+    deployment_id: str = "dep-1",
+    environment: str = "paper",
+    schedule: str = "daily market open",
+    supabase_user_id: str | None = "usr-admin",
+) -> AutomationDeploymentRecord:
+    return AutomationDeploymentRecord(
+        id=deployment_id,
+        platform_account_id="platform-account-id",
+        supabase_user_id=supabase_user_id,
+        supabase_profile_id="profile-id" if supabase_user_id else None,
+        strategy_version_id="strat-aapl-cash-v1",
+        environment=environment,
+        mode="automatic",
+        schedule=schedule,
+        caps={
+            "max_notional_per_order": 25_000,
+            "max_daily_notional": 50_000,
+            "max_daily_orders": 2,
+        },
+        deployment_config={},
+    )

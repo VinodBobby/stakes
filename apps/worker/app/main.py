@@ -1,8 +1,13 @@
 import logging
 import sys
+import time
 
 import redis
 
+from app.automation.scheduler import (
+    AutomationScheduler,
+    PostgresAutomationDeploymentRepository,
+)
 from app.config import settings
 from app.consumer import RedisQueueConsumer, default_job_handlers
 from app.health import check_worker_readiness
@@ -42,8 +47,32 @@ def main() -> None:
         ),
         logger=logger,
     )
+    scheduler = AutomationScheduler(
+        repository=PostgresAutomationDeploymentRepository(settings.database_url),
+        queue_client=client,
+    )
     logger.info("%s started queues=%s", settings.app_name, ",".join(consumer.queues))
-    consumer.run_forever(idle_sleep_seconds=settings.worker_idle_sleep_seconds)
+    last_scheduler_scan = 0.0
+    while True:
+        now = time.monotonic()
+        if (
+            now - last_scheduler_scan
+            >= settings.worker_automation_scheduler_interval_seconds
+        ):
+            last_scheduler_scan = now
+            try:
+                enqueued = scheduler.enqueue_due_ticks()
+                if enqueued:
+                    logger.info("enqueued automation ticks count=%s", enqueued)
+            except Exception:
+                logger.exception("automation scheduler scan failed")
+
+        did_work = consumer.poll_once()
+        if did_work:
+            continue
+
+        if settings.worker_idle_sleep_seconds > 0:
+            time.sleep(settings.worker_idle_sleep_seconds)
 
 
 if __name__ == "__main__":

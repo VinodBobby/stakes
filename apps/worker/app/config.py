@@ -29,6 +29,9 @@ class Settings:
         )
         self.worker_lock_ttl_seconds = int(os.getenv("WORKER_LOCK_TTL_SECONDS", "300"))
         self.worker_max_attempts = int(os.getenv("WORKER_MAX_ATTEMPTS", "3"))
+        self.worker_automation_scheduler_interval_seconds = float(
+            os.getenv("WORKER_AUTOMATION_SCHEDULER_INTERVAL_SECONDS", "30")
+        )
         self.supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
         self.supabase_service_role_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
         self.supabase_timeout_seconds = float(
