@@ -1,0 +1,162 @@
+import unittest
+
+from app.config import settings
+from app.evaluations import build_evaluation_scorecard
+from app.identity import current_user_profile
+from app.main import app
+from app.schemas import (
+    CreateEvaluationScorecardRequest,
+    EvaluationMetricSnapshotRequest,
+)
+from fastapi.testclient import TestClient
+
+
+class EvaluationScorecardTests(unittest.TestCase):
+    platform_account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
+    def setUp(self) -> None:
+        self.original_auth_mode = settings.auth_mode
+        self.original_local_auth_token = settings.local_auth_token
+        self.original_local_auth_user_id = settings.local_auth_user_id
+        self.original_local_auth_email = settings.local_auth_email
+        self.original_evaluation_scorecard_store = settings.evaluation_scorecard_store
+        settings.auth_mode = "local"
+        settings.local_auth_token = "local-test-token"
+        settings.local_auth_user_id = "usr-admin"
+        settings.local_auth_email = "admin@stakes.example.com"
+        settings.evaluation_scorecard_store = "memory"
+
+    def tearDown(self) -> None:
+        settings.auth_mode = self.original_auth_mode
+        settings.local_auth_token = self.original_local_auth_token
+        settings.local_auth_user_id = self.original_local_auth_user_id
+        settings.local_auth_email = self.original_local_auth_email
+        settings.evaluation_scorecard_store = self.original_evaluation_scorecard_store
+
+    def test_builds_passed_scorecard_with_reviewer_decision(self) -> None:
+        scorecard = build_evaluation_scorecard(
+            platform_account_id=self.platform_account_id,
+            strategy_id="strat-aapl-cash",
+            strategy_version_id="strat-aapl-cash-v1",
+            request=CreateEvaluationScorecardRequest(
+                backtest_run_id="bt-strat-aapl-cash-v1-aapl",
+                optimization_run_id="opt-strat-aapl-cash-v1",
+                reviewer_decision="approved",
+                reviewer_notes="Approved for paper evaluation.",
+                metrics=self.passing_metrics(),
+            ),
+            reviewer=current_user_profile(),
+        )
+
+        self.assertEqual(scorecard.verdict, "pass")
+        self.assertEqual(scorecard.score, 100)
+        self.assertEqual(scorecard.reviewer_decision.decision, "approved")
+        self.assertTrue(all(gate.status == "pass" for gate in scorecard.gates))
+        self.assertEqual(
+            scorecard.scorecard["thresholds"]["max_drawdown_pct"],
+            -20.0,
+        )
+
+    def test_failed_gates_block_passed_verdict(self) -> None:
+        metrics = self.passing_metrics().model_copy(
+            update={
+                "max_drawdown_pct": -25,
+                "missing_data_flags": ["AAPL_MISSING_2024_01_02"],
+            }
+        )
+        scorecard = build_evaluation_scorecard(
+            platform_account_id=self.platform_account_id,
+            strategy_id="strat-aapl-cash",
+            strategy_version_id="strat-aapl-cash-v1",
+            request=CreateEvaluationScorecardRequest(
+                backtest_run_id="bt-strat-aapl-cash-v1-aapl",
+                reviewer_decision="approved",
+                metrics=metrics,
+            ),
+            reviewer=current_user_profile(),
+        )
+
+        self.assertEqual(scorecard.verdict, "fail")
+        risk_gate = next(
+            gate for gate in scorecard.gates if gate.section == "risk_policy"
+        )
+        data_gate = next(
+            gate for gate in scorecard.gates if gate.section == "data_sufficiency"
+        )
+        self.assertEqual(risk_gate.status, "fail")
+        self.assertIn("MAX_DRAWDOWN_LIMIT_EXCEEDED", risk_gate.reason_codes)
+        self.assertEqual(data_gate.status, "fail")
+        self.assertIn("BACKTEST_DATA_MISSING", data_gate.reason_codes)
+
+    def test_create_and_read_evaluation_scorecard_endpoint(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.post(
+            f"/accounts/{self.platform_account_id}/strategies/strat-aapl-cash/"
+            "versions/strat-aapl-cash-v1/evaluation",
+            json={
+                "backtest_run_id": "bt-strat-aapl-cash-v1-aapl",
+                "optimization_run_id": "opt-strat-aapl-cash-v1",
+                "reviewer_decision": "approved",
+                "reviewer_notes": "Approved for paper mode.",
+                "metrics": self.passing_metrics().model_dump(mode="json"),
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+        body = response.json()
+        self.assertEqual(body["verdict"], "pass")
+        self.assertEqual(body["reviewer_decision"]["decision"], "approved")
+        self.assertEqual(body["strategy_version_id"], "strat-aapl-cash-v1")
+
+        detail_response = client.get(
+            f"/accounts/{self.platform_account_id}/evaluations/"
+            f"{body['evaluation_id']}"
+        )
+
+        self.assertEqual(detail_response.status_code, 200)
+        self.assertEqual(detail_response.json()["evaluation_id"], body["evaluation_id"])
+
+    def test_regular_user_cannot_create_reviewer_scorecard(self) -> None:
+        original_user_id = settings.local_auth_user_id
+        original_email = settings.local_auth_email
+        try:
+            settings.local_auth_user_id = "usr-analyst"
+            settings.local_auth_email = "analyst@stakes.example.com"
+            client = TestClient(
+                app,
+                headers={"Authorization": "Bearer local-test-token"},
+            )
+
+            response = client.post(
+                f"/accounts/{self.platform_account_id}/strategies/strat-aapl-cash/"
+                "versions/strat-aapl-cash-v1/evaluation",
+                json={
+                    "reviewer_decision": "approved",
+                    "metrics": self.passing_metrics().model_dump(mode="json"),
+                },
+            )
+        finally:
+            settings.local_auth_user_id = original_user_id
+            settings.local_auth_email = original_email
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["detail"], "RBAC_ROLE_REQUIRED")
+
+    def passing_metrics(self) -> EvaluationMetricSnapshotRequest:
+        return EvaluationMetricSnapshotRequest(
+            total_return_pct=12.5,
+            annualized_return_pct=4.2,
+            max_drawdown_pct=-8.4,
+            turnover_pct=18.0,
+            time_in_stock_pct=80.0,
+            time_in_cash_pct=20.0,
+            bar_count=252,
+            trade_count=8,
+            benchmark_return_pct=7.0,
+            confidence_score=72,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -26,6 +26,10 @@ class Settings:
             "STAKES_AUDIT_EVENT_STORE",
             "memory" if self.auth_mode == "local" else "postgres",
         ).lower()
+        self.evaluation_scorecard_store = os.getenv(
+            "STAKES_EVALUATION_SCORECARD_STORE",
+            "memory" if self.auth_mode == "local" else "postgres",
+        ).lower()
         self.local_auth_token = os.getenv("STAKES_LOCAL_AUTH_TOKEN", "")
         self.local_auth_user_id = os.getenv("STAKES_LOCAL_AUTH_USER_ID", "usr-admin")
         self.local_auth_email = os.getenv(

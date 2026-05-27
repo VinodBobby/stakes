@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr
 
@@ -509,6 +509,74 @@ class BacktestEquityCurvePointResponse(BaseModel):
     stock_allocation_pct: float
     cash_allocation_pct: float
     drawdown_pct: float
+
+
+class EvaluationMetricSnapshotRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    total_return_pct: float
+    annualized_return_pct: float
+    max_drawdown_pct: float = Field(le=0)
+    turnover_pct: float = Field(ge=0)
+    time_in_stock_pct: float = Field(ge=0, le=100)
+    time_in_cash_pct: float = Field(ge=0, le=100)
+    bar_count: int = Field(ge=0)
+    trade_count: int = Field(ge=0)
+    benchmark_return_pct: float | None = None
+    confidence_score: int = Field(ge=0, le=100)
+    missing_data_flags: list[str] = Field(default_factory=list)
+
+
+class CreateEvaluationScorecardRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    backtest_run_id: str | None = Field(default=None, min_length=1)
+    optimization_run_id: str | None = Field(default=None, min_length=1)
+    metrics: EvaluationMetricSnapshotRequest
+    reviewer_decision: Literal["approved", "needs_changes", "rejected"]
+    reviewer_notes: str | None = Field(default=None, max_length=500)
+    paper_mode_required: bool = True
+
+
+class EvaluationGateResponse(BaseModel):
+    section: Literal[
+        "backtest_quality",
+        "risk_policy",
+        "turnover_cost",
+        "data_sufficiency",
+        "trade_sufficiency",
+        "benchmark_comparison",
+        "ai_confidence",
+        "human_review",
+        "paper_mode",
+    ]
+    status: Literal["pass", "watch", "fail"]
+    reason_codes: list[str]
+    metric: str | None = None
+    actual_value: float | int | bool | None = None
+    threshold: str | None = None
+
+
+class EvaluationReviewerDecisionResponse(BaseModel):
+    decision: Literal["approved", "needs_changes", "rejected"]
+    decided_by_user_id: str
+    notes: str | None
+    decided_at: str
+
+
+class EvaluationScorecardResponse(BaseModel):
+    evaluation_id: str
+    platform_account_id: str
+    strategy_id: str
+    strategy_version_id: str
+    backtest_run_id: str | None
+    optimization_run_id: str | None
+    score: float
+    verdict: Literal["pass", "watch", "fail"]
+    gates: list[EvaluationGateResponse]
+    reviewer_decision: EvaluationReviewerDecisionResponse
+    scorecard: dict[str, Any]
+    created_at: str
 
 
 class StrategyComparisonItemResponse(BaseModel):

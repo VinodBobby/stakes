@@ -17,6 +17,10 @@ from app.comparisons import compare_strategies
 from app.confidence import sample_strategy_confidence_history
 from app.config import settings
 from app.decisions import sample_single_stock_decision
+from app.evaluations import (
+    create_evaluation_scorecard,
+    get_evaluation_scorecard,
+)
 from app.health import build_readiness
 from app.identity import (
     current_me,
@@ -71,8 +75,10 @@ from app.schemas import (
     ConnectedAccountResponse,
     CreateAlpacaBrokerCredentialRequest,
     CreateBacktestRequest,
+    CreateEvaluationScorecardRequest,
     CreateStrategyRequest,
     DeploymentResponse,
+    EvaluationScorecardResponse,
     HealthResponse,
     JobResponse,
     MeResponse,
@@ -135,6 +141,7 @@ app.add_middleware(
 ACCOUNT_READ_DEPENDENCIES = [Depends(require_account_access)]
 ACCOUNT_ADMIN_DEPENDENCIES = [Depends(require_account_role(Role.ADMIN))]
 ACCOUNT_OPERATOR_DEPENDENCIES = [Depends(require_account_role(Role.OPERATOR))]
+ACCOUNT_REVIEWER_DEPENDENCIES = [Depends(require_account_role(Role.REVIEWER))]
 ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES = [
     Depends(require_account_role(Role.STRATEGY_AUTHOR))
 ]
@@ -558,6 +565,40 @@ def strategy_confidence_history(
     strategy_id: str,
 ) -> list[StrategyConfidenceAssessmentResponse]:
     return sample_strategy_confidence_history(platform_account_id, strategy_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/strategies/{strategy_id}/versions/"
+    "{strategy_version_id}/evaluation",
+    response_model=EvaluationScorecardResponse,
+    status_code=201,
+    dependencies=ACCOUNT_REVIEWER_DEPENDENCIES,
+)
+def create_strategy_evaluation(
+    platform_account_id: str,
+    strategy_id: str,
+    strategy_version_id: str,
+    request: CreateEvaluationScorecardRequest,
+) -> EvaluationScorecardResponse:
+    return create_evaluation_scorecard(
+        platform_account_id=platform_account_id,
+        strategy_id=strategy_id,
+        strategy_version_id=strategy_version_id,
+        request=request,
+        reviewer=current_user_profile(),
+    )
+
+
+@app.get(
+    "/accounts/{platform_account_id}/evaluations/{evaluation_id}",
+    response_model=EvaluationScorecardResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def evaluation_scorecard(
+    platform_account_id: str,
+    evaluation_id: str,
+) -> EvaluationScorecardResponse:
+    return get_evaluation_scorecard(platform_account_id, evaluation_id)
 
 
 @app.get(

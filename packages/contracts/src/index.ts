@@ -525,6 +525,81 @@ export const BacktestResultSchema = z.object({
 });
 export type BacktestResult = z.infer<typeof BacktestResultSchema>;
 
+export const EvaluationMetricSnapshotSchema = z.object({
+  totalReturnPct: z.number(),
+  annualizedReturnPct: z.number(),
+  maxDrawdownPct: z.number().max(0),
+  turnoverPct: z.number().nonnegative(),
+  timeInStockPct: z.number().min(0).max(100),
+  timeInCashPct: z.number().min(0).max(100),
+  barCount: z.number().int().nonnegative(),
+  tradeCount: z.number().int().nonnegative(),
+  benchmarkReturnPct: z.number().nullable().default(null),
+  confidenceScore: z.number().int().min(0).max(100),
+  missingDataFlags: z.array(z.string()).default([]),
+});
+export type EvaluationMetricSnapshot = z.infer<
+  typeof EvaluationMetricSnapshotSchema
+>;
+
+export const CreateEvaluationScorecardRequestSchema = z.object({
+  backtestRunId: z.string().min(1).nullable().default(null),
+  optimizationRunId: z.string().min(1).nullable().default(null),
+  metrics: EvaluationMetricSnapshotSchema,
+  reviewerDecision: z.enum(["approved", "needs_changes", "rejected"]),
+  reviewerNotes: z.string().max(500).nullable().default(null),
+  paperModeRequired: z.boolean().default(true),
+});
+export type CreateEvaluationScorecardRequest = z.infer<
+  typeof CreateEvaluationScorecardRequestSchema
+>;
+
+export const EvaluationGateSchema = z.object({
+  section: z.enum([
+    "backtest_quality",
+    "risk_policy",
+    "turnover_cost",
+    "data_sufficiency",
+    "trade_sufficiency",
+    "benchmark_comparison",
+    "ai_confidence",
+    "human_review",
+    "paper_mode",
+  ]),
+  status: z.enum(["pass", "watch", "fail"]),
+  reasonCodes: z.array(z.string()),
+  metric: z.string().nullable().default(null),
+  actualValue: z.union([z.number(), z.boolean()]).nullable().default(null),
+  threshold: z.string().nullable().default(null),
+});
+export type EvaluationGate = z.infer<typeof EvaluationGateSchema>;
+
+export const EvaluationReviewerDecisionSchema = z.object({
+  decision: z.enum(["approved", "needs_changes", "rejected"]),
+  decidedByUserId: z.string().min(1),
+  notes: z.string().nullable(),
+  decidedAt: z.string().datetime(),
+});
+export type EvaluationReviewerDecision = z.infer<
+  typeof EvaluationReviewerDecisionSchema
+>;
+
+export const EvaluationScorecardSchema = z.object({
+  evaluationId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  strategyId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  backtestRunId: z.string().min(1).nullable(),
+  optimizationRunId: z.string().min(1).nullable(),
+  score: z.number().min(0).max(100),
+  verdict: z.enum(["pass", "watch", "fail"]),
+  gates: z.array(EvaluationGateSchema),
+  reviewerDecision: EvaluationReviewerDecisionSchema,
+  scorecard: z.record(z.unknown()),
+  createdAt: z.string().datetime(),
+});
+export type EvaluationScorecard = z.infer<typeof EvaluationScorecardSchema>;
+
 export const StrategyComparisonSortSchema = z.enum([
   "totalReturnPct",
   "maxDrawdownPct",
