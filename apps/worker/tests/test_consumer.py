@@ -3,6 +3,7 @@ import logging
 import unittest
 
 from app.consumer import RedisQueueConsumer
+from app.job_store import MemoryWorkerJobStore, WorkerJobRecord
 from app.jobs import WorkerJobEnvelope
 
 
@@ -80,6 +81,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
             queues=["stakes:backtest"],
             handlers={"backtest": fail},
             poll_timeout_seconds=1,
+            max_attempts=1,
             logger=test_logger(),
         )
 
@@ -93,6 +95,124 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(dead_letter["error_type"], "RuntimeError")
         self.assertEqual(dead_letter["error"], "handler failed")
         self.assertIn('"job-1"', dead_letter["raw_payload"])
+
+    def test_failed_job_is_requeued_until_max_attempts(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:backtest",
+                    json.dumps(
+                        {
+                            "id": "job-1",
+                            "job_name": "backtest",
+                            "request_key": "request-key",
+                            "platform_account_id": "platform-account-id",
+                            "requested_by_user_id": "user-id",
+                            "trace_id": "trace-id",
+                        }
+                    ),
+                )
+            ]
+        )
+        store = MemoryWorkerJobStore()
+
+        def fail(_envelope: WorkerJobEnvelope) -> None:
+            raise RuntimeError("handler failed")
+
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": fail},
+            poll_timeout_seconds=1,
+            max_attempts=2,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(client.dead_letters, [])
+        self.assertEqual(store.records["request-key"].status, "queued")
+        self.assertEqual(store.records["request-key"].attempts, 1)
+        self.assertEqual(len(client.items), 1)
+        self.assertEqual(json.loads(client.items[0][1])["attempts"], 1)
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(store.records["request-key"].status, "failed")
+        self.assertEqual(store.records["request-key"].attempts, 2)
+        self.assertEqual(len(client.dead_letters), 1)
+
+    def test_completed_job_with_same_request_key_is_skipped(self) -> None:
+        handled: list[str] = []
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:backtest",
+                    json.dumps(
+                        {
+                            "id": "job-2",
+                            "job_name": "backtest",
+                            "request_key": "request-key",
+                            "platform_account_id": "platform-account-id",
+                            "requested_by_user_id": "user-id",
+                            "trace_id": "trace-id",
+                        }
+                    ),
+                )
+            ]
+        )
+        store = MemoryWorkerJobStore()
+        store.records["request-key"] = WorkerJobRecord(
+            request_key="request-key",
+            status="succeeded",
+            attempts=1,
+            job_id="job-1",
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": lambda envelope: handled.append(envelope.job_id)},
+            poll_timeout_seconds=1,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(handled, [])
+        self.assertEqual(store.records["request-key"].job_id, "job-1")
+
+    def test_locked_job_is_skipped(self) -> None:
+        handled: list[str] = []
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:backtest",
+                    json.dumps(
+                        {
+                            "id": "job-1",
+                            "job_name": "backtest",
+                            "request_key": "request-key",
+                            "platform_account_id": "platform-account-id",
+                            "requested_by_user_id": "user-id",
+                            "trace_id": "trace-id",
+                        }
+                    ),
+                )
+            ],
+            blocked_locks={"stakes:lock:request-key"},
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": lambda envelope: handled.append(envelope.job_id)},
+            poll_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(handled, [])
+        self.assertEqual(client.deleted_locks, [])
 
     def test_run_forever_stops_after_max_jobs_for_tests(self) -> None:
         handled: list[str] = []
@@ -144,9 +264,17 @@ def test_logger() -> logging.Logger:
 
 
 class FakeRedisClient:
-    def __init__(self, items: list[tuple[bytes | str, bytes | str]]) -> None:
+    def __init__(
+        self,
+        items: list[tuple[bytes | str, bytes | str]],
+        *,
+        blocked_locks: set[str] | None = None,
+    ) -> None:
         self.items = list(items)
         self.dead_letters: list[tuple[str, str]] = []
+        self.locks: dict[str, str] = {}
+        self.blocked_locks = blocked_locks or set()
+        self.deleted_locks: list[str] = []
 
     def blpop(
         self,
@@ -158,5 +286,31 @@ class FakeRedisClient:
         return self.items.pop(0)
 
     def rpush(self, name: str, value: str) -> int:
+        if name != "stakes:dead_letter":
+            self.items.append((name, value))
+            return len(self.items)
         self.dead_letters.append((name, value))
         return len(self.dead_letters)
+
+    def set(
+        self,
+        name: str,
+        value: str,
+        ex: int | None = None,
+        nx: bool = False,
+    ) -> bool | None:
+        if name in self.blocked_locks:
+            return None
+        if nx and name in self.locks:
+            return None
+        self.locks[name] = value
+        return True
+
+    def delete(self, *names: str) -> int:
+        deleted = 0
+        for name in names:
+            self.deleted_locks.append(name)
+            if name in self.locks:
+                deleted += 1
+                del self.locks[name]
+        return deleted

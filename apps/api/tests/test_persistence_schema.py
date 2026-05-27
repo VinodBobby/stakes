@@ -10,6 +10,10 @@ SUPABASE_MIGRATION = (
     REPO_ROOT
     / "supabase/migrations/20260527060000_create_platform_accounts_memberships.sql"
 )
+WORKER_JOB_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202605270700_add_worker_job_request_keys.py"
+)
 
 
 class PersistenceSchemaTests(unittest.TestCase):
@@ -69,6 +73,17 @@ class PersistenceSchemaTests(unittest.TestCase):
             "grant select on public.account_memberships to authenticated",
             "users can read accounts they belong to",
             "users can read their own memberships",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+    def test_worker_jobs_migration_adds_request_key_idempotency(self) -> None:
+        migration = WORKER_JOB_MIGRATION.read_text()
+
+        for expected in (
+            '"request_key"',
+            "worker_jobs_request_key_key",
+            "worker_jobs_request_key_idx",
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, migration)

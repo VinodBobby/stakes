@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Protocol
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from app.jobs import WorkerJobEnvelope
+
+
+@dataclass
+class WorkerJobRecord:
+    request_key: str
+    status: str
+    attempts: int
+    job_id: str
+
+
+class WorkerJobStore(Protocol):
+    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> bool: ...
+
+    def succeed(self, envelope: WorkerJobEnvelope) -> None: ...
+
+    def fail(
+        self,
+        envelope: WorkerJobEnvelope,
+        error: Exception,
+        *,
+        attempts: int,
+        final: bool,
+    ) -> None: ...
+
+
+class MemoryWorkerJobStore:
+    def __init__(self) -> None:
+        self.records: dict[str, WorkerJobRecord] = {}
+
+    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> bool:
+        existing = self.records.get(envelope.idempotency_key)
+        if existing is not None and existing.status in {"succeeded", "canceled"}:
+            return False
+
+        attempts = existing.attempts + 1 if existing is not None else 1
+        self.records[envelope.idempotency_key] = WorkerJobRecord(
+            request_key=envelope.idempotency_key,
+            status="running",
+            attempts=attempts,
+            job_id=envelope.job_id,
+        )
+        return True
+
+    def succeed(self, envelope: WorkerJobEnvelope) -> None:
+        record = self.records[envelope.idempotency_key]
+        record.status = "succeeded"
+
+    def fail(
+        self,
+        envelope: WorkerJobEnvelope,
+        error: Exception,
+        *,
+        attempts: int,
+        final: bool,
+    ) -> None:
+        record = self.records[envelope.idempotency_key]
+        record.status = "failed" if final else "queued"
+        record.attempts = attempts
+
+
+class PostgresWorkerJobStore:
+    def __init__(self, database_url: str) -> None:
+        self.database_url = database_url
+
+    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> bool:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into worker_jobs (
+                      id,
+                      platform_account_id,
+                      supabase_user_id,
+                      supabase_profile_id,
+                      queue_name,
+                      job_type,
+                      request_key,
+                      status,
+                      payload,
+                      attempts,
+                      locked_by,
+                      locked_at
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s, 'running', %s, 1, %s, now())
+                    on conflict (request_key) do update
+                    set status = 'running',
+                        payload = excluded.payload,
+                        attempts = worker_jobs.attempts + 1,
+                        locked_by = excluded.locked_by,
+                        locked_at = now(),
+                        updated_at = now()
+                    where worker_jobs.status not in ('succeeded', 'canceled')
+                    returning status
+                    """,
+                    (
+                        envelope.job_id,
+                        envelope.platform_account_id,
+                        envelope.requested_by_user_id,
+                        None,
+                        envelope.queue_name,
+                        envelope.job_name,
+                        envelope.idempotency_key,
+                        Jsonb(envelope.payload),
+                        worker_id,
+                    ),
+                )
+                return cursor.fetchone() is not None
+
+    def succeed(self, envelope: WorkerJobEnvelope) -> None:
+        result = {
+            "job_id": envelope.job_id,
+            "completed_at": _timestamp(),
+        }
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update worker_jobs
+                    set status = 'succeeded',
+                        result = %s,
+                        locked_by = null,
+                        locked_at = null,
+                        completed_at = now(),
+                        updated_at = now()
+                    where request_key = %s
+                    """,
+                    (Jsonb(result), envelope.idempotency_key),
+                )
+
+    def fail(
+        self,
+        envelope: WorkerJobEnvelope,
+        error: Exception,
+        *,
+        attempts: int,
+        final: bool,
+    ) -> None:
+        result = {
+            "job_id": envelope.job_id,
+            "error_type": error.__class__.__name__,
+            "error": str(error),
+            "failed_at": _timestamp(),
+        }
+        status = "failed" if final else "queued"
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update worker_jobs
+                    set status = %s,
+                        result = %s,
+                        attempts = %s,
+                        locked_by = null,
+                        locked_at = null,
+                        completed_at = case when %s then now() else null end,
+                        updated_at = now()
+                    where request_key = %s
+                    """,
+                    (
+                        status,
+                        Jsonb(result),
+                        attempts,
+                        final,
+                        envelope.idempotency_key,
+                    ),
+                )
+
+    def _connect(self) -> psycopg.Connection:
+        return psycopg.connect(self.database_url, connect_timeout=2)
+
+
+def _timestamp() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")

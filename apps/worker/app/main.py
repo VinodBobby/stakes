@@ -6,6 +6,7 @@ import redis
 from app.config import settings
 from app.consumer import RedisQueueConsumer, default_job_handlers
 from app.health import check_worker_readiness
+from app.job_store import PostgresWorkerJobStore
 from app.jobs import supported_queue_names
 
 logging.basicConfig(level=logging.INFO)
@@ -29,6 +30,10 @@ def main() -> None:
         queues=supported_queue_names(),
         handlers=default_job_handlers(logger),
         poll_timeout_seconds=settings.worker_poll_timeout_seconds,
+        worker_id=settings.worker_id,
+        max_attempts=settings.worker_max_attempts,
+        lock_ttl_seconds=settings.worker_lock_ttl_seconds,
+        job_store=PostgresWorkerJobStore(settings.database_url),
         logger=logger,
     )
     logger.info("%s started queues=%s", settings.app_name, ",".join(consumer.queues))

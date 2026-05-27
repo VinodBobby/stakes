@@ -7,7 +7,13 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
 
-from app.jobs import JobName, WorkerJobEnvelope, parse_worker_job
+from app.job_store import WorkerJobStore
+from app.jobs import (
+    JobName,
+    WorkerJobEnvelope,
+    parse_worker_job,
+    worker_job_retry_payload,
+)
 
 JobHandler = Callable[[WorkerJobEnvelope], None]
 
@@ -21,6 +27,16 @@ class RedisQueueClient(Protocol):
 
     def rpush(self, name: str, value: str) -> object: ...
 
+    def set(
+        self,
+        name: str,
+        value: str,
+        ex: int | None = None,
+        nx: bool = False,
+    ) -> object: ...
+
+    def delete(self, *names: str) -> object: ...
+
 
 class RedisQueueConsumer:
     def __init__(
@@ -30,6 +46,10 @@ class RedisQueueConsumer:
         queues: Sequence[str],
         handlers: dict[JobName, JobHandler],
         poll_timeout_seconds: float,
+        worker_id: str = "stakes-worker",
+        max_attempts: int = 3,
+        lock_ttl_seconds: int = 300,
+        job_store: WorkerJobStore | None = None,
         dead_letter_queue: str = "stakes:dead_letter",
         logger: logging.Logger | None = None,
     ) -> None:
@@ -39,6 +59,10 @@ class RedisQueueConsumer:
         self.queues = list(queues)
         self.handlers = handlers
         self.poll_timeout_seconds = poll_timeout_seconds
+        self.worker_id = worker_id
+        self.max_attempts = max_attempts
+        self.lock_ttl_seconds = lock_ttl_seconds
+        self.job_store = job_store
         self.dead_letter_queue = dead_letter_queue
         self.logger = logger or logging.getLogger(__name__)
 
@@ -49,15 +73,42 @@ class RedisQueueConsumer:
 
         queue_name = _decode(item[0])
         raw_payload = item[1]
+        lock_key: str | None = None
+        lock_acquired = False
         try:
             envelope = parse_worker_job(raw_payload)
+            lock_key = self._lock_key(envelope)
+            if not self._acquire_lock(lock_key):
+                self.logger.info(
+                    "worker job skipped because lock is held job_id=%s request_key=%s",
+                    envelope.job_id,
+                    envelope.idempotency_key,
+                )
+                return True
+            lock_acquired = True
+
+            if self.job_store is not None and not self.job_store.start(
+                envelope,
+                self.worker_id,
+            ):
+                self.logger.info(
+                    "worker job skipped because it already completed job_id=%s",
+                    envelope.job_id,
+                )
+                return True
+
             handler = self.handlers.get(envelope.job_name)
             if handler is None:
                 raise ValueError(f"No handler registered for {envelope.job_name}")
             handler(envelope)
+            if self.job_store is not None:
+                self.job_store.succeed(envelope)
         except Exception as error:
-            self._dead_letter(queue_name, raw_payload, error)
-            self.logger.exception("worker job failed")
+            if self._retry_or_dead_letter(queue_name, raw_payload, error):
+                self.logger.exception("worker job failed")
+        finally:
+            if lock_acquired and lock_key is not None:
+                self.client.delete(lock_key)
         return True
 
     def run_forever(
@@ -95,6 +146,44 @@ class RedisQueueConsumer:
             )
         except Exception:
             self.logger.exception("failed to write worker dead letter")
+
+    def _retry_or_dead_letter(
+        self,
+        queue_name: str,
+        raw_payload: bytes | str,
+        error: Exception,
+    ) -> bool:
+        try:
+            envelope = parse_worker_job(raw_payload)
+        except ValueError:
+            self._dead_letter(queue_name, raw_payload, error)
+            return True
+
+        attempts = envelope.attempts + 1
+        final = attempts >= self.max_attempts
+        if self.job_store is not None:
+            self.job_store.fail(envelope, error, attempts=attempts, final=final)
+
+        if final:
+            self._dead_letter(queue_name, raw_payload, error)
+            return True
+
+        retry_payload = worker_job_retry_payload(raw_payload, attempts)
+        self.client.rpush(queue_name, retry_payload)
+        return True
+
+    def _lock_key(self, envelope: WorkerJobEnvelope) -> str:
+        return f"stakes:lock:{envelope.idempotency_key}"
+
+    def _acquire_lock(self, lock_key: str) -> bool:
+        return bool(
+            self.client.set(
+                lock_key,
+                self.worker_id,
+                ex=self.lock_ttl_seconds,
+                nx=True,
+            )
+        )
 
 
 def default_job_handlers(logger: logging.Logger) -> dict[JobName, JobHandler]:

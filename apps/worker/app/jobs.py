@@ -40,23 +40,17 @@ class WorkerJobEnvelope:
     payload: dict[str, Any]
     attempts: int = 0
 
+    @property
+    def idempotency_key(self) -> str:
+        return self.request_key or self.job_id
+
 
 def supported_queue_names(prefix: str = "stakes") -> list[str]:
     return [f"{prefix}:{job_name}" for job_name in sorted(SUPPORTED_JOB_NAMES)]
 
 
 def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
-    if isinstance(raw_payload, bytes):
-        raw_payload = raw_payload.decode("utf-8")
-
-    try:
-        data = json.loads(raw_payload)
-    except json.JSONDecodeError as error:
-        raise ValueError("Worker job payload must be valid JSON") from error
-
-    if not isinstance(data, dict):
-        raise ValueError("Worker job payload must be a JSON object")
-
+    data = parse_worker_job_payload(raw_payload)
     context = data.get("context") if isinstance(data.get("context"), dict) else {}
     payload = data.get("payload") if isinstance(data.get("payload"), dict) else {}
     job_name = data.get("job_name") or data.get("type")
@@ -83,6 +77,26 @@ def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
         payload=payload,
         attempts=int(data.get("attempts") or 0),
     )
+
+
+def parse_worker_job_payload(raw_payload: bytes | str) -> dict[str, Any]:
+    if isinstance(raw_payload, bytes):
+        raw_payload = raw_payload.decode("utf-8")
+
+    try:
+        data = json.loads(raw_payload)
+    except json.JSONDecodeError as error:
+        raise ValueError("Worker job payload must be valid JSON") from error
+
+    if not isinstance(data, dict):
+        raise ValueError("Worker job payload must be a JSON object")
+    return data
+
+
+def worker_job_retry_payload(raw_payload: bytes | str, attempts: int) -> str:
+    data = parse_worker_job_payload(raw_payload)
+    data["attempts"] = attempts
+    return json.dumps(data, sort_keys=True)
 
 
 def _required_str(
