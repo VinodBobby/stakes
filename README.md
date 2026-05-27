@@ -45,7 +45,7 @@ flowchart LR
 ### Runtime Responsibilities
 
 - `apps/web` is the browser UI. It uses browser-safe Supabase settings and `NEXT_PUBLIC_API_BASE_URL` to call the backend.
-- `apps/api` is the backend boundary. It exposes `/health` and `/me` today, owns server-side configuration, validates Supabase-issued identity as the auth layer is filled in, talks to Postgres and Redis, and keeps broker, AI, database, and service-role secrets off the browser.
+- `apps/api` is the backend boundary. It exposes public health endpoints, requires bearer auth for application routes, validates Supabase-issued identity, talks to Postgres and Redis, and keeps broker, AI, database, and service-role secrets off the browser.
 - `apps/worker` is the background processing runtime. It is designed around account-scoped jobs such as account sync, AI generation, backtests, paper execution, reconciliation, connector sandboxing, and notifications.
 - `packages/contracts` contains shared TypeScript types and Zod schemas used by the UI and contract-facing code.
 - `infra/docker-compose.yml` defines the server-side runtime: `postgres`, `redis`, `api`, `worker`, and optional `caddy` edge profile.
@@ -124,6 +124,14 @@ doppler setup
 doppler run -- pnpm dev
 doppler run -- docker compose -f infra/docker-compose.yml up api worker
 ```
+
+Application API routes require `Authorization: Bearer <token>`. In shared and
+production environments, set `STAKES_AUTH_MODE=supabase`,
+`SUPABASE_URL`, and `SUPABASE_PUBLISHABLE_KEY` so FastAPI validates Supabase
+session tokens through Supabase Auth. Local demos can set
+`STAKES_AUTH_MODE=local`, `STAKES_LOCAL_AUTH_TOKEN`, and
+`NEXT_PUBLIC_LOCAL_API_AUTH_TOKEN`, but that mode should not be used outside
+local development.
 
 ## Verification
 

@@ -1,10 +1,11 @@
 from typing import Literal
 
-from fastapi import FastAPI, Response, status
+from fastapi import Depends, FastAPI, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.alpaca import validate_alpaca_assets
 from app.audit_events import list_audit_events
+from app.auth import require_authenticated_request
 from app.backtests import (
     get_backtest_equity_curve,
     get_backtest_result,
@@ -84,7 +85,11 @@ from app.strategies import (
     sample_strategy_versions,
 )
 
-app = FastAPI(title="Stakes API", version=settings.app_version)
+app = FastAPI(
+    title="Stakes API",
+    version=settings.app_version,
+    dependencies=[Depends(require_authenticated_request)],
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[

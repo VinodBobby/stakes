@@ -273,7 +273,7 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(metadata.endpoint, "/v2/orders")
 
     def test_validate_alpaca_assets_endpoint(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/alpaca/assets/validate",
@@ -286,7 +286,7 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(body[0]["request_metadata"]["raw_payload_stored"], False)
 
     def test_validate_alpaca_assets_endpoint_limits_to_two_symbols(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/alpaca/assets/validate",

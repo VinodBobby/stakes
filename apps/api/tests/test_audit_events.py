@@ -57,7 +57,7 @@ class AuditEventTests(unittest.TestCase):
         self.assertEqual(event.reason_codes, ["PORTFOLIO_STALE_OR_UNRECONCILED"])
 
     def test_endpoint_filters_and_omits_raw_alpaca_payloads(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
             "/accounts/platform-account-id/audit-events",
@@ -73,7 +73,7 @@ class AuditEventTests(unittest.TestCase):
         self.assertNotIn("secret", response.text.lower())
 
     def test_endpoint_filters_blocked_events(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
             "/accounts/platform-account-id/audit-events",

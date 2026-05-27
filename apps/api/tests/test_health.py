@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 class HealthTests(unittest.TestCase):
     def test_health(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get("/health")
 
@@ -23,7 +23,7 @@ class HealthTests(unittest.TestCase):
         )
 
     def test_readiness_returns_ok_when_components_are_ok(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
         readiness = ReadinessResponse(
             service="stakes-api",
             status="ok",
@@ -46,7 +46,7 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(response.json()["checks"][0]["name"], "database")
 
     def test_readiness_returns_503_with_actionable_component_details(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
         readiness = ReadinessResponse(
             service="stakes-api",
             status="fail",

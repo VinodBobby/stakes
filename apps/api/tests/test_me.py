@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 class MeTests(unittest.TestCase):
     def test_me_shape(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get("/me")
 
@@ -18,7 +18,7 @@ class MeTests(unittest.TestCase):
     def test_deployed_web_origin_can_preflight_authenticated_me_request(
         self,
     ) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         for origin in ("https://stakes.vinod.one", "https://stakes-app.vercel.app"):
             with self.subTest(origin=origin):
@@ -38,7 +38,7 @@ class MeTests(unittest.TestCase):
                 )
 
     def test_profile_and_accounts_are_available(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         profile_response = client.get("/me/profile")
         accounts_response = client.get("/me/accounts")
@@ -49,7 +49,7 @@ class MeTests(unittest.TestCase):
         self.assertEqual(accounts_response.json()[0]["name"], "Internal Strategy Lab")
 
     def test_platform_account_users_are_account_scoped(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
         account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
 
         response = client.get(f"/platform-accounts/{account_id}/users")
@@ -58,7 +58,7 @@ class MeTests(unittest.TestCase):
         self.assertGreaterEqual(len(response.json()), 1)
 
     def test_connected_accounts_are_available(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
         account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
 
         response = client.get(f"/accounts/{account_id}/connected-accounts")
@@ -67,7 +67,7 @@ class MeTests(unittest.TestCase):
         self.assertEqual(response.json()[0]["kind"], "paper")
 
     def test_admin_can_switch_active_account(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
         account_id = "7e15af42-8e5c-471f-bb25-8ef38cdd6887"
 
         response = client.post(

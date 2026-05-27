@@ -26,6 +26,7 @@ Browser-safe values:
 | `NEXT_PUBLIC_SUPABASE_URL` | Web | Public Supabase project URL. |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Web | Public Supabase anon key. |
 | `NEXT_PUBLIC_API_BASE_URL` | Web | Public API base URL. |
+| `NEXT_PUBLIC_LOCAL_API_AUTH_TOKEN` | Web | Local-only demo token matching `STAKES_LOCAL_AUTH_TOKEN` when Supabase is not configured. Do not use in production. |
 
 Server-only values:
 
@@ -41,7 +42,11 @@ Server-only values:
 | `POSTGRES_BACKUP_DIR` | Deploy, backup scripts | Server-local backup directory. Sync this off-box separately. |
 | `POSTGRES_BACKUP_RETENTION_DAYS` | Backup scripts | Local backup cleanup window. |
 | `REDIS_URL` | API, worker | Use local default only for local Docker Redis. |
-| `SUPABASE_JWT_SECRET` | API | Validates Supabase-issued JWTs. |
+| `STAKES_AUTH_MODE` | API | Use `supabase` in shared/prod environments. `local` is only for local tests and demos. |
+| `STAKES_LOCAL_AUTH_TOKEN` | API | Local-only bearer token when `STAKES_AUTH_MODE=local`. Do not use in production. |
+| `SUPABASE_URL` | API | Supabase project URL used to validate bearer tokens server-side. |
+| `SUPABASE_PUBLISHABLE_KEY` | API | Supabase publishable or anon key used only for Auth `/user` token verification. |
+| `SUPABASE_AUTH_TIMEOUT_SECONDS` | API | Optional Supabase Auth validation timeout. Defaults to `5`. |
 | `SUPABASE_SERVICE_ROLE_KEY` | API | Backend only. Never expose to the browser. |
 | `ALPACA_PAPER_API_KEY` | API, worker | Backend only. Paper Trading API key. |
 | `ALPACA_PAPER_API_SECRET` | API, worker | Backend only. Paper Trading API secret. |

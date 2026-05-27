@@ -1690,6 +1690,11 @@ export default function Home() {
         throw new Error(error.message);
       }
       token = data.session?.access_token ?? null;
+    } else {
+      token = process.env.NEXT_PUBLIC_LOCAL_API_AUTH_TOKEN ?? null;
+      if (!token) {
+        throw new Error("Supabase Auth or a local API auth token is required.");
+      }
     }
 
     await loadAuthenticatedUser(token);

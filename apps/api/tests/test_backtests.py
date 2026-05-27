@@ -42,7 +42,7 @@ class BacktestTests(unittest.TestCase):
         self.assertNotIn("secret", result.model_dump_json().lower())
 
     def test_create_backtest_endpoint(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/backtests",
@@ -71,7 +71,7 @@ class BacktestTests(unittest.TestCase):
         )
 
     def test_lists_and_reads_backtest_results(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         list_response = client.get("/accounts/platform-account-id/backtests")
 
@@ -135,7 +135,7 @@ class BacktestTests(unittest.TestCase):
         )
 
     def test_reads_backtest_trades_and_equity_curve_endpoints(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
         backtest_id = "bt-strat-aapl-cash-v1-aapl"
 
         trades_response = client.get(
@@ -152,7 +152,7 @@ class BacktestTests(unittest.TestCase):
         self.assertIn("ENTRY_SIGNAL_ACTIVE", trades_response.json()[0]["reason_codes"])
 
     def test_rejects_invalid_backtest_date_range(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/backtests",

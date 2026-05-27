@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 
+from app.auth import get_current_auth_context
 from app.schemas import (
     ConnectedAccountResponse,
     MeResponse,
@@ -90,7 +91,49 @@ USER_PROFILES = [
 
 
 def current_user_profile() -> UserProfileResponse:
-    return USER_PROFILES[0]
+    auth_context = get_current_auth_context()
+    if auth_context is None:
+        return USER_PROFILES[0]
+
+    for profile in USER_PROFILES:
+        if (
+            profile.user_id == auth_context.user_id
+            or profile.email == auth_context.email
+        ):
+            return profile.model_copy(
+                update={
+                    "user_id": auth_context.user_id,
+                    "email": auth_context.email,
+                }
+            )
+
+    return UserProfileResponse(
+        user_id=auth_context.user_id,
+        email=auth_context.email,
+        display_name=_display_name_from_email(auth_context.email),
+        profile_type="regular_user",
+        status="active",
+        assigned_platform_account_id=PLATFORM_ACCOUNTS[0].id,
+        accessible_platform_account_ids=[PLATFORM_ACCOUNTS[0].id],
+        allowed_actions=[
+            "View assigned account",
+            "Create strategy drafts",
+            "Run decisions and backtests",
+            "View paper orders",
+        ],
+        restricted_actions=[
+            "Switch account context",
+            "Manage account users",
+            "Manage settings",
+            "Submit live-money orders",
+        ],
+        last_login_at="2026-05-13T12:05:00Z",
+    )
+
+
+def _display_name_from_email(email: str) -> str:
+    local_part = email.split("@", maxsplit=1)[0]
+    return local_part.replace(".", " ").replace("_", " ").title() or "Stakes User"
 
 
 def current_me() -> MeResponse:

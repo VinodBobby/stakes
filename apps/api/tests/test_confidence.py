@@ -60,7 +60,7 @@ class ConfidenceTests(unittest.TestCase):
         self.assertEqual(appended[2].source, "BACKTEST")
 
     def test_strategy_list_includes_latest_confidence(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get("/accounts/platform-account-id/strategies")
 
@@ -77,7 +77,7 @@ class ConfidenceTests(unittest.TestCase):
         )
 
     def test_confidence_history_endpoint_returns_full_history(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
             "/accounts/platform-account-id/strategies/strat-aapl-cash/confidence-history"

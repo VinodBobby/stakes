@@ -30,7 +30,7 @@ class StrategyComparisonTests(unittest.TestCase):
         self.assertEqual(results[0].confidence_score, 60)
 
     def test_endpoint_supports_sorting_and_filtering(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
             "/accounts/platform-account-id/strategy-comparisons",

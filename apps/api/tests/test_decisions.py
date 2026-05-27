@@ -28,7 +28,7 @@ class DecisionTests(unittest.TestCase):
         )
 
     def test_current_single_stock_decision_endpoint_returns_buy(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
             "/accounts/platform-account-id/strategies/strat-aapl-cash/decision/current"
@@ -54,7 +54,7 @@ class DecisionTests(unittest.TestCase):
         )
 
     def test_current_decision_endpoint_rejects_two_stock_strategy(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
             "/accounts/platform-account-id/strategies/strat-aapl-msft-cash/decision/current"

@@ -8,7 +8,7 @@ class OperationsTests(unittest.TestCase):
     account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
 
     def test_account_operations_endpoints_are_available(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         for path in [
             f"/accounts/{self.account_id}/jobs",
@@ -22,7 +22,7 @@ class OperationsTests(unittest.TestCase):
             self.assertIsInstance(response.json(), list)
 
     def test_risk_settings_and_retention_are_account_scoped(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         risk_response = client.get(f"/accounts/{self.account_id}/risk-policy")
         settings_response = client.get(f"/accounts/{self.account_id}/settings")
@@ -38,7 +38,7 @@ class OperationsTests(unittest.TestCase):
         self.assertFalse(retention_response.json()["full_historical_ohlcv_persisted"])
 
     def test_connected_account_positions_do_not_include_cash(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
             f"/accounts/{self.account_id}/connected-accounts/cfa-paper-lab/positions"
@@ -50,7 +50,7 @@ class OperationsTests(unittest.TestCase):
         self.assertNotIn("CASH", [position["symbol"] for position in body])
 
     def test_provider_requests_do_not_expose_raw_payloads(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(f"/accounts/{self.account_id}/provider-requests")
 

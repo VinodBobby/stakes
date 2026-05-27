@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 class PortfolioTests(unittest.TestCase):
     def test_current_portfolio_includes_cash_as_holding(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get("/accounts/platform-account-id/portfolio/current")
 
@@ -87,7 +87,7 @@ class PortfolioTests(unittest.TestCase):
         self.assertNotIn("secret", snapshot.model_dump_json().lower())
 
     def test_refresh_endpoint_returns_normalized_snapshot(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/connected-accounts/cfa-paper-lab/sync",

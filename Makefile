@@ -14,7 +14,7 @@ lint-python:
 	$(PYTHON_BIN) -m ruff check apps/api apps/worker
 
 test-python:
-	cd apps/api && ../../$(PYTHON_BIN) -m unittest discover -s tests
+	cd apps/api && STAKES_AUTH_MODE=local STAKES_LOCAL_AUTH_TOKEN=local-test-token ../../$(PYTHON_BIN) -m unittest discover -s tests
 	cd apps/worker && ../../$(PYTHON_BIN) -m unittest discover -s tests
 
 db-migrate:

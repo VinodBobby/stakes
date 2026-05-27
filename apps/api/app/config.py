@@ -11,7 +11,24 @@ class Settings:
             "DATABASE_URL", "postgresql://stakes:stakes@localhost:5432/stakes"
         )
         self.redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-        self.supabase_jwt_secret = os.getenv("SUPABASE_JWT_SECRET", "")
+        self.auth_mode = os.getenv("STAKES_AUTH_MODE", "supabase").lower()
+        self.local_auth_token = os.getenv("STAKES_LOCAL_AUTH_TOKEN", "")
+        self.local_auth_user_id = os.getenv("STAKES_LOCAL_AUTH_USER_ID", "usr-admin")
+        self.local_auth_email = os.getenv(
+            "STAKES_LOCAL_AUTH_EMAIL",
+            "admin@stakes.example.com",
+        )
+        self.supabase_url = os.getenv(
+            "SUPABASE_URL",
+            os.getenv("NEXT_PUBLIC_SUPABASE_URL", ""),
+        ).rstrip("/")
+        self.supabase_publishable_key = os.getenv(
+            "SUPABASE_PUBLISHABLE_KEY",
+            os.getenv("NEXT_PUBLIC_SUPABASE_ANON_KEY", ""),
+        )
+        self.supabase_auth_timeout_seconds = float(
+            os.getenv("SUPABASE_AUTH_TIMEOUT_SECONDS", "5")
+        )
         self.alpaca: AlpacaSettings = load_alpaca_settings()
 
 

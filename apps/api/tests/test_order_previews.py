@@ -55,7 +55,7 @@ class OrderPreviewTests(unittest.TestCase):
     def test_endpoint_rejects_preview_when_cash_buffer_would_be_breached(
         self,
     ) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/strategies/strat-aapl-cash/order-preview"

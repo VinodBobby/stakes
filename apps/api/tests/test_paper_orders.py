@@ -142,7 +142,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
         self.assertEqual(ctx.exception.detail["code"], "PREVIEW_STALE_OR_MISMATCHED")
 
     def test_rejects_submit_when_current_preview_is_rejected(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/strategies/strat-aapl-cash/paper-orders",

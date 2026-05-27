@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 class StrategyTests(unittest.TestCase):
     def test_create_single_stock_strategy_version(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/strategies",
@@ -37,7 +37,7 @@ class StrategyTests(unittest.TestCase):
         self.assertTrue(body["version_immutable"])
 
     def test_rejects_unsupported_symbol(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/strategies",
@@ -56,7 +56,7 @@ class StrategyTests(unittest.TestCase):
         )
 
     def test_rejects_asset_that_alpaca_does_not_support(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/strategies",
@@ -83,7 +83,7 @@ class StrategyTests(unittest.TestCase):
         )
 
     def test_rejects_allocation_that_violates_cash_buffer(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/strategies",
@@ -102,7 +102,7 @@ class StrategyTests(unittest.TestCase):
         )
 
     def test_create_two_stock_strategy_version(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/strategies",
@@ -139,7 +139,7 @@ class StrategyTests(unittest.TestCase):
         self.assertIn("MAX_TWO_STOCKS_PLUS_CASH", body["risk_rules"])
 
     def test_rejects_two_stock_strategy_with_more_than_two_symbols(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/strategies",
@@ -155,7 +155,7 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
 
     def test_rejects_two_stock_strategy_duplicate_symbols(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/strategies",
@@ -177,7 +177,7 @@ class StrategyTests(unittest.TestCase):
     def test_rejects_two_stock_strategy_when_allocations_do_not_sum_to_100(
         self,
     ) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/strategies",
@@ -197,7 +197,7 @@ class StrategyTests(unittest.TestCase):
         )
 
     def test_rejects_two_stock_strategy_when_cash_is_below_buffer(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
             "/accounts/platform-account-id/strategies",
@@ -217,7 +217,7 @@ class StrategyTests(unittest.TestCase):
         )
 
     def test_lists_account_scoped_strategy_versions(self) -> None:
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get("/accounts/platform-account-id/strategies")
 
