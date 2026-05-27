@@ -1,5 +1,6 @@
+import json
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal, get_args
 
 JobName = Literal[
     "account_sync",
@@ -13,6 +14,8 @@ JobName = Literal[
     "strategy_validation",
 ]
 
+SUPPORTED_JOB_NAMES = frozenset(get_args(JobName))
+
 
 @dataclass(frozen=True)
 class JobContext:
@@ -23,6 +26,92 @@ class JobContext:
 
     def queue_name(self) -> str:
         return f"stakes:{self.job_name}"
+
+
+@dataclass(frozen=True)
+class WorkerJobEnvelope:
+    job_id: str
+    job_name: JobName
+    queue_name: str
+    platform_account_id: str
+    requested_by_user_id: str
+    trace_id: str
+    request_key: str | None
+    payload: dict[str, Any]
+    attempts: int = 0
+
+
+def supported_queue_names(prefix: str = "stakes") -> list[str]:
+    return [f"{prefix}:{job_name}" for job_name in sorted(SUPPORTED_JOB_NAMES)]
+
+
+def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
+    if isinstance(raw_payload, bytes):
+        raw_payload = raw_payload.decode("utf-8")
+
+    try:
+        data = json.loads(raw_payload)
+    except json.JSONDecodeError as error:
+        raise ValueError("Worker job payload must be valid JSON") from error
+
+    if not isinstance(data, dict):
+        raise ValueError("Worker job payload must be a JSON object")
+
+    context = data.get("context") if isinstance(data.get("context"), dict) else {}
+    payload = data.get("payload") if isinstance(data.get("payload"), dict) else {}
+    job_name = data.get("job_name") or data.get("type")
+
+    if job_name not in SUPPORTED_JOB_NAMES:
+        raise ValueError("Worker job payload has an unsupported job_name")
+
+    return WorkerJobEnvelope(
+        job_id=_required_str(data, "job_id", fallback_key="id"),
+        job_name=job_name,
+        queue_name=str(data.get("queue_name") or f"stakes:{job_name}"),
+        platform_account_id=_required_context_str(
+            data,
+            context,
+            "platform_account_id",
+        ),
+        requested_by_user_id=_required_context_str(
+            data,
+            context,
+            "requested_by_user_id",
+        ),
+        trace_id=_required_context_str(data, context, "trace_id"),
+        request_key=_optional_str(data.get("request_key")),
+        payload=payload,
+        attempts=int(data.get("attempts") or 0),
+    )
+
+
+def _required_str(
+    data: dict[str, Any],
+    key: str,
+    *,
+    fallback_key: str | None = None,
+) -> str:
+    value = data.get(key)
+    if value is None and fallback_key is not None:
+        value = data.get(fallback_key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"Worker job payload is missing {key}")
+    return value
+
+
+def _required_context_str(
+    data: dict[str, Any],
+    context: dict[str, Any],
+    key: str,
+) -> str:
+    value = data.get(key) or context.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"Worker job payload is missing {key}")
+    return value
+
+
+def _optional_str(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 @dataclass(frozen=True)

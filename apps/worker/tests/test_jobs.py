@@ -7,10 +7,70 @@ from app.jobs import (
     OrderPreviewJob,
     PaperOrderReconcileJob,
     PaperOrderSubmitJob,
+    parse_worker_job,
+    supported_queue_names,
 )
 
 
 class JobContextTests(unittest.TestCase):
+    def test_supported_queue_names_are_stable(self) -> None:
+        self.assertEqual(
+            supported_queue_names(),
+            [
+                "stakes:account_sync",
+                "stakes:ai_generation",
+                "stakes:backtest",
+                "stakes:connector_sandbox",
+                "stakes:data_ingestion",
+                "stakes:notification",
+                "stakes:paper_execution",
+                "stakes:reconciliation",
+                "stakes:strategy_validation",
+            ],
+        )
+
+    def test_parse_worker_job_accepts_context_payload(self) -> None:
+        envelope = parse_worker_job(
+            b"""
+            {
+              "id": "job-1",
+              "job_name": "backtest",
+              "context": {
+                "platform_account_id": "platform-account-id",
+                "requested_by_user_id": "user-id",
+                "trace_id": "trace-id"
+              },
+              "request_key": "request-key",
+              "payload": {"strategy_version_id": "version-id"},
+              "attempts": 2
+            }
+            """
+        )
+
+        self.assertEqual(envelope.job_id, "job-1")
+        self.assertEqual(envelope.job_name, "backtest")
+        self.assertEqual(envelope.queue_name, "stakes:backtest")
+        self.assertEqual(envelope.platform_account_id, "platform-account-id")
+        self.assertEqual(envelope.requested_by_user_id, "user-id")
+        self.assertEqual(envelope.trace_id, "trace-id")
+        self.assertEqual(envelope.request_key, "request-key")
+        self.assertEqual(envelope.payload, {"strategy_version_id": "version-id"})
+        self.assertEqual(envelope.attempts, 2)
+
+    def test_parse_worker_job_rejects_unknown_job_name(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_worker_job(
+                """
+                {
+                  "id": "job-1",
+                  "job_name": "unsupported",
+                  "platform_account_id": "platform-account-id",
+                  "requested_by_user_id": "user-id",
+                  "trace_id": "trace-id"
+                }
+                """
+            )
+
     def test_job_context_queue_name(self) -> None:
         context = JobContext(
             job_name="backtest",
