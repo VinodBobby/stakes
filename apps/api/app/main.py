@@ -56,8 +56,10 @@ from app.schemas import (
     BacktestEquityCurvePointResponse,
     BacktestResultResponse,
     BacktestTradeResponse,
+    BrokerCredentialResponse,
     ConnectedAccountPositionResponse,
     ConnectedAccountResponse,
+    CreateAlpacaBrokerCredentialRequest,
     CreateBacktestRequest,
     CreateStrategyRequest,
     DeploymentResponse,
@@ -84,6 +86,10 @@ from app.schemas import (
 from app.strategies import (
     build_strategy_version,
     sample_strategy_versions,
+)
+from app.supabase_broker_credentials import (
+    create_alpaca_broker_credential,
+    list_broker_credentials,
 )
 
 app = FastAPI(
@@ -187,14 +193,26 @@ def connected_accounts(
 
 @app.post(
     "/accounts/{platform_account_id}/connected-accounts/alpaca/connect",
-    response_model=ConnectedAccountResponse,
+    response_model=BrokerCredentialResponse,
     status_code=201,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
 )
 def connect_alpaca_paper_account(
     platform_account_id: str,
-) -> ConnectedAccountResponse:
-    return list_connected_accounts(platform_account_id)[0]
+    request: CreateAlpacaBrokerCredentialRequest,
+) -> BrokerCredentialResponse:
+    profile = current_user_profile()
+    return create_alpaca_broker_credential(profile, platform_account_id, request)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/broker-credentials",
+    response_model=list[BrokerCredentialResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def broker_credentials(platform_account_id: str) -> list[BrokerCredentialResponse]:
+    profile = current_user_profile()
+    return list_broker_credentials(profile, platform_account_id)
 
 
 @app.get(

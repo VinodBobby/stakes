@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr
 
 
 class HealthResponse(BaseModel):
@@ -78,6 +78,38 @@ class ConnectedAccountResponse(BaseModel):
     reconciliation_status: Literal["reconciled", "unreconciled"]
     sync_status: Literal["synced", "needs_sync"]
     request_metadata: list[AlpacaRequestMetadataResponse]
+
+
+class CreateAlpacaBrokerCredentialRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: Literal["paper", "live"] = "paper"
+    nickname: str = Field(default="Alpaca Paper", min_length=1, max_length=80)
+    api_key: SecretStr = Field(min_length=1)
+    api_secret: SecretStr = Field(min_length=1)
+    is_default: bool = True
+
+
+class BrokerCredentialResponse(BaseModel):
+    id: str
+    connected_broker_account_id: str
+    platform_account_id: str
+    provider: Literal["alpaca"]
+    environment: Literal["paper", "live"]
+    credential_source: Literal["user_supplied"]
+    secret_last4: str
+    provider_account_id: str | None
+    status: Literal[
+        "pending_validation",
+        "active",
+        "invalid",
+        "revoked",
+        "rotated",
+    ]
+    is_default: bool
+    last_validated_at: str | None
+    last_used_at: str | None
+    created_at: str
 
 
 class ConnectedAccountPositionResponse(BaseModel):
