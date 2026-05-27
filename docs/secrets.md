@@ -57,6 +57,7 @@ Server-only values:
 | `ALPACA_MARKET_DATA_API_URL` | API, worker | Market Data API URL, usually `https://data.alpaca.markets`. |
 | `ALPACA_USE_STATIC_DATA` | API | Optional local/test override. Set to `true` only when intentionally using static sample data instead of paper Trading API calls. |
 | `ALPACA_REQUEST_TIMEOUT_SECONDS` | API | Optional Alpaca HTTP timeout. Defaults to `10`. |
+| `LEAN_WORKSPACE_ROOT` | API, worker | Shared local LEAN artifact workspace. Defaults to `/var/lib/stakes/lean`. |
 | `OPENAI_API_KEY` | API, worker | Backend only. |
 | `OBJECT_STORAGE_ENDPOINT` | API, worker | R2/S3/MinIO endpoint. |
 | `OBJECT_STORAGE_BUCKET` | API, worker | Usually non-secret. |

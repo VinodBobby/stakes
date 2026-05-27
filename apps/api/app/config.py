@@ -2,6 +2,8 @@ import os
 
 from app.alpaca import AlpacaSettings, load_alpaca_settings
 
+DEFAULT_LEAN_WORKSPACE_ROOT = "/var/lib/stakes/lean"
+
 
 class Settings:
     def __init__(self) -> None:
@@ -44,6 +46,10 @@ class Settings:
         )
         self.supabase_profile_timeout_seconds = float(
             os.getenv("SUPABASE_PROFILE_TIMEOUT_SECONDS", "5")
+        )
+        self.lean_workspace_root = os.getenv(
+            "LEAN_WORKSPACE_ROOT",
+            DEFAULT_LEAN_WORKSPACE_ROOT,
         )
         self.alpaca: AlpacaSettings = load_alpaca_settings()
 

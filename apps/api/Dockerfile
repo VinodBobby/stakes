@@ -1,12 +1,14 @@
 FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    LEAN_WORKSPACE_ROOT=/var/lib/stakes/lean
 
 WORKDIR /app
 
 COPY apps/api/requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && mkdir -p "${LEAN_WORKSPACE_ROOT}"
 
 COPY apps/api/alembic.ini ./alembic.ini
 COPY apps/api/migrations ./migrations
