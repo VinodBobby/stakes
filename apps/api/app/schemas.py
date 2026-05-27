@@ -90,6 +90,14 @@ class CreateAlpacaBrokerCredentialRequest(BaseModel):
     is_default: bool = True
 
 
+class ValidateAlpacaBrokerCredentialRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: Literal["paper", "live"] = "paper"
+    api_key: SecretStr = Field(min_length=1)
+    api_secret: SecretStr = Field(min_length=1)
+
+
 class BrokerCredentialResponse(BaseModel):
     id: str
     connected_broker_account_id: str
@@ -109,6 +117,22 @@ class BrokerCredentialResponse(BaseModel):
     is_default: bool
     last_validated_at: str | None
     last_used_at: str | None
+    created_at: str
+
+
+class BrokerCredentialValidationResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    connected_broker_account_id: str | None
+    broker_credential_id: str | None
+    provider: Literal["alpaca"]
+    environment: Literal["paper", "live"]
+    outcome: Literal["validated", "failed"]
+    provider_account_id: str | None
+    provider_status: str | None
+    provider_status_code: int | None
+    error_category: str | None
+    request_metadata: AlpacaRequestMetadataResponse
     created_at: str
 
 

@@ -171,6 +171,44 @@ def _configured_paper_credentials() -> AlpacaCredentials | None:
     return credentials
 
 
+def validate_alpaca_account_credentials(
+    *,
+    api_key: str,
+    api_secret: str,
+    environment: Literal["paper", "live"],
+) -> tuple[AlpacaAccountRecord, AlpacaRequestMetadataResponse]:
+    mode: AlpacaMode = "paper" if environment == "paper" else "real"
+    api_url = (
+        ALPACA_PAPER_API_URL_DEFAULT
+        if environment == "paper"
+        else ALPACA_REAL_API_URL_DEFAULT
+    )
+    credentials = AlpacaCredentials(
+        api_key=api_key,
+        api_secret=api_secret,
+        api_url=api_url,
+    )
+    requested_at = _now_timestamp()
+    payload = _alpaca_http_json(
+        credentials,
+        method="GET",
+        path="/v2/account",
+    )
+    if not isinstance(payload, dict):
+        raise AlpacaRequestError(
+            status_code=502,
+            detail="ALPACA_RESPONSE_INVALID",
+        )
+    return (
+        _account_from_payload(payload),
+        _account_request_metadata(
+            "credential-validation",
+            mode,
+            requested_at=requested_at,
+        ),
+    )
+
+
 def _alpaca_http_json(
     credentials: AlpacaCredentials,
     *,

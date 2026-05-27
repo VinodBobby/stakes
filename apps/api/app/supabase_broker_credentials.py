@@ -1,21 +1,35 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 from fastapi import HTTPException
 
+from app.alpaca import (
+    AlpacaRequestError,
+    validate_alpaca_account_credentials,
+)
 from app.config import settings
 from app.schemas import (
+    AlpacaRequestMetadataResponse,
     BrokerCredentialResponse,
+    BrokerCredentialValidationResponse,
     CreateAlpacaBrokerCredentialRequest,
     UserProfileResponse,
+    ValidateAlpacaBrokerCredentialRequest,
 )
 
 BROKER_CREDENTIAL_COLUMNS = (
     "id,connected_broker_account_id,platform_account_id,provider,environment,"
     "credential_source,secret_last4,provider_account_id,status,is_default,"
     "last_validated_at,last_used_at,created_at"
+)
+
+VALIDATION_COLUMNS = (
+    "id,platform_account_id,connected_broker_account_id,broker_credential_id,"
+    "provider,environment,outcome,provider_account_id,provider_status,"
+    "provider_status_code,error_category,request_metadata,created_at"
 )
 
 
@@ -38,11 +52,53 @@ def list_broker_credentials(
     return [_credential_from_row(row) for row in response.json()]
 
 
+def validate_alpaca_broker_credential(
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    request: ValidateAlpacaBrokerCredentialRequest,
+) -> BrokerCredentialValidationResponse:
+    result = _validate_alpaca_values(request)
+    return _record_validation(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        connected_broker_account_id=None,
+        broker_credential_id=None,
+        environment=request.environment,
+        validation=result,
+    )
+
+
 def create_alpaca_broker_credential(
     profile: UserProfileResponse,
     platform_account_id: str,
     request: CreateAlpacaBrokerCredentialRequest,
 ) -> BrokerCredentialResponse:
+    validation = _validate_alpaca_values(
+        ValidateAlpacaBrokerCredentialRequest(
+            environment=request.environment,
+            api_key=request.api_key.get_secret_value(),
+            api_secret=request.api_secret.get_secret_value(),
+        )
+    )
+    if validation["outcome"] != "validated":
+        attempt = _record_validation(
+            profile=profile,
+            platform_account_id=platform_account_id,
+            connected_broker_account_id=None,
+            broker_credential_id=None,
+            environment=request.environment,
+            validation=validation,
+        )
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "ALPACA_CREDENTIAL_VALIDATION_FAILED",
+                "validation_id": attempt.id,
+                "provider_status_code": attempt.provider_status_code,
+                "error_category": attempt.error_category,
+            },
+        )
+
     _require_profile_store()
     with _client() as client:
         response = client.post(
@@ -55,10 +111,103 @@ def create_alpaca_broker_credential(
                 "p_api_key": request.api_key.get_secret_value(),
                 "p_api_secret": request.api_secret.get_secret_value(),
                 "p_is_default": request.is_default,
+                "p_provider_account_id": validation["provider_account_id"],
+                "p_status": "active",
+                "p_last_validated_at": validation["requested_at"],
             },
-    )
+        )
     _raise_credential_store_error(response)
-    return _credential_from_row(_single_row(response.json()))
+    credential = _credential_from_row(_single_row(response.json()))
+    _record_validation(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        connected_broker_account_id=credential.connected_broker_account_id,
+        broker_credential_id=credential.id,
+        environment=request.environment,
+        validation=validation,
+    )
+    return credential
+
+
+def _validate_alpaca_values(
+    request: ValidateAlpacaBrokerCredentialRequest,
+) -> dict[str, Any]:
+    try:
+        account, metadata = validate_alpaca_account_credentials(
+            api_key=request.api_key.get_secret_value(),
+            api_secret=request.api_secret.get_secret_value(),
+            environment=request.environment,
+        )
+    except AlpacaRequestError as error:
+        metadata = _validation_request_metadata(request.environment)
+        return {
+            "outcome": "failed",
+            "provider_account_id": None,
+            "provider_status": None,
+            "provider_status_code": error.provider_status_code,
+            "error_category": _validation_error_category(error),
+            "request_metadata": metadata,
+            "requested_at": metadata.requested_at,
+        }
+
+    return {
+        "outcome": "validated",
+        "provider_account_id": account.account_id,
+        "provider_status": account.status,
+        "provider_status_code": None,
+        "error_category": None,
+        "request_metadata": metadata,
+        "requested_at": metadata.requested_at,
+    }
+
+
+def _validation_request_metadata(
+    environment: str,
+) -> AlpacaRequestMetadataResponse:
+    provider_environment = "paper" if environment == "paper" else "real"
+    return AlpacaRequestMetadataResponse(
+        provider="ALPACA",
+        provider_environment=provider_environment,
+        request_id=f"alpaca-account-{provider_environment}-credential-validation",
+        endpoint="/v2/account",
+        requested_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        raw_payload_stored=False,
+    )
+
+
+def _record_validation(
+    *,
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    connected_broker_account_id: str | None,
+    broker_credential_id: str | None,
+    environment: str,
+    validation: dict[str, Any],
+) -> BrokerCredentialValidationResponse:
+    _require_profile_store()
+    metadata = validation["request_metadata"]
+    with _client() as client:
+        response = client.post(
+            "/rest/v1/broker_credential_validations",
+            params={"select": VALIDATION_COLUMNS},
+            json={
+                "supabase_user_id": profile.user_id,
+                "platform_account_id": platform_account_id,
+                "connected_broker_account_id": connected_broker_account_id,
+                "broker_credential_id": broker_credential_id,
+                "provider": "alpaca",
+                "environment": environment,
+                "outcome": validation["outcome"],
+                "provider_account_id": validation["provider_account_id"],
+                "provider_status": validation["provider_status"],
+                "provider_status_code": validation["provider_status_code"],
+                "error_category": validation["error_category"],
+                "request_metadata": metadata.model_dump(mode="json"),
+            },
+            headers={"Prefer": "return=representation"},
+        )
+    _raise_credential_store_error(response)
+    return _validation_from_row(_single_row(response.json()))
 
 
 def _client() -> httpx.Client:
@@ -91,6 +240,24 @@ def _credential_from_row(row: dict[str, Any]) -> BrokerCredentialResponse:
     )
 
 
+def _validation_from_row(row: dict[str, Any]) -> BrokerCredentialValidationResponse:
+    return BrokerCredentialValidationResponse(
+        id=row["id"],
+        platform_account_id=row["platform_account_id"],
+        connected_broker_account_id=row.get("connected_broker_account_id"),
+        broker_credential_id=row.get("broker_credential_id"),
+        provider=row["provider"],
+        environment=row["environment"],
+        outcome=row["outcome"],
+        provider_account_id=row.get("provider_account_id"),
+        provider_status=row.get("provider_status"),
+        provider_status_code=row.get("provider_status_code"),
+        error_category=row.get("error_category"),
+        request_metadata=AlpacaRequestMetadataResponse(**row["request_metadata"]),
+        created_at=row["created_at"],
+    )
+
+
 def _single_row(payload: Any) -> dict[str, Any]:
     if isinstance(payload, list) and payload:
         row = payload[0]
@@ -102,6 +269,16 @@ def _single_row(payload: Any) -> dict[str, Any]:
             detail="SUPABASE_CREDENTIAL_STORE_UNAVAILABLE",
         )
     return row
+
+
+def _validation_error_category(error: AlpacaRequestError) -> str:
+    if error.provider_status_code in {401, 403}:
+        return "invalid_credentials"
+    if error.provider_status_code == 404:
+        return "not_found"
+    if error.status_code == 503:
+        return "provider_unavailable"
+    return "provider_error"
 
 
 def _require_profile_store() -> None:

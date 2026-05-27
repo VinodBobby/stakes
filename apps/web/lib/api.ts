@@ -4,7 +4,9 @@ import type {
   AuditEvent,
   BacktestResult,
   BrokerCredential,
+  BrokerCredentialValidation,
   CreateAlpacaBrokerCredentialRequest,
+  ValidateAlpacaBrokerCredentialRequest,
   PaperOrder,
   PaperOrderPreview,
   PortfolioSnapshot,
@@ -346,6 +348,15 @@ export const stakesApi = {
     apiFetch<BrokerCredential[]>(
       `/accounts/${accountId}/broker-credentials`,
       { token },
+    ),
+  validateAlpacaBrokerCredential: (
+    accountId: string,
+    body: ValidateAlpacaBrokerCredentialRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<BrokerCredentialValidation>(
+      `/accounts/${accountId}/connected-accounts/alpaca/validate`,
+      { method: "POST", token, body },
     ),
   connectAlpacaBrokerCredential: (
     accountId: string,

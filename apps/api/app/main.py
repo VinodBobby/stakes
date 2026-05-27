@@ -57,6 +57,7 @@ from app.schemas import (
     BacktestResultResponse,
     BacktestTradeResponse,
     BrokerCredentialResponse,
+    BrokerCredentialValidationResponse,
     ConnectedAccountPositionResponse,
     ConnectedAccountResponse,
     CreateAlpacaBrokerCredentialRequest,
@@ -82,6 +83,7 @@ from app.schemas import (
     StrategyVersionResponse,
     UserProfileResponse,
     ValidateAlpacaAssetsRequest,
+    ValidateAlpacaBrokerCredentialRequest,
 )
 from app.strategies import (
     build_strategy_version,
@@ -90,6 +92,7 @@ from app.strategies import (
 from app.supabase_broker_credentials import (
     create_alpaca_broker_credential,
     list_broker_credentials,
+    validate_alpaca_broker_credential,
 )
 
 app = FastAPI(
@@ -189,6 +192,19 @@ def connected_accounts(
     platform_account_id: str,
 ) -> list[ConnectedAccountResponse]:
     return list_connected_accounts(platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/connected-accounts/alpaca/validate",
+    response_model=BrokerCredentialValidationResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def validate_alpaca_paper_account(
+    platform_account_id: str,
+    request: ValidateAlpacaBrokerCredentialRequest,
+) -> BrokerCredentialValidationResponse:
+    profile = current_user_profile()
+    return validate_alpaca_broker_credential(profile, platform_account_id, request)
 
 
 @app.post(

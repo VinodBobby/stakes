@@ -11,6 +11,7 @@ from app.alpaca import (
     AlpacaPaperTradingGateway,
     StaticAlpacaAssetGateway,
     load_alpaca_settings,
+    validate_alpaca_account_credentials,
     validate_alpaca_assets,
 )
 from app.main import app
@@ -193,6 +194,44 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(positions[0].symbol, "SPY")
         self.assertEqual(positions[0].quantity, 10)
         self.assertEqual(positions_metadata.endpoint, "/v2/positions")
+
+    def test_validates_supplied_alpaca_account_credentials(self) -> None:
+        requests = []
+
+        def fake_request_json(credentials, *, method, path, body=None, query=None):
+            requests.append(
+                {
+                    "api_key": credentials.api_key,
+                    "api_secret": credentials.api_secret,
+                    "api_url": credentials.api_url,
+                    "method": method,
+                    "path": path,
+                    "body": body,
+                    "query": query,
+                }
+            )
+            return {
+                "id": "alpaca-paper-account",
+                "currency": "USD",
+                "equity": "100000.50",
+                "cash": "25000.25",
+                "buying_power": "50000.50",
+                "status": "ACTIVE",
+            }
+
+        with patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
+            account, metadata = validate_alpaca_account_credentials(
+                api_key="user-paper-key",
+                api_secret="user-paper-secret",
+                environment="paper",
+            )
+
+        self.assertEqual(requests[0]["api_key"], "user-paper-key")
+        self.assertEqual(requests[0]["api_secret"], "user-paper-secret")
+        self.assertEqual(requests[0]["path"], "/v2/account")
+        self.assertEqual(account.account_id, "alpaca-paper-account")
+        self.assertEqual(metadata.endpoint, "/v2/account")
+        self.assertFalse(metadata.raw_payload_stored)
 
     def test_live_gateway_submits_paper_market_notional_order(self) -> None:
         responses = [

@@ -169,6 +169,15 @@ export type CreateAlpacaBrokerCredentialRequest = z.infer<
   typeof CreateAlpacaBrokerCredentialRequestSchema
 >;
 
+export const ValidateAlpacaBrokerCredentialRequestSchema = z.object({
+  environment: BrokerEnvironmentSchema.default("paper"),
+  apiKey: z.string().min(1),
+  apiSecret: z.string().min(1),
+});
+export type ValidateAlpacaBrokerCredentialRequest = z.infer<
+  typeof ValidateAlpacaBrokerCredentialRequestSchema
+>;
+
 export const BrokerCredentialSchema = z.object({
   id: z.string().uuid(),
   connectedBrokerAccountId: z.string().uuid(),
@@ -185,6 +194,25 @@ export const BrokerCredentialSchema = z.object({
   createdAt: z.string().datetime(),
 });
 export type BrokerCredential = z.infer<typeof BrokerCredentialSchema>;
+
+export const BrokerCredentialValidationSchema = z.object({
+  id: z.string().uuid(),
+  platformAccountId: z.string().min(1),
+  connectedBrokerAccountId: z.string().uuid().nullable(),
+  brokerCredentialId: z.string().uuid().nullable(),
+  provider: z.literal("alpaca"),
+  environment: BrokerEnvironmentSchema,
+  outcome: z.enum(["validated", "failed"]),
+  providerAccountId: z.string().nullable(),
+  providerStatus: z.string().nullable(),
+  providerStatusCode: z.number().int().nullable(),
+  errorCategory: z.string().nullable(),
+  requestMetadata: AlpacaRequestMetadataSchema,
+  createdAt: z.string().datetime(),
+});
+export type BrokerCredentialValidation = z.infer<
+  typeof BrokerCredentialValidationSchema
+>;
 
 export const StrategyRuleSchema = z.object({
   ruleType: z.enum([
