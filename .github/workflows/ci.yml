@@ -49,8 +49,11 @@ jobs:
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: verify
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
+    env:
+      MIN_DOCKER_FREE_GB: 80
     strategy:
+      max-parallel: 1
       matrix:
         app:
           - name: api
@@ -60,17 +63,56 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Free Docker disk before build
+        continue-on-error: true
+        run: |
+          docker system df
+          docker system prune -af
+          docker builder prune -af
+
+      - name: Check Docker disk capacity
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          docker_root="$(docker info --format '{{.DockerRootDir}}')"
+          if [[ ! -d "${docker_root}" ]]; then
+            echo "::warning::Docker root ${docker_root} is not directly visible from the runner. If this is Docker Desktop, increase the Docker disk image size to at least 200 GB."
+            docker system df
+            exit 0
+          fi
+          docker system df
+          df -h "${docker_root}"
+          available_kb="$(df -Pk "${docker_root}" | awk 'NR == 2 { print $4 }')"
+          minimum_kb="$((MIN_DOCKER_FREE_GB * 1024 * 1024))"
+          if (( available_kb < minimum_kb )); then
+            echo "Docker needs at least ${MIN_DOCKER_FREE_GB} GB free at ${docker_root} before building the LEAN worker image." >&2
+            exit 1
+          fi
+
+      - name: Check Docker disk capacity on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dockerRoot = docker info --format '{{.DockerRootDir}}'
+          docker system df
+          if ($dockerRoot -match '^[A-Za-z]:\\') {
+            $driveName = (Get-Item $dockerRoot).PSDrive.Name
+            $drive = Get-PSDrive -Name $driveName
+            $freeGb = [math]::Round($drive.Free / 1GB, 2)
+            Write-Host "Docker root: $dockerRoot"
+            Write-Host "Docker drive free: $freeGb GB"
+            if ($drive.Free -lt ([int]$env:MIN_DOCKER_FREE_GB * 1GB)) {
+              throw "Docker needs at least $env:MIN_DOCKER_FREE_GB GB free at $dockerRoot before building the LEAN worker image."
+            }
+          } else {
+            Write-Warning "Docker root '$dockerRoot' is inside the Docker VM. Increase Docker Desktop disk image size to at least 200 GB."
+          }
+
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Prepare image prefix
-        id: image
-        run: |
-          repository="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          echo "prefix=ghcr.io/${repository}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/build-push-action@v6
         with:
@@ -78,8 +120,16 @@ jobs:
           file: ${{ matrix.app.dockerfile }}
           push: true
           tags: |
-            ${{ steps.image.outputs.prefix }}/${{ matrix.app.name }}:${{ github.sha }}
-            ${{ steps.image.outputs.prefix }}/${{ matrix.app.name }}:latest
+            ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
+            ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:latest
+
+      - name: Clean Docker cache after build
+        if: always()
+        continue-on-error: true
+        run: |
+          docker buildx prune -af
+          docker system prune -af
+          docker system df
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -139,7 +189,9 @@ jobs:
           %COMPOSE% exec -T postgres sh -c "pg_dump -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --format=custom --no-owner --no-privileges" > "%POSTGRES_BACKUP_FILE%" || exit /b 1
           %COMPOSE% run --rm --no-deps api alembic upgrade head || exit /b 1
           %COMPOSE% up -d --force-recreate api worker || exit /b 1
-          docker image prune -f || exit /b 1
+          docker builder prune -af
+          docker image prune -af
+          docker system df
           if "%API_BASE_URL%"=="" set "API_BASE_URL=http://localhost:8000"
           for /l %%i in (1,1,30) do (
             curl.exe -fsS "%API_BASE_URL%/health/ready" && goto health_ok
