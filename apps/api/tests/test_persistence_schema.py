@@ -14,6 +14,11 @@ WORKER_JOB_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202605270700_add_worker_job_request_keys.py"
 )
+BACKTEST_REPRODUCIBILITY_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/"
+    "202605270730_add_backtest_reproducibility_metadata.py"
+)
 
 
 class PersistenceSchemaTests(unittest.TestCase):
@@ -84,6 +89,22 @@ class PersistenceSchemaTests(unittest.TestCase):
             '"request_key"',
             "worker_jobs_request_key_key",
             "worker_jobs_request_key_idx",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+    def test_backtest_reproducibility_migration_adds_required_metadata(
+        self,
+    ) -> None:
+        migration = BACKTEST_REPRODUCIBILITY_MIGRATION.read_text()
+
+        for expected in (
+            '"strategy_hash"',
+            '"data_hash"',
+            '"lean_engine_version"',
+            '"parameters"',
+            '"reproducibility_manifest"',
+            "backtest_runs_reproducibility_idx",
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, migration)

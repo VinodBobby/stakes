@@ -9,6 +9,11 @@ from app.lean.materializer import (
     materialize_lean_project,
     render_lean_project,
 )
+from app.lean.reproducibility import (
+    BacktestReproducibilityArtifact,
+    BacktestReproducibilityRecord,
+    build_backtest_reproducibility_record,
+)
 from app.lean.results import (
     LeanBacktestParseContext,
     ParsedLeanBacktestRun,
@@ -34,6 +39,9 @@ __all__ = [
     "MaterializedLeanProject",
     "LeanBacktestParseContext",
     "ParsedLeanBacktestRun",
+    "BacktestReproducibilityArtifact",
+    "BacktestReproducibilityRecord",
+    "build_backtest_reproducibility_record",
     "lean_runtime_from_settings",
     "materialize_historical_data",
     "materialize_lean_project",
