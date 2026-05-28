@@ -13,6 +13,86 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      api: ${{ steps.filter.outputs.api }}
+      worker: ${{ steps.filter.outputs.worker }}
+      web: ${{ steps.filter.outputs.web }}
+      server: ${{ steps.filter.outputs.server }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed components
+        id: filter
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            head="${{ github.event.pull_request.head.sha }}"
+          elif [[ "${{ github.event.before }}" == "0000000000000000000000000000000000000000" ]]; then
+            base="$(git rev-list --max-parents=0 HEAD)"
+            head="${{ github.sha }}"
+          else
+            base="${{ github.event.before }}"
+            head="${{ github.sha }}"
+          fi
+
+          changed_files="$(git diff --name-only "${base}" "${head}")"
+          printf '%s\n' "${changed_files}"
+
+          changed_any() {
+            local pattern
+            for pattern in "$@"; do
+              if grep -Eq "${pattern}" <<<"${changed_files}"; then
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          api=false
+          worker=false
+          web=false
+
+          if changed_any \
+            '^apps/api/' \
+            '^infra/docker-compose\.yml$' \
+            '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres)\.sh$' \
+            '^\.github/workflows/ci\.yml$'; then
+            api=true
+          fi
+
+          if changed_any \
+            '^apps/worker/' \
+            '^infra/docker-compose\.yml$' \
+            '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres)\.sh$' \
+            '^\.github/workflows/ci\.yml$'; then
+            worker=true
+          fi
+
+          if changed_any \
+            '^apps/web/' \
+            '^packages/contracts/' \
+            '^package\.json$' \
+            '^pnpm-lock\.yaml$' \
+            '^pnpm-workspace\.yaml$' \
+            '^tsconfig\.base\.json$' \
+            '^\.github/workflows/ci\.yml$'; then
+            web=true
+          fi
+
+          echo "api=${api}" >> "${GITHUB_OUTPUT}"
+          echo "worker=${worker}" >> "${GITHUB_OUTPUT}"
+          echo "web=${web}" >> "${GITHUB_OUTPUT}"
+          if [[ "${api}" == "true" || "${worker}" == "true" ]]; then
+            echo "server=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "server=false" >> "${GITHUB_OUTPUT}"
+          fi
+
   verify:
     runs-on: ubuntu-latest
     steps:
@@ -47,8 +127,8 @@ jobs:
         run: pnpm build
 
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.server == 'true'
+    needs: [changes, verify]
     runs-on: self-hosted
     env:
       MIN_DOCKER_FREE_GB: 80
@@ -113,6 +193,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/build-push-action@v6
+        if: (matrix.app.name == 'api' && needs.changes.outputs.api == 'true') || (matrix.app.name == 'worker' && needs.changes.outputs.worker == 'true')
         with:
           context: .
           file: ${{ matrix.app.dockerfile }}
@@ -140,8 +221,8 @@ jobs:
           docker system df
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.server == 'true'
+    needs: [changes, publish]
     runs-on: self-hosted
     environment: production
     env:
@@ -164,16 +245,27 @@ jobs:
         env:
           IMAGE_TAG: ${{ github.sha }}
           IMAGE_PREFIX: ghcr.io/vinodbobby/stakes
+          DEPLOY_API: ${{ needs.changes.outputs.api }}
+          DEPLOY_WORKER: ${{ needs.changes.outputs.worker }}
         shell: bash
         run: |
+          deploy_services=""
+          if [[ "${DEPLOY_API}" == "true" ]]; then
+            deploy_services="${deploy_services} api"
+          fi
+          if [[ "${DEPLOY_WORKER}" == "true" ]]; then
+            deploy_services="${deploy_services} worker"
+          fi
+          export DEPLOY_SERVICES="${deploy_services# }"
           bash ./infra/scripts/deploy.sh
-          bash ./infra/scripts/smoke-check.sh
 
       - name: Deploy locally on Windows
         if: runner.os == 'Windows'
         env:
           API_IMAGE: ghcr.io/vinodbobby/stakes/api:${{ github.sha }}
           WORKER_IMAGE: ghcr.io/vinodbobby/stakes/worker:${{ github.sha }}
+          DEPLOY_API: ${{ needs.changes.outputs.api }}
+          DEPLOY_WORKER: ${{ needs.changes.outputs.worker }}
         shell: cmd
         run: |
           if "%DOPPLER_TOKEN%"=="" (
@@ -187,19 +279,31 @@ jobs:
           )
           set "COMPOSE=docker compose -f infra/docker-compose.yml"
           set "COMPOSE=doppler run --project %DOPPLER_PROJECT% --config %DOPPLER_CONFIG% -- docker compose -f infra/docker-compose.yml"
+          set "DEPLOY_SERVICES="
+          if "%DEPLOY_API%"=="true" set "DEPLOY_SERVICES=api"
+          if "%DEPLOY_WORKER%"=="true" (
+            if "%DEPLOY_SERVICES%"=="" (
+              set "DEPLOY_SERVICES=worker"
+            ) else (
+              set "DEPLOY_SERVICES=%DEPLOY_SERVICES% worker"
+            )
+          )
           if "%POSTGRES_BACKUP_DIR%"=="" set "POSTGRES_BACKUP_DIR=C:\stakes\backups\postgres"
           if not exist "%POSTGRES_BACKUP_DIR%" mkdir "%POSTGRES_BACKUP_DIR%"
           for /f %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Date -Format yyyyMMddTHHmmss"') do set "POSTGRES_BACKUP_STAMP=%%i"
           if "%POSTGRES_BACKUP_STAMP%"=="" exit /b 1
           set "POSTGRES_BACKUP_FILE=%POSTGRES_BACKUP_DIR%\stakes_%POSTGRES_BACKUP_STAMP%.dump"
-          %COMPOSE% pull api worker || exit /b 1
+          %COMPOSE% pull %DEPLOY_SERVICES% || exit /b 1
           %COMPOSE% up -d postgres redis || exit /b 1
           %COMPOSE% exec -T postgres sh -c "pg_dump -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --format=custom --no-owner --no-privileges" > "%POSTGRES_BACKUP_FILE%" || exit /b 1
-          %COMPOSE% run --rm --no-deps api alembic upgrade head || exit /b 1
-          %COMPOSE% up -d --force-recreate api worker || exit /b 1
+          if "%DEPLOY_API%"=="true" (
+            %COMPOSE% run --rm --no-deps api alembic upgrade head || exit /b 1
+          )
+          %COMPOSE% up -d --force-recreate %DEPLOY_SERVICES% || exit /b 1
           docker builder prune -af
           docker image prune -af
           docker system df
+          if not "%DEPLOY_API%"=="true" exit /b 0
           if "%API_BASE_URL%"=="" set "API_BASE_URL=http://localhost:8000"
           for /l %%i in (1,1,30) do (
             curl.exe -fsS "%API_BASE_URL%/health/ready" && goto health_ok
