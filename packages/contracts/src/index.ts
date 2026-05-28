@@ -178,11 +178,67 @@ export type ValidateAlpacaBrokerCredentialRequest = z.infer<
   typeof ValidateAlpacaBrokerCredentialRequestSchema
 >;
 
+export const BrokerProviderSchema = z.enum(["alpaca", "schwab", "robinhood"]);
+export type BrokerProvider = z.infer<typeof BrokerProviderSchema>;
+
+export const CreateSchwabBrokerCredentialRequestSchema = z.object({
+  environment: z.literal("live").default("live"),
+  nickname: z.string().min(1).max(80).default("Charles Schwab"),
+  appKey: z.string().min(1),
+  appSecret: z.string().min(1),
+  refreshToken: z.string().min(1),
+  redirectUri: z.string().min(1).max(300),
+  accountHash: z.string().min(1).max(160),
+  isDefault: z.boolean().default(true),
+});
+export type CreateSchwabBrokerCredentialRequest = z.infer<
+  typeof CreateSchwabBrokerCredentialRequestSchema
+>;
+
+export const CreateRobinhoodBrokerCredentialRequestSchema = z.object({
+  environment: z.literal("live").default("live"),
+  nickname: z.string().min(1).max(80).default("Robinhood Crypto"),
+  apiKey: z.string().min(1),
+  base64PrivateKey: z.string().min(1),
+  accountNumber: z.string().min(1).max(80),
+  apiVersion: z.literal("v2").default("v2"),
+  isDefault: z.boolean().default(true),
+});
+export type CreateRobinhoodBrokerCredentialRequest = z.infer<
+  typeof CreateRobinhoodBrokerCredentialRequestSchema
+>;
+
+export const BrokerCredentialFieldSchema = z.object({
+  key: z.string().min(1),
+  label: z.string().min(1),
+  required: z.boolean(),
+  secret: z.boolean(),
+  helpText: z.string().min(1),
+});
+export type BrokerCredentialField = z.infer<
+  typeof BrokerCredentialFieldSchema
+>;
+
+export const BrokerIntegrationSetupSchema = z.object({
+  provider: BrokerProviderSchema,
+  label: z.string().min(1),
+  tradingScope: z.string().min(1),
+  supportedEnvironments: z.array(BrokerEnvironmentSchema),
+  supportedAssetClasses: z.array(z.string().min(1)),
+  officialDocsUrl: z.string().url(),
+  requiredFields: z.array(BrokerCredentialFieldSchema),
+  setupSteps: z.array(z.string().min(1)),
+  limitations: z.array(z.string().min(1)),
+});
+export type BrokerIntegrationSetup = z.infer<
+  typeof BrokerIntegrationSetupSchema
+>;
+
 export const BrokerCredentialSchema = z.object({
   id: z.string().uuid(),
   connectedBrokerAccountId: z.string().uuid(),
   platformAccountId: z.string().min(1),
-  provider: z.literal("alpaca"),
+  provider: BrokerProviderSchema,
   environment: BrokerEnvironmentSchema,
   credentialSource: z.literal("user_supplied"),
   secretLast4: z.string().max(4),
@@ -200,7 +256,7 @@ export const BrokerCredentialValidationSchema = z.object({
   platformAccountId: z.string().min(1),
   connectedBrokerAccountId: z.string().uuid().nullable(),
   brokerCredentialId: z.string().uuid().nullable(),
-  provider: z.literal("alpaca"),
+  provider: BrokerProviderSchema,
   environment: BrokerEnvironmentSchema,
   outcome: z.enum(["validated", "failed"]),
   providerAccountId: z.string().nullable(),

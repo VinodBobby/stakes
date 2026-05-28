@@ -4,10 +4,13 @@ import type {
   AuditEvent,
   BacktestResult,
   BrokerCredential,
+  BrokerIntegrationSetup,
   BrokerCredentialResolution,
   BrokerCredentialValidation,
   BrokerFallbackPolicy,
   CreateAlpacaBrokerCredentialRequest,
+  CreateRobinhoodBrokerCredentialRequest,
+  CreateSchwabBrokerCredentialRequest,
   CreateAutomationDeploymentRequest,
   ValidateAlpacaBrokerCredentialRequest,
   UpdateBrokerFallbackPolicyRequest,
@@ -72,7 +75,7 @@ export type UserProfile = {
 export type ConnectedAccountSummary = {
   id: string;
   platformAccountId: string;
-  provider: "Alpaca" | "Manual CSV";
+  provider: "Alpaca" | "Manual CSV" | "Charles Schwab" | "Robinhood Crypto";
   nickname: string;
   kind: "paper" | "live_read_only" | "live_executable";
   equity: number;
@@ -361,6 +364,8 @@ export const stakesApi = {
       `/accounts/${accountId}/connected-accounts`,
       { token },
     ),
+  brokerIntegrations: (token?: string | null) =>
+    apiFetch<BrokerIntegrationSetup[]>("/broker-integrations", { token }),
   brokerCredentials: (accountId: string, token?: string | null) =>
     apiFetch<BrokerCredential[]>(
       `/accounts/${accountId}/broker-credentials`,
@@ -401,6 +406,24 @@ export const stakesApi = {
   ) =>
     apiFetch<BrokerCredential>(
       `/accounts/${accountId}/connected-accounts/alpaca/connect`,
+      { method: "POST", token, body },
+    ),
+  connectSchwabBrokerCredential: (
+    accountId: string,
+    body: CreateSchwabBrokerCredentialRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<BrokerCredential>(
+      `/accounts/${accountId}/connected-accounts/schwab/connect`,
+      { method: "POST", token, body },
+    ),
+  connectRobinhoodBrokerCredential: (
+    accountId: string,
+    body: CreateRobinhoodBrokerCredentialRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<BrokerCredential>(
+      `/accounts/${accountId}/connected-accounts/robinhood/connect`,
       { method: "POST", token, body },
     ),
   currentPortfolio: (accountId: string, token?: string | null) =>

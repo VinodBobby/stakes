@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import {
+  Cormorant_Garamond,
   Instrument_Sans,
-  Instrument_Serif,
   JetBrains_Mono,
 } from "next/font/google";
 import "./globals.css";
@@ -12,7 +12,7 @@ const instrumentSans = Instrument_Sans({
   display: "swap",
 });
 
-const instrumentSerif = Instrument_Serif({
+const cormorantGaramond = Cormorant_Garamond({
   subsets: ["latin"],
   weight: "400",
   variable: "--font-display",
@@ -44,10 +44,9 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${instrumentSans.variable} ${instrumentSerif.variable} ${jetbrainsMono.variable}`}
+      className={`${instrumentSans.variable} ${cormorantGaramond.variable} ${jetbrainsMono.variable}`}
     >
       <body className="bg-background">{children}</body>
     </html>
   );
 }
-

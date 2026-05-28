@@ -91,6 +91,23 @@ The intended flow is:
 
 The API currently calls Alpaca paper trading endpoints for account, positions, asset validation, paper order submission, and paper order reconciliation when `ALPACA_PAPER_API_KEY` and `ALPACA_PAPER_API_SECRET` are configured. Local static sample adapters remain available for tests and offline demos by setting `ALPACA_USE_STATIC_DATA=true`. Live-money trading and live market-data ingestion are still deferred; those workflows should build on the same backend-only adapter boundary so paper, real, and market-data access remain separated.
 
+### Production Broker Credential Setup
+
+The broker setup surface supports provider-specific account detail capture for
+Alpaca, Charles Schwab, and Robinhood Crypto. Supabase remains the credential
+store: the API writes raw secrets through service-role RPC calls into Supabase
+Vault and returns only metadata to the browser. Schwab and Robinhood Crypto are
+currently stored as pending validation records so OAuth refresh, signed request
+construction, account sync, live order placement, and reconciliation can be
+implemented behind separate backend adapters before live automation is enabled.
+The account-linking UI also separates stored broker routes from synced balances:
+existing connected financial accounts show equity, cash, and buying power, while
+new Schwab and Robinhood routes remain pending until their provider sync adapter
+pulls balances. Multiple routes per provider are supported for a single platform
+user, with one default route per provider/environment.
+
+See [docs/production-broker-integrations.md](/Users/vinod.valluri/Projects/stakes/docs/production-broker-integrations.md) for provider setup fields, official documentation links, and current execution limitations.
+
 ### Data And Secrets
 
 Supabase is the identity provider and the store for user profiles, user account management, platform account memberships, and identity-to-account mappings. Quotes, trends, strategies, AI artifacts, backtests, execution records, jobs, and other trading/product data live in the self-hosted Postgres pod database. Redis is used for queueing and lightweight worker coordination.

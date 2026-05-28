@@ -7,11 +7,15 @@ from app.config import settings
 from app.schemas import (
     AlpacaRequestMetadataResponse,
     CreateAlpacaBrokerCredentialRequest,
+    CreateRobinhoodBrokerCredentialRequest,
+    CreateSchwabBrokerCredentialRequest,
     UserProfileResponse,
     ValidateAlpacaBrokerCredentialRequest,
 )
 from app.supabase_broker_credentials import (
     create_alpaca_broker_credential,
+    create_robinhood_broker_credential,
+    create_schwab_broker_credential,
     list_broker_credentials,
     validate_alpaca_broker_credential,
 )
@@ -42,16 +46,21 @@ def _metadata() -> AlpacaRequestMetadataResponse:
     )
 
 
-def _credential_row() -> dict[str, object]:
+def _credential_row(
+    *,
+    provider: str = "alpaca",
+    environment: str = "paper",
+    provider_account_id: str | None = "alpaca-account-id",
+) -> dict[str, object]:
     return {
         "id": "11111111-1111-1111-1111-111111111111",
         "connected_broker_account_id": "22222222-2222-2222-2222-222222222222",
         "platform_account_id": "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
-        "provider": "alpaca",
-        "environment": "paper",
+        "provider": provider,
+        "environment": environment,
         "credential_source": "user_supplied",
         "secret_last4": "7890",
-        "provider_account_id": "alpaca-account-id",
+        "provider_account_id": provider_account_id,
         "status": "active",
         "is_default": True,
         "last_validated_at": "2026-05-27T04:00:00Z",
@@ -272,6 +281,130 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
             "/rest/v1/broker_credential_validations",
         )
         self.assertNotIn("raw-secret-value", str(CredentialClientStub.posts[0]))
+
+    def test_create_schwab_stores_oauth_details_through_generic_rpc(self) -> None:
+        class CredentialClientStub:
+            posts: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+                params: dict[str, str] | None = None,
+                headers: dict[str, str] | None = None,
+            ) -> httpx.Response:
+                self.__class__.posts.append({"path": path, "json": json})
+                return httpx.Response(
+                    200,
+                    json=_credential_row(
+                        provider="schwab",
+                        environment="live",
+                        provider_account_id="hash-abc",
+                    ),
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
+        ):
+            response = create_schwab_broker_credential(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                CreateSchwabBrokerCredentialRequest(
+                    nickname="Schwab taxable",
+                    app_key="schwab-app-key-7890",
+                    app_secret="schwab-app-secret",
+                    refresh_token="schwab-refresh-token",
+                    redirect_uri="https://stakes.example.com/oauth/schwab",
+                    account_hash="hash-abc",
+                ),
+            )
+
+        self.assertEqual(response.provider, "schwab")
+        self.assertEqual(response.provider_account_id, "hash-abc")
+        payload = CredentialClientStub.posts[0]["json"]
+        self.assertEqual(
+            CredentialClientStub.posts[0]["path"],
+            "/rest/v1/rpc/create_broker_credential",
+        )
+        self.assertEqual(payload["p_provider"], "schwab")
+        self.assertEqual(payload["p_environment"], "live")
+        self.assertEqual(payload["p_provider_account_id"], "hash-abc")
+        self.assertNotIn("schwab-app-secret", response.model_dump_json())
+        self.assertNotIn("schwab-refresh-token", response.model_dump_json())
+
+    def test_create_robinhood_stores_crypto_details_through_generic_rpc(self) -> None:
+        class CredentialClientStub:
+            posts: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+                params: dict[str, str] | None = None,
+                headers: dict[str, str] | None = None,
+            ) -> httpx.Response:
+                self.__class__.posts.append({"path": path, "json": json})
+                return httpx.Response(
+                    200,
+                    json=_credential_row(
+                        provider="robinhood",
+                        environment="live",
+                        provider_account_id="rh-crypto-account",
+                    ),
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
+        ):
+            response = create_robinhood_broker_credential(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                CreateRobinhoodBrokerCredentialRequest(
+                    nickname="Robinhood Crypto",
+                    api_key="rh-api-1234567890",
+                    base64_private_key="base64-private-key",
+                    account_number="rh-crypto-account",
+                ),
+            )
+
+        self.assertEqual(response.provider, "robinhood")
+        self.assertEqual(response.provider_account_id, "rh-crypto-account")
+        payload = CredentialClientStub.posts[0]["json"]
+        self.assertEqual(
+            CredentialClientStub.posts[0]["path"],
+            "/rest/v1/rpc/create_broker_credential",
+        )
+        self.assertEqual(payload["p_provider"], "robinhood")
+        self.assertEqual(payload["p_display_metadata"]["api_version"], "v2")
+        self.assertNotIn("base64-private-key", response.model_dump_json())
 
     def test_create_rejects_invalid_credentials_without_saving(self) -> None:
         class CredentialClientStub:

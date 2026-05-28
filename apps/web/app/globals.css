@@ -1325,6 +1325,317 @@ code {
   font-size: 12px;
 }
 
+.broker-connection-panel {
+  gap: 18px;
+}
+
+.broker-link-layout {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(200px, 0.72fr) minmax(0, 1.28fr);
+}
+
+.broker-provider-list {
+  align-content: start;
+  display: grid;
+  gap: 8px;
+}
+
+.broker-provider-card {
+  background: transparent;
+  border-color: var(--border);
+  border-radius: 4px;
+  color: var(--foreground);
+  display: grid;
+  gap: 6px;
+  min-height: 136px;
+  padding: 12px;
+  text-align: left;
+}
+
+.broker-provider-card:hover,
+.broker-provider-card.is-active {
+  background: var(--panel-soft);
+  border-color: var(--foreground);
+}
+
+.broker-provider-card span,
+.broker-provider-card small,
+.broker-provider-card em,
+.broker-scope-block span,
+.broker-requirements > span,
+.broker-context-strip span {
+  color: var(--muted);
+  font-size: 12px;
+  font-style: normal;
+  line-height: 1.35;
+}
+
+.broker-provider-card strong {
+  font-size: 15px;
+  line-height: 1.2;
+}
+
+.broker-provider-card small {
+  display: block;
+}
+
+.broker-provider-card em {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  justify-self: start;
+  padding: 4px 8px;
+}
+
+.broker-link-workspace {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.connection-stepper,
+.broker-context-strip {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.connection-stepper div,
+.broker-context-strip div {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px;
+}
+
+.connection-stepper div.is-current {
+  background: #ffffff;
+  border-color: var(--foreground);
+}
+
+.connection-stepper span {
+  align-items: center;
+  background: var(--foreground);
+  border-radius: 50%;
+  color: var(--background);
+  display: flex;
+  font-size: 11px;
+  height: 22px;
+  justify-content: center;
+  width: 22px;
+}
+
+.connection-stepper strong,
+.broker-context-strip strong,
+.broker-scope-block strong,
+.broker-requirements strong {
+  font-size: 13px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.broker-setup-grid {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(220px, 0.9fr) minmax(280px, 1.1fr);
+}
+
+.broker-setup-copy {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.broker-scope-block,
+.broker-requirements {
+  display: grid;
+  gap: 7px;
+}
+
+.broker-requirements div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.broker-requirements strong {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 6px 9px;
+}
+
+.broker-setup-copy a {
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.broker-connection-panel .status-chip {
+  line-height: 1.25;
+  white-space: normal;
+}
+
+.setup-list {
+  color: var(--muted);
+  display: grid;
+  font-size: 13px;
+  gap: 8px;
+  line-height: 1.45;
+  margin: 0;
+  padding-left: 18px;
+}
+
+.credential-form {
+  align-content: start;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.form-grid.broker-form-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.checkbox-row {
+  align-items: center;
+  color: var(--muted);
+  display: flex;
+  font-size: 13px;
+  gap: 8px;
+}
+
+.checkbox-row input {
+  min-height: 16px;
+  padding: 0;
+  width: 16px;
+}
+
+.form-status {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+  padding: 10px;
+}
+
+.linked-balance-section {
+  display: grid;
+  gap: 12px;
+}
+
+.balance-summary-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.balance-summary-grid div,
+.linked-balance-card,
+.linked-balance-empty {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  min-width: 0;
+}
+
+.balance-summary-grid div {
+  background: var(--panel-soft);
+  display: grid;
+  gap: 5px;
+  padding: 10px;
+}
+
+.balance-summary-grid span,
+.balance-card-header span,
+.balance-card-values span,
+.balance-card-meta,
+.balance-card-note,
+.linked-balance-empty {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.balance-summary-grid strong {
+  font-size: 16px;
+  line-height: 1.25;
+}
+
+.linked-balance-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.linked-balance-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+}
+
+.linked-balance-card.pending {
+  border-style: dashed;
+}
+
+.balance-card-header {
+  align-items: start;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.balance-card-header div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.balance-card-header strong,
+.balance-card-values strong {
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.balance-card-values {
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding-top: 10px;
+}
+
+.balance-card-values div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.balance-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.balance-card-note {
+  margin: 0;
+}
+
+.linked-balance-empty {
+  background: var(--panel-soft);
+  padding: 12px;
+}
+
+.broker-credentials-table .table-row {
+  grid-template-columns: 1.1fr 0.7fr 1.3fr 0.8fr 0.7fr 0.8fr;
+  min-width: 780px;
+}
+
 .allocation-list {
   display: grid;
   gap: 10px;
@@ -1362,6 +1673,9 @@ code {
   .portfolio-hero,
   .portfolio-dashboard-grid,
   .account-card-grid,
+  .balance-summary-grid,
+  .broker-link-layout,
+  .linked-balance-grid,
   .research-hero,
   .research-builder-grid,
   .workspace-hero,
@@ -1408,7 +1722,13 @@ code {
 
   .context-metrics,
   .summary-grid,
+  .balance-summary-grid,
   .two-column,
+  .broker-link-layout,
+  .broker-setup-grid,
+  .connection-stepper,
+  .broker-context-strip,
+  .linked-balance-grid,
   .form-grid,
   .data-list,
   .data-list.wide,
@@ -1431,8 +1751,15 @@ code {
   }
 
   .holding-row,
+  .balance-card-header,
+  .balance-card-values,
   .portfolio-position-card {
     grid-template-columns: 1fr;
+  }
+
+  .balance-card-header {
+    align-items: stretch;
+    flex-direction: column;
   }
 
   .nav-list {

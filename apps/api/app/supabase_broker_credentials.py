@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -16,6 +17,8 @@ from app.schemas import (
     BrokerCredentialResponse,
     BrokerCredentialValidationResponse,
     CreateAlpacaBrokerCredentialRequest,
+    CreateRobinhoodBrokerCredentialRequest,
+    CreateSchwabBrokerCredentialRequest,
     UserProfileResponse,
     ValidateAlpacaBrokerCredentialRequest,
 )
@@ -127,6 +130,93 @@ def create_alpaca_broker_credential(
         validation=validation,
     )
     return credential
+
+
+def create_schwab_broker_credential(
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    request: CreateSchwabBrokerCredentialRequest,
+) -> BrokerCredentialResponse:
+    return _create_pending_broker_credential(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        provider="schwab",
+        environment=request.environment,
+        nickname=request.nickname,
+        primary_key=request.app_key.get_secret_value(),
+        secondary_secret=json.dumps(
+            {
+                "app_secret": request.app_secret.get_secret_value(),
+                "refresh_token": request.refresh_token.get_secret_value(),
+            },
+            sort_keys=True,
+        ),
+        provider_account_id=request.account_hash,
+        display_metadata={
+            "redirect_uri": request.redirect_uri,
+            "account_hash": request.account_hash,
+            "credential_kind": "oauth_refresh_token",
+        },
+        is_default=request.is_default,
+    )
+
+
+def create_robinhood_broker_credential(
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    request: CreateRobinhoodBrokerCredentialRequest,
+) -> BrokerCredentialResponse:
+    return _create_pending_broker_credential(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        provider="robinhood",
+        environment=request.environment,
+        nickname=request.nickname,
+        primary_key=request.api_key.get_secret_value(),
+        secondary_secret=request.base64_private_key.get_secret_value(),
+        provider_account_id=request.account_number,
+        display_metadata={
+            "account_number": request.account_number,
+            "api_version": request.api_version,
+            "credential_kind": "crypto_signing_key",
+        },
+        is_default=request.is_default,
+    )
+
+
+def _create_pending_broker_credential(
+    *,
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    provider: str,
+    environment: str,
+    nickname: str,
+    primary_key: str,
+    secondary_secret: str,
+    provider_account_id: str,
+    display_metadata: dict[str, Any],
+    is_default: bool,
+) -> BrokerCredentialResponse:
+    _require_profile_store()
+    with _client() as client:
+        response = client.post(
+            "/rest/v1/rpc/create_broker_credential",
+            json={
+                "p_supabase_user_id": profile.user_id,
+                "p_platform_account_id": platform_account_id,
+                "p_provider": provider,
+                "p_environment": environment,
+                "p_nickname": nickname,
+                "p_primary_key": primary_key,
+                "p_secondary_secret": secondary_secret,
+                "p_is_default": is_default,
+                "p_provider_account_id": provider_account_id,
+                "p_status": "pending_validation",
+                "p_display_metadata": display_metadata,
+            },
+        )
+    _raise_credential_store_error(response)
+    return _credential_from_row(_single_row(response.json()))
 
 
 def _validate_alpaca_values(

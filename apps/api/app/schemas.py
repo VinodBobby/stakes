@@ -98,11 +98,56 @@ class ValidateAlpacaBrokerCredentialRequest(BaseModel):
     api_secret: SecretStr = Field(min_length=1)
 
 
+class CreateSchwabBrokerCredentialRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: Literal["live"] = "live"
+    nickname: str = Field(default="Charles Schwab", min_length=1, max_length=80)
+    app_key: SecretStr = Field(min_length=1)
+    app_secret: SecretStr = Field(min_length=1)
+    refresh_token: SecretStr = Field(min_length=1)
+    redirect_uri: str = Field(min_length=1, max_length=300)
+    account_hash: str = Field(min_length=1, max_length=160)
+    is_default: bool = True
+
+
+class CreateRobinhoodBrokerCredentialRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: Literal["live"] = "live"
+    nickname: str = Field(default="Robinhood Crypto", min_length=1, max_length=80)
+    api_key: SecretStr = Field(min_length=1)
+    base64_private_key: SecretStr = Field(min_length=1)
+    account_number: str = Field(min_length=1, max_length=80)
+    api_version: Literal["v2"] = "v2"
+    is_default: bool = True
+
+
+class BrokerCredentialFieldResponse(BaseModel):
+    key: str
+    label: str
+    required: bool
+    secret: bool
+    help_text: str
+
+
+class BrokerIntegrationSetupResponse(BaseModel):
+    provider: Literal["alpaca", "schwab", "robinhood"]
+    label: str
+    trading_scope: str
+    supported_environments: list[Literal["paper", "live"]]
+    supported_asset_classes: list[str]
+    official_docs_url: str
+    required_fields: list[BrokerCredentialFieldResponse]
+    setup_steps: list[str]
+    limitations: list[str]
+
+
 class BrokerCredentialResponse(BaseModel):
     id: str
     connected_broker_account_id: str
     platform_account_id: str
-    provider: Literal["alpaca"]
+    provider: Literal["alpaca", "schwab", "robinhood"]
     environment: Literal["paper", "live"]
     credential_source: Literal["user_supplied"]
     secret_last4: str
@@ -125,7 +170,7 @@ class BrokerCredentialValidationResponse(BaseModel):
     platform_account_id: str
     connected_broker_account_id: str | None
     broker_credential_id: str | None
-    provider: Literal["alpaca"]
+    provider: Literal["alpaca", "schwab", "robinhood"]
     environment: Literal["paper", "live"]
     outcome: Literal["validated", "failed"]
     provider_account_id: str | None

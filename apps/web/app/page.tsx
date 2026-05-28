@@ -1,10 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import type {
   AlpacaRequestMetadata,
   AuditEvent as ApiAuditEvent,
   BacktestResult,
+  BrokerCredential,
+  BrokerIntegrationSetup,
+  BrokerProvider,
   ConnectedFinancialAccountKind,
   JobStatus,
   PaperOrder,
@@ -123,7 +132,7 @@ type AllocationDriftItem = {
 type ConnectedAccount = {
   id: string;
   platformAccountId: string;
-  provider: "Alpaca" | "Manual CSV";
+  provider: "Alpaca" | "Manual CSV" | "Charles Schwab" | "Robinhood Crypto";
   nickname: string;
   kind: ConnectedFinancialAccountKind;
   equity: number;
@@ -142,6 +151,32 @@ type Position = {
   quantity: number;
   marketValue: number;
   dayChange: string;
+};
+
+type AlpacaBrokerCredentialInput = {
+  environment: "paper" | "live";
+  nickname: string;
+  apiKey: string;
+  apiSecret: string;
+  isDefault: boolean;
+};
+
+type SchwabBrokerCredentialInput = {
+  nickname: string;
+  appKey: string;
+  appSecret: string;
+  refreshToken: string;
+  redirectUri: string;
+  accountHash: string;
+  isDefault: boolean;
+};
+
+type RobinhoodBrokerCredentialInput = {
+  nickname: string;
+  apiKey: string;
+  base64PrivateKey: string;
+  accountNumber: string;
+  isDefault: boolean;
 };
 
 type Strategy = StrategyVersion & {
@@ -1201,6 +1236,158 @@ const formatDeploymentMode = (mode: Deployment["mode"]) =>
 const formatDeploymentCap = (deployment: Deployment) =>
   `${formatCurrency(deployment.caps.maxNotionalPerOrder)} / order`;
 
+const brokerProviderLabels: Record<BrokerProvider, string> = {
+  alpaca: "Alpaca",
+  schwab: "Charles Schwab",
+  robinhood: "Robinhood Crypto",
+};
+
+const connectionSteps = [
+  "Choose broker",
+  "Authorize access",
+  "Select account",
+  "Review routing",
+];
+
+const brokerAccountModelCopy: Record<BrokerProvider, string> = {
+  alpaca: "One API key maps to one Alpaca account.",
+  schwab: "One OAuth grant can return multiple eligible account hashes.",
+  robinhood: "One API key can read crypto accounts; orders use account number.",
+};
+
+const defaultBrokerIntegrationSetups: BrokerIntegrationSetup[] = [
+  {
+    provider: "alpaca",
+    label: "Alpaca",
+    tradingScope: "Paper and live US equities through Alpaca Trading API.",
+    supportedEnvironments: ["paper", "live"],
+    supportedAssetClasses: ["us_equity"],
+    officialDocsUrl: "https://docs.alpaca.markets/docs/trading-api",
+    requiredFields: [
+      {
+        key: "apiKey",
+        label: "API key",
+        required: true,
+        secret: true,
+        helpText: "APCA-API-KEY-ID",
+      },
+      {
+        key: "apiSecret",
+        label: "API secret",
+        required: true,
+        secret: true,
+        helpText: "APCA-API-SECRET-KEY",
+      },
+    ],
+    setupSteps: [
+      "Create paper or live API keys in the Alpaca dashboard.",
+      "Choose the matching environment before saving credentials.",
+      "Validate the account before using it for execution workflows.",
+    ],
+    limitations: [],
+  },
+  {
+    provider: "schwab",
+    label: "Charles Schwab",
+    tradingScope: "Live brokerage trading through Schwab Trader API Individual.",
+    supportedEnvironments: ["live"],
+    supportedAssetClasses: ["us_equity", "option"],
+    officialDocsUrl:
+      "https://developer.schwab.com/products/trader-api--individual/details/documentation/Retail%20Trader%20API%20Production",
+    requiredFields: [
+      {
+        key: "appKey",
+        label: "App key",
+        required: true,
+        secret: true,
+        helpText: "Schwab OAuth client id.",
+      },
+      {
+        key: "appSecret",
+        label: "App secret",
+        required: true,
+        secret: true,
+        helpText: "Schwab OAuth client secret.",
+      },
+      {
+        key: "refreshToken",
+        label: "Refresh token",
+        required: true,
+        secret: true,
+        helpText: "OAuth refresh token.",
+      },
+      {
+        key: "accountHash",
+        label: "Account hash",
+        required: true,
+        secret: false,
+        helpText: "Encrypted account identifier.",
+      },
+    ],
+    setupSteps: [
+      "Create an Individual Trader API app in the Schwab Developer Portal.",
+      "Enable Accounts and Trading Production and register the callback URL.",
+      "Complete OAuth consent and exchange the authorization code for tokens.",
+      "Call accountNumbers and save the selected account hash.",
+      "If multiple account hashes are returned, save each tradable hash as a separate route.",
+    ],
+    limitations: ["Schwab production access is live only."],
+  },
+  {
+    provider: "robinhood",
+    label: "Robinhood Crypto",
+    tradingScope: "Live crypto trading through Robinhood Crypto Trading API.",
+    supportedEnvironments: ["live"],
+    supportedAssetClasses: ["crypto"],
+    officialDocsUrl: "https://docs.robinhood.com/crypto/trading/",
+    requiredFields: [
+      {
+        key: "apiKey",
+        label: "API key",
+        required: true,
+        secret: true,
+        helpText: "x-api-key",
+      },
+      {
+        key: "base64PrivateKey",
+        label: "Base64 private key",
+        required: true,
+        secret: true,
+        helpText: "Used for x-signature.",
+      },
+      {
+        key: "accountNumber",
+        label: "Crypto account number",
+        required: true,
+        secret: false,
+        helpText: "Required for v2 orders.",
+      },
+    ],
+    setupSteps: [
+      "Generate a public/private Ed25519 key pair.",
+      "Create a Robinhood Crypto API credential with the public key.",
+      "Store the API key, base64 private key, and crypto account number.",
+      "Use Get Accounts to confirm each crypto account number you want to route through.",
+      "Sign requests with x-api-key, x-signature, and x-timestamp.",
+    ],
+    limitations: ["Robinhood official automated trading is crypto only."],
+  },
+];
+
+function getBrokerProviderLabel(provider: BrokerProvider) {
+  return brokerProviderLabels[provider] ?? provider;
+}
+
+function getBrokerCredentialAccountLabel(credential: BrokerCredential) {
+  return credential.providerAccountId ?? `****${credential.secretLast4}`;
+}
+
+function getCredentialStatusTone(
+  credential: BrokerCredential,
+): "neutral" | "good" | "warn" {
+  return credential.status === "active" ? "good" : "warn";
+}
+
 const getStockMarketValue = (account: ConnectedAccount) =>
   account.positions.reduce(
     (total, position) => total + position.marketValue,
@@ -1622,6 +1809,11 @@ export default function Home() {
   const [accountUsers, setAccountUsers] = useState<UserProfile[]>([]);
   const [accountConnectedAccountsState, setAccountConnectedAccountsState] =
     useState<ConnectedAccount[]>([]);
+  const [accountBrokerCredentialsState, setAccountBrokerCredentialsState] =
+    useState<BrokerCredential[]>([]);
+  const [brokerIntegrationSetups, setBrokerIntegrationSetups] = useState<
+    BrokerIntegrationSetup[]
+  >(defaultBrokerIntegrationSetups);
   const [accountPortfolioSnapshotsState, setAccountPortfolioSnapshotsState] =
     useState<PortfolioSnapshot[]>([]);
   const [accountBacktestsState, setAccountBacktestsState] = useState<Backtest[]>(
@@ -1665,10 +1857,18 @@ export default function Home() {
     setIsLoadingAccount(true);
     setDataError("");
     try {
+      const brokerIntegrationsRequest = stakesApi
+        .brokerIntegrations(token)
+        .catch(() => defaultBrokerIntegrationSetups);
+      const brokerCredentialsRequest = stakesApi
+        .brokerCredentials(accountId, token)
+        .catch(() => [] as BrokerCredential[]);
       const [
         account,
         users,
         connectedAccountRows,
+        brokerIntegrationRows,
+        brokerCredentialRows,
         currentPortfolio,
         portfolioSnapshotRows,
         strategyRows,
@@ -1687,6 +1887,8 @@ export default function Home() {
         stakesApi.platformAccount(accountId, token),
         stakesApi.platformAccountUsers(accountId, token),
         stakesApi.connectedAccounts(accountId, token),
+        brokerIntegrationsRequest,
+        brokerCredentialsRequest,
         stakesApi.currentPortfolio(accountId, token),
         stakesApi.portfolioSnapshots(accountId, token),
         stakesApi.strategies(accountId, token),
@@ -1708,6 +1910,8 @@ export default function Home() {
       setAccountConnectedAccountsState(
         connectedAccountsFromApi(connectedAccountRows, currentPortfolio),
       );
+      setBrokerIntegrationSetups(brokerIntegrationRows);
+      setAccountBrokerCredentialsState(brokerCredentialRows);
       setAccountPortfolioSnapshotsState(portfolioSnapshotRows);
       setStrategies(strategyRows as Strategy[]);
       setAccountBacktestsState(backtestRows.map(backtestFromApi));
@@ -1733,6 +1937,7 @@ export default function Home() {
       setActiveAccountState(null);
       setAccountUsers([]);
       setAccountConnectedAccountsState([]);
+      setAccountBrokerCredentialsState([]);
       setAccountPortfolioSnapshotsState([]);
       setStrategies([]);
       setAccountBacktestsState([]);
@@ -1881,6 +2086,7 @@ export default function Home() {
         setSessionToken(null);
         setProfile(null);
         setStrategies([]);
+        setAccountBrokerCredentialsState([]);
         setIsPollingProgress(false);
         setProgressLastUpdatedAt("");
         setProgressPollError("");
@@ -2012,6 +2218,9 @@ export default function Home() {
   const accountConnectedAccounts = accountConnectedAccountsState.filter(
     (account) => account.platformAccountId === activeAccount?.id,
   );
+  const accountBrokerCredentials = accountBrokerCredentialsState.filter(
+    (credential) => credential.platformAccountId === activeAccount?.id,
+  );
   const accountStrategies = strategies.filter(
     (strategy) => strategy.platformAccountId === activeAccount?.id,
   );
@@ -2136,6 +2345,7 @@ export default function Home() {
     setSessionToken(null);
     setProfile(null);
     setStrategies([]);
+    setAccountBrokerCredentialsState([]);
   }
 
   async function createSingleStockStrategy(input: SingleStockBuilderInput) {
@@ -2198,6 +2408,107 @@ export default function Home() {
       setDataError(
         error instanceof Error ? error.message : "Unable to create strategy.",
       );
+    }
+  }
+
+  async function connectAlpacaBrokerCredential(
+    input: AlpacaBrokerCredentialInput,
+  ) {
+    if (!activeAccount) return;
+    try {
+      const credential = await stakesApi.connectAlpacaBrokerCredential(
+        activeAccount.id,
+        {
+          environment: input.environment,
+          nickname: input.nickname,
+          apiKey: input.apiKey,
+          apiSecret: input.apiSecret,
+          isDefault: input.isDefault,
+        },
+        sessionToken,
+      );
+      setAccountBrokerCredentialsState((currentCredentials) => [
+        credential,
+        ...currentCredentials.filter(
+          (currentCredential) => currentCredential.id !== credential.id,
+        ),
+      ]);
+    } catch (error) {
+      setDataError(
+        error instanceof Error
+          ? error.message
+          : "Unable to connect Alpaca credentials.",
+      );
+      throw error;
+    }
+  }
+
+  async function connectSchwabBrokerCredential(
+    input: SchwabBrokerCredentialInput,
+  ) {
+    if (!activeAccount) return;
+    try {
+      const credential = await stakesApi.connectSchwabBrokerCredential(
+        activeAccount.id,
+        {
+          environment: "live",
+          nickname: input.nickname,
+          appKey: input.appKey,
+          appSecret: input.appSecret,
+          refreshToken: input.refreshToken,
+          redirectUri: input.redirectUri,
+          accountHash: input.accountHash,
+          isDefault: input.isDefault,
+        },
+        sessionToken,
+      );
+      setAccountBrokerCredentialsState((currentCredentials) => [
+        credential,
+        ...currentCredentials.filter(
+          (currentCredential) => currentCredential.id !== credential.id,
+        ),
+      ]);
+    } catch (error) {
+      setDataError(
+        error instanceof Error
+          ? error.message
+          : "Unable to connect Schwab credentials.",
+      );
+      throw error;
+    }
+  }
+
+  async function connectRobinhoodBrokerCredential(
+    input: RobinhoodBrokerCredentialInput,
+  ) {
+    if (!activeAccount) return;
+    try {
+      const credential = await stakesApi.connectRobinhoodBrokerCredential(
+        activeAccount.id,
+        {
+          environment: "live",
+          nickname: input.nickname,
+          apiKey: input.apiKey,
+          base64PrivateKey: input.base64PrivateKey,
+          accountNumber: input.accountNumber,
+          apiVersion: "v2",
+          isDefault: input.isDefault,
+        },
+        sessionToken,
+      );
+      setAccountBrokerCredentialsState((currentCredentials) => [
+        credential,
+        ...currentCredentials.filter(
+          (currentCredential) => currentCredential.id !== credential.id,
+        ),
+      ]);
+    } catch (error) {
+      setDataError(
+        error instanceof Error
+          ? error.message
+          : "Unable to connect Robinhood credentials.",
+      );
+      throw error;
     }
   }
 
@@ -2389,6 +2700,8 @@ export default function Home() {
                 <PortfolioManagementScreen
                   account={activeAccount}
                   backtest={latestBacktest}
+                  brokerCredentials={accountBrokerCredentials}
+                  brokerIntegrationSetups={brokerIntegrationSetups}
                   connectedAccounts={accountConnectedAccounts}
                   deployments={accountDeployments}
                   alerts={accountAlerts}
@@ -2398,10 +2711,20 @@ export default function Home() {
                   totalCash={totalCash}
                   totalEquity={totalEquity}
                   totalStockMarketValue={totalStockMarketValue}
+                  onConnectAlpaca={connectAlpacaBrokerCredential}
+                  onConnectRobinhood={connectRobinhoodBrokerCredential}
+                  onConnectSchwab={connectSchwabBrokerCredential}
                 />
               )}
               {activeScreenId === "connected-accounts" && (
-                <ConnectedAccountsScreen accounts={accountConnectedAccounts} />
+                <ConnectedAccountsScreen
+                  accounts={accountConnectedAccounts}
+                  brokerCredentials={accountBrokerCredentials}
+                  brokerIntegrationSetups={brokerIntegrationSetups}
+                  onConnectAlpaca={connectAlpacaBrokerCredential}
+                  onConnectRobinhood={connectRobinhoodBrokerCredential}
+                  onConnectSchwab={connectSchwabBrokerCredential}
+                />
               )}
               {activeScreenId === "research-management" && (
                 <ResearchManagementScreen
@@ -2832,9 +3155,14 @@ function PortfolioManagementScreen({
   account,
   alerts,
   backtest,
+  brokerCredentials,
+  brokerIntegrationSetups,
   connectedAccounts,
   deployments,
   jobs,
+  onConnectAlpaca,
+  onConnectRobinhood,
+  onConnectSchwab,
   snapshots: apiSnapshots,
   strategies,
   totalCash,
@@ -2844,9 +3172,14 @@ function PortfolioManagementScreen({
   account?: PlatformAccountView;
   alerts: AlertSummary[];
   backtest?: Backtest;
+  brokerCredentials: BrokerCredential[];
+  brokerIntegrationSetups: BrokerIntegrationSetup[];
   connectedAccounts: ConnectedAccount[];
   deployments: Deployment[];
   jobs: Job[];
+  onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<void>;
+  onConnectRobinhood: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
+  onConnectSchwab: (input: SchwabBrokerCredentialInput) => Promise<void>;
   snapshots: PortfolioSnapshot[];
   strategies: Strategy[];
   totalCash: number;
@@ -2904,6 +3237,14 @@ function PortfolioManagementScreen({
         totalCash={totalCash}
         totalEquity={totalEquity}
         totalStockMarketValue={totalStockMarketValue}
+      />
+      <BrokerConnectionPanel
+        brokerCredentials={brokerCredentials}
+        brokerIntegrationSetups={brokerIntegrationSetups}
+        connectedAccounts={connectedAccounts}
+        onConnectAlpaca={onConnectAlpaca}
+        onConnectRobinhood={onConnectRobinhood}
+        onConnectSchwab={onConnectSchwab}
       />
       <div className="portfolio-dashboard-grid">
         <section className="surface">
@@ -3175,8 +3516,18 @@ function PortfolioManagementScreen({
 
 function ConnectedAccountsScreen({
   accounts,
+  brokerCredentials,
+  brokerIntegrationSetups,
+  onConnectAlpaca,
+  onConnectRobinhood,
+  onConnectSchwab,
 }: {
   accounts: ConnectedAccount[];
+  brokerCredentials: BrokerCredential[];
+  brokerIntegrationSetups: BrokerIntegrationSetup[];
+  onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<void>;
+  onConnectRobinhood: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
+  onConnectSchwab: (input: SchwabBrokerCredentialInput) => Promise<void>;
 }) {
   const totalEquity = accounts.reduce(
     (total, account) => total + account.equity,
@@ -3209,6 +3560,14 @@ function ConnectedAccountsScreen({
         totalCash={totalCash}
         totalEquity={totalEquity}
         totalStockMarketValue={totalStockMarketValue}
+      />
+      <BrokerConnectionPanel
+        brokerCredentials={brokerCredentials}
+        brokerIntegrationSetups={brokerIntegrationSetups}
+        connectedAccounts={accounts}
+        onConnectAlpaca={onConnectAlpaca}
+        onConnectRobinhood={onConnectRobinhood}
+        onConnectSchwab={onConnectSchwab}
       />
       <div className="account-card-grid">
         {accounts.map((account) => (
@@ -3371,6 +3730,705 @@ function ConnectedAccountsScreen({
         </div>
       </section>
     </div>
+  );
+}
+
+function BrokerConnectionPanel({
+  brokerCredentials,
+  brokerIntegrationSetups,
+  connectedAccounts,
+  onConnectAlpaca,
+  onConnectRobinhood,
+  onConnectSchwab,
+}: {
+  brokerCredentials: BrokerCredential[];
+  brokerIntegrationSetups: BrokerIntegrationSetup[];
+  connectedAccounts: ConnectedAccount[];
+  onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<void>;
+  onConnectRobinhood: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
+  onConnectSchwab: (input: SchwabBrokerCredentialInput) => Promise<void>;
+}) {
+  const [selectedProvider, setSelectedProvider] =
+    useState<BrokerProvider>("alpaca");
+  const selectedSetup =
+    brokerIntegrationSetups.find(
+      (setup) => setup.provider === selectedProvider,
+    ) ?? defaultBrokerIntegrationSetups[0];
+  const selectedCredentials = brokerCredentials.filter(
+    (credential) => credential.provider === selectedProvider,
+  );
+  const defaultCredential = selectedCredentials.find(
+    (credential) => credential.isDefault,
+  );
+
+  return (
+    <section className="surface broker-connection-panel">
+      <div className="panel-heading">
+        <div>
+          <h3>Link Trading Accounts</h3>
+          <p className="body-copy">
+            Choose a broker, confirm the access model, then store the account
+            details needed for server-side validation.
+          </p>
+        </div>
+        <div className="status-stack">
+          <StatusChip
+            label={`${brokerCredentials.length} saved`}
+            tone={brokerCredentials.length > 0 ? "good" : "neutral"}
+          />
+          <StatusChip label="Vault-backed" tone="good" />
+        </div>
+      </div>
+      <div className="broker-link-layout">
+        <div className="broker-provider-list" aria-label="Broker providers">
+          {brokerIntegrationSetups.map((setup) => (
+            <button
+              className={
+                selectedProvider === setup.provider
+                  ? "broker-provider-card is-active"
+                  : "broker-provider-card"
+              }
+              key={setup.provider}
+              onClick={() => setSelectedProvider(setup.provider)}
+              type="button"
+            >
+              <span>{setup.supportedEnvironments.join(" / ")}</span>
+              <strong>{setup.label}</strong>
+              <small>{setup.tradingScope}</small>
+              <em>
+                {
+                  brokerCredentials.filter(
+                    (credential) => credential.provider === setup.provider,
+                  ).length
+                }{" "}
+                saved
+              </em>
+            </button>
+          ))}
+        </div>
+        <div className="broker-link-workspace">
+          <div className="connection-stepper" aria-label="Connection steps">
+            {connectionSteps.map((step, index) => (
+              <div
+                className={index === 0 ? "is-current" : ""}
+                key={step}
+              >
+                <span>{index + 1}</span>
+                <strong>{step}</strong>
+              </div>
+            ))}
+          </div>
+          <div className="broker-context-strip">
+            <div>
+              <span>Selected broker</span>
+              <strong>{selectedSetup.label}</strong>
+            </div>
+            <div>
+              <span>Default account</span>
+              <strong>
+                {defaultCredential
+                  ? getBrokerCredentialAccountLabel(defaultCredential)
+                  : "Not set"}
+              </strong>
+            </div>
+            <div>
+              <span>Account mapping</span>
+              <strong>{brokerAccountModelCopy[selectedProvider]}</strong>
+            </div>
+            <div>
+              <span>Balance sync</span>
+              <strong>
+                {selectedCredentials.length > 0
+                  ? "Use selected route"
+                  : "After credentials"}
+              </strong>
+            </div>
+          </div>
+          <div className="broker-setup-grid">
+            <div className="broker-setup-copy">
+              <div className="broker-scope-block">
+                <span>Connection model</span>
+                <strong>{selectedSetup.tradingScope}</strong>
+              </div>
+              <div className="broker-requirements">
+                <span>What you need</span>
+                <div>
+                  {selectedSetup.requiredFields.map((field) => (
+                    <strong key={field.key}>
+                      {field.label}
+                      {field.secret ? " (secret)" : ""}
+                    </strong>
+                  ))}
+                </div>
+              </div>
+              <dl className="definition-list">
+                <div>
+                  <dt>Environments</dt>
+                  <dd>{selectedSetup.supportedEnvironments.join(", ")}</dd>
+                </div>
+                <div>
+                  <dt>Asset classes</dt>
+                  <dd>{selectedSetup.supportedAssetClasses.join(", ")}</dd>
+                </div>
+                <div>
+                  <dt>Official docs</dt>
+                  <dd>
+                    <a
+                      href={selectedSetup.officialDocsUrl}
+                      rel="noreferrer"
+                      target="_blank"
+                    >
+                      {selectedSetup.officialDocsUrl}
+                    </a>
+                  </dd>
+                </div>
+              </dl>
+              <ol className="setup-list">
+                {selectedSetup.setupSteps.map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ol>
+              {selectedSetup.limitations.length > 0 && (
+                <div className="status-stack">
+                  {selectedSetup.limitations.map((limitation) => (
+                    <StatusChip
+                      key={limitation}
+                      label={limitation}
+                      tone="warn"
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+            {selectedProvider === "alpaca" && (
+              <AlpacaBrokerCredentialForm onSubmit={onConnectAlpaca} />
+            )}
+            {selectedProvider === "schwab" && (
+              <SchwabBrokerCredentialForm onSubmit={onConnectSchwab} />
+            )}
+            {selectedProvider === "robinhood" && (
+              <RobinhoodBrokerCredentialForm onSubmit={onConnectRobinhood} />
+            )}
+          </div>
+        </div>
+      </div>
+      <AccountBalanceOverview
+        brokerCredentials={brokerCredentials}
+        connectedAccounts={connectedAccounts}
+      />
+      <div className="table broker-credentials-table">
+        <div className="table-row table-head">
+          <span>Provider</span>
+          <span>Environment</span>
+          <span>Account</span>
+          <span>Status</span>
+          <span>Default</span>
+          <span>Created</span>
+        </div>
+        {brokerCredentials.length === 0 && (
+          <div className="table-row">
+            <span>No stored broker credentials</span>
+            <span>-</span>
+            <span>-</span>
+            <span>-</span>
+            <span>-</span>
+            <span>-</span>
+          </div>
+        )}
+        {brokerCredentials.map((credential) => (
+          <div className="table-row" key={credential.id}>
+            <span>{getBrokerProviderLabel(credential.provider)}</span>
+            <span>{credential.environment}</span>
+            <span>{getBrokerCredentialAccountLabel(credential)}</span>
+            <span>
+              <StatusChip
+                label={credential.status}
+                tone={credential.status === "active" ? "good" : "warn"}
+              />
+            </span>
+            <span>{credential.isDefault ? "default" : "secondary"}</span>
+            <span>{formatDate(credential.createdAt)}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function AccountBalanceOverview({
+  brokerCredentials,
+  connectedAccounts,
+}: {
+  brokerCredentials: BrokerCredential[];
+  connectedAccounts: ConnectedAccount[];
+}) {
+  const syncedEquity = connectedAccounts.reduce(
+    (total, account) => total + account.equity,
+    0,
+  );
+  const syncedCash = connectedAccounts.reduce(
+    (total, account) => total + account.cash,
+    0,
+  );
+  const syncedBuyingPower = connectedAccounts.reduce(
+    (total, account) => total + account.buyingPower,
+    0,
+  );
+  const linkedRouteCount = connectedAccounts.length + brokerCredentials.length;
+
+  return (
+    <div className="linked-balance-section">
+      <div className="panel-heading">
+        <div>
+          <h3>Account Balances</h3>
+          <p className="body-copy">
+            Synced accounts show live totals. Newly added broker routes stay
+            pending until the provider adapter refreshes balances.
+          </p>
+        </div>
+        <StatusChip
+          label={`${linkedRouteCount} routes`}
+          tone={linkedRouteCount > 0 ? "good" : "neutral"}
+        />
+      </div>
+      <div className="balance-summary-grid">
+        <div>
+          <span>Synced equity</span>
+          <strong>{formatCurrency(syncedEquity)}</strong>
+        </div>
+        <div>
+          <span>Synced cash</span>
+          <strong>{formatCurrency(syncedCash)}</strong>
+        </div>
+        <div>
+          <span>Buying power</span>
+          <strong>{formatCurrency(syncedBuyingPower)}</strong>
+        </div>
+        <div>
+          <span>Stored broker routes</span>
+          <strong>{brokerCredentials.length}</strong>
+        </div>
+      </div>
+      <div className="linked-balance-grid">
+        {connectedAccounts.map((account) => (
+          <section className="linked-balance-card" key={account.id}>
+            <div className="balance-card-header">
+              <div>
+                <span>{account.provider}</span>
+                <strong>{account.nickname}</strong>
+              </div>
+              <StatusChip
+                label={account.freshness}
+                tone={account.freshness === "fresh" ? "good" : "warn"}
+              />
+            </div>
+            <div className="balance-card-values">
+              <div>
+                <span>Equity</span>
+                <strong>{formatCurrency(account.equity)}</strong>
+              </div>
+              <div>
+                <span>Cash</span>
+                <strong>{formatCurrency(account.cash)}</strong>
+              </div>
+              <div>
+                <span>Buying power</span>
+                <strong>{formatCurrency(account.buyingPower)}</strong>
+              </div>
+            </div>
+            <div className="balance-card-meta">
+              <span>{account.kind.replace(/_/g, " ")}</span>
+              <span>{account.syncStatus.replace(/_/g, " ")}</span>
+            </div>
+          </section>
+        ))}
+        {brokerCredentials.map((credential) => (
+          <section
+            className="linked-balance-card pending"
+            key={credential.id}
+          >
+            <div className="balance-card-header">
+              <div>
+                <span>{getBrokerProviderLabel(credential.provider)}</span>
+                <strong>{getBrokerCredentialAccountLabel(credential)}</strong>
+              </div>
+              <StatusChip
+                label={credential.status.replace(/_/g, " ")}
+                tone={getCredentialStatusTone(credential)}
+              />
+            </div>
+            <div className="balance-card-values">
+              <div>
+                <span>Equity</span>
+                <strong>Pending sync</strong>
+              </div>
+              <div>
+                <span>Cash</span>
+                <strong>Pending sync</strong>
+              </div>
+              <div>
+                <span>Buying power</span>
+                <strong>Pending sync</strong>
+              </div>
+            </div>
+            <div className="balance-card-meta">
+              <span>{credential.environment}</span>
+              <span>{credential.isDefault ? "default route" : "secondary route"}</span>
+            </div>
+            <p className="balance-card-note">
+              Balances appear after the server uses this stored route for the
+              provider account sync.
+            </p>
+          </section>
+        ))}
+        {linkedRouteCount === 0 && (
+          <div className="linked-balance-empty">
+            Add a broker route to start balance sync.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AlpacaBrokerCredentialForm({
+  onSubmit,
+}: {
+  onSubmit: (input: AlpacaBrokerCredentialInput) => Promise<void>;
+}) {
+  const [form, setForm] = useState<AlpacaBrokerCredentialInput>({
+    environment: "paper",
+    nickname: "Alpaca Paper",
+    apiKey: "",
+    apiSecret: "",
+    isDefault: true,
+  });
+  const [status, setStatus] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  async function submitForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setIsSubmitting(true);
+    setStatus("");
+    try {
+      await onSubmit(form);
+      setStatus("Credential saved.");
+      setForm((current) => ({ ...current, apiKey: "", apiSecret: "" }));
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Unable to save.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  return (
+    <form className="credential-form" onSubmit={(event) => void submitForm(event)}>
+      <div className="form-grid broker-form-grid">
+        <label>
+          <span>Nickname</span>
+          <input
+            onChange={(event) =>
+              setForm((current) => ({ ...current, nickname: event.target.value }))
+            }
+            required
+            value={form.nickname}
+          />
+        </label>
+        <label>
+          <span>Environment</span>
+          <select
+            onChange={(event) =>
+              setForm((current) => ({
+                ...current,
+                environment: event.target.value as "paper" | "live",
+              }))
+            }
+            value={form.environment}
+          >
+            <option value="paper">paper</option>
+            <option value="live">live</option>
+          </select>
+        </label>
+        <label>
+          <span>API key</span>
+          <input
+            autoComplete="off"
+            onChange={(event) =>
+              setForm((current) => ({ ...current, apiKey: event.target.value }))
+            }
+            required
+            type="password"
+            value={form.apiKey}
+          />
+        </label>
+        <label>
+          <span>API secret</span>
+          <input
+            autoComplete="off"
+            onChange={(event) =>
+              setForm((current) => ({ ...current, apiSecret: event.target.value }))
+            }
+            required
+            type="password"
+            value={form.apiSecret}
+          />
+        </label>
+      </div>
+      <label className="checkbox-row">
+        <input
+          checked={form.isDefault}
+          onChange={(event) =>
+            setForm((current) => ({ ...current, isDefault: event.target.checked }))
+          }
+          type="checkbox"
+        />
+        <span>Default for this provider</span>
+      </label>
+      <div className="action-row">
+        <button disabled={isSubmitting} type="submit">
+          {isSubmitting ? "Saving" : "Store Alpaca details"}
+        </button>
+      </div>
+      {status && <div className="form-status">{status}</div>}
+    </form>
+  );
+}
+
+function SchwabBrokerCredentialForm({
+  onSubmit,
+}: {
+  onSubmit: (input: SchwabBrokerCredentialInput) => Promise<void>;
+}) {
+  const [form, setForm] = useState<SchwabBrokerCredentialInput>({
+    nickname: "Charles Schwab",
+    appKey: "",
+    appSecret: "",
+    refreshToken: "",
+    redirectUri: "",
+    accountHash: "",
+    isDefault: true,
+  });
+  const [status, setStatus] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  async function submitForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setIsSubmitting(true);
+    setStatus("");
+    try {
+      await onSubmit(form);
+      setStatus("Credential saved for validation.");
+      setForm((current) => ({
+        ...current,
+        appKey: "",
+        appSecret: "",
+        refreshToken: "",
+      }));
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Unable to save.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  return (
+    <form className="credential-form" onSubmit={(event) => void submitForm(event)}>
+      <div className="form-grid broker-form-grid">
+        <label>
+          <span>Nickname</span>
+          <input
+            onChange={(event) =>
+              setForm((current) => ({ ...current, nickname: event.target.value }))
+            }
+            required
+            value={form.nickname}
+          />
+        </label>
+        <label>
+          <span>Callback URL</span>
+          <input
+            onChange={(event) =>
+              setForm((current) => ({ ...current, redirectUri: event.target.value }))
+            }
+            required
+            value={form.redirectUri}
+          />
+        </label>
+        <label>
+          <span>App key</span>
+          <input
+            autoComplete="off"
+            onChange={(event) =>
+              setForm((current) => ({ ...current, appKey: event.target.value }))
+            }
+            required
+            type="password"
+            value={form.appKey}
+          />
+        </label>
+        <label>
+          <span>App secret</span>
+          <input
+            autoComplete="off"
+            onChange={(event) =>
+              setForm((current) => ({ ...current, appSecret: event.target.value }))
+            }
+            required
+            type="password"
+            value={form.appSecret}
+          />
+        </label>
+        <label>
+          <span>Refresh token</span>
+          <input
+            autoComplete="off"
+            onChange={(event) =>
+              setForm((current) => ({
+                ...current,
+                refreshToken: event.target.value,
+              }))
+            }
+            required
+            type="password"
+            value={form.refreshToken}
+          />
+        </label>
+        <label>
+          <span>Account hash</span>
+          <input
+            onChange={(event) =>
+              setForm((current) => ({ ...current, accountHash: event.target.value }))
+            }
+            required
+            value={form.accountHash}
+          />
+        </label>
+      </div>
+      <label className="checkbox-row">
+        <input
+          checked={form.isDefault}
+          onChange={(event) =>
+            setForm((current) => ({ ...current, isDefault: event.target.checked }))
+          }
+          type="checkbox"
+        />
+        <span>Default for Schwab live</span>
+      </label>
+      <div className="action-row">
+        <button disabled={isSubmitting} type="submit">
+          {isSubmitting ? "Saving" : "Store Schwab details"}
+        </button>
+      </div>
+      {status && <div className="form-status">{status}</div>}
+    </form>
+  );
+}
+
+function RobinhoodBrokerCredentialForm({
+  onSubmit,
+}: {
+  onSubmit: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
+}) {
+  const [form, setForm] = useState<RobinhoodBrokerCredentialInput>({
+    nickname: "Robinhood Crypto",
+    apiKey: "",
+    base64PrivateKey: "",
+    accountNumber: "",
+    isDefault: true,
+  });
+  const [status, setStatus] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  async function submitForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setIsSubmitting(true);
+    setStatus("");
+    try {
+      await onSubmit(form);
+      setStatus("Credential saved for validation.");
+      setForm((current) => ({
+        ...current,
+        apiKey: "",
+        base64PrivateKey: "",
+      }));
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Unable to save.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  return (
+    <form className="credential-form" onSubmit={(event) => void submitForm(event)}>
+      <div className="form-grid broker-form-grid">
+        <label>
+          <span>Nickname</span>
+          <input
+            onChange={(event) =>
+              setForm((current) => ({ ...current, nickname: event.target.value }))
+            }
+            required
+            value={form.nickname}
+          />
+        </label>
+        <label>
+          <span>Crypto account number</span>
+          <input
+            onChange={(event) =>
+              setForm((current) => ({
+                ...current,
+                accountNumber: event.target.value,
+              }))
+            }
+            required
+            value={form.accountNumber}
+          />
+        </label>
+        <label>
+          <span>API key</span>
+          <input
+            autoComplete="off"
+            onChange={(event) =>
+              setForm((current) => ({ ...current, apiKey: event.target.value }))
+            }
+            required
+            type="password"
+            value={form.apiKey}
+          />
+        </label>
+        <label>
+          <span>Base64 private key</span>
+          <input
+            autoComplete="off"
+            onChange={(event) =>
+              setForm((current) => ({
+                ...current,
+                base64PrivateKey: event.target.value,
+              }))
+            }
+            required
+            type="password"
+            value={form.base64PrivateKey}
+          />
+        </label>
+      </div>
+      <label className="checkbox-row">
+        <input
+          checked={form.isDefault}
+          onChange={(event) =>
+            setForm((current) => ({ ...current, isDefault: event.target.checked }))
+          }
+          type="checkbox"
+        />
+        <span>Default for Robinhood live</span>
+      </label>
+      <div className="action-row">
+        <button disabled={isSubmitting} type="submit">
+          {isSubmitting ? "Saving" : "Store Robinhood details"}
+        </button>
+      </div>
+      {status && <div className="form-status">{status}</div>}
+    </form>
   );
 }
 

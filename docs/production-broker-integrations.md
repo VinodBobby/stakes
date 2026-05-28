@@ -1,0 +1,58 @@
+# Production Broker Integrations
+
+Stakes keeps broker secrets server-side and stores user-supplied credentials in
+Supabase Vault through API-owned RPC calls. The browser only receives credential
+metadata such as provider, environment, account identifier, status, and last four
+characters.
+
+## Charles Schwab
+
+Official docs: <https://developer.schwab.com/products/trader-api--individual/details/documentation/Retail%20Trader%20API%20Production>
+
+Required setup details:
+
+1. Create an Individual Trader API app in the Schwab Developer Portal.
+2. Enable Accounts and Trading Production.
+3. Register the callback URL used for OAuth.
+4. Complete the OAuth authorization-code flow for the brokerage account.
+5. Exchange the returned code for access and refresh tokens.
+6. Call the accountNumbers endpoint and select the account hash.
+7. Store the app key, app secret, refresh token, callback URL, and account hash.
+
+One Schwab OAuth grant is treated as an authorization for the eligible accounts
+returned by the Trader API accountNumbers call. If that grant returns multiple
+account hashes, store each tradable hash as its own route under the same platform
+user/account. Run a separate OAuth flow when the user needs to authorize a
+different Schwab login, consent scope, or account set.
+
+Schwab production access is live-only for this integration. Automated order
+routing must remain disabled until server-side token refresh, account sync,
+preview, order placement, and reconciliation are implemented.
+
+## Robinhood Crypto
+
+Official docs: <https://docs.robinhood.com/crypto/trading/>
+
+Required setup details:
+
+1. Generate an Ed25519 public/private key pair.
+2. Create a Robinhood Crypto API credential with the public key.
+3. Store the API key, base64 private key, and crypto account number.
+4. Sign authenticated requests with x-api-key, x-signature, and x-timestamp.
+
+Use the Robinhood Crypto Get Accounts endpoint to discover account numbers and
+route v2 orders with the selected account_number. Multiple crypto account
+numbers can be stored as separate routes for the same platform user when the API
+credential can access them.
+
+Robinhood's official automated trading API is for crypto trading only. Do not
+model Robinhood equities or options as officially supported automated execution
+routes.
+
+## Balance sync
+
+Stored broker credentials are not shown as live balances until a provider sync
+adapter uses the selected route. The sync job should resolve the default or
+explicitly selected credential, refresh or sign the provider request, fetch
+accounts/holdings/balances, persist a portfolio snapshot, and return only
+balance metadata to the browser. Raw secrets remain in Supabase Vault.

@@ -13,6 +13,7 @@ from app.backtests import (
     run_single_stock_backtest,
     sample_backtest_results,
 )
+from app.broker_integrations import list_broker_integration_setups
 from app.comparisons import compare_strategies
 from app.confidence import sample_strategy_confidence_history
 from app.config import settings
@@ -72,12 +73,15 @@ from app.schemas import (
     BrokerCredentialResponse,
     BrokerCredentialValidationResponse,
     BrokerFallbackPolicyResponse,
+    BrokerIntegrationSetupResponse,
     ConnectedAccountPositionResponse,
     ConnectedAccountResponse,
     CreateAlpacaBrokerCredentialRequest,
     CreateBacktestRequest,
     CreateDeploymentRequest,
     CreateEvaluationScorecardRequest,
+    CreateRobinhoodBrokerCredentialRequest,
+    CreateSchwabBrokerCredentialRequest,
     CreateStrategyRequest,
     DeploymentResponse,
     EvaluationScorecardResponse,
@@ -110,6 +114,8 @@ from app.strategies import (
 )
 from app.supabase_broker_credentials import (
     create_alpaca_broker_credential,
+    create_robinhood_broker_credential,
+    create_schwab_broker_credential,
     list_broker_credentials,
     validate_alpaca_broker_credential,
 )
@@ -219,6 +225,14 @@ def connected_accounts(
     return list_connected_accounts(platform_account_id)
 
 
+@app.get(
+    "/broker-integrations",
+    response_model=list[BrokerIntegrationSetupResponse],
+)
+def broker_integrations() -> list[BrokerIntegrationSetupResponse]:
+    return list_broker_integration_setups()
+
+
 @app.post(
     "/accounts/{platform_account_id}/connected-accounts/alpaca/validate",
     response_model=BrokerCredentialValidationResponse,
@@ -244,6 +258,34 @@ def connect_alpaca_paper_account(
 ) -> BrokerCredentialResponse:
     profile = current_user_profile()
     return create_alpaca_broker_credential(profile, platform_account_id, request)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/connected-accounts/schwab/connect",
+    response_model=BrokerCredentialResponse,
+    status_code=201,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def connect_schwab_account(
+    platform_account_id: str,
+    request: CreateSchwabBrokerCredentialRequest,
+) -> BrokerCredentialResponse:
+    profile = current_user_profile()
+    return create_schwab_broker_credential(profile, platform_account_id, request)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/connected-accounts/robinhood/connect",
+    response_model=BrokerCredentialResponse,
+    status_code=201,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def connect_robinhood_account(
+    platform_account_id: str,
+    request: CreateRobinhoodBrokerCredentialRequest,
+) -> BrokerCredentialResponse:
+    profile = current_user_profile()
+    return create_robinhood_broker_credential(profile, platform_account_id, request)
 
 
 @app.get(
