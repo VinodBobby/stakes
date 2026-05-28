@@ -1381,6 +1381,35 @@ function getCredentialStatusTone(
   return credential.status === "active" ? "good" : "warn";
 }
 
+function TaskViewTabs({
+  activeId,
+  onChange,
+  tabs,
+}: {
+  activeId: string;
+  onChange: (id: string) => void;
+  tabs: { id: string; label: string; description: string; badge?: string }[];
+}) {
+  return (
+    <div className="task-view-tabs" role="tablist">
+      {tabs.map((tab) => (
+        <button
+          aria-selected={activeId === tab.id}
+          className={activeId === tab.id ? "is-active" : ""}
+          key={tab.id}
+          onClick={() => onChange(tab.id)}
+          role="tab"
+          type="button"
+        >
+          <span>{tab.label}</span>
+          <strong>{tab.description}</strong>
+          {tab.badge && <em>{tab.badge}</em>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 const getStockMarketValue = (account: ConnectedAccount) =>
   account.positions.reduce(
     (total, position) => total + position.marketValue,
@@ -3179,6 +3208,10 @@ function PortfolioManagementScreen({
   totalEquity: number;
   totalStockMarketValue: number;
 }) {
+  const [activePortfolioView, setActivePortfolioView] = useState<
+    "overview" | "accounts" | "evidence"
+  >("overview");
+
   if (!account) {
     return <EmptyState label="No platform account selected." />;
   }
@@ -3231,15 +3264,33 @@ function PortfolioManagementScreen({
         totalEquity={totalEquity}
         totalStockMarketValue={totalStockMarketValue}
       />
-      <BrokerConnectionPanel
-        brokerCredentials={brokerCredentials}
-        brokerIntegrationSetups={brokerIntegrationSetups}
-        connectedAccounts={connectedAccounts}
-        onConnectAlpaca={onConnectAlpaca}
-        onConnectRobinhood={onConnectRobinhood}
-        onConnectSchwab={onConnectSchwab}
+      <TaskViewTabs
+        activeId={activePortfolioView}
+        onChange={(view) =>
+          setActivePortfolioView(view as typeof activePortfolioView)
+        }
+        tabs={[
+          {
+            id: "overview",
+            label: "Overview",
+            description: "Allocation, activity, and guardrails",
+          },
+          {
+            id: "accounts",
+            label: "Accounts",
+            description: "Broker routes and balances",
+            badge: `${connectedAccounts.length + brokerCredentials.length}`,
+          },
+          {
+            id: "evidence",
+            label: "Evidence",
+            description: "Snapshots and holdings detail",
+            badge: `${snapshots.length}`,
+          },
+        ]}
       />
-      <div className="portfolio-dashboard-grid">
+      {activePortfolioView === "overview" && (
+        <div className="portfolio-dashboard-grid">
         <section className="surface">
           <div className="panel-heading">
             <h3>Allocation</h3>
@@ -3311,6 +3362,17 @@ function PortfolioManagementScreen({
           </div>
         </section>
       </div>
+      )}
+      {activePortfolioView === "accounts" && (
+        <>
+          <BrokerConnectionPanel
+            brokerCredentials={brokerCredentials}
+            brokerIntegrationSetups={brokerIntegrationSetups}
+            connectedAccounts={connectedAccounts}
+            onConnectAlpaca={onConnectAlpaca}
+            onConnectRobinhood={onConnectRobinhood}
+            onConnectSchwab={onConnectSchwab}
+          />
       <section className="surface portfolio-unified-section">
         <div className="panel-heading">
           <h3>Accounts</h3>
@@ -3409,6 +3471,10 @@ function PortfolioManagementScreen({
           ))}
         </div>
       </section>
+        </>
+      )}
+      {activePortfolioView === "evidence" && (
+        <>
       <section className="surface portfolio-unified-section">
         <div className="panel-heading">
           <h3>Snapshot Evidence</h3>
@@ -3503,6 +3569,8 @@ function PortfolioManagementScreen({
           )}
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 }
@@ -3522,6 +3590,9 @@ function ConnectedAccountsScreen({
   onConnectRobinhood: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
   onConnectSchwab: (input: SchwabBrokerCredentialInput) => Promise<void>;
 }) {
+  const [activeAccountsView, setActiveAccountsView] = useState<
+    "mapped" | "routing" | "evidence"
+  >("mapped");
   const totalEquity = accounts.reduce(
     (total, account) => total + account.equity,
     0,
@@ -3554,14 +3625,43 @@ function ConnectedAccountsScreen({
         totalEquity={totalEquity}
         totalStockMarketValue={totalStockMarketValue}
       />
-      <BrokerConnectionPanel
-        brokerCredentials={brokerCredentials}
-        brokerIntegrationSetups={brokerIntegrationSetups}
-        connectedAccounts={accounts}
-        onConnectAlpaca={onConnectAlpaca}
-        onConnectRobinhood={onConnectRobinhood}
-        onConnectSchwab={onConnectSchwab}
+      <TaskViewTabs
+        activeId={activeAccountsView}
+        onChange={(view) =>
+          setActiveAccountsView(view as typeof activeAccountsView)
+        }
+        tabs={[
+          {
+            id: "mapped",
+            label: "Mapped",
+            description: "Balances and account status",
+            badge: `${accounts.length}`,
+          },
+          {
+            id: "routing",
+            label: "Routing",
+            description: "Add broker credentials",
+            badge: `${brokerCredentials.length}`,
+          },
+          {
+            id: "evidence",
+            label: "Evidence",
+            description: "Refresh metadata and holdings",
+          },
+        ]}
       />
+      {activeAccountsView === "routing" && (
+        <BrokerConnectionPanel
+          brokerCredentials={brokerCredentials}
+          brokerIntegrationSetups={brokerIntegrationSetups}
+          connectedAccounts={accounts}
+          onConnectAlpaca={onConnectAlpaca}
+          onConnectRobinhood={onConnectRobinhood}
+          onConnectSchwab={onConnectSchwab}
+        />
+      )}
+      {activeAccountsView === "mapped" && (
+        <>
       <div className="account-card-grid">
         {accounts.map((account) => (
           <section className="account-card" key={account.id}>
@@ -3646,6 +3746,10 @@ function ConnectedAccountsScreen({
           ))}
         </div>
       </section>
+        </>
+      )}
+      {activeAccountsView === "evidence" && (
+        <>
       <section className="surface">
         <h3>Alpaca Refresh Evidence</h3>
         <div className="table compact">
@@ -3722,6 +3826,8 @@ function ConnectedAccountsScreen({
           ))}
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 }
@@ -5535,6 +5641,9 @@ function ExecutionManagementScreen({
   const blockedPreviews = deployments.filter(
     (deployment) => deployment.previewStatus === "rejected",
   );
+  const [activeExecutionView, setActiveExecutionView] = useState<
+    "overview" | "orders" | "lineage"
+  >("overview");
 
   return (
     <div className="stack">
@@ -5603,6 +5712,33 @@ function ExecutionManagementScreen({
         </div>
       </section>
 
+      <TaskViewTabs
+        activeId={activeExecutionView}
+        onChange={(view) =>
+          setActiveExecutionView(view as typeof activeExecutionView)
+        }
+        tabs={[
+          {
+            id: "overview",
+            label: "Overview",
+            description: "Deployment and approval",
+            badge: `${deployments.length}`,
+          },
+          {
+            id: "orders",
+            label: "Orders",
+            description: "Submitted paper orders",
+            badge: `${allOrders.length}`,
+          },
+          {
+            id: "lineage",
+            label: "Lineage",
+            description: "Selected order trace",
+          },
+        ]}
+      />
+
+      {activeExecutionView === "overview" && (
       <div className="two-column execution-grid">
         <section className="surface">
           <div className="panel-heading">
@@ -5707,7 +5843,9 @@ function ExecutionManagementScreen({
           </div>
         </section>
       </div>
+      )}
 
+      {activeExecutionView === "orders" && (
       <section className="surface">
         <div className="panel-heading">
           <h3>Paper Orders</h3>
@@ -5754,9 +5892,11 @@ function ExecutionManagementScreen({
           </div>
         )}
       </section>
+      )}
 
-      {selectedOrder && (
-        <section className="surface">
+      {activeExecutionView === "lineage" &&
+        (selectedOrder ? (
+          <section className="surface">
           <div className="panel-heading">
             <h3>Selected Order Lineage</h3>
             <span className="step-indicator">{selectedOrder.status}</span>
@@ -5786,8 +5926,10 @@ function ExecutionManagementScreen({
               <dd>{selectedOrder.reconciledAt ?? "pending"}</dd>
             </div>
           </dl>
-        </section>
-      )}
+          </section>
+        ) : (
+          <EmptyState label="No order lineage is available yet." />
+        ))}
     </div>
   );
 }
@@ -6201,6 +6343,9 @@ function ResearchManagementScreen({
     rebalanceDriftThresholdPct: "5",
   });
   const [builderError, setBuilderError] = useState("");
+  const [activeResearchView, setActiveResearchView] = useState<
+    "review" | "create" | "analyze" | "jobs"
+  >("review");
 
   useEffect(() => {
     if (
@@ -6451,6 +6596,38 @@ function ResearchManagementScreen({
         </div>
       </section>
 
+      <TaskViewTabs
+        activeId={activeResearchView}
+        onChange={(view) =>
+          setActiveResearchView(view as typeof activeResearchView)
+        }
+        tabs={[
+          {
+            id: "review",
+            label: "Review",
+            description: "Intake and selected strategy",
+          },
+          {
+            id: "create",
+            label: "Create",
+            description: "Build a new version",
+          },
+          {
+            id: "analyze",
+            label: "Analyze",
+            description: "Catalog, decision, and backtest",
+            badge: `${comparisons.length}`,
+          },
+          {
+            id: "jobs",
+            label: "Jobs",
+            description: "Progress and worker status",
+            badge: `${jobs.length}`,
+          },
+        ]}
+      />
+
+      {activeResearchView === "review" && (
       <div className="two-column research-grid">
         <section className="surface">
           <div className="panel-heading">
@@ -6520,7 +6697,9 @@ function ResearchManagementScreen({
           </dl>
         </section>
       </div>
+      )}
 
+      {activeResearchView === "create" && (
       <section className="surface">
         <div className="panel-heading">
           <h3>Create Strategy Version</h3>
@@ -6686,7 +6865,10 @@ function ResearchManagementScreen({
         </div>
         {builderError && <StatusChip label={builderError} tone="warn" />}
       </section>
+      )}
 
+      {activeResearchView === "analyze" && (
+        <>
       <section className="surface">
         <div className="panel-heading">
           <h3>Strategy Catalog</h3>
@@ -6878,7 +7060,10 @@ function ResearchManagementScreen({
           )}
         </section>
       </div>
+        </>
+      )}
 
+      {activeResearchView === "jobs" && (
       <JobProgressSection
         backtests={backtests}
         isPollingProgress={isPollingProgress}
@@ -6886,6 +7071,7 @@ function ResearchManagementScreen({
         progressLastUpdatedAt={progressLastUpdatedAt}
         progressPollError={progressPollError}
       />
+      )}
     </div>
   );
 }
@@ -8252,6 +8438,9 @@ function OperationsManagementScreen({
   );
   const failedJobs = jobs.filter((job) => job.status === "failed");
   const latestAuditEvent = auditEvents[0];
+  const [activeOperationsView, setActiveOperationsView] = useState<
+    "controls" | "requests" | "settings"
+  >("controls");
 
   if (!account) {
     return <EmptyState label="No platform account selected." />;
@@ -8326,6 +8515,33 @@ function OperationsManagementScreen({
         </div>
       </section>
 
+      <TaskViewTabs
+        activeId={activeOperationsView}
+        onChange={(view) =>
+          setActiveOperationsView(view as typeof activeOperationsView)
+        }
+        tabs={[
+          {
+            id: "controls",
+            label: "Controls",
+            description: "Risk, audit, and jobs",
+            badge: `${blockedRiskChecks.length}`,
+          },
+          {
+            id: "requests",
+            label: "Requests",
+            description: "Provider metadata",
+            badge: `${allRequests.length}`,
+          },
+          {
+            id: "settings",
+            label: "Settings",
+            description: "Retention and cache policy",
+          },
+        ]}
+      />
+
+      {activeOperationsView === "controls" && (
       <div className="two-column operations-grid">
         <section className="surface">
           <div className="panel-heading">
@@ -8404,7 +8620,9 @@ function OperationsManagementScreen({
           </div>
         </section>
       </div>
+      )}
 
+      {activeOperationsView === "requests" && (
       <section className="surface">
         <div className="panel-heading">
           <h3>Provider Requests</h3>
@@ -8441,7 +8659,9 @@ function OperationsManagementScreen({
           <span>Raw provider payloads are not stored permanently</span>
         </div>
       </section>
+      )}
 
+      {activeOperationsView === "settings" && (
       <div className="two-column operations-grid">
         <section className="surface">
           <div className="panel-heading">
@@ -8521,6 +8741,7 @@ function OperationsManagementScreen({
           </div>
         </section>
       </div>
+      )}
     </div>
   );
 }
