@@ -1329,6 +1329,155 @@ code {
   gap: 18px;
 }
 
+.secondary-action {
+  background: #ffffff;
+  border-color: var(--border);
+  color: var(--foreground);
+}
+
+.secondary-action:hover {
+  background: var(--panel-soft);
+  border-color: var(--foreground);
+}
+
+.icon-button {
+  align-items: center;
+  aspect-ratio: 1;
+  background: #ffffff;
+  border-color: var(--border);
+  color: var(--foreground);
+  display: inline-flex;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0;
+  width: 36px;
+}
+
+.icon-button:hover {
+  background: var(--panel-soft);
+  border-color: var(--foreground);
+}
+
+.broker-empty-state {
+  align-items: center;
+  background: var(--panel-soft);
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  display: flex;
+  gap: 14px;
+  justify-content: space-between;
+  padding: 16px;
+}
+
+.broker-empty-state div {
+  display: grid;
+  gap: 4px;
+}
+
+.account-overlay-backdrop {
+  align-items: center;
+  background: rgb(42 36 32 / 38%);
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  padding: 22px;
+  position: fixed;
+  z-index: 80;
+}
+
+.account-overlay {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 16px;
+  max-height: min(860px, calc(100vh - 44px));
+  max-width: 1040px;
+  overflow: auto;
+  padding: 18px;
+  width: min(1040px, 100%);
+}
+
+.broker-provider-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.broker-detail-workspace {
+  align-content: start;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.broker-detail-header {
+  align-items: start;
+  display: flex;
+  gap: 12px;
+}
+
+.broker-detail-title {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+}
+
+.broker-detail-title span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.broker-detail-title strong {
+  font-size: 18px;
+  line-height: 1.2;
+}
+
+.provider-info-menu {
+  position: relative;
+}
+
+.provider-info-menu summary {
+  align-items: center;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: var(--foreground);
+  cursor: pointer;
+  display: flex;
+  font-weight: 700;
+  height: 32px;
+  justify-content: center;
+  list-style: none;
+  width: 32px;
+}
+
+.provider-info-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.provider-info-menu[open] summary {
+  background: var(--panel-soft);
+  border-color: var(--foreground);
+}
+
+.provider-info-menu > div {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 16px 40px rgb(42 36 32 / 12%);
+  display: grid;
+  gap: 12px;
+  max-width: min(560px, calc(100vw - 72px));
+  padding: 14px;
+  position: absolute;
+  right: 0;
+  top: 40px;
+  width: 560px;
+  z-index: 2;
+}
+
 .broker-link-layout {
   display: grid;
   gap: 18px;
@@ -1394,14 +1543,12 @@ code {
   min-width: 0;
 }
 
-.connection-stepper,
 .broker-context-strip {
   display: grid;
   gap: 8px;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
-.connection-stepper div,
 .broker-context-strip div {
   background: var(--panel-soft);
   border: 1px solid var(--border);
@@ -1412,24 +1559,6 @@ code {
   padding: 10px;
 }
 
-.connection-stepper div.is-current {
-  background: #ffffff;
-  border-color: var(--foreground);
-}
-
-.connection-stepper span {
-  align-items: center;
-  background: var(--foreground);
-  border-radius: 50%;
-  color: var(--background);
-  display: flex;
-  font-size: 11px;
-  height: 22px;
-  justify-content: center;
-  width: 22px;
-}
-
-.connection-stepper strong,
 .broker-context-strip strong,
 .broker-scope-block strong,
 .broker-requirements strong {
@@ -1675,6 +1804,7 @@ code {
   .account-card-grid,
   .balance-summary-grid,
   .broker-link-layout,
+  .broker-provider-grid,
   .linked-balance-grid,
   .research-hero,
   .research-builder-grid,
@@ -1725,8 +1855,8 @@ code {
   .balance-summary-grid,
   .two-column,
   .broker-link-layout,
+  .broker-provider-grid,
   .broker-setup-grid,
-  .connection-stepper,
   .broker-context-strip,
   .linked-balance-grid,
   .form-grid,
@@ -1760,6 +1890,26 @@ code {
   .balance-card-header {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .account-overlay-backdrop {
+    align-items: stretch;
+    padding: 12px;
+  }
+
+  .account-overlay {
+    max-height: calc(100vh - 24px);
+  }
+
+  .broker-empty-state {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .provider-info-menu > div {
+    max-width: none;
+    position: static;
+    width: 100%;
   }
 
   .nav-list {

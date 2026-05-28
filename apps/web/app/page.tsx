@@ -1242,13 +1242,6 @@ const brokerProviderLabels: Record<BrokerProvider, string> = {
   robinhood: "Robinhood Crypto",
 };
 
-const connectionSteps = [
-  "Choose broker",
-  "Authorize access",
-  "Select account",
-  "Review routing",
-];
-
 const brokerAccountModelCopy: Record<BrokerProvider, string> = {
   alpaca: "One API key maps to one Alpaca account.",
   schwab: "One OAuth grant can return multiple eligible account hashes.",
@@ -3748,18 +3741,8 @@ function BrokerConnectionPanel({
   onConnectRobinhood: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
   onConnectSchwab: (input: SchwabBrokerCredentialInput) => Promise<void>;
 }) {
-  const [selectedProvider, setSelectedProvider] =
-    useState<BrokerProvider>("alpaca");
-  const selectedSetup =
-    brokerIntegrationSetups.find(
-      (setup) => setup.provider === selectedProvider,
-    ) ?? defaultBrokerIntegrationSetups[0];
-  const selectedCredentials = brokerCredentials.filter(
-    (credential) => credential.provider === selectedProvider,
-  );
-  const defaultCredential = selectedCredentials.find(
-    (credential) => credential.isDefault,
-  );
+  const [isAddOverlayOpen, setIsAddOverlayOpen] = useState(false);
+  const linkedRouteCount = connectedAccounts.length + brokerCredentials.length;
 
   return (
     <section className="surface broker-connection-panel">
@@ -3767,8 +3750,7 @@ function BrokerConnectionPanel({
         <div>
           <h3>Link Trading Accounts</h3>
           <p className="body-copy">
-            Choose a broker, confirm the access model, then store the account
-            details needed for server-side validation.
+            Manage broker routes and synced account balances from one place.
           </p>
         </div>
         <div className="status-stack">
@@ -3777,181 +3759,280 @@ function BrokerConnectionPanel({
             tone={brokerCredentials.length > 0 ? "good" : "neutral"}
           />
           <StatusChip label="Vault-backed" tone="good" />
+          <button
+            className="secondary-action"
+            onClick={() => setIsAddOverlayOpen(true)}
+            type="button"
+          >
+            Add trading account
+          </button>
         </div>
       </div>
-      <div className="broker-link-layout">
-        <div className="broker-provider-list" aria-label="Broker providers">
-          {brokerIntegrationSetups.map((setup) => (
-            <button
-              className={
-                selectedProvider === setup.provider
-                  ? "broker-provider-card is-active"
-                  : "broker-provider-card"
-              }
-              key={setup.provider}
-              onClick={() => setSelectedProvider(setup.provider)}
-              type="button"
-            >
-              <span>{setup.supportedEnvironments.join(" / ")}</span>
-              <strong>{setup.label}</strong>
-              <small>{setup.tradingScope}</small>
-              <em>
-                {
-                  brokerCredentials.filter(
-                    (credential) => credential.provider === setup.provider,
-                  ).length
-                }{" "}
-                saved
-              </em>
-            </button>
-          ))}
+      {linkedRouteCount === 0 ? (
+        <div className="broker-empty-state">
+          <div>
+            <strong>No trading accounts linked</strong>
+            <p className="body-copy">
+              Add a broker route first. Balances and routing tables appear after
+              an account exists.
+            </p>
+          </div>
+          <button
+            className="secondary-action"
+            onClick={() => setIsAddOverlayOpen(true)}
+            type="button"
+          >
+            Add trading account
+          </button>
         </div>
-        <div className="broker-link-workspace">
-          <div className="connection-stepper" aria-label="Connection steps">
-            {connectionSteps.map((step, index) => (
-              <div
-                className={index === 0 ? "is-current" : ""}
-                key={step}
-              >
-                <span>{index + 1}</span>
-                <strong>{step}</strong>
+      ) : (
+        <>
+          <AccountBalanceOverview
+            brokerCredentials={brokerCredentials}
+            connectedAccounts={connectedAccounts}
+          />
+          {brokerCredentials.length > 0 && (
+            <div className="table broker-credentials-table">
+              <div className="table-row table-head">
+                <span>Provider</span>
+                <span>Environment</span>
+                <span>Account</span>
+                <span>Status</span>
+                <span>Default</span>
+                <span>Created</span>
               </div>
+              {brokerCredentials.map((credential) => (
+                <div className="table-row" key={credential.id}>
+                  <span>{getBrokerProviderLabel(credential.provider)}</span>
+                  <span>{credential.environment}</span>
+                  <span>{getBrokerCredentialAccountLabel(credential)}</span>
+                  <span>
+                    <StatusChip
+                      label={credential.status}
+                      tone={credential.status === "active" ? "good" : "warn"}
+                    />
+                  </span>
+                  <span>{credential.isDefault ? "default" : "secondary"}</span>
+                  <span>{formatDate(credential.createdAt)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+      {isAddOverlayOpen && (
+        <BrokerAccountOverlay
+          brokerCredentials={brokerCredentials}
+          brokerIntegrationSetups={brokerIntegrationSetups}
+          onClose={() => setIsAddOverlayOpen(false)}
+          onConnectAlpaca={onConnectAlpaca}
+          onConnectRobinhood={onConnectRobinhood}
+          onConnectSchwab={onConnectSchwab}
+        />
+      )}
+    </section>
+  );
+}
+
+function BrokerAccountOverlay({
+  brokerCredentials,
+  brokerIntegrationSetups,
+  onClose,
+  onConnectAlpaca,
+  onConnectRobinhood,
+  onConnectSchwab,
+}: {
+  brokerCredentials: BrokerCredential[];
+  brokerIntegrationSetups: BrokerIntegrationSetup[];
+  onClose: () => void;
+  onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<void>;
+  onConnectRobinhood: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
+  onConnectSchwab: (input: SchwabBrokerCredentialInput) => Promise<void>;
+}) {
+  const [selectedProvider, setSelectedProvider] =
+    useState<BrokerProvider | null>(null);
+  const selectedSetup = selectedProvider
+    ? brokerIntegrationSetups.find((setup) => setup.provider === selectedProvider)
+    : null;
+  const selectedCredentials = selectedProvider
+    ? brokerCredentials.filter(
+        (credential) => credential.provider === selectedProvider,
+      )
+    : [];
+  const defaultCredential = selectedCredentials.find(
+    (credential) => credential.isDefault,
+  );
+
+  return (
+    <div className="account-overlay-backdrop" role="presentation">
+      <section
+        aria-labelledby="account-overlay-title"
+        className="account-overlay"
+        role="dialog"
+      >
+        <div className="panel-heading">
+          <div>
+            <h3 id="account-overlay-title">Add Trading Account</h3>
+            <p className="body-copy">
+              Choose a broker, then enter only the details required for that
+              provider.
+            </p>
+          </div>
+          <button
+            aria-label="Close add account"
+            className="icon-button"
+            onClick={onClose}
+            type="button"
+          >
+            X
+          </button>
+        </div>
+        {!selectedSetup ? (
+          <div className="broker-provider-grid" aria-label="Broker providers">
+            {brokerIntegrationSetups.map((setup) => (
+              <button
+                className="broker-provider-card"
+                key={setup.provider}
+                onClick={() => setSelectedProvider(setup.provider)}
+                type="button"
+              >
+                <span>{setup.supportedEnvironments.join(" / ")}</span>
+                <strong>{setup.label}</strong>
+                <small>{setup.tradingScope}</small>
+                <em>
+                  {
+                    brokerCredentials.filter(
+                      (credential) => credential.provider === setup.provider,
+                    ).length
+                  }{" "}
+                  saved
+                </em>
+              </button>
             ))}
           </div>
-          <div className="broker-context-strip">
-            <div>
-              <span>Selected broker</span>
-              <strong>{selectedSetup.label}</strong>
-            </div>
-            <div>
-              <span>Default account</span>
-              <strong>
-                {defaultCredential
-                  ? getBrokerCredentialAccountLabel(defaultCredential)
-                  : "Not set"}
-              </strong>
-            </div>
-            <div>
-              <span>Account mapping</span>
-              <strong>{brokerAccountModelCopy[selectedProvider]}</strong>
-            </div>
-            <div>
-              <span>Balance sync</span>
-              <strong>
-                {selectedCredentials.length > 0
-                  ? "Use selected route"
-                  : "After credentials"}
-              </strong>
-            </div>
-          </div>
-          <div className="broker-setup-grid">
-            <div className="broker-setup-copy">
-              <div className="broker-scope-block">
-                <span>Connection model</span>
-                <strong>{selectedSetup.tradingScope}</strong>
+        ) : (
+          <div className="broker-detail-workspace">
+            <div className="broker-detail-header">
+              <button
+                className="secondary-action"
+                onClick={() => setSelectedProvider(null)}
+                type="button"
+              >
+                Back
+              </button>
+              <div className="broker-detail-title">
+                <span>{selectedSetup.supportedEnvironments.join(" / ")}</span>
+                <strong>{selectedSetup.label}</strong>
               </div>
-              <div className="broker-requirements">
-                <span>What you need</span>
+              <details className="provider-info-menu">
+                <summary aria-label={`${selectedSetup.label} setup details`}>
+                  i
+                </summary>
                 <div>
-                  {selectedSetup.requiredFields.map((field) => (
-                    <strong key={field.key}>
-                      {field.label}
-                      {field.secret ? " (secret)" : ""}
-                    </strong>
-                  ))}
+                  <div className="broker-requirements">
+                    <span>What you need</span>
+                    <div>
+                      {selectedSetup.requiredFields.map((field) => (
+                        <strong key={field.key}>
+                          {field.label}
+                          {field.secret ? " (secret)" : ""}
+                        </strong>
+                      ))}
+                    </div>
+                  </div>
+                  <dl className="definition-list">
+                    <div>
+                      <dt>Environments</dt>
+                      <dd>{selectedSetup.supportedEnvironments.join(", ")}</dd>
+                    </div>
+                    <div>
+                      <dt>Asset classes</dt>
+                      <dd>{selectedSetup.supportedAssetClasses.join(", ")}</dd>
+                    </div>
+                    <div>
+                      <dt>Official docs</dt>
+                      <dd>
+                        <a
+                          href={selectedSetup.officialDocsUrl}
+                          rel="noreferrer"
+                          target="_blank"
+                        >
+                          Open official documentation
+                        </a>
+                      </dd>
+                    </div>
+                  </dl>
+                  <ol className="setup-list">
+                    {selectedSetup.setupSteps.map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ol>
+                  {selectedSetup.limitations.length > 0 && (
+                    <div className="status-stack">
+                      {selectedSetup.limitations.map((limitation) => (
+                        <StatusChip
+                          key={limitation}
+                          label={limitation}
+                          tone="warn"
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
-              </div>
-              <dl className="definition-list">
-                <div>
-                  <dt>Environments</dt>
-                  <dd>{selectedSetup.supportedEnvironments.join(", ")}</dd>
-                </div>
-                <div>
-                  <dt>Asset classes</dt>
-                  <dd>{selectedSetup.supportedAssetClasses.join(", ")}</dd>
-                </div>
-                <div>
-                  <dt>Official docs</dt>
-                  <dd>
-                    <a
-                      href={selectedSetup.officialDocsUrl}
-                      rel="noreferrer"
-                      target="_blank"
-                    >
-                      {selectedSetup.officialDocsUrl}
-                    </a>
-                  </dd>
-                </div>
-              </dl>
-              <ol className="setup-list">
-                {selectedSetup.setupSteps.map((step) => (
-                  <li key={step}>{step}</li>
-                ))}
-              </ol>
-              {selectedSetup.limitations.length > 0 && (
-                <div className="status-stack">
-                  {selectedSetup.limitations.map((limitation) => (
-                    <StatusChip
-                      key={limitation}
-                      label={limitation}
-                      tone="warn"
-                    />
-                  ))}
-                </div>
-              )}
+              </details>
             </div>
-            {selectedProvider === "alpaca" && (
-              <AlpacaBrokerCredentialForm onSubmit={onConnectAlpaca} />
+            <div className="broker-context-strip">
+              <div>
+                <span>Default account</span>
+                <strong>
+                  {defaultCredential
+                    ? getBrokerCredentialAccountLabel(defaultCredential)
+                    : "Not set"}
+                </strong>
+              </div>
+              <div>
+                <span>Mapped routes</span>
+                <strong>{selectedCredentials.length}</strong>
+              </div>
+              <div>
+                <span>Account mapping</span>
+                <strong>{brokerAccountModelCopy[selectedSetup.provider]}</strong>
+              </div>
+              <div>
+                <span>Balance sync</span>
+                <strong>
+                  {selectedCredentials.length > 0
+                    ? "Use selected route"
+                    : "After credentials"}
+                </strong>
+              </div>
+            </div>
+            <div className="broker-scope-block">
+              <span>Connection model</span>
+              <strong>{selectedSetup.tradingScope}</strong>
+            </div>
+            {selectedSetup.provider === "alpaca" && (
+              <AlpacaBrokerCredentialForm
+                onSaved={onClose}
+                onSubmit={onConnectAlpaca}
+              />
             )}
-            {selectedProvider === "schwab" && (
-              <SchwabBrokerCredentialForm onSubmit={onConnectSchwab} />
+            {selectedSetup.provider === "schwab" && (
+              <SchwabBrokerCredentialForm
+                onSaved={onClose}
+                onSubmit={onConnectSchwab}
+              />
             )}
-            {selectedProvider === "robinhood" && (
-              <RobinhoodBrokerCredentialForm onSubmit={onConnectRobinhood} />
+            {selectedSetup.provider === "robinhood" && (
+              <RobinhoodBrokerCredentialForm
+                onSaved={onClose}
+                onSubmit={onConnectRobinhood}
+              />
             )}
-          </div>
-        </div>
-      </div>
-      <AccountBalanceOverview
-        brokerCredentials={brokerCredentials}
-        connectedAccounts={connectedAccounts}
-      />
-      <div className="table broker-credentials-table">
-        <div className="table-row table-head">
-          <span>Provider</span>
-          <span>Environment</span>
-          <span>Account</span>
-          <span>Status</span>
-          <span>Default</span>
-          <span>Created</span>
-        </div>
-        {brokerCredentials.length === 0 && (
-          <div className="table-row">
-            <span>No stored broker credentials</span>
-            <span>-</span>
-            <span>-</span>
-            <span>-</span>
-            <span>-</span>
-            <span>-</span>
           </div>
         )}
-        {brokerCredentials.map((credential) => (
-          <div className="table-row" key={credential.id}>
-            <span>{getBrokerProviderLabel(credential.provider)}</span>
-            <span>{credential.environment}</span>
-            <span>{getBrokerCredentialAccountLabel(credential)}</span>
-            <span>
-              <StatusChip
-                label={credential.status}
-                tone={credential.status === "active" ? "good" : "warn"}
-              />
-            </span>
-            <span>{credential.isDefault ? "default" : "secondary"}</span>
-            <span>{formatDate(credential.createdAt)}</span>
-          </div>
-        ))}
-      </div>
-    </section>
+      </section>
+    </div>
   );
 }
 
@@ -3980,14 +4061,14 @@ function AccountBalanceOverview({
     <div className="linked-balance-section">
       <div className="panel-heading">
         <div>
-          <h3>Account Balances</h3>
+          <h3>Mapped Accounts</h3>
           <p className="body-copy">
-            Synced accounts show live totals. Newly added broker routes stay
-            pending until the provider adapter refreshes balances.
+            Saved routes and synced brokerage accounts appear here after the
+            provider details are stored.
           </p>
         </div>
         <StatusChip
-          label={`${linkedRouteCount} routes`}
+          label={`${linkedRouteCount} mapped`}
           tone={linkedRouteCount > 0 ? "good" : "neutral"}
         />
       </div>
@@ -4092,8 +4173,10 @@ function AccountBalanceOverview({
 }
 
 function AlpacaBrokerCredentialForm({
+  onSaved,
   onSubmit,
 }: {
+  onSaved?: () => void;
   onSubmit: (input: AlpacaBrokerCredentialInput) => Promise<void>;
 }) {
   const [form, setForm] = useState<AlpacaBrokerCredentialInput>({
@@ -4114,6 +4197,7 @@ function AlpacaBrokerCredentialForm({
       await onSubmit(form);
       setStatus("Credential saved.");
       setForm((current) => ({ ...current, apiKey: "", apiSecret: "" }));
+      onSaved?.();
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Unable to save.");
     } finally {
@@ -4195,8 +4279,10 @@ function AlpacaBrokerCredentialForm({
 }
 
 function SchwabBrokerCredentialForm({
+  onSaved,
   onSubmit,
 }: {
+  onSaved?: () => void;
   onSubmit: (input: SchwabBrokerCredentialInput) => Promise<void>;
 }) {
   const [form, setForm] = useState<SchwabBrokerCredentialInput>({
@@ -4224,6 +4310,7 @@ function SchwabBrokerCredentialForm({
         appSecret: "",
         refreshToken: "",
       }));
+      onSaved?.();
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Unable to save.");
     } finally {
@@ -4325,8 +4412,10 @@ function SchwabBrokerCredentialForm({
 }
 
 function RobinhoodBrokerCredentialForm({
+  onSaved,
   onSubmit,
 }: {
+  onSaved?: () => void;
   onSubmit: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
 }) {
   const [form, setForm] = useState<RobinhoodBrokerCredentialInput>({
@@ -4351,6 +4440,7 @@ function RobinhoodBrokerCredentialForm({
         apiKey: "",
         base64PrivateKey: "",
       }));
+      onSaved?.();
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Unable to save.");
     } finally {
