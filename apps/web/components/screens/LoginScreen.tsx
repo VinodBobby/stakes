@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, type PointerEvent } from "react";
 
 interface LoginScreenProps {
   onLogin: (email: string, password: string) => Promise<void>;
@@ -17,6 +17,7 @@ export function LoginScreen({
   onGoogleLogin,
   isSupabaseConfigured,
 }: LoginScreenProps) {
+  const shellRef = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<AuthMode>("sign-in");
   const [email, setEmail] = useState("admin@stakes.example.com");
   const [password, setPassword] = useState("");
@@ -26,6 +27,26 @@ export function LoginScreen({
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
 
   const isCreatingAccount = mode === "create-account";
+
+  const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const shell = shellRef.current;
+    if (!shell) return;
+
+    const rect = shell.getBoundingClientRect();
+    shell.style.setProperty(
+      "--login-mouse-x",
+      `${event.clientX - rect.left}px`,
+    );
+    shell.style.setProperty("--login-mouse-y", `${event.clientY - rect.top}px`);
+  };
+
+  const handleSurfacePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = ((event.clientX - rect.left) / rect.width) * 100;
+    const y = ((event.clientY - rect.top) / rect.height) * 100;
+    event.currentTarget.style.setProperty("--surface-mouse-x", `${x}%`);
+    event.currentTarget.style.setProperty("--surface-mouse-y", `${y}%`);
+  };
 
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
@@ -86,13 +107,21 @@ export function LoginScreen({
   };
 
   return (
-    <div className="login-shell">
-      <div className="app-shell">
-        <div className="login-surface">
-          <header>
-            <div className="eyebrow" style={{ textAlign: "center" }}>
-              Internal Platform
-            </div>
+    <div
+      className="login-shell"
+      onPointerMove={handlePointerMove}
+      ref={shellRef}
+    >
+      <div className="login-background" aria-hidden="true">
+        <div className="login-grid" />
+        <div className="login-cursor-glow" />
+        <div className="login-cursor-ring" />
+      </div>
+      <div className="app-shell login-app-shell">
+        <div className="login-surface" onPointerMove={handleSurfacePointerMove}>
+          <header className="login-header">
+            <div className="login-brand-mark">S</div>
+            <div className="eyebrow">Internal Platform</div>
             <h1>Stakes</h1>
             <p>
               Stock/cash strategy decision platform. Sign in to access your

@@ -53,20 +53,42 @@ select:disabled {
 }
 
 button {
+  align-items: center;
   background: var(--foreground);
   border: 1px solid var(--foreground);
   border-radius: 999px;
   color: var(--background);
+  display: inline-flex;
+  font-weight: 650;
+  gap: 8px;
+  justify-content: center;
+  line-height: 1;
+  max-width: 100%;
   min-height: 36px;
   padding: 0 12px;
+  text-align: center;
   transition:
     background 180ms ease,
     border-color 180ms ease,
     color 180ms ease;
+  user-select: none;
+  white-space: nowrap;
 }
 
-button:hover {
-  background: #2a2420;
+button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--foreground) 86%, #000000);
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+summary:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--foreground) 42%, transparent);
+  outline-offset: 2px;
+}
+
+button:disabled {
+  opacity: 0.55;
 }
 
 input,
@@ -75,6 +97,8 @@ select {
   border: 1px solid var(--border);
   border-radius: 4px;
   color: var(--foreground);
+  line-height: 1.2;
+  max-width: 100%;
   min-height: 36px;
   padding: 0 10px;
   width: 100%;
@@ -154,7 +178,10 @@ code {
 .topbar-controls {
   align-items: center;
   display: flex;
+  flex-wrap: wrap;
   gap: 14px;
+  justify-content: flex-end;
+  min-width: 0;
 }
 
 .segmented-control {
@@ -162,6 +189,7 @@ code {
   border: 1px solid var(--border);
   border-radius: 999px;
   display: flex;
+  flex: 0 0 auto;
   gap: 2px;
   padding: 3px;
 }
@@ -171,6 +199,7 @@ code {
   border: 0;
   color: var(--muted);
   min-height: 30px;
+  min-width: 72px;
   padding: 0 10px;
 }
 
@@ -183,11 +212,18 @@ code {
   align-items: center;
   display: flex;
   gap: 8px;
+  min-width: 0;
 }
 
 .account-select span {
   color: var(--muted);
   font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.account-select select {
+  min-width: 180px;
 }
 
 .profile-menu {
@@ -204,6 +240,7 @@ code {
   display: flex;
   gap: 8px;
   min-height: 42px;
+  max-width: 100%;
   padding: 3px 12px 3px 4px;
   transition:
     background 180ms ease,
@@ -241,6 +278,9 @@ code {
   font-size: 13px;
   font-weight: 650;
   line-height: 1.1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .profile-menu-copy span:last-child {
@@ -344,9 +384,13 @@ code {
   color: var(--foreground);
   display: grid;
   gap: 4px;
+  justify-items: start;
+  line-height: 1.2;
   min-height: 82px;
+  min-width: 0;
   padding: 10px;
   text-align: left;
+  white-space: normal;
   width: 100%;
 }
 
@@ -454,8 +498,10 @@ code {
   display: flex;
   justify-content: flex-start;
   min-height: 36px;
+  min-width: 0;
   padding: 0 10px;
   text-align: left;
+  white-space: normal;
   width: 100%;
 }
 
@@ -491,7 +537,12 @@ code {
   gap: 24px;
   justify-content: space-between;
   margin-bottom: 18px;
+  min-width: 0;
   padding: 20px;
+}
+
+.context-band > div:first-child {
+  min-width: 0;
 }
 
 .context-band h1,
@@ -516,8 +567,8 @@ code {
 }
 
 .context-metrics {
-  grid-template-columns: repeat(3, minmax(120px, 1fr));
-  min-width: 460px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: min(460px, 100%);
 }
 
 .summary-grid {
@@ -959,6 +1010,7 @@ code {
   display: flex;
   gap: 12px;
   justify-content: space-between;
+  min-width: 0;
 }
 
 .screen-header {
@@ -997,6 +1049,7 @@ code {
   min-height: 52px;
   min-width: 180px;
   padding: 8px 10px;
+  white-space: normal;
 }
 
 .journey-next-button span {
@@ -1050,8 +1103,10 @@ code {
   gap: 3px;
   justify-items: start;
   min-height: 62px;
+  min-width: 0;
   padding: 9px 10px;
   text-align: left;
+  white-space: normal;
 }
 
 .task-view-tabs button.is-active,
@@ -1283,8 +1338,10 @@ code {
   font-size: 12px;
   font-weight: 650;
   line-height: 1;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   padding: 5px 8px;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .status-chip.good {
@@ -1347,6 +1404,7 @@ code {
 }
 
 .action-row {
+  align-items: center;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -1376,6 +1434,8 @@ code {
 .form-grid label span {
   color: var(--muted);
   font-size: 12px;
+  font-weight: 650;
+  line-height: 1.25;
 }
 
 .broker-connection-panel {
@@ -2086,33 +2146,207 @@ code {
 /* Login Screen */
 .login-shell {
   align-items: center;
+  background:
+    radial-gradient(ellipse 90% 54% at 50% -18%, rgb(120 119 198 / 20%), transparent 62%),
+    linear-gradient(180deg, #030303 0%, #070707 46%, #000000 100%);
+  color: #ffffff;
   display: flex;
   justify-content: center;
-  min-height: 100vh;
+  min-height: 100dvh;
+  overflow-x: hidden;
+  overflow-y: auto;
   padding: 24px;
+  position: relative;
+  --login-mouse-x: 50vw;
+  --login-mouse-y: 50vh;
+  --surface-mouse-x: 50%;
+  --surface-mouse-y: 0%;
+}
+
+.login-background {
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  position: fixed;
+  z-index: 0;
+}
+
+.login-grid {
+  background-image:
+    linear-gradient(rgb(255 255 255 / 3.5%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 255 255 / 3.5%) 1px, transparent 1px);
+  background-size: 60px 60px;
+  inset: 0;
+  mask-image: radial-gradient(circle at center, black 0%, transparent 78%);
+  opacity: 0.9;
+  position: absolute;
+}
+
+.login-background::before,
+.login-background::after {
+  content: "";
+  inset: auto;
+  position: absolute;
+}
+
+.login-background::before {
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 16%), transparent);
+  height: 1px;
+  left: -20%;
+  opacity: 0.55;
+  top: 23%;
+  transform: rotate(-8deg);
+  width: 140%;
+}
+
+.login-background::after {
+  background:
+    radial-gradient(circle at 18% 28%, rgb(48 137 2 / 20%), transparent 24%),
+    radial-gradient(circle at 82% 70%, rgb(255 193 7 / 12%), transparent 28%);
+  filter: blur(24px);
+  inset: -20%;
+  opacity: 0.75;
+}
+
+.login-cursor-glow {
+  background: radial-gradient(circle, rgb(255 255 255 / 18%), rgb(48 137 2 / 12%) 36%, transparent 68%);
+  height: 420px;
+  left: var(--login-mouse-x);
+  opacity: 0.9;
+  position: absolute;
+  top: var(--login-mouse-y);
+  transform: translate(-50%, -50%);
+  transition: opacity 180ms ease;
+  width: 420px;
+  will-change: left, top;
+}
+
+.login-cursor-ring {
+  border: 1px solid rgb(255 255 255 / 22%);
+  border-radius: 50%;
+  box-shadow:
+    0 0 22px rgb(255 255 255 / 12%),
+    inset 0 0 18px rgb(48 137 2 / 14%);
+  height: 86px;
+  left: var(--login-mouse-x);
+  position: absolute;
+  top: var(--login-mouse-y);
+  transform: translate(-50%, -50%);
+  transition:
+    height 180ms ease,
+    width 180ms ease;
+  width: 86px;
+  will-change: left, top;
+}
+
+.login-app-shell {
+  align-items: center;
+  display: flex;
+  justify-content: center;
+  min-height: calc(100vh - 48px);
+  width: 100%;
+  z-index: 1;
+}
+
+.login-shell .app-shell::before {
+  display: none;
 }
 
 .login-surface {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  backdrop-filter: blur(18px);
+  background:
+    radial-gradient(circle at var(--surface-mouse-x) var(--surface-mouse-y), rgb(255 255 255 / 14%), transparent 28%),
+    linear-gradient(180deg, rgb(255 255 255 / 8%), rgb(255 255 255 / 3%));
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 8px;
+  box-shadow:
+    0 26px 80px rgb(0 0 0 / 46%),
+    inset 0 1px 0 rgb(255 255 255 / 16%);
   display: grid;
-  gap: 24px;
+  gap: 20px;
   max-width: 400px;
+  overflow: hidden;
   padding: 32px;
+  position: relative;
+  transition:
+    border-color 180ms ease,
+    transform 180ms ease;
   width: 100%;
 }
 
-.login-surface h1 {
+.login-surface::before {
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 52%), transparent);
+  content: "";
+  height: 1px;
+  left: 10%;
+  opacity: 0.5;
+  position: absolute;
+  right: 10%;
+  top: 0;
+}
+
+.login-surface::after {
+  background:
+    linear-gradient(90deg, transparent, rgb(255 255 255 / 28%), transparent),
+    linear-gradient(180deg, transparent, rgb(48 137 2 / 22%), transparent);
+  content: "";
+  inset: -1px;
+  opacity: 0;
+  pointer-events: none;
+  position: absolute;
+  transition: opacity 180ms ease;
+}
+
+.login-surface:hover {
+  border-color: rgb(255 255 255 / 22%);
+}
+
+.login-surface:hover::after {
+  opacity: 1;
+}
+
+.login-header {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  position: relative;
+  z-index: 1;
+}
+
+.login-brand-mark {
+  align-items: center;
+  background: rgb(255 255 255 / 10%);
+  border: 1px solid rgb(255 255 255 / 18%);
+  border-radius: 50%;
+  box-shadow: 0 0 26px rgb(48 137 2 / 18%);
+  color: #ffffff;
+  display: flex;
   font-family: var(--font-display);
-  font-size: 28px;
+  font-size: 18px;
+  height: 44px;
+  justify-content: center;
+  width: 44px;
+}
+
+.login-surface .eyebrow {
+  color: rgb(255 255 255 / 62%);
+  text-align: center;
+}
+
+.login-surface h1 {
+  background: linear-gradient(135deg, #ffffff 0%, #d7f3d1 48%, #ffffff 100%);
+  background-clip: text;
+  color: transparent;
+  font-family: var(--font-display);
+  font-size: 34px;
   font-weight: 400;
+  line-height: 1;
   margin: 0;
   text-align: center;
 }
 
 .login-surface p {
-  color: var(--muted);
+  color: rgb(255 255 255 / 66%);
   font-size: 14px;
   line-height: 1.5;
   margin: 0;
@@ -2120,54 +2354,65 @@ code {
 }
 
 .auth-mode-switch {
-  background: var(--panel-soft);
-  border: 1px solid var(--border);
+  background: rgb(255 255 255 / 6%);
+  border: 1px solid rgb(255 255 255 / 10%);
   border-radius: 999px;
   display: flex;
   gap: 2px;
   padding: 3px;
+  position: relative;
+  z-index: 1;
 }
 
 .auth-mode-switch button {
   background: transparent;
   border: 0;
-  color: var(--muted);
+  color: rgb(255 255 255 / 62%);
   flex: 1;
+  font-size: 13px;
   min-height: 32px;
+  min-width: 0;
   padding: 0 10px;
 }
 
 .auth-mode-switch button.is-active {
   background: #ffffff;
-  color: var(--foreground);
+  color: #101010;
 }
 
 .oauth-button {
-  background: #ffffff;
-  color: var(--foreground);
+  background: rgb(255 255 255 / 10%);
+  border-color: rgb(255 255 255 / 18%);
+  color: #ffffff;
+  min-height: 42px;
+  position: relative;
+  z-index: 1;
 }
 
 .oauth-button:hover {
-  background: var(--panel-soft);
+  background: rgb(255 255 255 / 16%);
+  border-color: rgb(255 255 255 / 28%);
 }
 
 .oauth-button:disabled {
-  background: var(--panel-soft);
-  border-color: var(--border);
-  color: var(--muted);
+  background: rgb(255 255 255 / 6%);
+  border-color: rgb(255 255 255 / 10%);
+  color: rgb(255 255 255 / 42%);
 }
 
 .login-divider {
   align-items: center;
-  color: var(--muted);
+  color: rgb(255 255 255 / 46%);
   display: flex;
   font-size: 12px;
   gap: 10px;
+  position: relative;
+  z-index: 1;
 }
 
 .login-divider::before,
 .login-divider::after {
-  background: var(--border);
+  background: rgb(255 255 255 / 12%);
   content: "";
   flex: 1;
   height: 1px;
@@ -2176,16 +2421,57 @@ code {
 .login-form {
   display: grid;
   gap: 16px;
+  position: relative;
+  z-index: 1;
 }
 
 .login-form label {
   display: grid;
   gap: 6px;
+  min-width: 0;
 }
 
 .login-form label span {
-  color: var(--muted);
+  color: rgb(255 255 255 / 58%);
   font-size: 12px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.login-form input {
+  background: rgb(255 255 255 / 8%);
+  border-color: rgb(255 255 255 / 14%);
+  color: #ffffff;
+  min-height: 42px;
+}
+
+.login-form input::placeholder {
+  color: rgb(255 255 255 / 36%);
+}
+
+.login-form input:focus {
+  border-color: rgb(255 255 255 / 44%);
+  box-shadow: 0 0 0 3px rgb(48 137 2 / 18%);
+  outline: none;
+}
+
+.login-form button[type="submit"] {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #101010;
+  font-weight: 700;
+  min-height: 44px;
+}
+
+.login-form button[type="submit"]:hover {
+  background: #dff7d9;
+  border-color: #dff7d9;
+}
+
+.login-form button[type="submit"]:disabled {
+  background: rgb(255 255 255 / 34%);
+  border-color: rgb(255 255 255 / 18%);
+  color: rgb(0 0 0 / 58%);
 }
 
 .login-error {
@@ -2194,6 +2480,8 @@ code {
   border-radius: 4px;
   color: var(--danger);
   font-size: 13px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
   padding: 10px 12px;
 }
 
@@ -2203,5 +2491,48 @@ code {
   border-radius: 4px;
   color: var(--success);
   font-size: 13px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
   padding: 10px 12px;
+}
+
+.login-surface .body-copy {
+  color: rgb(255 255 255 / 52%);
+  position: relative;
+  z-index: 1;
+}
+
+@media (max-width: 520px) {
+  .login-shell {
+    align-items: flex-start;
+    padding: 16px;
+  }
+
+  .login-surface {
+    gap: 18px;
+    padding: 22px;
+  }
+
+  .auth-mode-switch {
+    border-radius: 6px;
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .auth-mode-switch button {
+    border-radius: 4px;
+    min-height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce), (pointer: coarse) {
+  .login-cursor-glow,
+  .login-cursor-ring {
+    display: none;
+  }
+
+  .login-surface,
+  .login-surface::after {
+    transition: none;
+  }
 }
