@@ -77,6 +77,7 @@ button {
 
 button:hover:not(:disabled) {
   background: color-mix(in srgb, var(--foreground) 86%, #000000);
+  border-color: color-mix(in srgb, var(--foreground) 86%, #000000);
 }
 
 button:focus-visible,
@@ -1076,12 +1077,20 @@ code {
 }
 
 .step-indicator {
+  align-items: center;
   background: var(--panel-soft);
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--muted);
+  display: inline-flex;
   font-size: 12px;
-  padding: 6px 10px;
+  font-weight: 650;
+  justify-content: center;
+  line-height: 1;
+  min-height: 32px;
+  padding: 0 12px;
+  text-align: center;
+  white-space: nowrap;
 }
 
 .task-view-tabs {
@@ -1375,14 +1384,19 @@ code {
 }
 
 .data-list span {
+  align-items: center;
   background: var(--panel-soft);
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--foreground);
+  display: flex;
   font-size: 12px;
-  line-height: 1.3;
+  font-weight: 650;
+  line-height: 1.25;
+  min-height: 38px;
+  min-width: 0;
   overflow-wrap: anywhere;
-  padding: 7px 9px;
+  padding: 8px 14px;
   white-space: normal;
 }
 
@@ -1412,6 +1426,21 @@ code {
 
 .action-row button:nth-child(n + 2) {
   background: #ffffff;
+  border-color: var(--foreground);
+  color: var(--foreground);
+}
+
+.action-row button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--foreground) 90%, #000000);
+  border-color: color-mix(in srgb, var(--foreground) 90%, #000000);
+  color: var(--background);
+}
+
+.action-row button:nth-child(n + 2):hover:not(:disabled),
+.secondary-action:hover:not(:disabled),
+.icon-button:hover:not(:disabled) {
+  background: var(--panel-soft);
+  border-color: var(--foreground);
   color: var(--foreground);
 }
 
