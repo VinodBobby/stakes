@@ -1,0 +1,9 @@
+{
+  "name": "@stakes/agent-skills",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Agent skills for the Stakes monorepo.",
+  "files": [
+    "skills"
+  ]
+}

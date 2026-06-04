@@ -11,11 +11,15 @@
     "dev": "pnpm --filter @stakes/web dev",
     "dev:doppler": "doppler run -- pnpm dev",
     "lint": "pnpm -r lint && make lint-python",
+    "skills:sync": "skills-npm",
+    "skills:sync:dry-run": "skills-npm --dry-run",
     "test": "pnpm -r test && make test-python",
     "typecheck": "pnpm -r typecheck"
   },
   "devDependencies": {
+    "@stakes/agent-skills": "workspace:*",
     "prettier": "^3.3.3",
+    "skills-npm": "1.1.1",
     "typescript": "^5.6.3"
   },
   "pnpm": {

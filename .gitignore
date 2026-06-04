@@ -25,3 +25,6 @@ backups/
 postgres-data/
 redis-data/
 minio-data/
+
+# Agent skills from npm packages (managed by skills-npm)
+**/skills/npm-*
