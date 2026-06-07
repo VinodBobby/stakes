@@ -3910,6 +3910,7 @@ export default function Home() {
                 <StrategyDetailScreen
                   strategy={accountStrategies[0]}
                   connectedAccount={accountConnectedAccounts[0]}
+                  onNavigate={setActiveScreenId}
                 />
               )}
               {activeScreenId === "decision-workspace" && (
@@ -11207,15 +11208,101 @@ function StrategyBuilderScreen({
 function StrategyDetailScreen({
   strategy,
   connectedAccount,
+  onNavigate,
 }: {
   strategy?: Strategy;
   connectedAccount?: ConnectedAccount;
+  onNavigate: (screen: ScreenId) => void;
 }) {
   if (!strategy) {
     return <EmptyState label="Select a strategy to view details." />;
   }
 
   const decision = buildSingleStockDecisionSummary(strategy, connectedAccount);
+  const strategyValidationStatus = getStrategyValidationStatus(strategy);
+  const detailReadinessItems: WorkflowReadinessItem[] = [
+    {
+      id: "validation",
+      label: "Asset validation",
+      description:
+        strategyValidationStatus === "validated"
+          ? `${strategy.name} has validated tradable assets.`
+          : `${strategy.name} needs asset validation before promotion.`,
+      status:
+        strategyValidationStatus === "validated" ? "complete" : "blocked",
+      statusLabel: strategyValidationStatus,
+      targetScreen: "strategy-registry",
+      actionLabel: "Open registry",
+    },
+    {
+      id: "confidence",
+      label: "Confidence signal",
+      description:
+        strategy.latestConfidence.score >= 70
+          ? `${strategy.latestConfidence.label} confidence at ${strategy.latestConfidence.score}/100.`
+          : `${strategy.latestConfidence.label} confidence needs review before execution.`,
+      status: strategy.latestConfidence.score >= 70 ? "complete" : "pending",
+      statusLabel: `${strategy.latestConfidence.score}/100`,
+      targetScreen: "confidence-center",
+      actionLabel: "Open confidence",
+    },
+    {
+      id: "backtests",
+      label: "Backtest evidence",
+      description:
+        strategy.backtests > 0
+          ? `${strategy.backtests} deterministic backtest${strategy.backtests === 1 ? "" : "s"} attached.`
+          : "Run deterministic backtest evidence before comparing this version.",
+      status: strategy.backtests > 0 ? "complete" : "pending",
+      statusLabel:
+        strategy.backtests > 0 ? `${strategy.backtests} runs` : "missing",
+      targetScreen: "backtest-lab",
+      actionLabel: "Open backtests",
+    },
+    {
+      id: "decision",
+      label: "Decision preview",
+      description: decision
+        ? decision.orderIntentAllowed
+          ? `${decision.action} decision can move toward preview.`
+          : decision.riskCheckStatus === "blocked"
+            ? decision.riskReasonCodes.join(", ")
+            : `${decision.action} decision is waiting on order intent.`
+        : "Decision preview is available for single-stock strategies with a connected account.",
+      status: decision?.orderIntentAllowed
+        ? "complete"
+        : decision?.riskCheckStatus === "blocked"
+          ? "blocked"
+          : "pending",
+      statusLabel: decision?.orderIntentAllowed
+        ? "eligible"
+        : decision?.riskCheckStatus ?? "not ready",
+      targetScreen: "decision-workspace",
+      actionLabel: "Open decisions",
+    },
+    {
+      id: "deployment",
+      label: "Paper deployment",
+      description:
+        strategy.deployments > 0
+          ? `${strategy.deployments} paper deployment${strategy.deployments === 1 ? "" : "s"} reference this version.`
+          : "Promote through paper deployment before relying on live execution evidence.",
+      status: strategy.deployments > 0 ? "complete" : "pending",
+      statusLabel:
+        strategy.deployments > 0 ? `${strategy.deployments} deployed` : "none",
+      targetScreen: "paper-deployments",
+      actionLabel: "Open deployments",
+    },
+  ];
+  const detailReadyCount = detailReadinessItems.filter(
+    (item) => item.status === "complete",
+  ).length;
+  const detailBlockerCount = detailReadinessItems.filter(
+    (item) => item.status === "blocked",
+  ).length;
+  const nextDetailReadinessItem = detailReadinessItems.find(
+    (item) => item.status !== "complete",
+  );
 
   return (
     <div className="stack">
@@ -11225,6 +11312,64 @@ function StrategyDetailScreen({
         <Metric label="Type" value={strategy.strategyType} />
         <Metric label="Lifecycle" value={strategy.lifecycle} />
       </div>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Strategy Detail Readiness</h3>
+            <p className="body-copy">
+              Confirm this version has validation, confidence, backtest,
+              decision, and paper evidence before promotion.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={`${detailReadyCount}/${detailReadinessItems.length} ready`}
+              tone={
+                detailReadyCount === detailReadinessItems.length
+                  ? "good"
+                  : "neutral"
+              }
+            />
+            <StatusChip
+              label={`${detailBlockerCount} blockers`}
+              tone={detailBlockerCount > 0 ? "warn" : "good"}
+            />
+          </div>
+        </div>
+        <div className="strategy-detail-readiness-grid">
+          {detailReadinessItems.map((item) => (
+            <div
+              className={`strategy-detail-readiness-card ${item.status}`}
+              key={item.id}
+            >
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </div>
+          ))}
+        </div>
+        <div className="strategy-detail-readiness-footer">
+          <span>
+            {nextDetailReadinessItem
+              ? `Next: ${nextDetailReadinessItem.label} - ${nextDetailReadinessItem.statusLabel}`
+              : "All strategy detail readiness checks are clear."}
+          </span>
+          {nextDetailReadinessItem && (
+            <button
+              onClick={() => onNavigate(nextDetailReadinessItem.targetScreen)}
+              type="button"
+            >
+              {nextDetailReadinessItem.actionLabel}
+            </button>
+          )}
+        </div>
+      </section>
 
       <section className="surface">
         <h3>Version Definition</h3>
