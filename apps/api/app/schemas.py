@@ -134,6 +134,39 @@ class CreateSchwabBrokerCredentialsRequest(BaseModel):
     default_account_hash: str | None = Field(default=None, min_length=1, max_length=160)
 
 
+class SchwabOAuthStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: Literal["live"] = "live"
+    app_key: str = Field(min_length=1, max_length=200)
+    redirect_uri: str = Field(min_length=1, max_length=300)
+
+
+class SchwabOAuthStartResponse(BaseModel):
+    provider: Literal["schwab"]
+    environment: Literal["live"]
+    authorization_url: str
+    state: str
+    expires_at: str
+
+
+class SchwabOAuthConnectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: Literal["live"] = "live"
+    nickname: str = Field(default="Charles Schwab", min_length=1, max_length=80)
+    app_key: SecretStr = Field(min_length=1)
+    app_secret: SecretStr = Field(min_length=1)
+    code: SecretStr = Field(min_length=1)
+    redirect_uri: str = Field(min_length=1, max_length=300)
+    state: str = Field(min_length=1, max_length=4096)
+    accounts: list[SchwabBrokerAccountSelectionRequest] = Field(
+        min_length=1,
+        max_length=25,
+    )
+    default_account_hash: str | None = Field(default=None, min_length=1, max_length=160)
+
+
 class CreateRobinhoodBrokerCredentialRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

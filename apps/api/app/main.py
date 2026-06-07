@@ -1,6 +1,6 @@
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.alpaca import validate_alpaca_assets
@@ -101,6 +101,9 @@ from app.schemas import (
     RetentionPolicyUpdateRequest,
     RiskCheckResponse,
     RiskPolicyResponse,
+    SchwabOAuthConnectRequest,
+    SchwabOAuthStartRequest,
+    SchwabOAuthStartResponse,
     SingleStockDecisionResponse,
     StrategyComparisonItemResponse,
     StrategyConfidenceAssessmentResponse,
@@ -109,6 +112,11 @@ from app.schemas import (
     UserProfileResponse,
     ValidateAlpacaAssetsRequest,
     ValidateAlpacaBrokerCredentialRequest,
+)
+from app.schwab import (
+    build_schwab_oauth_start,
+    exchange_schwab_authorization_code,
+    verify_schwab_oauth_state,
 )
 from app.strategies import (
     build_strategy_version,
@@ -289,6 +297,70 @@ def connect_schwab_accounts(
 ) -> list[BrokerCredentialResponse]:
     profile = current_user_profile()
     return create_schwab_broker_credentials(profile, platform_account_id, request)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/start",
+    response_model=SchwabOAuthStartResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def start_schwab_oauth(
+    platform_account_id: str,
+    request: SchwabOAuthStartRequest,
+) -> SchwabOAuthStartResponse:
+    profile = current_user_profile()
+    return build_schwab_oauth_start(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        request=request,
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect",
+    response_model=list[BrokerCredentialResponse],
+    status_code=201,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def connect_schwab_oauth_accounts(
+    platform_account_id: str,
+    request: SchwabOAuthConnectRequest,
+) -> list[BrokerCredentialResponse]:
+    profile = current_user_profile()
+    app_key = request.app_key.get_secret_value()
+    app_secret = request.app_secret.get_secret_value()
+    verify_schwab_oauth_state(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        app_key=app_key,
+        redirect_uri=request.redirect_uri,
+        state=request.state,
+    )
+    tokens = exchange_schwab_authorization_code(
+        app_key=app_key,
+        app_secret=app_secret,
+        code=request.code.get_secret_value(),
+        redirect_uri=request.redirect_uri,
+    )
+    if not tokens.refresh_token:
+        raise HTTPException(
+            status_code=502,
+            detail="SCHWAB_OAUTH_REFRESH_TOKEN_MISSING",
+        )
+    return create_schwab_broker_credentials(
+        profile,
+        platform_account_id,
+        CreateSchwabBrokerCredentialsRequest(
+            environment=request.environment,
+            nickname=request.nickname,
+            app_key=app_key,
+            app_secret=app_secret,
+            refresh_token=tokens.refresh_token,
+            redirect_uri=request.redirect_uri,
+            accounts=request.accounts,
+            default_account_hash=request.default_account_hash,
+        ),
+    )
 
 
 @app.post(

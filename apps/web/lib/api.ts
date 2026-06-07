@@ -16,6 +16,9 @@ import type {
   CreateAutomationDeploymentRequest,
   ValidateAlpacaBrokerCredentialRequest,
   UpdateBrokerFallbackPolicyRequest,
+  SchwabOAuthConnectRequest,
+  SchwabOAuthStartRequest,
+  SchwabOAuthStartResponse,
   PaperOrder,
   PaperOrderPreview,
   PortfolioSnapshot,
@@ -430,6 +433,24 @@ export const stakesApi = {
   ) =>
     apiFetch<BrokerCredential[]>(
       `/accounts/${accountId}/connected-accounts/schwab/connect-batch`,
+      { method: "POST", token, body },
+    ),
+  startSchwabOAuth: (
+    accountId: string,
+    body: SchwabOAuthStartRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<SchwabOAuthStartResponse>(
+      `/accounts/${accountId}/connected-accounts/schwab/oauth/start`,
+      { method: "POST", token, body },
+    ),
+  connectSchwabOAuthAccounts: (
+    accountId: string,
+    body: SchwabOAuthConnectRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<BrokerCredential[]>(
+      `/accounts/${accountId}/connected-accounts/schwab/oauth/connect`,
       { method: "POST", token, body },
     ),
   connectRobinhoodBrokerCredential: (

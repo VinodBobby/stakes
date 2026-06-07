@@ -48,6 +48,11 @@ Server-only values:
 | `SUPABASE_PUBLISHABLE_KEY` | API | Supabase publishable or anon key used only for Auth `/user` token verification. |
 | `SUPABASE_AUTH_TIMEOUT_SECONDS` | API | Optional Supabase Auth validation timeout. Defaults to `5`. |
 | `SUPABASE_SERVICE_ROLE_KEY` | API | Backend only. Never expose to the browser. |
+| `STAKES_BROKER_OAUTH_STATE_SECRET` | API | HMAC secret for broker OAuth `state` values. Required in shared/prod environments before starting Schwab OAuth. |
+| `SCHWAB_OAUTH_AUTHORIZE_URL` | API | Optional Schwab OAuth authorization endpoint override. Defaults to `https://api.schwabapi.com/v1/oauth/authorize`. |
+| `SCHWAB_OAUTH_TOKEN_URL` | API | Optional Schwab OAuth token endpoint override. Defaults to `https://api.schwabapi.com/v1/oauth/token`. |
+| `SCHWAB_API_TIMEOUT_SECONDS` | API | Optional Schwab HTTP timeout. Defaults to `10`. |
+| `SCHWAB_OAUTH_STATE_TTL_SECONDS` | API | Optional Schwab OAuth state TTL. Defaults to `600`. |
 | `ALPACA_PAPER_API_KEY` | API, worker | Backend only. Paper Trading API key. |
 | `ALPACA_PAPER_API_SECRET` | API, worker | Backend only. Paper Trading API secret. |
 | `ALPACA_PAPER_API_URL` | API, worker | Paper Trading API URL, usually `https://paper-api.alpaca.markets`. |

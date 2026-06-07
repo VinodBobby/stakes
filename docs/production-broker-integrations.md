@@ -14,8 +14,10 @@ Required setup details:
 1. Create an Individual Trader API app in the Schwab Developer Portal.
 2. Enable Accounts and Trading Production.
 3. Register the callback URL used for OAuth.
-4. Complete the OAuth authorization-code flow for the brokerage account.
-5. Exchange the returned code for access and refresh tokens.
+4. Start the OAuth authorization-code flow through the Stakes API so the `state`
+   value is signed server-side.
+5. Exchange the returned code through the Stakes API. The browser must not
+   receive access or refresh tokens in the response.
 6. Call the accountNumbers endpoint and select the account hash.
 7. Store the app key, app secret, refresh token, callback URL, and account hash.
 
@@ -24,6 +26,14 @@ returned by the Trader API accountNumbers call. If that grant returns multiple
 account hashes, store each tradable hash as its own route under the same platform
 user/account. Run a separate OAuth flow when the user needs to authorize a
 different Schwab login, consent scope, or account set.
+
+Current API endpoints:
+
+- `POST /accounts/{platform_account_id}/connected-accounts/schwab/oauth/start`
+  returns a Schwab authorization URL and signed `state`.
+- `POST /accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect`
+  verifies `state`, exchanges the returned authorization code server-side, and
+  stores the refresh token against the selected Schwab account hashes.
 
 Schwab production access is live-only for this integration. Automated order
 routing must remain disabled until server-side token refresh, account sync,

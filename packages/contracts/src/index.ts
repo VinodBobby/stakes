@@ -235,6 +235,41 @@ export type CreateSchwabBrokerCredentialsRequest = z.infer<
   typeof CreateSchwabBrokerCredentialsRequestSchema
 >;
 
+export const SchwabOAuthStartRequestSchema = z.object({
+  environment: z.literal("live").default("live"),
+  appKey: z.string().min(1).max(200),
+  redirectUri: z.string().min(1).max(300),
+});
+export type SchwabOAuthStartRequest = z.infer<
+  typeof SchwabOAuthStartRequestSchema
+>;
+
+export const SchwabOAuthStartResponseSchema = z.object({
+  provider: z.literal("schwab"),
+  environment: z.literal("live"),
+  authorizationUrl: z.string().url(),
+  state: z.string().min(1),
+  expiresAt: z.string().datetime(),
+});
+export type SchwabOAuthStartResponse = z.infer<
+  typeof SchwabOAuthStartResponseSchema
+>;
+
+export const SchwabOAuthConnectRequestSchema = z.object({
+  environment: z.literal("live").default("live"),
+  nickname: z.string().min(1).max(80).default("Charles Schwab"),
+  appKey: z.string().min(1),
+  appSecret: z.string().min(1),
+  code: z.string().min(1),
+  redirectUri: z.string().min(1).max(300),
+  state: z.string().min(1).max(4096),
+  accounts: z.array(SchwabBrokerAccountSelectionRequestSchema).min(1).max(25),
+  defaultAccountHash: z.string().min(1).max(160).nullable().optional(),
+});
+export type SchwabOAuthConnectRequest = z.infer<
+  typeof SchwabOAuthConnectRequestSchema
+>;
+
 export const CreateRobinhoodBrokerCredentialRequestSchema = z.object({
   environment: z.literal("live").default("live"),
   nickname: z.string().min(1).max(80).default("Robinhood Crypto"),
