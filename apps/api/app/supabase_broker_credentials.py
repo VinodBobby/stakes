@@ -13,6 +13,7 @@ from app.alpaca import (
     validate_alpaca_account_credentials,
 )
 from app.config import settings
+from app.robinhood_crypto import discover_robinhood_crypto_accounts
 from app.schemas import (
     AlpacaRequestMetadataResponse,
     BrokerCredentialResponse,
@@ -115,9 +116,56 @@ def validate_alpaca_broker_credential(
         platform_account_id=platform_account_id,
         connected_broker_account_id=None,
         broker_credential_id=None,
+        provider="alpaca",
         environment=request.environment,
         validation=result,
     )
+
+
+def validate_broker_credential(
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    broker_credential_id: str,
+) -> BrokerCredentialValidationResponse:
+    material = get_broker_credential_secret_material(
+        profile,
+        platform_account_id,
+        broker_credential_id=broker_credential_id,
+    )
+    if material.provider != "robinhood":
+        raise HTTPException(
+            status_code=422,
+            detail="BROKER_CREDENTIAL_VALIDATION_UNSUPPORTED",
+        )
+    if material.environment != "live":
+        raise HTTPException(
+            status_code=422,
+            detail="BROKER_CREDENTIAL_VALIDATION_UNSUPPORTED",
+        )
+    if not material.provider_account_id:
+        raise HTTPException(
+            status_code=422,
+            detail="ROBINHOOD_ACCOUNT_NUMBER_REQUIRED",
+        )
+
+    validation = _validate_robinhood_secret_material(material)
+    attempt = _record_validation(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        connected_broker_account_id=material.connected_broker_account_id,
+        broker_credential_id=material.broker_credential_id,
+        provider=material.provider,
+        environment=material.environment,
+        validation=validation,
+    )
+    if validation["outcome"] == "validated":
+        _mark_broker_credential_validated(
+            profile=profile,
+            platform_account_id=platform_account_id,
+            material=material,
+            validated_at=validation["requested_at"],
+        )
+    return attempt
 
 
 def create_alpaca_broker_credential(
@@ -138,6 +186,7 @@ def create_alpaca_broker_credential(
             platform_account_id=platform_account_id,
             connected_broker_account_id=None,
             broker_credential_id=None,
+            provider="alpaca",
             environment=request.environment,
             validation=validation,
         )
@@ -175,6 +224,7 @@ def create_alpaca_broker_credential(
         platform_account_id=platform_account_id,
         connected_broker_account_id=credential.connected_broker_account_id,
         broker_credential_id=credential.id,
+        provider="alpaca",
         environment=request.environment,
         validation=validation,
     )
@@ -428,6 +478,107 @@ def _validate_alpaca_values(
     }
 
 
+def _validate_robinhood_secret_material(
+    material: BrokerCredentialSecretMaterial,
+) -> dict[str, Any]:
+    metadata = _robinhood_validation_request_metadata()
+    try:
+        discovery = discover_robinhood_crypto_accounts(
+            api_key=material.primary_key,
+            base64_private_key=material.secondary_secret,
+        )
+        if discovery.request_metadata:
+            metadata = discovery.request_metadata[-1]
+    except HTTPException as error:
+        provider_status_code = _provider_status_code_from_http_exception(error)
+        return {
+            "outcome": "failed",
+            "provider_account_id": material.provider_account_id,
+            "provider_status": None,
+            "provider_status_code": provider_status_code,
+            "error_category": _robinhood_validation_error_category(
+                error,
+                provider_status_code,
+            ),
+            "request_metadata": metadata,
+            "requested_at": metadata.requested_at,
+        }
+
+    account = next(
+        (
+            discovered_account
+            for discovered_account in discovery.accounts
+            if discovered_account.account_number == material.provider_account_id
+        ),
+        None,
+    )
+    if account is None:
+        return {
+            "outcome": "failed",
+            "provider_account_id": material.provider_account_id,
+            "provider_status": None,
+            "provider_status_code": 404,
+            "error_category": "not_found",
+            "request_metadata": metadata,
+            "requested_at": metadata.requested_at,
+        }
+
+    if account.status.lower() != "active":
+        return {
+            "outcome": "failed",
+            "provider_account_id": account.account_number,
+            "provider_status": account.status,
+            "provider_status_code": None,
+            "error_category": "account_unavailable",
+            "request_metadata": metadata,
+            "requested_at": metadata.requested_at,
+        }
+
+    return {
+        "outcome": "validated",
+        "provider_account_id": account.account_number,
+        "provider_status": account.status,
+        "provider_status_code": None,
+        "error_category": None,
+        "request_metadata": metadata,
+        "requested_at": metadata.requested_at,
+    }
+
+
+def _robinhood_validation_request_metadata() -> ProviderRequestMetadataResponse:
+    return ProviderRequestMetadataResponse(
+        provider="ROBINHOOD",
+        provider_environment="live",
+        request_id="robinhood-crypto-live-get-credential-validation",
+        endpoint="/api/v2/crypto/trading/accounts/?limit=100",
+        requested_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        raw_payload_stored=False,
+    )
+
+
+def _provider_status_code_from_http_exception(error: HTTPException) -> int | None:
+    if isinstance(error.detail, dict):
+        provider_status_code = error.detail.get("provider_status_code")
+        if isinstance(provider_status_code, int):
+            return provider_status_code
+    return None
+
+
+def _robinhood_validation_error_category(
+    error: HTTPException,
+    provider_status_code: int | None,
+) -> str:
+    if provider_status_code in {401, 403}:
+        return "invalid_credentials"
+    if provider_status_code == 404:
+        return "not_found"
+    if error.status_code == 422:
+        return "invalid_credentials"
+    if error.status_code == 503:
+        return "provider_unavailable"
+    return "provider_error"
+
+
 def _validation_request_metadata(
     environment: str,
 ) -> AlpacaRequestMetadataResponse:
@@ -448,6 +599,7 @@ def _record_validation(
     platform_account_id: str,
     connected_broker_account_id: str | None,
     broker_credential_id: str | None,
+    provider: str,
     environment: str,
     validation: dict[str, Any],
 ) -> BrokerCredentialValidationResponse:
@@ -462,7 +614,7 @@ def _record_validation(
                 "platform_account_id": platform_account_id,
                 "connected_broker_account_id": connected_broker_account_id,
                 "broker_credential_id": broker_credential_id,
-                "provider": "alpaca",
+                "provider": provider,
                 "environment": environment,
                 "outcome": validation["outcome"],
                 "provider_account_id": validation["provider_account_id"],
@@ -475,6 +627,41 @@ def _record_validation(
         )
     _raise_credential_store_error(response)
     return _validation_from_row(_single_row(response.json()))
+
+
+def _mark_broker_credential_validated(
+    *,
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    material: BrokerCredentialSecretMaterial,
+    validated_at: str,
+) -> None:
+    update_body = {
+        "status": "active",
+        "last_validated_at": validated_at,
+        "updated_by": profile.user_id,
+    }
+    with _client() as client:
+        credential_response = client.patch(
+            "/rest/v1/broker_credentials",
+            params={
+                "id": f"eq.{material.broker_credential_id}",
+                "supabase_user_id": f"eq.{profile.user_id}",
+                "platform_account_id": f"eq.{platform_account_id}",
+            },
+            json=update_body,
+        )
+        account_response = client.patch(
+            "/rest/v1/connected_broker_accounts",
+            params={
+                "id": f"eq.{material.connected_broker_account_id}",
+                "supabase_user_id": f"eq.{profile.user_id}",
+                "platform_account_id": f"eq.{platform_account_id}",
+            },
+            json=update_body,
+        )
+    _raise_credential_store_error(credential_response)
+    _raise_credential_store_error(account_response)
 
 
 def _client() -> httpx.Client:
@@ -527,7 +714,7 @@ def _credential_from_row(row: dict[str, Any]) -> BrokerCredentialResponse:
 def _credential_readiness_status(provider: str, status: str) -> str:
     if status in {"invalid", "revoked", "rotated"}:
         return status
-    if provider == "alpaca" and status == "active":
+    if provider in {"alpaca", "robinhood"} and status == "active":
         return "validated"
     return "stored"
 
@@ -537,7 +724,7 @@ def _credential_validation_status(provider: str, status: str) -> str:
         return "failed"
     if status in {"revoked", "rotated"}:
         return status
-    if provider == "alpaca":
+    if provider in {"alpaca", "robinhood"}:
         return "validated" if status == "active" else "pending"
     return "unavailable"
 

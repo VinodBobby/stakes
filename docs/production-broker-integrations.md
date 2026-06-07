@@ -13,16 +13,17 @@ not inferred from provider names or whether credentials have been stored. Today:
   sync, paper order preview, paper order submit, and paper trading.
 - Schwab advertises credential storage, OAuth account discovery, portfolio sync,
   and market data. Live trading remains disabled at the product layer.
-- Robinhood Crypto advertises credential storage only until signed validation,
-  crypto holdings, and crypto execution adapters are implemented.
+- Robinhood Crypto advertises credential storage, signed credential validation,
+  and account discovery. Crypto holdings and crypto execution adapters remain
+  disabled until their provider adapters are implemented.
 
 Stored broker credential responses include derived readiness fields so UI and
 execution surfaces do not need to interpret raw storage status values:
 
 - `readiness_status` summarizes whether the credential is stored, validated, or
   no longer usable.
-- `validation_status` distinguishes validated Alpaca credentials from providers
-  where validation is not implemented yet.
+- `validation_status` distinguishes validated Alpaca and Robinhood Crypto
+  credentials from providers where validation is not implemented yet.
 - `sync_status` reports whether that specific route can currently be synced.
 - `execution_status` reports whether that specific route can currently be used
   for order execution.
@@ -127,6 +128,10 @@ Architecture support:
 - Robinhood batch connection stores each selected discovered `account_number` as
   a separate broker credential route with an optional per-account nickname and
   one selected default route.
+- Stored Robinhood routes can be validated through the generic broker credential
+  validation endpoint; validation reuses the signed account discovery call and
+  marks the route active only when the selected `account_number` is returned
+  with active provider status.
 - Stored Robinhood Crypto credentials should resolve through the generic broker
   credential resolver without any paper fallback.
 

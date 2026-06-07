@@ -144,6 +144,7 @@ from app.supabase_broker_credentials import (
     create_schwab_broker_credentials,
     list_broker_credentials,
     validate_alpaca_broker_credential,
+    validate_broker_credential,
 )
 from app.supabase_fallback_policies import (
     get_broker_fallback_policy,
@@ -270,6 +271,23 @@ def validate_alpaca_paper_account(
 ) -> BrokerCredentialValidationResponse:
     profile = current_user_profile()
     return validate_alpaca_broker_credential(profile, platform_account_id, request)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/validate",
+    response_model=BrokerCredentialValidationResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def validate_stored_broker_credential(
+    platform_account_id: str,
+    broker_credential_id: str,
+) -> BrokerCredentialValidationResponse:
+    profile = current_user_profile()
+    return validate_broker_credential(
+        profile,
+        platform_account_id,
+        broker_credential_id,
+    )
 
 
 @app.post(

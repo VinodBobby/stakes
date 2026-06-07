@@ -426,6 +426,15 @@ export const stakesApi = {
       `/accounts/${accountId}/connected-accounts/alpaca/validate`,
       { method: "POST", token, body },
     ),
+  validateBrokerCredential: (
+    accountId: string,
+    brokerCredentialId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<BrokerCredentialValidation>(
+      `/accounts/${accountId}/broker-credentials/${brokerCredentialId}/validate`,
+      { method: "POST", token },
+    ),
   connectAlpacaBrokerCredential: (
     accountId: string,
     body: CreateAlpacaBrokerCredentialRequest,

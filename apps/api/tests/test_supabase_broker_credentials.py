@@ -4,6 +4,7 @@ from unittest.mock import patch
 import httpx
 from app.alpaca import AlpacaAccountRecord, AlpacaRequestError
 from app.config import settings
+from app.robinhood_crypto import RobinhoodCryptoAccountDiscovery
 from app.schemas import (
     AlpacaRequestMetadataResponse,
     CreateAlpacaBrokerCredentialRequest,
@@ -11,10 +12,13 @@ from app.schemas import (
     CreateRobinhoodBrokerCredentialsRequest,
     CreateSchwabBrokerCredentialRequest,
     CreateSchwabBrokerCredentialsRequest,
+    ProviderRequestMetadataResponse,
+    RobinhoodCryptoDiscoveredAccountResponse,
     UserProfileResponse,
     ValidateAlpacaBrokerCredentialRequest,
 )
 from app.supabase_broker_credentials import (
+    BrokerCredentialSecretMaterial,
     create_alpaca_broker_credential,
     create_robinhood_broker_credential,
     create_robinhood_broker_credentials,
@@ -23,6 +27,7 @@ from app.supabase_broker_credentials import (
     get_broker_credential_secret_material,
     list_broker_credentials,
     validate_alpaca_broker_credential,
+    validate_broker_credential,
 )
 from fastapi import HTTPException
 
@@ -85,7 +90,7 @@ def _validation_row(
         "platform_account_id": payload["platform_account_id"],
         "connected_broker_account_id": payload.get("connected_broker_account_id"),
         "broker_credential_id": payload.get("broker_credential_id"),
-        "provider": "alpaca",
+        "provider": payload["provider"],
         "environment": payload["environment"],
         "outcome": payload["outcome"],
         "provider_account_id": payload.get("provider_account_id"),
@@ -292,6 +297,256 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         )
         self.assertNotIn("raw-secret-value", str(CredentialClientStub.posts[0]))
 
+    def test_validate_robinhood_stored_credential_records_and_marks_active(
+        self,
+    ) -> None:
+        class CredentialClientStub:
+            posts: list[dict[str, object]] = []
+            patches: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+                params: dict[str, str] | None = None,
+                headers: dict[str, str] | None = None,
+            ) -> httpx.Response:
+                self.__class__.posts.append(
+                    {"path": path, "json": json, "params": params or {}}
+                )
+                return httpx.Response(
+                    201,
+                    json=[_validation_row(json)],
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+            def patch(
+                self,
+                path: str,
+                params: dict[str, str],
+                json: dict[str, object],
+            ) -> httpx.Response:
+                self.__class__.patches.append(
+                    {"path": path, "params": params, "json": json}
+                )
+                return httpx.Response(
+                    204,
+                    request=httpx.Request(
+                        "PATCH",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        def fake_material(
+            *args: object,
+            **kwargs: object,
+        ) -> BrokerCredentialSecretMaterial:
+            return BrokerCredentialSecretMaterial(
+                broker_credential_id="11111111-1111-1111-1111-111111111111",
+                connected_broker_account_id="22222222-2222-2222-2222-222222222222",
+                provider="robinhood",
+                environment="live",
+                provider_account_id="rh-crypto-account",
+                status="pending_validation",
+                is_default=True,
+                primary_key="rh-api-1234567890",
+                secondary_secret="base64-private-key",
+            )
+
+        def fake_discovery(
+            *,
+            api_key: str,
+            base64_private_key: str,
+        ) -> RobinhoodCryptoAccountDiscovery:
+            self.assertEqual(api_key, "rh-api-1234567890")
+            self.assertEqual(base64_private_key, "base64-private-key")
+            return RobinhoodCryptoAccountDiscovery(
+                accounts=[
+                    RobinhoodCryptoDiscoveredAccountResponse(
+                        account_number="rh-crypto-account",
+                        account_number_last4="ount",
+                        display_name="Robinhood Crypto account ****ount",
+                        status="active",
+                    )
+                ],
+                request_metadata=[
+                    ProviderRequestMetadataResponse(
+                        provider="ROBINHOOD",
+                        provider_environment="live",
+                        request_id="robinhood-crypto-live-get-test",
+                        endpoint="/api/v2/crypto/trading/accounts/?limit=100",
+                        requested_at="2026-05-27T04:00:00Z",
+                        raw_payload_stored=False,
+                    )
+                ],
+            )
+
+        with (
+            patch(
+                "app.supabase_broker_credentials.httpx.Client",
+                CredentialClientStub,
+            ),
+            patch(
+                "app.supabase_broker_credentials.get_broker_credential_secret_material",
+                fake_material,
+            ),
+            patch(
+                "app.supabase_broker_credentials.discover_robinhood_crypto_accounts",
+                fake_discovery,
+            ),
+        ):
+            response = validate_broker_credential(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                "11111111-1111-1111-1111-111111111111",
+            )
+
+        self.assertEqual(response.provider, "robinhood")
+        self.assertEqual(response.outcome, "validated")
+        self.assertEqual(response.provider_account_id, "rh-crypto-account")
+        self.assertEqual(response.provider_status, "active")
+        self.assertEqual(CredentialClientStub.posts[0]["json"]["provider"], "robinhood")
+        self.assertNotIn("base64-private-key", str(CredentialClientStub.posts[0]))
+        self.assertEqual(
+            [patch["path"] for patch in CredentialClientStub.patches],
+            ["/rest/v1/broker_credentials", "/rest/v1/connected_broker_accounts"],
+        )
+        self.assertEqual(
+            [patch["json"]["status"] for patch in CredentialClientStub.patches],
+            ["active", "active"],
+        )
+
+    def test_validate_robinhood_stored_credential_records_missing_account(
+        self,
+    ) -> None:
+        class CredentialClientStub:
+            posts: list[dict[str, object]] = []
+            patches: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+                params: dict[str, str] | None = None,
+                headers: dict[str, str] | None = None,
+            ) -> httpx.Response:
+                self.__class__.posts.append({"path": path, "json": json})
+                return httpx.Response(
+                    201,
+                    json=[_validation_row(json)],
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+            def patch(
+                self,
+                path: str,
+                params: dict[str, str],
+                json: dict[str, object],
+            ) -> httpx.Response:
+                self.__class__.patches.append(
+                    {"path": path, "params": params, "json": json}
+                )
+                return httpx.Response(
+                    204,
+                    request=httpx.Request(
+                        "PATCH",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        def fake_material(
+            *args: object,
+            **kwargs: object,
+        ) -> BrokerCredentialSecretMaterial:
+            return BrokerCredentialSecretMaterial(
+                broker_credential_id="11111111-1111-1111-1111-111111111111",
+                connected_broker_account_id="22222222-2222-2222-2222-222222222222",
+                provider="robinhood",
+                environment="live",
+                provider_account_id="missing-account",
+                status="pending_validation",
+                is_default=True,
+                primary_key="rh-api-1234567890",
+                secondary_secret="base64-private-key",
+            )
+
+        def fake_discovery(
+            *,
+            api_key: str,
+            base64_private_key: str,
+        ) -> RobinhoodCryptoAccountDiscovery:
+            return RobinhoodCryptoAccountDiscovery(
+                accounts=[
+                    RobinhoodCryptoDiscoveredAccountResponse(
+                        account_number="different-account",
+                        account_number_last4="ount",
+                        display_name="Robinhood Crypto account ****ount",
+                        status="active",
+                    )
+                ],
+                request_metadata=[
+                    ProviderRequestMetadataResponse(
+                        provider="ROBINHOOD",
+                        provider_environment="live",
+                        request_id="robinhood-crypto-live-get-test",
+                        endpoint="/api/v2/crypto/trading/accounts/?limit=100",
+                        requested_at="2026-05-27T04:00:00Z",
+                        raw_payload_stored=False,
+                    )
+                ],
+            )
+
+        with (
+            patch(
+                "app.supabase_broker_credentials.httpx.Client",
+                CredentialClientStub,
+            ),
+            patch(
+                "app.supabase_broker_credentials.get_broker_credential_secret_material",
+                fake_material,
+            ),
+            patch(
+                "app.supabase_broker_credentials.discover_robinhood_crypto_accounts",
+                fake_discovery,
+            ),
+        ):
+            response = validate_broker_credential(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                "11111111-1111-1111-1111-111111111111",
+            )
+
+        self.assertEqual(response.provider, "robinhood")
+        self.assertEqual(response.outcome, "failed")
+        self.assertEqual(response.provider_account_id, "missing-account")
+        self.assertEqual(response.provider_status_code, 404)
+        self.assertEqual(response.error_category, "not_found")
+        self.assertEqual(CredentialClientStub.patches, [])
+
     def test_create_schwab_stores_oauth_details_through_generic_rpc(self) -> None:
         class CredentialClientStub:
             posts: list[dict[str, object]] = []
@@ -468,6 +723,7 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
                         provider="robinhood",
                         environment="live",
                         provider_account_id="rh-crypto-account",
+                        status="pending_validation",
                     ),
                     request=httpx.Request(
                         "POST",
@@ -493,7 +749,7 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         self.assertEqual(response.provider, "robinhood")
         self.assertEqual(response.provider_account_id, "rh-crypto-account")
         self.assertEqual(response.readiness_status, "stored")
-        self.assertEqual(response.validation_status, "unavailable")
+        self.assertEqual(response.validation_status, "pending")
         self.assertEqual(response.sync_status, "unavailable")
         self.assertEqual(response.execution_status, "unavailable")
         payload = CredentialClientStub.posts[0]["json"]

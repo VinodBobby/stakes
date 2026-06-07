@@ -452,6 +452,64 @@ class RobinhoodCryptoSigningTests(unittest.TestCase):
         self.assertNotIn(API_KEY, response.text)
         self.assertNotIn(BASE64_PRIVATE_KEY, response.text)
 
+    def test_validate_stored_route_returns_validation_without_credentials(
+        self,
+    ) -> None:
+        client = TestClient(
+            app,
+            headers={"Authorization": "Bearer local-test-token"},
+        )
+
+        def fake_validate(profile, platform_account_id, broker_credential_id):
+            self.assertEqual(profile.user_id, "usr-admin")
+            self.assertEqual(
+                platform_account_id,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            )
+            self.assertEqual(
+                broker_credential_id,
+                "11111111-1111-1111-1111-111111111111",
+            )
+            return {
+                "id": "33333333-3333-3333-3333-333333333333",
+                "platform_account_id": platform_account_id,
+                "connected_broker_account_id": (
+                    "22222222-2222-2222-2222-222222222222"
+                ),
+                "broker_credential_id": broker_credential_id,
+                "provider": "robinhood",
+                "environment": "live",
+                "outcome": "validated",
+                "provider_account_id": "rh-crypto-account",
+                "provider_status": "active",
+                "provider_status_code": None,
+                "error_category": None,
+                "request_metadata": ProviderRequestMetadataResponse(
+                    provider="ROBINHOOD",
+                    provider_environment="live",
+                    request_id="robinhood-crypto-live-get-test",
+                    endpoint="/api/v2/crypto/trading/accounts/?limit=100",
+                    requested_at="2026-01-01T00:00:00Z",
+                    raw_payload_stored=False,
+                ),
+                "created_at": "2026-01-01T00:00:01Z",
+            }
+
+        with patch("app.main.validate_broker_credential", fake_validate):
+            response = client.post(
+                "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+                "broker-credentials/11111111-1111-1111-1111-111111111111/"
+                "validate",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["provider"], "robinhood")
+        self.assertEqual(payload["outcome"], "validated")
+        self.assertEqual(payload["provider_account_id"], "rh-crypto-account")
+        self.assertNotIn(API_KEY, response.text)
+        self.assertNotIn(BASE64_PRIVATE_KEY, response.text)
+
 
 if __name__ == "__main__":
     unittest.main()
