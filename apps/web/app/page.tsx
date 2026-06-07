@@ -3849,6 +3849,7 @@ export default function Home() {
                   backtests={accountBacktests}
                   isPollingProgress={isPollingProgress}
                   jobs={accountJobs}
+                  onNavigate={setActiveScreenId}
                   progressLastUpdatedAt={progressLastUpdatedAt}
                   progressPollError={progressPollError}
                   strategies={accountStrategies}
@@ -8179,6 +8180,7 @@ function BacktestLabScreen({
   backtests,
   isPollingProgress,
   jobs,
+  onNavigate,
   progressLastUpdatedAt,
   progressPollError,
   strategies,
@@ -8186,12 +8188,204 @@ function BacktestLabScreen({
   backtests: Backtest[];
   isPollingProgress: boolean;
   jobs: Job[];
+  onNavigate: (screen: ScreenId) => void;
   progressLastUpdatedAt: string;
   progressPollError: string;
   strategies: Strategy[];
 }) {
+  const progressJobs = jobs.filter((job) =>
+    /backtest|confidence|optimization/i.test(job.name),
+  );
+  const activeJobs = progressJobs.filter(
+    (job) => job.status === "queued" || job.status === "running",
+  );
+  const failedJobs = progressJobs.filter(
+    (job) => job.status === "failed" || job.status === "cancelled",
+  );
+  const completedBacktests = backtests.filter(
+    (backtest) => backtest.status === "completed",
+  );
+  const completedBacktestsWithEvidence = completedBacktests.filter(
+    (backtest) =>
+      Boolean(backtest.inputHash) &&
+      Boolean(backtest.requestId) &&
+      backtest.barCount > 0,
+  );
+  const missingDataBacktests = completedBacktests.filter(
+    (backtest) => backtest.missingDataFlags.length > 0,
+  );
+  const backtestRunReadinessItems: WorkflowReadinessItem[] = [
+    {
+      id: "strategy",
+      label: "Strategy selection",
+      description:
+        strategies.length > 0
+          ? `${strategies.length} strategy version${strategies.length === 1 ? "" : "s"} available for backtesting.`
+          : "Create or select a strategy version before running a backtest.",
+      status: strategies.length > 0 ? "complete" : "blocked",
+      statusLabel: strategies.length > 0 ? `${strategies.length} versions` : "missing",
+      targetScreen: "strategy-registry",
+      actionLabel: "Open registry",
+    },
+    {
+      id: "job-health",
+      label: "Job health",
+      description:
+        failedJobs.length > 0
+          ? `${failedJobs.length} failed research job${failedJobs.length === 1 ? "" : "s"} need review.`
+          : activeJobs.length > 0
+            ? `${activeJobs.length} research job${activeJobs.length === 1 ? "" : "s"} are still running.`
+            : "No active or failed research jobs are blocking a new run.",
+      status:
+        failedJobs.length > 0
+          ? "blocked"
+          : activeJobs.length > 0
+            ? "pending"
+            : "complete",
+      statusLabel:
+        failedJobs.length > 0
+          ? `${failedJobs.length} failed`
+          : activeJobs.length > 0
+            ? `${activeJobs.length} active`
+            : "clear",
+      targetScreen: "research-management",
+      actionLabel: "Open jobs",
+    },
+    {
+      id: "completed-run",
+      label: "Completed run",
+      description:
+        completedBacktests.length > 0
+          ? `${completedBacktests.length} completed run${completedBacktests.length === 1 ? "" : "s"} ready for review.`
+          : "Run at least one deterministic backtest before analysis.",
+      status:
+        completedBacktests.length > 0
+          ? "complete"
+          : strategies.length > 0
+            ? "pending"
+            : "blocked",
+      statusLabel:
+        completedBacktests.length > 0
+          ? `${completedBacktests.length} complete`
+          : "missing",
+      targetScreen: completedBacktests.length > 0 ? "backtest-detail" : "backtest-lab",
+      actionLabel: completedBacktests.length > 0 ? "Open detail" : "Review config",
+    },
+    {
+      id: "provider-evidence",
+      label: "Provider evidence",
+      description:
+        completedBacktestsWithEvidence.length > 0
+          ? `${completedBacktestsWithEvidence.length} completed run${completedBacktestsWithEvidence.length === 1 ? "" : "s"} include request and input hashes.`
+          : "Provider request ID, input hash, and bar count are needed for audit evidence.",
+      status:
+        completedBacktestsWithEvidence.length > 0
+          ? missingDataBacktests.length > 0
+            ? "pending"
+            : "complete"
+          : "blocked",
+      statusLabel:
+        completedBacktestsWithEvidence.length > 0
+          ? missingDataBacktests.length > 0
+            ? `${missingDataBacktests.length} flagged`
+            : "linked"
+          : "missing",
+      targetScreen: "backtest-detail",
+      actionLabel: "Open evidence",
+    },
+    {
+      id: "comparison",
+      label: "Comparison readiness",
+      description:
+        completedBacktests.length >= 2
+          ? "Multiple completed runs are available for ranking."
+          : completedBacktests.length === 1
+            ? "One completed run is available; add another for stronger ranking."
+            : "Complete a backtest before using the leaderboard.",
+      status:
+        completedBacktests.length >= 2
+          ? "complete"
+          : completedBacktests.length === 1
+            ? "pending"
+            : "blocked",
+      statusLabel:
+        completedBacktests.length >= 2
+          ? "ready"
+          : `${completedBacktests.length}/2 runs`,
+      targetScreen: "leaderboard",
+      actionLabel: "Open leaderboard",
+    },
+  ];
+  const backtestRunReadyCount = backtestRunReadinessItems.filter(
+    (item) => item.status === "complete",
+  ).length;
+  const backtestRunBlockerCount = backtestRunReadinessItems.filter(
+    (item) => item.status === "blocked",
+  ).length;
+  const nextBacktestRunItem = backtestRunReadinessItems.find(
+    (item) => item.status !== "complete",
+  );
+
   return (
     <div className="stack">
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Backtest Run Readiness</h3>
+            <p className="body-copy">
+              Confirm strategy selection, job health, completed evidence, and
+              comparison coverage before relying on a run.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={`${backtestRunReadyCount}/${backtestRunReadinessItems.length} ready`}
+              tone={
+                backtestRunReadyCount === backtestRunReadinessItems.length
+                  ? "good"
+                  : "neutral"
+              }
+            />
+            <StatusChip
+              label={`${backtestRunBlockerCount} blockers`}
+              tone={backtestRunBlockerCount > 0 ? "warn" : "good"}
+            />
+          </div>
+        </div>
+        <div className="backtest-run-readiness-grid">
+          {backtestRunReadinessItems.map((item) => (
+            <div
+              className={`backtest-run-readiness-card ${item.status}`}
+              key={item.id}
+            >
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </div>
+          ))}
+        </div>
+        <div className="backtest-run-readiness-footer">
+          <span>
+            {nextBacktestRunItem
+              ? `Next: ${nextBacktestRunItem.label} - ${nextBacktestRunItem.statusLabel}`
+              : "Backtest lab is ready for comparison review."}
+          </span>
+          <button
+            onClick={() =>
+              onNavigate(nextBacktestRunItem?.targetScreen ?? "leaderboard")
+            }
+            type="button"
+          >
+            {nextBacktestRunItem?.actionLabel ?? "Open leaderboard"}
+          </button>
+        </div>
+      </section>
+
       <section className="surface">
         <h3>Backtest Configuration</h3>
         <div className="form-grid">
