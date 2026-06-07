@@ -541,6 +541,94 @@ code {
   min-width: 460px;
 }
 
+.readiness-panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 14px;
+  margin-bottom: 18px;
+  padding: 16px;
+}
+
+.readiness-panel-header {
+  align-items: center;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+}
+
+.readiness-panel-header h3 {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1.15;
+  margin: 0;
+}
+
+.readiness-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.readiness-item {
+  align-content: start;
+  background: var(--panel-soft);
+  border-color: var(--border);
+  border-radius: 4px;
+  box-shadow: none;
+  color: var(--foreground);
+  display: grid;
+  gap: 8px;
+  min-height: 132px;
+  min-width: 0;
+  padding: 10px;
+  text-align: left;
+}
+
+.readiness-item:hover {
+  background: #ffffff;
+  border-color: var(--foreground);
+  box-shadow: none;
+}
+
+.readiness-item.complete {
+  border-color: var(--success-border);
+}
+
+.readiness-item.blocked {
+  border-color: var(--warning-border);
+}
+
+.readiness-item-top {
+  align-items: start;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.readiness-item-top strong {
+  font-size: 13px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.readiness-item > span:not(.readiness-item-top) {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.readiness-item em {
+  align-self: end;
+  color: var(--foreground);
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
 .summary-grid {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
@@ -2340,6 +2428,10 @@ code {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .readiness-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
 }
 
 @media (max-width: 840px) {
@@ -2364,6 +2456,7 @@ code {
   }
 
   .context-metrics,
+  .readiness-grid,
   .summary-grid,
   .balance-summary-grid,
   .task-view-tabs,
@@ -2386,6 +2479,11 @@ code {
   .settings-grid {
     grid-template-columns: 1fr;
     min-width: 0;
+  }
+
+  .readiness-panel-header {
+    align-items: stretch;
+    flex-direction: column;
   }
 
   .portfolio-hero-copy strong,

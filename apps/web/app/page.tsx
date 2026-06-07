@@ -384,6 +384,16 @@ type Job = {
   resultSummary?: Record<string, string>;
 };
 
+type WorkflowReadinessItem = {
+  id: string;
+  label: string;
+  description: string;
+  status: "complete" | "blocked" | "pending";
+  statusLabel: string;
+  targetScreen: ScreenId;
+  actionLabel: string;
+};
+
 const screenTemplates: ScreenTemplate[] = [
   {
     id: "login",
@@ -2772,6 +2782,9 @@ export default function Home() {
   const accountAlerts = accountAlertsState.filter(
     (alert) => alert.platformAccountId === activeAccount?.id,
   );
+  const accountRiskChecks = accountRiskChecksState.filter(
+    (riskCheck) => riskCheck.platformAccountId === activeAccount?.id,
+  );
   const accountPortfolioSnapshots = accountPortfolioSnapshotsState.filter(
     (snapshot) => snapshot.platformAccountId === activeAccount?.id,
   );
@@ -2795,6 +2808,186 @@ export default function Home() {
     0,
   );
   const latestBacktest = accountBacktests[0];
+  const profileScreenId: ScreenId =
+    profileType === "admin" ? "admin-profile" : "regular-profile";
+  const hasBrokerRoute =
+    accountConnectedAccounts.length > 0 || accountBrokerCredentials.length > 0;
+  const hasValidatedBrokerRoute =
+    accountConnectedAccounts.some(
+      (account) =>
+        account.syncStatus === "synced" ||
+        account.freshness === "fresh" ||
+        account.reconciliationStatus === "reconciled",
+    ) ||
+    accountBrokerCredentials.some(
+      (credential) => credential.readinessStatus === "validated",
+    );
+  const hasSyncedBalances =
+    accountPortfolioSnapshots.length > 0 ||
+    accountConnectedAccounts.some(
+      (account) => account.syncStatus === "synced" || account.freshness === "fresh",
+    );
+  const hasValidatedStrategy = accountStrategies.some(
+    (strategy) => getStrategyValidationStatus(strategy) === "validated",
+  );
+  const hasCompletedBacktest = accountBacktests.some(
+    (backtest) => backtest.status === "completed",
+  );
+  const confidenceThreshold =
+    accountRiskPolicyState?.platformAccountId === activeAccount?.id
+      ? accountRiskPolicyState.confidenceThreshold
+      : 40;
+  const hasConfidenceThreshold = accountStrategies.some(
+    (strategy) => strategy.latestConfidence.score >= confidenceThreshold,
+  );
+  const hasRiskChecks = accountRiskChecks.length > 0;
+  const hasRiskGatePass = hasRiskChecks
+    ? accountRiskChecks.every((riskCheck) => riskCheck.status === "passed")
+    : false;
+  const hasApprovedPreview = accountDeployments.some(
+    (deployment) => deployment.previewStatus === "approved",
+  );
+  const paperOrderCount = accountDeployments.reduce(
+    (count, deployment) => count + deployment.paperOrders.length,
+    0,
+  );
+  const readinessItems: WorkflowReadinessItem[] = [
+    {
+      id: "account",
+      label: "Account context",
+      description: activeAccount ? activeAccount.name : "No account selected.",
+      status: activeAccount ? "complete" : "blocked",
+      statusLabel: activeAccount ? "selected" : "missing",
+      targetScreen: profileScreenId,
+      actionLabel: "Review access",
+    },
+    {
+      id: "broker-route",
+      label: "Broker route",
+      description: hasBrokerRoute
+        ? `${accountConnectedAccounts.length + accountBrokerCredentials.length} route source configured.`
+        : "Add a broker route before balances or execution can proceed.",
+      status: hasBrokerRoute ? "complete" : "blocked",
+      statusLabel: hasBrokerRoute ? "configured" : "required",
+      targetScreen: "connected-accounts",
+      actionLabel: "Open accounts",
+    },
+    {
+      id: "broker-validation",
+      label: "Route validation",
+      description: hasValidatedBrokerRoute
+        ? "A synced or validated route is available."
+        : "Validate the broker route before relying on balances.",
+      status: hasValidatedBrokerRoute
+        ? "complete"
+        : hasBrokerRoute
+          ? "blocked"
+          : "pending",
+      statusLabel: hasValidatedBrokerRoute ? "validated" : "not validated",
+      targetScreen: "connected-accounts",
+      actionLabel: "Validate route",
+    },
+    {
+      id: "balances",
+      label: "Balances synced",
+      description: hasSyncedBalances
+        ? "Portfolio balances and holdings are available."
+        : "Sync balances to unlock allocation and guardrail review.",
+      status: hasSyncedBalances
+        ? "complete"
+        : hasValidatedBrokerRoute
+          ? "blocked"
+          : "pending",
+      statusLabel: hasSyncedBalances ? "synced" : "needs sync",
+      targetScreen: "portfolio-snapshots",
+      actionLabel: "View snapshots",
+    },
+    {
+      id: "strategy",
+      label: "Strategy validation",
+      description: hasValidatedStrategy
+        ? `${accountStrategies.length} strategy version${accountStrategies.length === 1 ? "" : "s"} loaded.`
+        : "Create or validate a strategy version before backtesting.",
+      status: hasValidatedStrategy ? "complete" : "blocked",
+      statusLabel: hasValidatedStrategy ? "validated" : "required",
+      targetScreen: "research-management",
+      actionLabel: "Open research",
+    },
+    {
+      id: "backtest",
+      label: "Backtest",
+      description: hasCompletedBacktest
+        ? `${accountBacktests.length} backtest run${accountBacktests.length === 1 ? "" : "s"} available.`
+        : "Run a deterministic backtest before previewing orders.",
+      status: hasCompletedBacktest
+        ? "complete"
+        : hasValidatedStrategy
+          ? "blocked"
+          : "pending",
+      statusLabel: hasCompletedBacktest ? "complete" : "required",
+      targetScreen: "backtest-lab",
+      actionLabel: "Open backtests",
+    },
+    {
+      id: "confidence",
+      label: "Confidence threshold",
+      description: hasConfidenceThreshold
+        ? `At least one strategy meets ${confidenceThreshold}/100.`
+        : `No strategy meets the ${confidenceThreshold}/100 threshold.`,
+      status: hasConfidenceThreshold
+        ? "complete"
+        : hasCompletedBacktest
+          ? "blocked"
+          : "pending",
+      statusLabel: hasConfidenceThreshold ? "met" : "below threshold",
+      targetScreen: "confidence-center",
+      actionLabel: "Review confidence",
+    },
+    {
+      id: "risk",
+      label: "Risk gates",
+      description: hasRiskGatePass
+        ? "Current evaluated risk gates are passing."
+        : hasRiskChecks
+          ? "One or more evaluated risk gates are blocked."
+          : "Risk gates have not returned evaluated checks.",
+      status: hasRiskGatePass ? "complete" : hasRiskChecks ? "blocked" : "pending",
+      statusLabel: hasRiskGatePass ? "passed" : hasRiskChecks ? "blocked" : "not evaluated",
+      targetScreen: "risk-guardrails",
+      actionLabel: "Review risk",
+    },
+    {
+      id: "preview",
+      label: "Order preview",
+      description: hasApprovedPreview
+        ? "A paper order preview is approved."
+        : "Generate and pass preview gates before approval.",
+      status: hasApprovedPreview
+        ? "complete"
+        : hasRiskGatePass
+          ? "blocked"
+          : "pending",
+      statusLabel: hasApprovedPreview ? "approved" : "not approved",
+      targetScreen: "order-preview",
+      actionLabel: "Open preview",
+    },
+    {
+      id: "orders",
+      label: "Paper order",
+      description:
+        paperOrderCount > 0
+          ? `${paperOrderCount} paper order${paperOrderCount === 1 ? "" : "s"} submitted.`
+          : "No paper order has been submitted yet.",
+      status: paperOrderCount > 0
+        ? "complete"
+        : hasApprovedPreview
+          ? "blocked"
+          : "pending",
+      statusLabel: paperOrderCount > 0 ? "submitted" : "not submitted",
+      targetScreen: "paper-orders",
+      actionLabel: "View orders",
+    },
+  ];
   const visibleScreens = screenTemplates.filter((screen) => {
     if (screen.id === "login") return false;
     if (profileType === "admin") {
@@ -2802,8 +2995,6 @@ export default function Home() {
     }
     return screen.id !== "admin-profile";
   });
-  const profileScreenId: ScreenId =
-    profileType === "admin" ? "admin-profile" : "regular-profile";
   const primaryScreenIds: Record<NavigationGroup, ScreenId> = {
     Portfolio: "account-dashboard",
     Research: "research-management",
@@ -3422,6 +3613,11 @@ export default function Home() {
             </div>
           </section>
 
+          <WorkflowReadinessPanel
+            items={readinessItems}
+            onNavigate={setActiveScreenId}
+          />
+
           <section className="screen-layout">
             <div className="screen-content">
               <div className="screen-header">
@@ -3579,7 +3775,7 @@ export default function Home() {
                   jobs={accountJobs}
                   providerRequests={accountProviderRequests}
                   retentionPolicy={accountRetentionPolicyState}
-                  riskChecks={accountRiskChecksState}
+                  riskChecks={accountRiskChecks}
                   riskPolicy={accountRiskPolicyState}
                   onNavigate={setActiveScreenId}
                   settings={accountSettingsState}
@@ -3653,7 +3849,7 @@ export default function Home() {
               {activeScreenId === "risk-guardrails" && (
                 <RiskGuardrailsScreen
                   account={activeAccount}
-                  riskChecks={accountRiskChecksState}
+                  riskChecks={accountRiskChecks}
                   riskPolicy={accountRiskPolicyState}
                 />
               )}
@@ -3690,6 +3886,68 @@ function Metric({ label, value }: { label: string; value: ReactNode }) {
 
 function EmptyState({ label }: { label: string }) {
   return <div className="empty-state">{label}</div>;
+}
+
+function getReadinessTone(status: WorkflowReadinessItem["status"]) {
+  if (status === "complete") {
+    return "good";
+  }
+  if (status === "blocked") {
+    return "warn";
+  }
+  return "neutral";
+}
+
+function WorkflowReadinessPanel({
+  items,
+  onNavigate,
+}: {
+  items: WorkflowReadinessItem[];
+  onNavigate: (screen: ScreenId) => void;
+}) {
+  const completedCount = items.filter((item) => item.status === "complete").length;
+  const blockedCount = items.filter((item) => item.status === "blocked").length;
+
+  return (
+    <section className="readiness-panel" aria-label="Workflow readiness">
+      <div className="readiness-panel-header">
+        <div>
+          <div className="eyebrow">Workflow Readiness</div>
+          <h3>Execution path</h3>
+        </div>
+        <div className="status-stack">
+          <StatusChip
+            label={`${completedCount}/${items.length} ready`}
+            tone={completedCount === items.length ? "good" : "neutral"}
+          />
+          <StatusChip
+            label={`${blockedCount} blockers`}
+            tone={blockedCount > 0 ? "warn" : "good"}
+          />
+        </div>
+      </div>
+      <div className="readiness-grid">
+        {items.map((item) => (
+          <button
+            className={`readiness-item ${item.status}`}
+            key={item.id}
+            onClick={() => onNavigate(item.targetScreen)}
+            type="button"
+          >
+            <span className="readiness-item-top">
+              <strong>{item.label}</strong>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </span>
+            <span>{item.description}</span>
+            <em>{item.actionLabel}</em>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 function PortfolioVisualSummary({
