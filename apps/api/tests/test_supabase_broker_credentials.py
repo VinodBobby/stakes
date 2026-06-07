@@ -8,6 +8,7 @@ from app.schemas import (
     AlpacaRequestMetadataResponse,
     CreateAlpacaBrokerCredentialRequest,
     CreateRobinhoodBrokerCredentialRequest,
+    CreateRobinhoodBrokerCredentialsRequest,
     CreateSchwabBrokerCredentialRequest,
     CreateSchwabBrokerCredentialsRequest,
     UserProfileResponse,
@@ -16,6 +17,7 @@ from app.schemas import (
 from app.supabase_broker_credentials import (
     create_alpaca_broker_credential,
     create_robinhood_broker_credential,
+    create_robinhood_broker_credentials,
     create_schwab_broker_credential,
     create_schwab_broker_credentials,
     get_broker_credential_secret_material,
@@ -502,6 +504,124 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         self.assertEqual(payload["p_provider"], "robinhood")
         self.assertEqual(payload["p_display_metadata"]["api_version"], "v2")
         self.assertNotIn("base64-private-key", response.model_dump_json())
+
+    def test_create_robinhood_batch_stores_each_selected_account(self) -> None:
+        class CredentialClientStub:
+            posts: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+                params: dict[str, str] | None = None,
+                headers: dict[str, str] | None = None,
+            ) -> httpx.Response:
+                self.__class__.posts.append({"path": path, "json": json})
+                return httpx.Response(
+                    200,
+                    json=_credential_row(
+                        provider="robinhood",
+                        environment="live",
+                        provider_account_id=str(json["p_provider_account_id"]),
+                    ),
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
+        ):
+            response = create_robinhood_broker_credentials(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                CreateRobinhoodBrokerCredentialsRequest(
+                    nickname="Robinhood Crypto",
+                    api_key="rh-api-1234567890",
+                    base64_private_key="base64-private-key",
+                    accounts=[
+                        {
+                            "account_number": "rh-crypto-taxable",
+                            "nickname": "Robinhood taxable",
+                        },
+                        {"account_number": "rh-crypto-rollover"},
+                    ],
+                    default_account_number="rh-crypto-rollover",
+                ),
+            )
+
+        self.assertEqual(
+            [credential.provider_account_id for credential in response],
+            ["rh-crypto-taxable", "rh-crypto-rollover"],
+        )
+        self.assertEqual(len(CredentialClientStub.posts), 2)
+        self.assertEqual(
+            [
+                post["json"]["p_provider_account_id"]
+                for post in CredentialClientStub.posts
+            ],
+            ["rh-crypto-taxable", "rh-crypto-rollover"],
+        )
+        self.assertEqual(
+            [post["json"]["p_is_default"] for post in CredentialClientStub.posts],
+            [False, True],
+        )
+        self.assertEqual(
+            [post["json"]["p_nickname"] for post in CredentialClientStub.posts],
+            ["Robinhood taxable", "Robinhood Crypto"],
+        )
+        self.assertNotIn("base64-private-key", str(response))
+
+    def test_create_robinhood_batch_rejects_duplicate_accounts(self) -> None:
+        with self.assertRaises(HTTPException) as error:
+            create_robinhood_broker_credentials(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                CreateRobinhoodBrokerCredentialsRequest(
+                    api_key="rh-api-1234567890",
+                    base64_private_key="base64-private-key",
+                    accounts=[
+                        {"account_number": "rh-crypto-account"},
+                        {"account_number": "rh-crypto-account"},
+                    ],
+                ),
+            )
+
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(
+            error.exception.detail,
+            "DUPLICATE_ROBINHOOD_ACCOUNT_NUMBER",
+        )
+
+    def test_create_robinhood_batch_requires_default_account_selection(self) -> None:
+        with self.assertRaises(HTTPException) as error:
+            create_robinhood_broker_credentials(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                CreateRobinhoodBrokerCredentialsRequest(
+                    api_key="rh-api-1234567890",
+                    base64_private_key="base64-private-key",
+                    accounts=[{"account_number": "rh-crypto-account"}],
+                    default_account_number="not-selected",
+                ),
+            )
+
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(
+            error.exception.detail,
+            "DEFAULT_ROBINHOOD_ACCOUNT_NOT_SELECTED",
+        )
 
     def test_create_rejects_invalid_credentials_without_saving(self) -> None:
         class CredentialClientStub:

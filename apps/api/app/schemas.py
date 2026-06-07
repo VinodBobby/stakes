@@ -217,6 +217,32 @@ class CreateRobinhoodBrokerCredentialRequest(BaseModel):
     is_default: bool = True
 
 
+class RobinhoodCryptoAccountSelectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_number: str = Field(min_length=1, max_length=80)
+    nickname: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class CreateRobinhoodBrokerCredentialsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: Literal["live"] = "live"
+    nickname: str = Field(default="Robinhood Crypto", min_length=1, max_length=80)
+    api_key: SecretStr = Field(min_length=1)
+    base64_private_key: SecretStr = Field(min_length=1)
+    accounts: list[RobinhoodCryptoAccountSelectionRequest] = Field(
+        min_length=1,
+        max_length=25,
+    )
+    default_account_number: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=80,
+    )
+    api_version: Literal["v2"] = "v2"
+
+
 class RobinhoodCryptoAccountDiscoveryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

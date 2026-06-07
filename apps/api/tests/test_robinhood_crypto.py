@@ -13,6 +13,7 @@ from app.robinhood_crypto import (
     build_robinhood_crypto_signature,
 )
 from app.schemas import (
+    BrokerCredentialResponse,
     ProviderRequestMetadataResponse,
     RobinhoodCryptoDiscoveredAccountResponse,
 )
@@ -371,6 +372,82 @@ class RobinhoodCryptoSigningTests(unittest.TestCase):
         self.assertEqual(
             payload["accounts"][0]["display_name"],
             "Robinhood Crypto account ****1111",
+        )
+        self.assertNotIn(API_KEY, response.text)
+        self.assertNotIn(BASE64_PRIVATE_KEY, response.text)
+
+    def test_batch_connect_route_stores_selected_accounts_without_credentials(
+        self,
+    ) -> None:
+        client = TestClient(
+            app,
+            headers={"Authorization": "Bearer local-test-token"},
+        )
+        created_requests: list[dict[str, object]] = []
+
+        def fake_create(profile, platform_account_id, request):
+            created_requests.append(
+                {
+                    "profile_user_id": profile.user_id,
+                    "platform_account_id": platform_account_id,
+                    "api_key": request.api_key.get_secret_value(),
+                    "base64_private_key": request.base64_private_key.get_secret_value(),
+                    "accounts": [
+                        {
+                            "account_number": account.account_number,
+                            "nickname": account.nickname,
+                        }
+                        for account in request.accounts
+                    ],
+                    "default_account_number": request.default_account_number,
+                }
+            )
+            return [
+                BrokerCredentialResponse(
+                    id="11111111-1111-1111-1111-111111111111",
+                    connected_broker_account_id="22222222-2222-2222-2222-222222222222",
+                    platform_account_id=platform_account_id,
+                    provider="robinhood",
+                    environment="live",
+                    credential_source="user_supplied",
+                    secret_last4="7890",
+                    provider_account_id="rh-crypto-taxable",
+                    status="pending_validation",
+                    is_default=True,
+                    last_validated_at=None,
+                    last_used_at=None,
+                    created_at="2026-01-01T00:00:00Z",
+                )
+            ]
+
+        with patch("app.main.create_robinhood_broker_credentials", fake_create):
+            response = client.post(
+                "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+                "connected-accounts/robinhood/connect-batch",
+                json={
+                    "nickname": "Robinhood Crypto",
+                    "api_key": API_KEY,
+                    "base64_private_key": BASE64_PRIVATE_KEY,
+                    "accounts": [
+                        {
+                            "account_number": "rh-crypto-taxable",
+                            "nickname": "Taxable",
+                        }
+                    ],
+                    "default_account_number": "rh-crypto-taxable",
+                },
+            )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(created_requests[0]["api_key"], API_KEY)
+        self.assertEqual(created_requests[0]["base64_private_key"], BASE64_PRIVATE_KEY)
+        self.assertEqual(
+            created_requests[0]["accounts"],
+            [{"account_number": "rh-crypto-taxable", "nickname": "Taxable"}],
+        )
+        self.assertEqual(
+            created_requests[0]["default_account_number"],
+            "rh-crypto-taxable",
         )
         self.assertNotIn(API_KEY, response.text)
         self.assertNotIn(BASE64_PRIVATE_KEY, response.text)

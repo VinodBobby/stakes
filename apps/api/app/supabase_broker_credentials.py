@@ -19,6 +19,7 @@ from app.schemas import (
     BrokerCredentialValidationResponse,
     CreateAlpacaBrokerCredentialRequest,
     CreateRobinhoodBrokerCredentialRequest,
+    CreateRobinhoodBrokerCredentialsRequest,
     CreateSchwabBrokerCredentialRequest,
     CreateSchwabBrokerCredentialsRequest,
     ProviderRequestMetadataResponse,
@@ -280,21 +281,83 @@ def create_robinhood_broker_credential(
     platform_account_id: str,
     request: CreateRobinhoodBrokerCredentialRequest,
 ) -> BrokerCredentialResponse:
+    return _create_robinhood_pending_broker_credential(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        environment=request.environment,
+        nickname=request.nickname,
+        api_key=request.api_key.get_secret_value(),
+        base64_private_key=request.base64_private_key.get_secret_value(),
+        account_number=request.account_number,
+        api_version=request.api_version,
+        is_default=request.is_default,
+    )
+
+
+def create_robinhood_broker_credentials(
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    request: CreateRobinhoodBrokerCredentialsRequest,
+) -> list[BrokerCredentialResponse]:
+    account_numbers = [account.account_number for account in request.accounts]
+    if len(set(account_numbers)) != len(account_numbers):
+        raise HTTPException(
+            status_code=422,
+            detail="DUPLICATE_ROBINHOOD_ACCOUNT_NUMBER",
+        )
+
+    default_account_number = request.default_account_number or account_numbers[0]
+    if default_account_number not in set(account_numbers):
+        raise HTTPException(
+            status_code=422,
+            detail="DEFAULT_ROBINHOOD_ACCOUNT_NOT_SELECTED",
+        )
+
+    api_key = request.api_key.get_secret_value()
+    base64_private_key = request.base64_private_key.get_secret_value()
+    return [
+        _create_robinhood_pending_broker_credential(
+            profile=profile,
+            platform_account_id=platform_account_id,
+            environment=request.environment,
+            nickname=account.nickname or request.nickname,
+            api_key=api_key,
+            base64_private_key=base64_private_key,
+            account_number=account.account_number,
+            api_version=request.api_version,
+            is_default=account.account_number == default_account_number,
+        )
+        for account in request.accounts
+    ]
+
+
+def _create_robinhood_pending_broker_credential(
+    *,
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    environment: str,
+    nickname: str,
+    api_key: str,
+    base64_private_key: str,
+    account_number: str,
+    api_version: str,
+    is_default: bool,
+) -> BrokerCredentialResponse:
     return _create_pending_broker_credential(
         profile=profile,
         platform_account_id=platform_account_id,
         provider="robinhood",
-        environment=request.environment,
-        nickname=request.nickname,
-        primary_key=request.api_key.get_secret_value(),
-        secondary_secret=request.base64_private_key.get_secret_value(),
-        provider_account_id=request.account_number,
+        environment=environment,
+        nickname=nickname,
+        primary_key=api_key,
+        secondary_secret=base64_private_key,
+        provider_account_id=account_number,
         display_metadata={
-            "account_number": request.account_number,
-            "api_version": request.api_version,
+            "account_number": account_number,
+            "api_version": api_version,
             "credential_kind": "crypto_signing_key",
         },
-        is_default=request.is_default,
+        is_default=is_default,
     )
 
 

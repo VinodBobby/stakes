@@ -359,6 +359,27 @@ export type CreateRobinhoodBrokerCredentialRequest = z.infer<
   typeof CreateRobinhoodBrokerCredentialRequestSchema
 >;
 
+export const RobinhoodCryptoAccountSelectionRequestSchema = z.object({
+  accountNumber: z.string().min(1).max(80),
+  nickname: z.string().min(1).max(80).nullable().optional(),
+});
+export type RobinhoodCryptoAccountSelectionRequest = z.infer<
+  typeof RobinhoodCryptoAccountSelectionRequestSchema
+>;
+
+export const CreateRobinhoodBrokerCredentialsRequestSchema = z.object({
+  environment: z.literal("live").default("live"),
+  nickname: z.string().min(1).max(80).default("Robinhood Crypto"),
+  apiKey: z.string().min(1),
+  base64PrivateKey: z.string().min(1),
+  accounts: z.array(RobinhoodCryptoAccountSelectionRequestSchema).min(1).max(25),
+  defaultAccountNumber: z.string().min(1).max(80).nullable().optional(),
+  apiVersion: z.literal("v2").default("v2"),
+});
+export type CreateRobinhoodBrokerCredentialsRequest = z.infer<
+  typeof CreateRobinhoodBrokerCredentialsRequestSchema
+>;
+
 export const RobinhoodCryptoAccountDiscoveryRequestSchema = z.object({
   environment: z.literal("live").default("live"),
   apiKey: z.string().min(1),

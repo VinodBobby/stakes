@@ -87,6 +87,7 @@ from app.schemas import (
     CreateDeploymentRequest,
     CreateEvaluationScorecardRequest,
     CreateRobinhoodBrokerCredentialRequest,
+    CreateRobinhoodBrokerCredentialsRequest,
     CreateSchwabBrokerCredentialRequest,
     CreateSchwabBrokerCredentialsRequest,
     CreateStrategyRequest,
@@ -138,6 +139,7 @@ from app.strategies import (
 from app.supabase_broker_credentials import (
     create_alpaca_broker_credential,
     create_robinhood_broker_credential,
+    create_robinhood_broker_credentials,
     create_schwab_broker_credential,
     create_schwab_broker_credentials,
     list_broker_credentials,
@@ -490,6 +492,20 @@ def connect_robinhood_account(
 ) -> BrokerCredentialResponse:
     profile = current_user_profile()
     return create_robinhood_broker_credential(profile, platform_account_id, request)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/connected-accounts/robinhood/connect-batch",
+    response_model=list[BrokerCredentialResponse],
+    status_code=201,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def connect_robinhood_accounts(
+    platform_account_id: str,
+    request: CreateRobinhoodBrokerCredentialsRequest,
+) -> list[BrokerCredentialResponse]:
+    profile = current_user_profile()
+    return create_robinhood_broker_credentials(profile, platform_account_id, request)
 
 
 @app.get(

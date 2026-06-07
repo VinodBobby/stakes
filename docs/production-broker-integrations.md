@@ -124,6 +124,9 @@ Architecture support:
   follows paginated `next` links, returns selectable account numbers with
   display-safe last-four labels, and never returns API key or private key
   material.
+- Robinhood batch connection stores each selected discovered `account_number` as
+  a separate broker credential route with an optional per-account nickname and
+  one selected default route.
 - Stored Robinhood Crypto credentials should resolve through the generic broker
   credential resolver without any paper fallback.
 
