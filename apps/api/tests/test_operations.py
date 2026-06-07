@@ -9,15 +9,19 @@ from app.operations import (
     get_account_settings,
     get_retention_policy,
     get_risk_policy,
+    get_supported_strategy_symbols,
     update_account_settings,
     update_retention_policy,
+    update_supported_strategy_symbols,
 )
 from app.schemas import (
     AccountSettingsUpdateRequest,
     CreateDeploymentRequest,
     DeploymentCapsResponse,
     RetentionPolicyUpdateRequest,
+    SupportedStrategySymbolsUpdateRequest,
 )
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 
@@ -199,6 +203,118 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(risk_policy.max_strategy_allocation_pct, 18)
         self.assertEqual(risk_policy.cash_buffer_pct, 7)
         self.assertEqual(risk_policy.confidence_threshold, 55)
+
+    def test_supported_strategy_symbols_patch_normalizes_and_persists(self) -> None:
+        store = MemoryOperationsStore()
+
+        updated = update_supported_strategy_symbols(
+            self.account_id,
+            SupportedStrategySymbolsUpdateRequest(
+                symbols=["tqqq", "SQQQ", "tqqq"],
+            ),
+            store=store,
+        )
+        fetched = get_supported_strategy_symbols(self.account_id, store=store)
+        settings = get_account_settings(self.account_id, store=store)
+
+        self.assertEqual(updated.symbols, ["TQQQ", "SQQQ"])
+        self.assertEqual(fetched.symbols, ["TQQQ", "SQQQ"])
+        self.assertIn("AAPL", fetched.fallback_symbols)
+        self.assertEqual(settings.supported_strategy_symbols, ["TQQQ", "SQQQ"])
+
+    def test_supported_strategy_symbols_patch_rejects_invalid_symbols(self) -> None:
+        store = MemoryOperationsStore()
+
+        with self.assertRaises(HTTPException) as context:
+            update_supported_strategy_symbols(
+                self.account_id,
+                SupportedStrategySymbolsUpdateRequest(
+                    symbols=["TQQQ", "BTC/USD"],
+                ),
+                store=store,
+            )
+
+        self.assertEqual(context.exception.status_code, 422)
+        self.assertEqual(
+            context.exception.detail["code"],
+            "SUPPORTED_STRATEGY_SYMBOL_INVALID",
+        )
+        self.assertEqual(
+            get_account_settings(
+                self.account_id,
+                store=store,
+            ).supported_strategy_symbols,
+            [],
+        )
+
+    def test_supported_strategy_symbols_patch_rejects_provider_invalid_symbol(
+        self,
+    ) -> None:
+        store = MemoryOperationsStore()
+        gateway = object()
+
+        with (
+            patch("app.operations.default_alpaca_asset_gateway", return_value=gateway),
+            patch(
+                "app.operations.validate_tradable_alpaca_asset",
+                side_effect=HTTPException(
+                    status_code=422,
+                    detail={
+                        "code": "ASSET_NOT_FOUND",
+                        "provider": "ALPACA",
+                        "symbol": "ZZZZZ",
+                        "message": (
+                            "ZZZZZ was not found as a tradable Alpaca paper "
+                            "equity or ETF."
+                        ),
+                    },
+                ),
+            ),
+        ):
+            with self.assertRaises(HTTPException) as context:
+                update_supported_strategy_symbols(
+                    self.account_id,
+                    SupportedStrategySymbolsUpdateRequest(symbols=["ZZZZZ"]),
+                    store=store,
+                )
+
+        self.assertEqual(context.exception.status_code, 422)
+        self.assertEqual(context.exception.detail["code"], "ASSET_NOT_FOUND")
+        self.assertEqual(
+            get_account_settings(
+                self.account_id,
+                store=store,
+            ).supported_strategy_symbols,
+            [],
+        )
+
+    def test_supported_strategy_symbols_endpoint(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        account_id = "7e15af42-8e5c-471f-bb25-8ef38cdd6887"
+
+        response = client.patch(
+            f"/accounts/{account_id}/supported-strategy-symbols",
+            json={"symbols": ["TQQQ", "SQQQ"]},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["symbols"], ["TQQQ", "SQQQ"])
+        self.assertIn("AAPL", body["fallback_symbols"])
+
+    def test_supported_strategy_symbols_endpoint_rejects_invalid_symbols(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        account_id = "7e15af42-8e5c-471f-bb25-8ef38cdd6887"
+
+        response = client.patch(
+            f"/accounts/{account_id}/supported-strategy-symbols",
+            json={"symbols": ["TQQQ", "BTC/USD"]},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        body = response.json()
+        self.assertEqual(body["detail"]["code"], "SUPPORTED_STRATEGY_SYMBOL_INVALID")
+        self.assertIn("Invalid symbol: BTC/USD", body["detail"]["message"])
 
     def test_retention_patch_persists_updated_policy(self) -> None:
         store = MemoryOperationsStore()

@@ -11,6 +11,7 @@ from app.alpaca import (
 )
 from app.confidence import latest_strategy_confidence
 from app.schemas import (
+    AlpacaRequestMetadataResponse,
     AssetValidationResponse,
     CreateSingleStockStrategyRequest,
     CreateStrategyRequest,
@@ -36,8 +37,60 @@ def validate_asset(
     symbol: str,
     *,
     gateway: StaticAlpacaAssetGateway | None = None,
+    platform_account_id: str | None = None,
+    use_configured_symbols: bool = True,
 ) -> AssetValidationResponse:
+    if platform_account_id and use_configured_symbols:
+        from app.operations import get_account_settings
+
+        settings = get_account_settings(platform_account_id)
+        configured_symbols = settings.supported_strategy_symbols
+        if configured_symbols:
+            if symbol in configured_symbols:
+                return _configured_asset_validation(symbol)
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "ASSET_NOT_FOUND",
+                    "provider": "ALPACA",
+                    "provider_status_code": 404,
+                    "symbol": symbol,
+                    "message": (
+                        f"{symbol} is not configured as a supported strategy "
+                        "symbol for this account."
+                    ),
+                },
+            )
+
     return validate_tradable_alpaca_asset(symbol, gateway=gateway)
+
+
+def _configured_asset_validation(symbol: str) -> AssetValidationResponse:
+    return AssetValidationResponse(
+        provider="ALPACA",
+        provider_asset_id=f"configured-{symbol.lower()}",
+        symbol=symbol,
+        name=symbol,
+        asset_class="us_equity",
+        exchange="configured",
+        status="validated",
+        active=True,
+        tradable=True,
+        fractional_tradable=True,
+        marginable=True,
+        shortable=True,
+        easy_to_borrow=True,
+        validated_at=_timestamp(),
+        request_metadata=AlpacaRequestMetadataResponse(
+            provider="ALPACA",
+            provider_environment="paper",
+            request_id=f"account-supported-symbol-{symbol.lower()}",
+            endpoint=f"/account-settings/supported-strategy-symbols/{symbol}",
+            requested_at=_timestamp(),
+            raw_payload_stored=False,
+        ),
+        warnings=[],
+    )
 
 
 def validate_two_stock_allocations(
@@ -68,11 +121,25 @@ def validate_two_stock_allocations(
         )
 
 
+def validate_strategy_assets(
+    platform_account_id: str,
+    symbols: list[str],
+) -> list[AssetValidationResponse]:
+    return [
+        validate_asset(
+            normalize_strategy_symbol(symbol),
+            platform_account_id=platform_account_id,
+        )
+        for symbol in symbols
+    ]
+
+
 def build_single_stock_strategy_version(
     platform_account_id: str,
     request: CreateSingleStockStrategyRequest,
     *,
     asset_gateway: StaticAlpacaAssetGateway | None = None,
+    use_configured_symbols: bool = True,
 ) -> SingleStockStrategyVersionResponse:
     symbol = normalize_strategy_symbol(request.symbol)
     if request.max_stock_allocation_pct > 100 - request.cash_buffer_pct:
@@ -120,7 +187,12 @@ def build_single_stock_strategy_version(
             "US_EQUITIES_AND_ETFS_ONLY",
             "CASH_BUFFER_REQUIRED",
         ],
-        asset_validation=validate_asset(symbol, gateway=asset_gateway),
+        asset_validation=validate_asset(
+            symbol,
+            gateway=asset_gateway,
+            platform_account_id=platform_account_id,
+            use_configured_symbols=use_configured_symbols,
+        ),
         latest_confidence=latest_strategy_confidence(
             platform_account_id=platform_account_id,
             strategy_id=strategy_id,
@@ -137,6 +209,7 @@ def build_two_stock_strategy_version(
     request: CreateTwoStockStrategyRequest,
     *,
     asset_gateway: StaticAlpacaAssetGateway | None = None,
+    use_configured_symbols: bool = True,
 ) -> TwoStockStrategyVersionResponse:
     symbols = [normalize_strategy_symbol(symbol) for symbol in request.symbols]
     if symbols[0] == symbols[1]:
@@ -194,8 +267,18 @@ def build_two_stock_strategy_version(
             "CASH_BUFFER_REQUIRED",
         ],
         asset_validations=[
-            validate_asset(symbols[0], gateway=asset_gateway),
-            validate_asset(symbols[1], gateway=asset_gateway),
+            validate_asset(
+                symbols[0],
+                gateway=asset_gateway,
+                platform_account_id=platform_account_id,
+                use_configured_symbols=use_configured_symbols,
+            ),
+            validate_asset(
+                symbols[1],
+                gateway=asset_gateway,
+                platform_account_id=platform_account_id,
+                use_configured_symbols=use_configured_symbols,
+            ),
         ],
         latest_confidence=latest_strategy_confidence(
             platform_account_id=platform_account_id,
@@ -235,6 +318,7 @@ def sample_strategy_versions(
                 rebalance_drift_threshold_pct=5,
             ),
             asset_gateway=asset_gateway,
+            use_configured_symbols=False,
         ),
         build_two_stock_strategy_version(
             platform_account_id,
@@ -250,5 +334,6 @@ def sample_strategy_versions(
                 rebalance_drift_threshold_pct=5,
             ),
             asset_gateway=asset_gateway,
+            use_configured_symbols=False,
         ),
     ]

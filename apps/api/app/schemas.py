@@ -1113,6 +1113,7 @@ class AccountSettingsResponse(BaseModel):
     alpaca_data_settings: dict[str, str]
     confidence_thresholds: dict[str, str]
     cache_ttls: dict[str, str]
+    supported_strategy_symbols: list[str] = Field(default_factory=list)
     raw_debug_payloads_enabled: bool
 
 
@@ -1124,7 +1125,20 @@ class AccountSettingsUpdateRequest(BaseModel):
     alpaca_data_settings: dict[str, str] | None = None
     confidence_thresholds: dict[str, str] | None = None
     cache_ttls: dict[str, str] | None = None
+    supported_strategy_symbols: list[str] | None = None
     raw_debug_payloads_enabled: bool | None = None
+
+
+class SupportedStrategySymbolsResponse(BaseModel):
+    platform_account_id: str
+    symbols: list[str]
+    fallback_symbols: list[str]
+
+
+class SupportedStrategySymbolsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    symbols: list[str] = Field(max_length=100)
 
 
 class RetentionPolicyResponse(BaseModel):

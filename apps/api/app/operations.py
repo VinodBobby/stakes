@@ -8,6 +8,13 @@ import psycopg
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
+from app.alpaca import (
+    SAMPLE_ALPACA_ASSETS,
+    StaticAlpacaAssetGateway,
+    default_alpaca_asset_gateway,
+    normalize_alpaca_symbol,
+    validate_tradable_alpaca_asset,
+)
 from app.audit_events import list_audit_events
 from app.backtests import sample_backtest_results
 from app.config import settings
@@ -31,6 +38,8 @@ from app.schemas import (
     RetentionPolicyUpdateRequest,
     RiskCheckResponse,
     RiskPolicyResponse,
+    SupportedStrategySymbolsResponse,
+    SupportedStrategySymbolsUpdateRequest,
 )
 
 
@@ -67,6 +76,40 @@ def _yes_no(value: str, fallback: bool) -> bool:
     if normalized in {"no", "false", "disabled"}:
         return False
     return fallback
+
+
+def _fallback_supported_strategy_symbols() -> list[str]:
+    return sorted(SAMPLE_ALPACA_ASSETS)
+
+
+def _normalize_supported_strategy_symbols(symbols: list[str]) -> list[str]:
+    normalized_symbols: list[str] = []
+    seen_symbols: set[str] = set()
+    asset_gateway = default_alpaca_asset_gateway()
+    for symbol in symbols:
+        try:
+            normalized = normalize_alpaca_symbol(symbol)
+        except HTTPException as exc:
+            if exc.status_code != 422:
+                raise
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "SUPPORTED_STRATEGY_SYMBOL_INVALID",
+                    "symbol": symbol,
+                    "message": (
+                        "Supported strategy symbols must be 1-5 letter US "
+                        f"equity or ETF tickers. Invalid symbol: {symbol or 'blank'}."
+                    ),
+                },
+            ) from exc
+        if not isinstance(asset_gateway, StaticAlpacaAssetGateway):
+            validate_tradable_alpaca_asset(normalized, gateway=asset_gateway)
+        if normalized in seen_symbols:
+            continue
+        normalized_symbols.append(normalized)
+        seen_symbols.add(normalized)
+    return normalized_symbols
 
 
 class OperationsRepository(Protocol):
@@ -860,6 +903,7 @@ def _settings_from_risk_policy(policy: RiskPolicyResponse) -> AccountSettingsRes
             "portfolioSnapshot": "15 minutes",
             "assetValidation": "24 hours",
         },
+        supported_strategy_symbols=[],
         raw_debug_payloads_enabled=False,
     )
 
@@ -936,6 +980,11 @@ def _merge_account_settings(
         if value is not None:
             updates[field_name] = {**getattr(current, field_name), **value}
 
+    if request.supported_strategy_symbols is not None:
+        updates["supported_strategy_symbols"] = _normalize_supported_strategy_symbols(
+            request.supported_strategy_symbols
+        )
+
     if request.raw_debug_payloads_enabled is not None:
         updates["raw_debug_payloads_enabled"] = request.raw_debug_payloads_enabled
 
@@ -958,6 +1007,36 @@ def update_account_settings(
     active_store.upsert_account_settings(updated)
     active_store.upsert_risk_policy(updated_policy)
     return updated
+
+
+def get_supported_strategy_symbols(
+    platform_account_id: str,
+    *,
+    store: OperationsRepository | None = None,
+) -> SupportedStrategySymbolsResponse:
+    settings_response = get_account_settings(platform_account_id, store=store)
+    return SupportedStrategySymbolsResponse(
+        platform_account_id=platform_account_id,
+        symbols=settings_response.supported_strategy_symbols,
+        fallback_symbols=_fallback_supported_strategy_symbols(),
+    )
+
+
+def update_supported_strategy_symbols(
+    platform_account_id: str,
+    request: SupportedStrategySymbolsUpdateRequest,
+    *,
+    store: OperationsRepository | None = None,
+) -> SupportedStrategySymbolsResponse:
+    active_store = _active_store(store)
+    update_account_settings(
+        platform_account_id,
+        AccountSettingsUpdateRequest(
+            supported_strategy_symbols=request.symbols,
+        ),
+        store=active_store,
+    )
+    return get_supported_strategy_symbols(platform_account_id, store=active_store)
 
 
 def _default_retention_policy(platform_account_id: str) -> RetentionPolicyResponse:

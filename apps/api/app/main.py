@@ -3,7 +3,6 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.alpaca import validate_alpaca_assets
 from app.audit_events import list_audit_events
 from app.auth import require_authenticated_request
 from app.backtests import (
@@ -37,6 +36,7 @@ from app.operations import (
     get_account_settings,
     get_retention_policy,
     get_risk_policy,
+    get_supported_strategy_symbols,
     list_alerts,
     list_connected_account_positions,
     list_deployments,
@@ -49,6 +49,9 @@ from app.operations import (
 )
 from app.operations import (
     update_retention_policy as persist_retention_policy,
+)
+from app.operations import (
+    update_supported_strategy_symbols as persist_supported_strategy_symbols,
 )
 from app.order_previews import sample_paper_order_preview
 from app.paper_orders import (
@@ -119,6 +122,8 @@ from app.schemas import (
     StrategyComparisonItemResponse,
     StrategyConfidenceAssessmentResponse,
     StrategyVersionResponse,
+    SupportedStrategySymbolsResponse,
+    SupportedStrategySymbolsUpdateRequest,
     UpdateBrokerFallbackPolicyRequest,
     UserProfileResponse,
     ValidateAlpacaAssetsRequest,
@@ -135,6 +140,7 @@ from app.schwab import (
 from app.strategies import (
     build_strategy_version,
     sample_strategy_versions,
+    validate_strategy_assets,
 )
 from app.supabase_broker_credentials import (
     create_alpaca_broker_credential,
@@ -670,7 +676,7 @@ def validate_assets(
     platform_account_id: str,
     request: ValidateAlpacaAssetsRequest,
 ) -> list[AssetValidationResponse]:
-    return validate_alpaca_assets(request.symbols)
+    return validate_strategy_assets(platform_account_id, request.symbols)
 
 
 @app.post(
@@ -785,6 +791,29 @@ def update_account_settings(
     request: AccountSettingsUpdateRequest | None = None,
 ) -> AccountSettingsResponse:
     return persist_account_settings(platform_account_id, request)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/supported-strategy-symbols",
+    response_model=SupportedStrategySymbolsResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def supported_strategy_symbols(
+    platform_account_id: str,
+) -> SupportedStrategySymbolsResponse:
+    return get_supported_strategy_symbols(platform_account_id)
+
+
+@app.patch(
+    "/accounts/{platform_account_id}/supported-strategy-symbols",
+    response_model=SupportedStrategySymbolsResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def update_supported_strategy_symbols(
+    platform_account_id: str,
+    request: SupportedStrategySymbolsUpdateRequest,
+) -> SupportedStrategySymbolsResponse:
+    return persist_supported_strategy_symbols(platform_account_id, request)
 
 
 @app.get(

@@ -2720,6 +2720,24 @@ code {
   white-space: normal;
 }
 
+.settings-symbol-editor {
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 16px;
+}
+
+.settings-symbol-input {
+  display: grid;
+  gap: 6px;
+}
+
+.settings-symbol-input span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .prompt-box {
   background: var(--panel-soft);
   border: 1px solid var(--border);
@@ -3221,13 +3239,18 @@ code {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
 }
 
 .broker-requirements strong {
   background: var(--panel-soft);
   border: 1px solid var(--border);
   border-radius: 999px;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 6px 9px;
+  white-space: normal;
 }
 
 .broker-setup-copy a {
@@ -3243,7 +3266,7 @@ code {
 .broker-safety-grid {
   display: grid;
   gap: 16px;
-  grid-template-columns: minmax(260px, 1fr) minmax(260px, 0.9fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
 }
 
 .broker-safety-copy {
@@ -3251,6 +3274,18 @@ code {
   display: grid;
   gap: 14px;
   min-width: 0;
+}
+
+.broker-safety-copy .data-list.wide {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+}
+
+.broker-safety-copy .data-list span {
+  align-items: center;
+  border-radius: 28px;
+  display: flex;
+  min-height: 72px;
+  padding: 14px 18px;
 }
 
 .broker-activation-grid {
@@ -3301,7 +3336,12 @@ code {
   gap: 8px;
   line-height: 1.45;
   margin: 0;
+  min-width: 0;
   padding-left: 18px;
+}
+
+.setup-list li {
+  overflow-wrap: anywhere;
 }
 
 .credential-form {
@@ -3709,7 +3749,7 @@ code {
   display: flex;
   flex: 1 1 0;
   gap: 10px;
-  min-width: 150px;
+  min-width: min(100%, 150px);
   padding: 4px 0;
   position: relative;
 }
@@ -3764,6 +3804,7 @@ code {
 .onboarding-step-label {
   font-size: 12px;
   font-weight: 650;
+  overflow-wrap: anywhere;
 }
 
 .onboarding-step-panel {

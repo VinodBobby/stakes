@@ -212,7 +212,14 @@ export type AccountSettings = {
   alpacaDataSettings: Record<string, string>;
   confidenceThresholds: Record<string, string>;
   cacheTtls: Record<string, string>;
+  supportedStrategySymbols: string[];
   rawDebugPayloadsEnabled: boolean;
+};
+
+export type SupportedStrategySymbols = {
+  platformAccountId: string;
+  symbols: string[];
+  fallbackSymbols: string[];
 };
 
 export type RetentionPolicy = {
@@ -292,6 +299,17 @@ function formatApiError(detail: string, fallback: string) {
   try {
     const parsed = JSON.parse(detail) as { detail?: unknown };
     const apiDetail = parsed.detail;
+    if (Array.isArray(apiDetail)) {
+      const firstError = apiDetail.find(
+        (item) => item && typeof item === "object",
+      ) as { msg?: unknown; loc?: unknown } | undefined;
+      if (typeof firstError?.msg === "string") {
+        const location = Array.isArray(firstError.loc)
+          ? firstError.loc.filter((part) => part !== "body").join(".")
+          : "";
+        return location ? `${location}: ${firstError.msg}` : firstError.msg;
+      }
+    }
     if (apiDetail && typeof apiDetail === "object" && !Array.isArray(apiDetail)) {
       const fields = apiDetail as {
         code?: unknown;
@@ -559,6 +577,24 @@ export const stakesApi = {
     }),
   settings: (accountId: string, token?: string | null) =>
     apiFetch<AccountSettings>(`/accounts/${accountId}/settings`, { token }),
+  supportedStrategySymbols: (accountId: string, token?: string | null) =>
+    apiFetch<SupportedStrategySymbols>(
+      `/accounts/${accountId}/supported-strategy-symbols`,
+      { token },
+    ),
+  updateSupportedStrategySymbols: (
+    accountId: string,
+    body: { symbols: string[] },
+    token?: string | null,
+  ) =>
+    apiFetch<SupportedStrategySymbols>(
+      `/accounts/${accountId}/supported-strategy-symbols`,
+      {
+        method: "PATCH",
+        token,
+        body,
+      },
+    ),
   retentionPolicy: (accountId: string, token?: string | null) =>
     apiFetch<RetentionPolicy>(`/accounts/${accountId}/retention-policy`, {
       token,

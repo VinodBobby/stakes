@@ -142,6 +142,58 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(body["asset_validations"][0]["status"], "validated")
         self.assertIn("MAX_TWO_STOCKS_PLUS_CASH", body["risk_rules"])
 
+    def test_create_strategy_uses_configured_supported_symbols(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        account_id = "7e15af42-8e5c-471f-bb25-8ef38cdd6887"
+
+        symbols_response = client.patch(
+            f"/accounts/{account_id}/supported-strategy-symbols",
+            json={"symbols": ["TQQQ", "SQQQ"]},
+        )
+        self.assertEqual(symbols_response.status_code, 200)
+
+        response = client.post(
+            f"/accounts/{account_id}/strategies",
+            json={
+                "name": "TQQQ SQQQ Relative Strength",
+                "symbols": ["tqqq", "sqqq"],
+                "cash_buffer_pct": 5,
+                "target_stock_allocations_pct": [50, 45],
+                "target_cash_allocation_pct": 5,
+            },
+        )
+
+        self.assertEqual(response.status_code, 201)
+        body = response.json()
+        self.assertEqual(body["universe_symbols"], ["TQQQ", "SQQQ", "CASH"])
+        self.assertEqual(
+            body["asset_validations"][0]["provider_asset_id"],
+            "configured-tqqq",
+        )
+
+    def test_configured_supported_symbols_are_authoritative(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        account_id = "7e15af42-8e5c-471f-bb25-8ef38cdd6887"
+
+        symbols_response = client.patch(
+            f"/accounts/{account_id}/supported-strategy-symbols",
+            json={"symbols": ["TQQQ"]},
+        )
+        self.assertEqual(symbols_response.status_code, 200)
+
+        response = client.post(
+            f"/accounts/{account_id}/strategies",
+            json={
+                "name": "AAPL attempt",
+                "symbol": "AAPL",
+                "cash_buffer_pct": 5,
+                "max_stock_allocation_pct": 95,
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"]["symbol"], "AAPL")
+
     def test_rejects_two_stock_strategy_with_more_than_two_symbols(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 

@@ -44,6 +44,7 @@ import {
   type RetentionPolicy,
   type RiskCheck,
   type RiskPolicy,
+  type SupportedStrategySymbols,
   type UserProfile,
   stakesApi,
 } from "../lib/api";
@@ -2487,6 +2488,8 @@ export default function Home() {
     useState<AccountSettings | null>(null);
   const [accountRetentionPolicyState, setAccountRetentionPolicyState] =
     useState<RetentionPolicy | null>(null);
+  const [accountSupportedStrategySymbolsState, setAccountSupportedStrategySymbolsState] =
+    useState<SupportedStrategySymbols | null>(null);
   const [accountAuditEventsState, setAccountAuditEventsState] = useState<
     AuditEvent[]
   >([]);
@@ -2529,6 +2532,7 @@ export default function Home() {
         riskCheckRows,
         providerRequestRows,
         settings,
+        supportedStrategySymbols,
         retentionPolicy,
         paperOrderRows,
         auditRows,
@@ -2549,6 +2553,7 @@ export default function Home() {
         stakesApi.riskChecks(accountId, token),
         stakesApi.providerRequests(accountId, token),
         stakesApi.settings(accountId, token),
+        stakesApi.supportedStrategySymbols(accountId, token),
         stakesApi.retentionPolicy(accountId, token),
         stakesApi.paperOrders(accountId, token),
         stakesApi.auditEvents(accountId, token),
@@ -2577,6 +2582,7 @@ export default function Home() {
       setAccountRiskChecksState(riskCheckRows);
       setAccountProviderRequestsState(providerRequestRows);
       setAccountSettingsState(settings);
+      setAccountSupportedStrategySymbolsState(supportedStrategySymbols);
       setAccountRetentionPolicyState(retentionPolicy);
       setAccountAuditEventsState(auditRows.map(auditEventFromApi));
     } catch (error) {
@@ -2597,6 +2603,7 @@ export default function Home() {
       setProgressPollError("");
       setAccountAlertsState([]);
       setAccountRiskPolicyState(null);
+      setAccountSupportedStrategySymbolsState(null);
       setAccountRiskChecksState([]);
       setAccountProviderRequestsState([]);
       setAccountSettingsState(null);
@@ -3270,6 +3277,34 @@ export default function Home() {
     }
   }
 
+  async function updateSupportedStrategySymbols(symbols: string[]) {
+    if (!activeAccount) return;
+    setDataError("");
+    try {
+      const updated = await stakesApi.updateSupportedStrategySymbols(
+        activeAccount.id,
+        { symbols },
+        sessionToken,
+      );
+      setAccountSupportedStrategySymbolsState(updated);
+      setAccountSettingsState((currentSettings) =>
+        currentSettings
+          ? {
+              ...currentSettings,
+              supportedStrategySymbols: updated.symbols,
+            }
+          : currentSettings,
+      );
+    } catch (error) {
+      setDataError(
+        error instanceof Error
+          ? error.message
+          : "Unable to update supported strategy symbols.",
+      );
+      throw error;
+    }
+  }
+
   async function connectAlpacaBrokerCredential(
     input: AlpacaBrokerCredentialInput,
   ) {
@@ -3935,7 +3970,9 @@ export default function Home() {
                   riskChecks={accountRiskChecks}
                   riskPolicy={accountRiskPolicyState}
                   onNavigate={handleNavigate}
+                  onUpdateSupportedStrategySymbols={updateSupportedStrategySymbols}
                   settings={accountSettingsState}
+                  supportedStrategySymbols={accountSupportedStrategySymbolsState}
                 />
               )}
               {activeScreenId === "audit-health" && (
@@ -13837,18 +13874,22 @@ function OperationsManagementScreen({
   retentionPolicy,
   riskChecks,
   riskPolicy,
+  onUpdateSupportedStrategySymbols,
   settings,
+  supportedStrategySymbols,
 }: {
   account?: PlatformAccountView;
   auditEvents: AuditEvent[];
   connectedAccounts: ConnectedAccount[];
   jobs: Job[];
   onNavigate: (screen: ScreenId) => void;
+  onUpdateSupportedStrategySymbols: (symbols: string[]) => Promise<void>;
   providerRequests: ProviderRequest[];
   retentionPolicy: RetentionPolicy | null;
   riskChecks: RiskCheck[];
   riskPolicy: RiskPolicy | null;
   settings: AccountSettings | null;
+  supportedStrategySymbols: SupportedStrategySymbols | null;
 }) {
   const allRequests =
     providerRequests.length > 0
@@ -13906,6 +13947,43 @@ function OperationsManagementScreen({
   const [activeOperationsView, setActiveOperationsView] = useState<
     "controls" | "requests" | "settings"
   >("controls");
+  const configuredStrategySymbols =
+    supportedStrategySymbols?.symbols ?? settings?.supportedStrategySymbols ?? [];
+  const fallbackStrategySymbols = supportedStrategySymbols?.fallbackSymbols ?? [];
+  const activeStrategySymbols =
+    configuredStrategySymbols.length > 0
+      ? configuredStrategySymbols
+      : fallbackStrategySymbols;
+  const [supportedSymbolsInput, setSupportedSymbolsInput] = useState(
+    configuredStrategySymbols.join(", "),
+  );
+  const [supportedSymbolsError, setSupportedSymbolsError] = useState("");
+  const [supportedSymbolsSaved, setSupportedSymbolsSaved] = useState("");
+  const [isSavingSupportedSymbols, setIsSavingSupportedSymbols] = useState(false);
+
+  useEffect(() => {
+    setSupportedSymbolsInput(configuredStrategySymbols.join(", "));
+  }, [configuredStrategySymbols.join(", ")]);
+
+  async function saveSupportedStrategySymbols() {
+    const symbols = supportedSymbolsInput
+      .split(/[\s,]+/)
+      .map((symbol) => symbol.trim())
+      .filter(Boolean);
+    setSupportedSymbolsError("");
+    setSupportedSymbolsSaved("");
+    setIsSavingSupportedSymbols(true);
+    try {
+      await onUpdateSupportedStrategySymbols(symbols);
+      setSupportedSymbolsSaved("Saved");
+    } catch (error) {
+      setSupportedSymbolsError(
+        error instanceof Error ? error.message : "Unable to save symbols.",
+      );
+    } finally {
+      setIsSavingSupportedSymbols(false);
+    }
+  }
 
   if (!account) {
     return <EmptyState label="No platform account selected." />;
@@ -14278,6 +14356,66 @@ function OperationsManagementScreen({
                 </div>
               ))}
             </dl>
+          </div>
+          <div className="settings-symbol-editor">
+            <div className="panel-heading">
+              <div>
+                <h3>Supported Strategy Symbols</h3>
+                <p className="body-copy">
+                  Configured symbols are enforced for new strategies. Leave the
+                  list empty to use the static fallback set.
+                </p>
+              </div>
+              <StatusChip
+                label={
+                  configuredStrategySymbols.length > 0
+                    ? `${configuredStrategySymbols.length} configured`
+                    : "fallback active"
+                }
+                tone={configuredStrategySymbols.length > 0 ? "good" : "neutral"}
+              />
+            </div>
+            <label className="settings-symbol-input">
+              <span>Symbols</span>
+              <input
+                onChange={(event) => {
+                  setSupportedSymbolsInput(event.target.value);
+                  setSupportedSymbolsError("");
+                  setSupportedSymbolsSaved("");
+                }}
+                placeholder="TQQQ, SQQQ, UPRO"
+                value={supportedSymbolsInput}
+              />
+            </label>
+            <div className="data-list wide">
+              <span>
+                Active:{" "}
+                {activeStrategySymbols.length > 0
+                  ? activeStrategySymbols.join(", ")
+                  : "none"}
+              </span>
+              <span>
+                Fallback:{" "}
+                {fallbackStrategySymbols.length > 0
+                  ? fallbackStrategySymbols.join(", ")
+                  : "none"}
+              </span>
+            </div>
+            <div className="action-row">
+              <button
+                disabled={isSavingSupportedSymbols}
+                onClick={saveSupportedStrategySymbols}
+                type="button"
+              >
+                {isSavingSupportedSymbols ? "Saving symbols" : "Save symbols"}
+              </button>
+              {supportedSymbolsSaved && (
+                <StatusChip label={supportedSymbolsSaved} tone="good" />
+              )}
+              {supportedSymbolsError && (
+                <StatusChip label={supportedSymbolsError} tone="warn" />
+              )}
+            </div>
           </div>
         </section>
 
