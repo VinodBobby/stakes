@@ -3858,6 +3858,7 @@ export default function Home() {
               {activeScreenId === "leaderboard" && (
                 <LeaderboardScreen
                   backtests={accountBacktests}
+                  onNavigate={setActiveScreenId}
                   strategies={accountStrategies}
                 />
               )}
@@ -8611,9 +8612,11 @@ function comparisonMetric(
 
 function LeaderboardScreen({
   backtests,
+  onNavigate,
   strategies,
 }: {
   backtests: Backtest[];
+  onNavigate: (screen: ScreenId) => void;
   strategies: Strategy[];
 }) {
   const [sortBy, setSortBy] = useState<ComparisonSort>("totalReturnPct");
@@ -8661,8 +8664,184 @@ function LeaderboardScreen({
     }));
   }, [backtests, minConfidenceScore, sortBy, statusFilter, strategies]);
 
+  const topComparison = comparisons[0];
+  const activeWarnings = comparisons.flatMap((comparison) =>
+    comparison.warnings.filter(
+      (warning) => warning && !/no warning|none|within/i.test(warning),
+    ),
+  );
+  const hasEvidenceLineage = comparisons.every(
+    (comparison) => comparison.backtest.requestId && comparison.backtest.inputHash,
+  );
+  const metricLabel =
+    sortBy === "totalReturnPct"
+      ? "total return"
+      : sortBy === "maxDrawdownPct"
+        ? "drawdown"
+        : sortBy === "turnoverPct"
+          ? "turnover"
+          : sortBy === "timeInCashPct"
+            ? "cash time"
+            : "confidence";
+  const metricValue = topComparison
+    ? sortBy === "totalReturnPct"
+      ? topComparison.backtest.totalReturn
+      : sortBy === "maxDrawdownPct"
+        ? topComparison.backtest.maxDrawdown
+        : sortBy === "turnoverPct"
+          ? topComparison.backtest.turnover
+          : sortBy === "timeInCashPct"
+            ? topComparison.backtest.timeInCash
+            : `${topComparison.confidenceScore}/100`
+    : "pending";
+  const leaderboardDecisionItems: WorkflowReadinessItem[] = [
+    {
+      id: "eligible-candidates",
+      label: "Eligible candidates",
+      description:
+        comparisons.length > 1
+          ? `${comparisons.length} strategies match the current filters.`
+          : comparisons.length === 1
+            ? "Only one strategy matches the current filters."
+            : "No strategies match the status and confidence filters.",
+      status:
+        comparisons.length > 1
+          ? "complete"
+          : comparisons.length === 1
+            ? "pending"
+            : "blocked",
+      statusLabel:
+        comparisons.length > 1
+          ? `${comparisons.length} ranked`
+          : comparisons.length === 1
+            ? "single option"
+            : "no candidates",
+      targetScreen: "backtest-lab",
+      actionLabel: "Open backtests",
+    },
+    {
+      id: "current-leader",
+      label: "Current leader",
+      description: topComparison
+        ? `${topComparison.backtest.strategyName} ranks #1 by ${metricLabel} (${metricValue}).`
+        : "Complete a matching backtest before selecting a leader.",
+      status: topComparison ? "complete" : "blocked",
+      statusLabel: topComparison ? "leader found" : "missing leader",
+      targetScreen: "strategy-detail",
+      actionLabel: "Review strategy",
+    },
+    {
+      id: "confidence-floor",
+      label: "Confidence floor",
+      description: topComparison
+        ? `Leader confidence is ${topComparison.confidenceScore}/100 against a ${minConfidenceScore} minimum.`
+        : "No confidence evidence is available for the filtered set.",
+      status: topComparison
+        ? topComparison.confidenceScore >= 60
+          ? "complete"
+          : "pending"
+        : "blocked",
+      statusLabel: topComparison
+        ? topComparison.confidenceScore >= 60
+          ? "decision ready"
+          : "needs review"
+        : "no evidence",
+      targetScreen: "confidence-center",
+      actionLabel: "Open confidence",
+    },
+    {
+      id: "warning-review",
+      label: "Warning review",
+      description:
+        activeWarnings.length === 0
+          ? "No active warnings are attached to the filtered comparison set."
+          : `${activeWarnings.length} warning signals need review before deployment.`,
+      status:
+        comparisons.length === 0
+          ? "blocked"
+          : activeWarnings.length === 0
+            ? "complete"
+            : "pending",
+      statusLabel:
+        comparisons.length === 0
+          ? "no comparisons"
+          : activeWarnings.length === 0
+            ? "clear"
+            : `${activeWarnings.length} warnings`,
+      targetScreen: "backtest-detail",
+      actionLabel: "Review warnings",
+    },
+    {
+      id: "evidence-lineage",
+      label: "Evidence lineage",
+      description:
+        comparisons.length > 0 && hasEvidenceLineage
+          ? "Every ranked result has a request id and input hash."
+          : "Ranked results need request ids and input hashes for audit review.",
+      status:
+        comparisons.length === 0
+          ? "blocked"
+          : hasEvidenceLineage
+            ? "complete"
+            : "pending",
+      statusLabel:
+        comparisons.length === 0
+          ? "no results"
+          : hasEvidenceLineage
+            ? "traceable"
+            : "partial",
+      targetScreen: "backtest-detail",
+      actionLabel: "Open evidence",
+    },
+  ];
+  const nextDecisionItem = leaderboardDecisionItems.find(
+    (item) => item.status !== "complete",
+  );
+
   return (
     <div className="stack">
+      <section className="surface">
+        <div className="panel-heading">
+          <h3>Leaderboard Decision Aid</h3>
+          <span className="step-indicator">
+            {comparisons.length} matching result{comparisons.length === 1 ? "" : "s"}
+          </span>
+        </div>
+        <div className="leaderboard-decision-grid">
+          {leaderboardDecisionItems.map((item) => (
+            <button
+              className={`leaderboard-decision-card ${item.status}`}
+              key={item.id}
+              onClick={() => onNavigate(item.targetScreen)}
+              type="button"
+            >
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </button>
+          ))}
+        </div>
+        <div className="leaderboard-decision-footer">
+          <span>
+            {nextDecisionItem
+              ? `Next: ${nextDecisionItem.label} - ${nextDecisionItem.statusLabel}`
+              : "Filtered leaderboard is ready for deployment review."}
+          </span>
+          {nextDecisionItem && (
+            <button
+              onClick={() => onNavigate(nextDecisionItem.targetScreen)}
+              type="button"
+            >
+              {nextDecisionItem.actionLabel}
+            </button>
+          )}
+        </div>
+      </section>
       <section className="surface">
         <h3>Comparison Controls</h3>
         <div className="form-grid">
