@@ -1731,6 +1731,12 @@ code {
   min-width: 0;
 }
 
+.schwab-selection-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .schwab-account-selection-list {
   display: grid;
   gap: 8px;

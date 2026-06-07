@@ -1419,18 +1419,32 @@ const defaultBrokerIntegrationSetups: BrokerIntegrationSetup[] = [
         helpText: "Schwab OAuth client secret.",
       },
       {
-        key: "refreshToken",
-        label: "Refresh token",
+        key: "redirectUri",
+        label: "Callback URL",
+        required: true,
+        secret: false,
+        helpText: "Must match the Schwab app callback URL.",
+      },
+      {
+        key: "authorizationCode",
+        label: "Authorization code",
         required: true,
         secret: true,
-        helpText: "OAuth refresh token.",
+        helpText: "Returned by Schwab OAuth and exchanged server-side.",
+      },
+      {
+        key: "state",
+        label: "Returned state",
+        required: true,
+        secret: false,
+        helpText: "Returned by Schwab OAuth and verified before account discovery.",
       },
       {
         key: "accountHash",
-        label: "Account hash",
-        required: true,
+        label: "Discovered account hash",
+        required: false,
         secret: false,
-        helpText: "Encrypted account identifier.",
+        helpText: "Returned by discovery; manual entry is an advanced fallback only.",
       },
     ],
     setupSteps: [
@@ -4673,6 +4687,35 @@ function AlpacaBrokerCredentialForm({
   );
 }
 
+function duplicateSchwabAccountHashes(
+  accounts: Pick<SchwabDiscoveredAccountSelection, "accountHash">[],
+) {
+  const seen = new Set<string>();
+  const duplicateHashes = new Set<string>();
+  accounts.forEach((account) => {
+    if (seen.has(account.accountHash)) {
+      duplicateHashes.add(account.accountHash);
+      return;
+    }
+    seen.add(account.accountHash);
+  });
+  return Array.from(duplicateHashes);
+}
+
+function formatSchwabAccountHash(accountHash: string) {
+  return accountHash.length > 16
+    ? `${accountHash.slice(0, 8)}...${accountHash.slice(-4)}`
+    : accountHash;
+}
+
+function formatSchwabAccountIdentifier(account: SchwabDiscoveredAccountSelection) {
+  return account.accountNumberLast4
+    ? `****${account.accountNumberLast4} / ${formatSchwabAccountHash(
+        account.accountHash,
+      )}`
+    : formatSchwabAccountHash(account.accountHash);
+}
+
 function SchwabBrokerCredentialForm({
   onConnectDiscovered,
   onDiscoverAccounts,
@@ -4787,8 +4830,19 @@ function SchwabBrokerCredentialForm({
           nickname: account.displayName,
         })),
       );
-      setDefaultAccountHash(response.accounts[0]?.accountHash ?? "");
-      setStatus(`${response.accounts.length} Schwab account routes found.`);
+      setDefaultAccountHash("");
+      const duplicateHashes = duplicateSchwabAccountHashes(
+        response.accounts.map((account) => ({
+          ...account,
+          selected: true,
+          nickname: account.displayName,
+        })),
+      );
+      setStatus(
+        duplicateHashes.length > 0
+          ? "Duplicate Schwab account hashes were returned. Restart OAuth before saving."
+          : `${response.accounts.length} Schwab account routes found.`,
+      );
     } catch (error) {
       setStatus(
         error instanceof Error ? error.message : "Unable to discover accounts.",
@@ -4805,11 +4859,18 @@ function SchwabBrokerCredentialForm({
       setStatus("Select at least one Schwab account.");
       return;
     }
-    const selectedDefault = selectedAccounts.some(
+    const duplicateHashes = duplicateSchwabAccountHashes(selectedAccounts);
+    if (duplicateHashes.length > 0) {
+      setStatus("Duplicate Schwab account hashes cannot be saved.");
+      return;
+    }
+    const defaultIsSelected = selectedAccounts.some(
       (account) => account.accountHash === defaultAccountHash,
-    )
-      ? defaultAccountHash
-      : selectedAccounts[0].accountHash;
+    );
+    if (!defaultAccountHash || !defaultIsSelected) {
+      setStatus("Choose one selected Schwab account as the default route.");
+      return;
+    }
     setIsConnecting(true);
     setStatus("");
     try {
@@ -4820,7 +4881,7 @@ function SchwabBrokerCredentialForm({
           accountHash: account.accountHash,
           nickname: account.nickname.trim() || undefined,
         })),
-        defaultAccountHash: selectedDefault,
+        defaultAccountHash,
       });
       setStatus("Schwab accounts saved for validation.");
       setForm((current) => ({
@@ -4860,13 +4921,20 @@ function SchwabBrokerCredentialForm({
     );
     setAccountSelections(nextAccounts);
     if (!selected && defaultAccountHash === accountHash) {
-      setDefaultAccountHash(
-        nextAccounts.find((account) => account.selected)?.accountHash ?? "",
-      );
-    } else if (selected && !defaultAccountHash) {
-      setDefaultAccountHash(accountHash);
+      setDefaultAccountHash("");
     }
   }
+
+  const selectedAccounts = accountSelections.filter((account) => account.selected);
+  const duplicateAccountHashes = duplicateSchwabAccountHashes(selectedAccounts);
+  const defaultIsSelected = selectedAccounts.some(
+    (account) => account.accountHash === defaultAccountHash,
+  );
+  const canConnectSelectedAccounts =
+    selectedAccounts.length > 0 &&
+    defaultIsSelected &&
+    duplicateAccountHashes.length === 0 &&
+    !isConnecting;
 
   return (
     <form
@@ -4959,6 +5027,19 @@ function SchwabBrokerCredentialForm({
       )}
       {discovery && (
         <div className="schwab-account-selection">
+          <div className="schwab-selection-summary">
+            <StatusChip
+              label={`${selectedAccounts.length} selected`}
+              tone={selectedAccounts.length > 0 ? "good" : "warn"}
+            />
+            <StatusChip
+              label={defaultIsSelected ? "Default selected" : "Default required"}
+              tone={defaultIsSelected ? "good" : "warn"}
+            />
+            {duplicateAccountHashes.length > 0 && (
+              <StatusChip label="Duplicate account hash" tone="warn" />
+            )}
+          </div>
           <div className="schwab-account-selection-list">
             {accountSelections.map((account) => (
               <div className="schwab-account-selection-row" key={account.accountHash}>
@@ -4977,7 +5058,7 @@ function SchwabBrokerCredentialForm({
                 </span>
                 <span className="schwab-account-label">
                   <strong>{account.displayName}</strong>
-                  <small>{account.accountHash}</small>
+                  <small>{formatSchwabAccountIdentifier(account)}</small>
                 </span>
                 <label>
                   <span>Nickname</span>
@@ -5003,7 +5084,7 @@ function SchwabBrokerCredentialForm({
           </div>
           <div className="action-row">
             <button
-              disabled={isConnecting}
+              disabled={!canConnectSelectedAccounts}
               onClick={() => void connectSelectedAccounts()}
               type="button"
             >

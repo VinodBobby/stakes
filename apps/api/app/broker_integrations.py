@@ -85,33 +85,39 @@ def list_broker_integration_setups() -> list[BrokerIntegrationSetupResponse]:
                     help_text="Schwab Developer Portal secret / OAuth client secret.",
                 ),
                 BrokerCredentialFieldResponse(
-                    key="refreshToken",
-                    label="Refresh token",
-                    required=True,
-                    secret=True,
-                    help_text=(
-                        "OAuth refresh token from the authorization-code "
-                        "exchange."
-                    ),
-                ),
-                BrokerCredentialFieldResponse(
                     key="redirectUri",
                     label="Callback URL",
                     required=True,
                     secret=False,
+                    help_text="Must match the callback URL registered for the app.",
+                ),
+                BrokerCredentialFieldResponse(
+                    key="authorizationCode",
+                    label="Authorization code",
+                    required=True,
+                    secret=True,
                     help_text=(
-                        "Must match the callback URL registered for the "
-                        "Schwab app."
+                        "Returned by Schwab OAuth and exchanged server-side."
+                    ),
+                ),
+                BrokerCredentialFieldResponse(
+                    key="state",
+                    label="Returned state",
+                    required=True,
+                    secret=False,
+                    help_text=(
+                        "Returned by Schwab OAuth and verified before account "
+                        "discovery."
                     ),
                 ),
                 BrokerCredentialFieldResponse(
                     key="accountHash",
-                    label="Account hash",
-                    required=True,
+                    label="Discovered account hash",
+                    required=False,
                     secret=False,
                     help_text=(
-                        "Encrypted account identifier returned by the accountNumbers "
-                        "Trader API endpoint."
+                        "Encrypted account identifier returned by account discovery; "
+                        "manual entry is an advanced fallback only."
                     ),
                 ),
             ],

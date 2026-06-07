@@ -40,14 +40,19 @@ Required setup details:
    value is signed server-side.
 5. Exchange the returned code through the Stakes API. The browser must not
    receive access or refresh tokens in the response.
-6. Call the accountNumbers endpoint and select the account hash.
-7. Store the app key, app secret, refresh token, callback URL, and account hash.
+6. Discover eligible account hashes through the accountNumbers endpoint.
+7. Select the account routes to store and explicitly choose one default route.
+8. Store the app key, app secret, server-held refresh token, callback URL, and
+   selected account hashes.
 
 One Schwab OAuth grant is treated as an authorization for the eligible accounts
 returned by the Trader API accountNumbers call. If that grant returns multiple
 account hashes, store each tradable hash as its own route under the same platform
-user/account. Run a separate OAuth flow when the user needs to authorize a
-different Schwab login, consent scope, or account set.
+user/account. The browser must reject duplicate account hashes and must not
+silently choose a default account when multiple hashes are returned. Manual hash
+entry is an advanced fallback; the default UI path is OAuth discovery and
+selection. Run a separate OAuth flow when the user needs to authorize a different
+Schwab login, consent scope, or account set.
 
 Current API endpoints:
 
