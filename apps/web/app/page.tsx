@@ -3936,6 +3936,7 @@ export default function Home() {
               {activeScreenId === "backtest-detail" && (
                 <BacktestDetailScreen
                   backtest={accountBacktests[0]}
+                  onNavigate={setActiveScreenId}
                   token={sessionToken}
                 />
               )}
@@ -12321,9 +12322,11 @@ const chartTime = (timestamp: string) => timestamp.slice(0, 10) as Time;
 // Backtest Detail Screen
 function BacktestDetailScreen({
   backtest,
+  onNavigate,
   token,
 }: {
   backtest?: Backtest;
+  onNavigate: (screen: ScreenId) => void;
   token?: string | null;
 }) {
   const [trades, setTrades] = useState<BacktestTrade[]>([]);
@@ -12400,6 +12403,107 @@ function BacktestDetailScreen({
     return <EmptyState label="Select a backtest to view details." />;
   }
 
+  const backtestIsCompleted = backtest.status === "completed";
+  const backtestIsTerminalBlocked =
+    backtest.status === "failed" || backtest.status === "cancelled";
+  const detailDataLoaded = trades.length > 0 && equityCurve.length > 0;
+  const providerEvidenceLinked =
+    Boolean(backtest.inputHash) &&
+    Boolean(backtest.requestId) &&
+    backtest.barCount > 0;
+  const missingDataClear = backtest.missingDataFlags.length === 0;
+  const hasMaterialWarning =
+    backtest.warning.trim().length > 0 &&
+    !/within guardrail|none|no warning/i.test(backtest.warning);
+  const backtestHealthItems: WorkflowReadinessItem[] = [
+    {
+      id: "run-status",
+      label: "Run status",
+      description: backtestIsCompleted
+        ? `${backtest.id} completed and is available for review.`
+        : backtestIsTerminalBlocked
+          ? `${backtest.id} ended as ${backtest.status}.`
+          : `${backtest.id} is still ${backtest.status}.`,
+      status: backtestIsCompleted
+        ? "complete"
+        : backtestIsTerminalBlocked
+          ? "blocked"
+          : "pending",
+      statusLabel: backtest.status,
+      targetScreen: "backtest-lab",
+      actionLabel: "Open lab",
+    },
+    {
+      id: "detail-data",
+      label: "Detail data",
+      description: detailError
+        ? detailError
+        : detailDataLoaded
+          ? `${trades.length} trades and ${equityCurve.length} equity points loaded.`
+          : isLoadingDetail
+            ? "Trade ledger and equity curve are loading from the API."
+            : "Trade ledger and equity curve are not loaded yet.",
+      status: detailError
+        ? "blocked"
+        : detailDataLoaded
+          ? "complete"
+          : "pending",
+      statusLabel: detailError
+        ? "error"
+        : detailDataLoaded
+          ? "loaded"
+          : isLoadingDetail
+            ? "loading"
+            : "pending",
+      targetScreen: "backtest-detail",
+      actionLabel: "Review detail",
+    },
+    {
+      id: "provider-evidence",
+      label: "Provider evidence",
+      description: providerEvidenceLinked
+        ? "Request ID, input hash, and bar count are available for audit."
+        : "Provider request ID, input hash, or bar count is missing.",
+      status: providerEvidenceLinked ? "complete" : "blocked",
+      statusLabel: providerEvidenceLinked ? "linked" : "missing",
+      targetScreen: "provider-requests",
+      actionLabel: "Open evidence",
+    },
+    {
+      id: "data-quality",
+      label: "Data quality",
+      description: missingDataClear
+        ? "No missing-data flags are attached to this run."
+        : backtest.missingDataFlags.join(", "),
+      status: missingDataClear ? "complete" : "pending",
+      statusLabel: missingDataClear
+        ? "clear"
+        : `${backtest.missingDataFlags.length} flagged`,
+      targetScreen: "backtest-lab",
+      actionLabel: "Open lab",
+    },
+    {
+      id: "result-warning",
+      label: "Result warning",
+      description: hasMaterialWarning
+        ? backtest.warning
+        : "No material performance warning is blocking comparison review.",
+      status: hasMaterialWarning ? "pending" : "complete",
+      statusLabel: hasMaterialWarning ? "review" : "clear",
+      targetScreen: "leaderboard",
+      actionLabel: "Open leaderboard",
+    },
+  ];
+  const backtestHealthReadyCount = backtestHealthItems.filter(
+    (item) => item.status === "complete",
+  ).length;
+  const backtestHealthBlockerCount = backtestHealthItems.filter(
+    (item) => item.status === "blocked",
+  ).length;
+  const nextBacktestHealthItem = backtestHealthItems.find(
+    (item) => item.status !== "complete",
+  );
+
   return (
     <div className="stack">
       <div className="summary-grid">
@@ -12412,6 +12516,64 @@ function BacktestDetailScreen({
         <Metric label="Total return" value={backtest.totalReturn} />
         <Metric label="Sharpe" value={backtest.sharpe} />
       </div>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Backtest Result Health</h3>
+            <p className="body-copy">
+              Confirm completion, loaded detail data, provider evidence, data
+              quality, and warnings before comparison review.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={`${backtestHealthReadyCount}/${backtestHealthItems.length} ready`}
+              tone={
+                backtestHealthReadyCount === backtestHealthItems.length
+                  ? "good"
+                  : "neutral"
+              }
+            />
+            <StatusChip
+              label={`${backtestHealthBlockerCount} blockers`}
+              tone={backtestHealthBlockerCount > 0 ? "warn" : "good"}
+            />
+          </div>
+        </div>
+        <div className="backtest-result-health-grid">
+          {backtestHealthItems.map((item) => (
+            <div
+              className={`backtest-result-health-card ${item.status}`}
+              key={item.id}
+            >
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </div>
+          ))}
+        </div>
+        <div className="backtest-result-health-footer">
+          <span>
+            {nextBacktestHealthItem
+              ? `Next: ${nextBacktestHealthItem.label} - ${nextBacktestHealthItem.statusLabel}`
+              : "Backtest result is ready for comparison review."}
+          </span>
+          <button
+            onClick={() =>
+              onNavigate(nextBacktestHealthItem?.targetScreen ?? "leaderboard")
+            }
+            type="button"
+          >
+            {nextBacktestHealthItem?.actionLabel ?? "Open leaderboard"}
+          </button>
+        </div>
+      </section>
 
       <div className="two-column">
         <section className="surface">

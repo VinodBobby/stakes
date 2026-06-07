@@ -1309,6 +1309,61 @@ code {
   line-height: 1.4;
 }
 
+.backtest-result-health-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-top: 12px;
+}
+
+.backtest-result-health-card {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 10px;
+  grid-template-rows: 1fr auto;
+  min-height: 132px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.backtest-result-health-card.complete {
+  border-color: var(--success-border);
+}
+
+.backtest-result-health-card.blocked,
+.backtest-result-health-card.pending {
+  border-color: var(--warning-border);
+}
+
+.backtest-result-health-card strong {
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.backtest-result-health-card p {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+  margin: 5px 0 0;
+}
+
+.backtest-result-health-footer {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+  margin-top: 12px;
+}
+
+.backtest-result-health-footer span {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
 .inline-field {
   display: grid;
   gap: 6px;
@@ -3439,6 +3494,7 @@ code {
   .decision-detail-action-grid,
   .confidence-interpretation-grid,
   .backtest-run-readiness-grid,
+  .backtest-result-health-grid,
   .research-builder-grid,
   .builder-readiness-grid,
   .decision-readiness-grid,
@@ -3480,6 +3536,7 @@ code {
   .decision-detail-action-grid,
   .confidence-interpretation-grid,
   .backtest-run-readiness-grid,
+  .backtest-result-health-grid,
   .builder-readiness-grid,
   .decision-readiness-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3543,6 +3600,7 @@ code {
   .decision-detail-action-grid,
   .confidence-interpretation-grid,
   .backtest-run-readiness-grid,
+  .backtest-result-health-grid,
   .research-builder-grid,
   .builder-readiness-grid,
   .decision-readiness-grid,
