@@ -16,6 +16,17 @@ not inferred from provider names or whether credentials have been stored. Today:
 - Robinhood Crypto advertises credential storage only until signed validation,
   crypto holdings, and crypto execution adapters are implemented.
 
+Stored broker credential responses include derived readiness fields so UI and
+execution surfaces do not need to interpret raw storage status values:
+
+- `readiness_status` summarizes whether the credential is stored, validated, or
+  no longer usable.
+- `validation_status` distinguishes validated Alpaca credentials from providers
+  where validation is not implemented yet.
+- `sync_status` reports whether that specific route can currently be synced.
+- `execution_status` reports whether that specific route can currently be used
+  for order execution.
+
 ## Charles Schwab
 
 Official docs: <https://developer.schwab.com/products/trader-api--individual/details/documentation/Retail%20Trader%20API%20Production>

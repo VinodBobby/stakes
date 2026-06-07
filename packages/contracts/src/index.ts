@@ -176,6 +176,39 @@ export type BrokerCredentialStatus = z.infer<
   typeof BrokerCredentialStatusSchema
 >;
 
+export const BrokerCredentialReadinessStatusSchema = z.enum([
+  "stored",
+  "validated",
+  "invalid",
+  "revoked",
+  "rotated",
+]);
+export type BrokerCredentialReadinessStatus = z.infer<
+  typeof BrokerCredentialReadinessStatusSchema
+>;
+
+export const BrokerCredentialValidationStatusSchema = z.enum([
+  "validated",
+  "pending",
+  "unavailable",
+  "failed",
+  "revoked",
+  "rotated",
+]);
+export type BrokerCredentialValidationStatus = z.infer<
+  typeof BrokerCredentialValidationStatusSchema
+>;
+
+export const BrokerCredentialOperationalStatusSchema = z.enum([
+  "ready",
+  "pending_validation",
+  "unavailable",
+  "disabled",
+]);
+export type BrokerCredentialOperationalStatus = z.infer<
+  typeof BrokerCredentialOperationalStatusSchema
+>;
+
 export const CreateAlpacaBrokerCredentialRequestSchema = z.object({
   environment: BrokerEnvironmentSchema.default("paper"),
   nickname: z.string().min(1).max(80).default("Alpaca Paper"),
@@ -378,6 +411,10 @@ export const BrokerCredentialSchema = z.object({
   secretLast4: z.string().max(4),
   providerAccountId: z.string().nullable(),
   status: BrokerCredentialStatusSchema,
+  readinessStatus: BrokerCredentialReadinessStatusSchema,
+  validationStatus: BrokerCredentialValidationStatusSchema,
+  syncStatus: BrokerCredentialOperationalStatusSchema,
+  executionStatus: BrokerCredentialOperationalStatusSchema,
   isDefault: z.boolean(),
   lastValidatedAt: z.string().datetime().nullable(),
   lastUsedAt: z.string().datetime().nullable(),

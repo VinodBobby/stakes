@@ -269,6 +269,33 @@ class BrokerCredentialResponse(BaseModel):
         "revoked",
         "rotated",
     ]
+    readiness_status: Literal[
+        "stored",
+        "validated",
+        "invalid",
+        "revoked",
+        "rotated",
+    ] = "stored"
+    validation_status: Literal[
+        "validated",
+        "pending",
+        "unavailable",
+        "failed",
+        "revoked",
+        "rotated",
+    ] = "unavailable"
+    sync_status: Literal[
+        "ready",
+        "pending_validation",
+        "unavailable",
+        "disabled",
+    ] = "unavailable"
+    execution_status: Literal[
+        "ready",
+        "pending_validation",
+        "unavailable",
+        "disabled",
+    ] = "unavailable"
     is_default: bool
     last_validated_at: str | None
     last_used_at: str | None

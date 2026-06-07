@@ -54,6 +54,7 @@ def _credential_row(
     provider: str = "alpaca",
     environment: str = "paper",
     provider_account_id: str | None = "alpaca-account-id",
+    status: str = "active",
 ) -> dict[str, object]:
     return {
         "id": "11111111-1111-1111-1111-111111111111",
@@ -64,7 +65,7 @@ def _credential_row(
         "credential_source": "user_supplied",
         "secret_last4": "7890",
         "provider_account_id": provider_account_id,
-        "status": "active",
+        "status": status,
         "is_default": True,
         "last_validated_at": "2026-05-27T04:00:00Z",
         "last_used_at": None,
@@ -185,6 +186,10 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
 
         self.assertEqual(response.secret_last4, "7890")
         self.assertEqual(response.status, "active")
+        self.assertEqual(response.readiness_status, "validated")
+        self.assertEqual(response.validation_status, "validated")
+        self.assertEqual(response.sync_status, "ready")
+        self.assertEqual(response.execution_status, "ready")
         self.assertEqual(response.provider_account_id, "alpaca-account-id")
         self.assertNotIn("raw-secret-value", response.model_dump_json())
         self.assertEqual(
@@ -338,6 +343,10 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
 
         self.assertEqual(response.provider, "schwab")
         self.assertEqual(response.provider_account_id, "hash-abc")
+        self.assertEqual(response.readiness_status, "stored")
+        self.assertEqual(response.validation_status, "unavailable")
+        self.assertEqual(response.sync_status, "ready")
+        self.assertEqual(response.execution_status, "unavailable")
         payload = CredentialClientStub.posts[0]["json"]
         self.assertEqual(
             CredentialClientStub.posts[0]["path"],
@@ -481,6 +490,10 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
 
         self.assertEqual(response.provider, "robinhood")
         self.assertEqual(response.provider_account_id, "rh-crypto-account")
+        self.assertEqual(response.readiness_status, "stored")
+        self.assertEqual(response.validation_status, "unavailable")
+        self.assertEqual(response.sync_status, "unavailable")
+        self.assertEqual(response.execution_status, "unavailable")
         payload = CredentialClientStub.posts[0]["json"]
         self.assertEqual(
             CredentialClientStub.posts[0]["path"],

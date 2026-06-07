@@ -427,21 +427,83 @@ def _client() -> httpx.Client:
 
 
 def _credential_from_row(row: dict[str, Any]) -> BrokerCredentialResponse:
+    provider = row["provider"]
+    environment = row["environment"]
+    status = row["status"]
+    provider_account_id = row.get("provider_account_id")
     return BrokerCredentialResponse(
         id=row["id"],
         connected_broker_account_id=row["connected_broker_account_id"],
         platform_account_id=row["platform_account_id"],
-        provider=row["provider"],
-        environment=row["environment"],
+        provider=provider,
+        environment=environment,
         credential_source=row["credential_source"],
         secret_last4=row["secret_last4"],
-        provider_account_id=row.get("provider_account_id"),
-        status=row["status"],
+        provider_account_id=provider_account_id,
+        status=status,
+        readiness_status=_credential_readiness_status(provider, status),
+        validation_status=_credential_validation_status(provider, status),
+        sync_status=_credential_sync_status(
+            provider,
+            environment,
+            status,
+            provider_account_id,
+        ),
+        execution_status=_credential_execution_status(
+            provider,
+            environment,
+            status,
+        ),
         is_default=row["is_default"],
         last_validated_at=row.get("last_validated_at"),
         last_used_at=row.get("last_used_at"),
         created_at=row["created_at"],
     )
+
+
+def _credential_readiness_status(provider: str, status: str) -> str:
+    if status in {"invalid", "revoked", "rotated"}:
+        return status
+    if provider == "alpaca" and status == "active":
+        return "validated"
+    return "stored"
+
+
+def _credential_validation_status(provider: str, status: str) -> str:
+    if status == "invalid":
+        return "failed"
+    if status in {"revoked", "rotated"}:
+        return status
+    if provider == "alpaca":
+        return "validated" if status == "active" else "pending"
+    return "unavailable"
+
+
+def _credential_sync_status(
+    provider: str,
+    environment: str,
+    status: str,
+    provider_account_id: str | None,
+) -> str:
+    if status in {"invalid", "revoked", "rotated"}:
+        return "disabled"
+    if provider == "schwab" and environment == "live" and provider_account_id:
+        return "ready"
+    if provider == "alpaca" and environment == "paper":
+        return "ready" if status == "active" else "pending_validation"
+    return "unavailable"
+
+
+def _credential_execution_status(
+    provider: str,
+    environment: str,
+    status: str,
+) -> str:
+    if status in {"invalid", "revoked", "rotated"}:
+        return "disabled"
+    if provider == "alpaca" and environment == "paper":
+        return "ready" if status == "active" else "pending_validation"
+    return "unavailable"
 
 
 def _validation_from_row(row: dict[str, Any]) -> BrokerCredentialValidationResponse:

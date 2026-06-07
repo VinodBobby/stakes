@@ -1302,30 +1302,52 @@ function brokerHasCapability(
   return setup?.capabilities.includes(capability) ?? false;
 }
 
-function getBrokerSetup(
-  brokerIntegrationSetups: BrokerIntegrationSetup[],
-  provider: BrokerProvider,
-) {
-  return brokerIntegrationSetups.find((setup) => setup.provider === provider);
+function formatCredentialStatus(status: string) {
+  return status.replace(/_/g, " ");
 }
 
-function brokerCredentialCanSync(
-  setup: BrokerIntegrationSetup | undefined,
-  credential: BrokerCredential,
-) {
-  if (!brokerHasCapability(setup, "portfolio_sync")) {
-    return false;
+function getReadinessStatusTone(
+  status: BrokerCredential["readinessStatus"],
+): "neutral" | "good" | "warn" {
+  if (status === "validated") {
+    return "good";
   }
-  return credential.provider !== "alpaca" || credential.environment === "paper";
+  return status === "stored" ? "neutral" : "warn";
 }
 
-function brokerCredentialCanTrade(
-  setup: BrokerIntegrationSetup | undefined,
-  credential: BrokerCredential,
-) {
-  return credential.environment === "live"
-    ? brokerHasCapability(setup, "live_trading")
-    : brokerHasCapability(setup, "paper_trading");
+function getValidationStatusTone(
+  status: BrokerCredential["validationStatus"],
+): "neutral" | "good" | "warn" {
+  if (status === "validated") {
+    return "good";
+  }
+  return status === "unavailable" ? "neutral" : "warn";
+}
+
+function getOperationalStatusTone(
+  status: BrokerCredential["syncStatus"] | BrokerCredential["executionStatus"],
+): "neutral" | "good" | "warn" {
+  if (status === "ready") {
+    return "good";
+  }
+  return status === "unavailable" ? "neutral" : "warn";
+}
+
+function brokerCredentialCanSync(credential: BrokerCredential) {
+  return credential.syncStatus === "ready";
+}
+
+function getBrokerSyncPlaceholder(credential: BrokerCredential) {
+  if (credential.syncStatus === "ready") {
+    return "Pending sync";
+  }
+  if (credential.syncStatus === "pending_validation") {
+    return "Validate first";
+  }
+  if (credential.syncStatus === "disabled") {
+    return "Sync disabled";
+  }
+  return "Sync unavailable";
 }
 
 const defaultBrokerIntegrationSetups: BrokerIntegrationSetup[] = [
@@ -1480,7 +1502,7 @@ function getBrokerCredentialAccountLabel(credential: BrokerCredential) {
 function getCredentialStatusTone(
   credential: BrokerCredential,
 ): "neutral" | "good" | "warn" {
-  return credential.status === "active" ? "good" : "warn";
+  return getReadinessStatusTone(credential.readinessStatus);
 }
 
 function TaskViewTabs({
@@ -4090,7 +4112,6 @@ function BrokerConnectionPanel({
         <>
           <AccountBalanceOverview
             brokerCredentials={brokerCredentials}
-            brokerIntegrationSetups={brokerIntegrationSetups}
             connectedAccounts={connectedAccounts}
           />
           {brokerCredentials.length > 0 && (
@@ -4099,44 +4120,46 @@ function BrokerConnectionPanel({
                 <span>Provider</span>
                 <span>Environment</span>
                 <span>Account</span>
-                <span>Status</span>
-                <span>Capabilities</span>
+                <span>Readiness</span>
+                <span>Operations</span>
                 <span>Default</span>
                 <span>Created</span>
               </div>
-              {brokerCredentials.map((credential) => {
-                const setup = getBrokerSetup(
-                  brokerIntegrationSetups,
-                  credential.provider,
-                );
-                const canSync = brokerCredentialCanSync(setup, credential);
-                const canTrade = brokerCredentialCanTrade(setup, credential);
-                return (
-                  <div className="table-row" key={credential.id}>
-                    <span>{getBrokerProviderLabel(credential.provider)}</span>
-                    <span>{credential.environment}</span>
-                    <span>{getBrokerCredentialAccountLabel(credential)}</span>
-                    <span>
-                      <StatusChip
-                        label={credential.status}
-                        tone={credential.status === "active" ? "good" : "warn"}
-                      />
-                    </span>
-                    <span className="status-stack">
-                      <StatusChip
-                        label={canSync ? "Sync" : "No sync"}
-                        tone={canSync ? "good" : "warn"}
-                      />
-                      <StatusChip
-                        label={canTrade ? "Trading" : "No trading"}
-                        tone={canTrade ? "good" : "warn"}
-                      />
-                    </span>
-                    <span>{credential.isDefault ? "default" : "secondary"}</span>
-                    <span>{formatDate(credential.createdAt)}</span>
-                  </div>
-                );
-              })}
+              {brokerCredentials.map((credential) => (
+                <div className="table-row" key={credential.id}>
+                  <span>{getBrokerProviderLabel(credential.provider)}</span>
+                  <span>{credential.environment}</span>
+                  <span>{getBrokerCredentialAccountLabel(credential)}</span>
+                  <span className="status-stack">
+                    <StatusChip
+                      label={formatCredentialStatus(credential.readinessStatus)}
+                      tone={getReadinessStatusTone(credential.readinessStatus)}
+                    />
+                    <StatusChip
+                      label={`Validation ${formatCredentialStatus(
+                        credential.validationStatus,
+                      )}`}
+                      tone={getValidationStatusTone(credential.validationStatus)}
+                    />
+                  </span>
+                  <span className="status-stack">
+                    <StatusChip
+                      label={`Sync ${formatCredentialStatus(
+                        credential.syncStatus,
+                      )}`}
+                      tone={getOperationalStatusTone(credential.syncStatus)}
+                    />
+                    <StatusChip
+                      label={`Execution ${formatCredentialStatus(
+                        credential.executionStatus,
+                      )}`}
+                      tone={getOperationalStatusTone(credential.executionStatus)}
+                    />
+                  </span>
+                  <span>{credential.isDefault ? "default" : "secondary"}</span>
+                  <span>{formatDate(credential.createdAt)}</span>
+                </div>
+              ))}
             </div>
           )}
         </>
@@ -4397,11 +4420,9 @@ function BrokerAccountOverlay({
 
 function AccountBalanceOverview({
   brokerCredentials,
-  brokerIntegrationSetups,
   connectedAccounts,
 }: {
   brokerCredentials: BrokerCredential[];
-  brokerIntegrationSetups: BrokerIntegrationSetup[];
   connectedAccounts: ConnectedAccount[];
 }) {
   const syncedEquity = connectedAccounts.reduce(
@@ -4485,11 +4506,8 @@ function AccountBalanceOverview({
           </section>
         ))}
         {brokerCredentials.map((credential) => {
-          const setup = getBrokerSetup(
-            brokerIntegrationSetups,
-            credential.provider,
-          );
-          const canSync = brokerCredentialCanSync(setup, credential);
+          const canSync = brokerCredentialCanSync(credential);
+          const syncPlaceholder = getBrokerSyncPlaceholder(credential);
           return (
             <section
               className="linked-balance-card pending"
@@ -4501,22 +4519,22 @@ function AccountBalanceOverview({
                   <strong>{getBrokerCredentialAccountLabel(credential)}</strong>
                 </div>
                 <StatusChip
-                  label={credential.status.replace(/_/g, " ")}
+                  label={formatCredentialStatus(credential.readinessStatus)}
                   tone={getCredentialStatusTone(credential)}
                 />
               </div>
               <div className="balance-card-values">
                 <div>
                   <span>Equity</span>
-                  <strong>{canSync ? "Pending sync" : "Sync unavailable"}</strong>
+                  <strong>{syncPlaceholder}</strong>
                 </div>
                 <div>
                   <span>Cash</span>
-                  <strong>{canSync ? "Pending sync" : "Sync unavailable"}</strong>
+                  <strong>{syncPlaceholder}</strong>
                 </div>
                 <div>
                   <span>Buying power</span>
-                  <strong>{canSync ? "Pending sync" : "Sync unavailable"}</strong>
+                  <strong>{syncPlaceholder}</strong>
                 </div>
               </div>
               <div className="balance-card-meta">
@@ -4524,7 +4542,12 @@ function AccountBalanceOverview({
                 <span>
                   {credential.isDefault ? "default route" : "secondary route"}
                 </span>
-                <span>{canSync ? "sync supported" : "sync not enabled"}</span>
+                <span>
+                  sync {formatCredentialStatus(credential.syncStatus)}
+                </span>
+                <span>
+                  execution {formatCredentialStatus(credential.executionStatus)}
+                </span>
               </div>
               <p className="balance-card-note">
                 {canSync
