@@ -11,7 +11,10 @@ from app.portfolio import (
     PortfolioPosition,
     build_portfolio_snapshot,
     refresh_alpaca_portfolio,
+    refresh_schwab_portfolio,
 )
+from app.schemas import ProviderRequestMetadataResponse
+from app.schwab import SchwabAccountRecord, SchwabPositionRecord
 from fastapi.testclient import TestClient
 
 
@@ -152,3 +155,73 @@ class PortfolioTests(unittest.TestCase):
             snapshot.warnings,
             ["PORTFOLIO_TOTAL_UNRECONCILED", "PORTFOLIO_DATA_NOT_FRESH"],
         )
+
+    def test_refresh_schwab_portfolio_normalizes_live_read_only_account(self) -> None:
+        class SchwabGatewayStub:
+            def fetch_account_positions(
+                self,
+                *,
+                access_token: str,
+                account_hash: str,
+            ):
+                self.access_token = access_token
+                self.account_hash = account_hash
+                return (
+                    SchwabAccountRecord(
+                        account_id="123456789",
+                        currency="USD",
+                        equity=250000,
+                        cash=50000,
+                        buying_power=100000,
+                        status="MARGIN",
+                    ),
+                    [
+                        SchwabPositionRecord(
+                            symbol="AAPL",
+                            quantity=10,
+                            market_value=1852.5,
+                            average_entry_price=150,
+                        ),
+                        SchwabPositionRecord(
+                            symbol="TSLA",
+                            quantity=-2,
+                            market_value=-800,
+                            average_entry_price=400,
+                        ),
+                    ],
+                    ProviderRequestMetadataResponse(
+                        provider="SCHWAB",
+                        provider_environment="live",
+                        request_id="schwab-account-live-hash-ira",
+                        endpoint="/accounts/hash-ira",
+                        requested_at="2026-06-07T14:00:00Z",
+                        raw_payload_stored=False,
+                    ),
+                    ["SCHWAB_POSITION_ASSET_UNSUPPORTED:OPTION"],
+                )
+
+        gateway = SchwabGatewayStub()
+        snapshot = refresh_schwab_portfolio(
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            "cba-schwab-ira",
+            access_token="access-token",
+            account_hash="hash-ira",
+            gateway=gateway,
+        )
+
+        self.assertEqual(gateway.access_token, "access-token")
+        self.assertEqual(gateway.account_hash, "hash-ira")
+        self.assertEqual(snapshot.provider, "Charles Schwab")
+        self.assertEqual(snapshot.provider_environment, "live_read_only")
+        self.assertEqual(snapshot.source, "schwab_account_sync")
+        self.assertEqual(snapshot.total_equity, 250000)
+        self.assertEqual(snapshot.stock_market_value, 1052.5)
+        self.assertEqual(snapshot.cash_balance, 50000)
+        self.assertEqual(snapshot.freshness_status, "fresh")
+        self.assertEqual(snapshot.reconciliation_status, "unreconciled")
+        self.assertEqual(snapshot.request_metadata[0].provider, "SCHWAB")
+        self.assertIn(
+            "SCHWAB_POSITION_ASSET_UNSUPPORTED:OPTION",
+            snapshot.warnings,
+        )
+        self.assertNotIn("access-token", snapshot.model_dump_json())

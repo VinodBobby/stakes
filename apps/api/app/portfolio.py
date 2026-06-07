@@ -9,9 +9,12 @@ from app.alpaca import (
     default_alpaca_portfolio_gateway,
 )
 from app.schemas import (
-    AlpacaRequestMetadataResponse,
     PortfolioHoldingResponse,
     PortfolioSnapshotResponse,
+    ProviderRequestMetadataResponse,
+)
+from app.schwab import (
+    SchwabPortfolioGateway,
 )
 
 
@@ -52,7 +55,7 @@ def build_portfolio_snapshot(
     cash_balance: float,
     positions: list[PortfolioPosition],
     as_of: datetime,
-    request_metadata: list[AlpacaRequestMetadataResponse] | None = None,
+    request_metadata: list[ProviderRequestMetadataResponse] | None = None,
     extra_warnings: list[str] | None = None,
     provider: str = "Alpaca",
     currency: str = "USD",
@@ -156,6 +159,45 @@ def refresh_alpaca_portfolio(
         else datetime(2026, 5, 13, 15, 20, tzinfo=UTC),
         request_metadata=[account_metadata, positions_metadata],
         extra_warnings=warnings,
+    )
+
+
+def refresh_schwab_portfolio(
+    platform_account_id: str,
+    connected_financial_account_id: str,
+    *,
+    access_token: str,
+    account_hash: str,
+    gateway: SchwabPortfolioGateway | None = None,
+) -> PortfolioSnapshotResponse:
+    adapter = gateway or SchwabPortfolioGateway()
+    account, positions, metadata, warnings = adapter.fetch_account_positions(
+        access_token=access_token,
+        account_hash=account_hash,
+    )
+
+    return build_portfolio_snapshot(
+        platform_account_id=platform_account_id,
+        connected_financial_account_id=connected_financial_account_id,
+        provider="Charles Schwab",
+        provider_environment="live_read_only",
+        total_equity=account.equity,
+        cash_balance=account.cash,
+        currency=account.currency,
+        positions=[
+            PortfolioPosition(
+                symbol=position.symbol,
+                quantity=position.quantity,
+                market_value=position.market_value,
+                average_entry_price=position.average_entry_price,
+                data_status=position.data_status,
+            )
+            for position in positions
+        ],
+        as_of=datetime.now(UTC),
+        request_metadata=[metadata],
+        extra_warnings=warnings,
+        source="schwab_account_sync",
     )
 
 

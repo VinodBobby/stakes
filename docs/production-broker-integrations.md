@@ -44,10 +44,11 @@ Current API endpoints:
   selected account hashes.
 
 Schwab production access is live-only for this integration. The backend has
-adapter primitives for token refresh, market data, and account-hash-scoped order
-submit, replace, cancel, and fetch calls. Automated strategy routing must remain
-disabled until account sync, preview mapping, reconciliation, audit persistence,
-and live-trading safety gates are wired end to end.
+adapter primitives for token refresh, market data, account balance/position
+normalization, and account-hash-scoped order submit, replace, cancel, and fetch
+calls. Automated strategy routing must remain disabled until stored-credential
+retrieval, preview mapping, reconciliation, audit persistence, and live-trading
+safety gates are wired end to end.
 
 Market data is handled server-side through the Schwab market data API base URL
 configured by `SCHWAB_MARKET_DATA_API_URL`. The adapter refreshes an access
@@ -86,3 +87,10 @@ adapter uses the selected route. The sync job should resolve the default or
 explicitly selected credential, refresh or sign the provider request, fetch
 accounts/holdings/balances, persist a portfolio snapshot, and return only
 balance metadata to the browser. Raw secrets remain in Supabase Vault.
+
+The Schwab adapter can fetch `/accounts/{hash}?fields=positions`, normalize cash,
+equity, buying power, and equity positions into the shared portfolio snapshot
+shape, and warn when non-equity positions cannot fit the current stock/cash
+portfolio model. It still requires the caller to supply a valid access token and
+account hash; Supabase Vault credential decryption and persisted snapshot writes
+are separate wiring steps.

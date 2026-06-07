@@ -54,6 +54,25 @@ class SchwabBarRecord:
 
 
 @dataclass(frozen=True)
+class SchwabAccountRecord:
+    account_id: str
+    currency: str
+    equity: float
+    cash: float
+    buying_power: float
+    status: str
+
+
+@dataclass(frozen=True)
+class SchwabPositionRecord:
+    symbol: str
+    quantity: float
+    market_value: float
+    average_entry_price: float | None = None
+    data_status: str = "fresh"
+
+
+@dataclass(frozen=True)
 class SchwabOrderRecord:
     provider_order_id: str
     client_order_id: str | None
@@ -312,6 +331,45 @@ class SchwabMarketDataGateway:
                 frequency_type,
                 frequency,
             ),
+        )
+
+
+class SchwabPortfolioGateway:
+    def fetch_account_positions(
+        self,
+        *,
+        access_token: str,
+        account_hash: str,
+    ) -> tuple[
+        SchwabAccountRecord,
+        list[SchwabPositionRecord],
+        ProviderRequestMetadataResponse,
+        list[str],
+    ]:
+        endpoint = f"/accounts/{account_hash}"
+        with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
+            response = client.get(
+                f"{settings.schwab_trader_api_url}{endpoint}",
+                params={"fields": "positions"},
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Accept": "application/json",
+                },
+            )
+        if response.status_code == 404:
+            raise HTTPException(status_code=404, detail="SCHWAB_ACCOUNT_NOT_FOUND")
+        if not response.is_success:
+            raise _schwab_provider_error("SCHWAB_ACCOUNT_SYNC_FAILED", response)
+
+        account, positions, warnings = _account_positions_from_payload(
+            response.json(),
+            account_hash,
+        )
+        return (
+            account,
+            positions,
+            _account_request_metadata(account_hash),
+            warnings,
         )
 
 
@@ -585,6 +643,102 @@ def _parse_price_history_payload(
     return bars
 
 
+def _account_positions_from_payload(
+    payload: Any,
+    account_hash: str,
+) -> tuple[SchwabAccountRecord, list[SchwabPositionRecord], list[str]]:
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_RESPONSE_INVALID")
+
+    securities_account = payload.get("securitiesAccount")
+    if not isinstance(securities_account, dict):
+        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_RESPONSE_INVALID")
+
+    balances = _account_balances(securities_account)
+    account = SchwabAccountRecord(
+        account_id=str(securities_account.get("accountNumber") or account_hash),
+        currency="USD",
+        equity=_balance_value(
+            balances,
+            "liquidationValue",
+            "accountValue",
+            "currentLiquidationValue",
+        ),
+        cash=_balance_value(
+            balances,
+            "cashBalance",
+            "cashAvailableForTrading",
+            "cashAvailableForWithdrawal",
+        ),
+        buying_power=_balance_value(
+            balances,
+            "buyingPower",
+            "cashAvailableForTrading",
+            "cashBalance",
+        ),
+        status=str(securities_account.get("type") or "UNKNOWN"),
+    )
+    positions, warnings = _positions_from_payload(securities_account)
+    return account, positions, warnings
+
+
+def _account_balances(securities_account: dict[str, Any]) -> dict[str, Any]:
+    for key in ("currentBalances", "projectedBalances", "initialBalances"):
+        balances = securities_account.get(key)
+        if isinstance(balances, dict):
+            return balances
+    return {}
+
+
+def _balance_value(balances: dict[str, Any], *keys: str) -> float:
+    for key in keys:
+        value = _float_or_none(balances.get(key))
+        if value is not None:
+            return value
+    return 0
+
+
+def _positions_from_payload(
+    securities_account: dict[str, Any],
+) -> tuple[list[SchwabPositionRecord], list[str]]:
+    rows = securities_account.get("positions") or []
+    if not isinstance(rows, list):
+        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_RESPONSE_INVALID")
+
+    positions: list[SchwabPositionRecord] = []
+    warnings: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        instrument = row.get("instrument")
+        if not isinstance(instrument, dict):
+            warnings.append("SCHWAB_POSITION_INSTRUMENT_MISSING")
+            continue
+        asset_type = str(instrument.get("assetType") or "").upper()
+        if asset_type and asset_type != "EQUITY":
+            warnings.append(f"SCHWAB_POSITION_ASSET_UNSUPPORTED:{asset_type}")
+            continue
+        symbol = _string_or_none(instrument.get("symbol"))
+        if symbol is None:
+            warnings.append("SCHWAB_POSITION_SYMBOL_MISSING")
+            continue
+        long_quantity = _float_or_none(row.get("longQuantity")) or 0
+        short_quantity = _float_or_none(row.get("shortQuantity")) or 0
+        quantity = long_quantity - short_quantity
+        positions.append(
+            SchwabPositionRecord(
+                symbol=_normalize_symbol(symbol),
+                quantity=quantity,
+                market_value=_float_or_none(row.get("marketValue")) or 0,
+                average_entry_price=_float_or_none(
+                    row.get("averagePrice") or row.get("averageLongPrice")
+                ),
+                data_status="fresh",
+            )
+        )
+    return positions, warnings
+
+
 def _equity_order_payload(
     *,
     symbol: str,
@@ -739,6 +893,17 @@ def _order_request_metadata(
         provider_environment="live",
         request_id=f"schwab-orders-{action}-live-{provider_order_id}",
         endpoint=endpoint,
+        requested_at=_timestamp(datetime.now(UTC)),
+        raw_payload_stored=False,
+    )
+
+
+def _account_request_metadata(account_hash: str) -> ProviderRequestMetadataResponse:
+    return ProviderRequestMetadataResponse(
+        provider="SCHWAB",
+        provider_environment="live",
+        request_id=f"schwab-account-live-{account_hash}",
+        endpoint=f"/accounts/{account_hash}",
         requested_at=_timestamp(datetime.now(UTC)),
         raw_payload_stored=False,
     )

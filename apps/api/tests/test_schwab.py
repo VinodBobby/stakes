@@ -15,6 +15,7 @@ from app.schemas import (
 from app.schwab import (
     SchwabMarketDataGateway,
     SchwabOAuthTokens,
+    SchwabPortfolioGateway,
     SchwabTradingGateway,
     build_schwab_oauth_start,
     exchange_schwab_authorization_code,
@@ -404,6 +405,146 @@ class SchwabOAuthTests(unittest.TestCase):
             {
                 "code": "SCHWAB_PRICE_HISTORY_FAILED",
                 "provider_status_code": 401,
+            },
+        )
+
+    def test_portfolio_gateway_fetches_account_balances_and_positions(self) -> None:
+        class SchwabClientStub:
+            gets: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                url: str,
+                params: dict[str, str],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                self.__class__.gets.append(
+                    {"url": url, "params": params, "headers": headers}
+                )
+                return httpx.Response(
+                    200,
+                    json={
+                        "securitiesAccount": {
+                            "accountNumber": "123456789",
+                            "type": "MARGIN",
+                            "currentBalances": {
+                                "liquidationValue": 250000,
+                                "cashBalance": 50000,
+                                "buyingPower": 100000,
+                            },
+                            "positions": [
+                                {
+                                    "longQuantity": 10,
+                                    "marketValue": 1852.5,
+                                    "averagePrice": 150,
+                                    "instrument": {
+                                        "symbol": "AAPL",
+                                        "assetType": "EQUITY",
+                                    },
+                                },
+                                {
+                                    "shortQuantity": 2,
+                                    "marketValue": -800,
+                                    "averagePrice": 400,
+                                    "instrument": {
+                                        "symbol": "TSLA",
+                                        "assetType": "EQUITY",
+                                    },
+                                },
+                                {
+                                    "longQuantity": 1,
+                                    "marketValue": 500,
+                                    "instrument": {
+                                        "symbol": "AAPL  260116C00200000",
+                                        "assetType": "OPTION",
+                                    },
+                                },
+                            ],
+                        }
+                    },
+                    request=httpx.Request("GET", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            account, positions, metadata, warnings = (
+                SchwabPortfolioGateway().fetch_account_positions(
+                    access_token="access-token",
+                    account_hash="hash-ira",
+                )
+            )
+
+        get = SchwabClientStub.gets[0]
+        self.assertEqual(
+            get["url"],
+            "https://api.schwabapi.com/trader/v1/accounts/hash-ira",
+        )
+        self.assertEqual(get["params"], {"fields": "positions"})
+        self.assertEqual(get["headers"]["Authorization"], "Bearer access-token")
+        self.assertEqual(account.account_id, "123456789")
+        self.assertEqual(account.equity, 250000)
+        self.assertEqual(account.cash, 50000)
+        self.assertEqual(account.buying_power, 100000)
+        self.assertEqual(
+            [(position.symbol, position.quantity) for position in positions],
+            [("AAPL", 10), ("TSLA", -2)],
+        )
+        self.assertEqual(positions[0].market_value, 1852.5)
+        self.assertEqual(positions[0].average_entry_price, 150)
+        self.assertEqual(
+            warnings,
+            ["SCHWAB_POSITION_ASSET_UNSUPPORTED:OPTION"],
+        )
+        self.assertEqual(metadata.provider, "SCHWAB")
+        self.assertEqual(metadata.provider_environment, "live")
+        self.assertEqual(metadata.endpoint, "/accounts/hash-ira")
+        self.assertFalse(metadata.raw_payload_stored)
+        self.assertNotIn("access-token", str(metadata))
+
+    def test_portfolio_gateway_reports_provider_failure(self) -> None:
+        class SchwabClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                url: str,
+                params: dict[str, str],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    403,
+                    json={"message": "Forbidden"},
+                    request=httpx.Request("GET", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            with self.assertRaises(HTTPException) as error:
+                SchwabPortfolioGateway().fetch_account_positions(
+                    access_token="access-token",
+                    account_hash="hash-ira",
+                )
+
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertEqual(
+            error.exception.detail,
+            {
+                "code": "SCHWAB_ACCOUNT_SYNC_FAILED",
+                "provider_status_code": 403,
             },
         )
 
