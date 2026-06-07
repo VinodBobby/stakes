@@ -1376,6 +1376,133 @@ function getBrokerSyncPlaceholder(credential: BrokerCredential) {
   return "Sync unavailable";
 }
 
+function brokerCredentialCanSyncWith(
+  credential: BrokerCredential,
+  setup: BrokerIntegrationSetup | undefined,
+) {
+  return (
+    brokerHasCapability(setup, "portfolio_sync") &&
+    credential.syncStatus === "ready"
+  );
+}
+
+// Contextual help text explaining why a validation action is or is not available.
+function getValidationActionHelpText(
+  credential: BrokerCredential,
+  setup: BrokerIntegrationSetup | undefined,
+) {
+  if (!brokerHasCapability(setup, "credential_validation")) {
+    return "This provider does not support automated credential validation yet. The route stays stored until provider validation is enabled.";
+  }
+  if (credential.validationStatus === "validated") {
+    return "Credentials already validated against the provider. No further action needed.";
+  }
+  if (["revoked", "rotated"].includes(credential.status)) {
+    return "Credentials were revoked or rotated. Add a fresh route before validating again.";
+  }
+  if (credential.validationStatus === "failed") {
+    return "Last validation attempt failed. Re-check the secret material, then retry validation.";
+  }
+  return "Run a live validation call against the provider to confirm the stored secret works.";
+}
+
+// Contextual help text explaining why a sync action is or is not available.
+function getSyncActionHelpText(
+  credential: BrokerCredential,
+  setup: BrokerIntegrationSetup | undefined,
+) {
+  if (!brokerHasCapability(setup, "portfolio_sync")) {
+    return "Balance sync is not enabled for this provider yet. The route is stored, but no balances will be pulled.";
+  }
+  if (credential.syncStatus === "ready") {
+    return "Pull the latest balances and positions for this stored route from the provider.";
+  }
+  if (credential.syncStatus === "pending_validation") {
+    return "Validate this route first. Balance sync unlocks once the credentials are confirmed.";
+  }
+  if (credential.syncStatus === "disabled") {
+    return "Balance sync is disabled for this route. Re-enable it before syncing.";
+  }
+  return "Balance sync is currently unavailable for this route.";
+}
+
+// Contextual help text explaining why an execution action is or is not available.
+function getExecutionHelpText(
+  credential: BrokerCredential,
+  setup: BrokerIntegrationSetup | undefined,
+) {
+  if (!brokerHasCapability(setup, "order_submit")) {
+    return "Order execution is not enabled for this provider yet.";
+  }
+  if (credential.executionStatus === "ready") {
+    return "This route can submit paper orders once a deployment approves them.";
+  }
+  if (credential.executionStatus === "pending_validation") {
+    return "Validate this route before it can be used for execution.";
+  }
+  if (credential.executionStatus === "disabled") {
+    return "Execution is disabled for this route.";
+  }
+  return "Execution is currently unavailable for this route.";
+}
+
+const brokerCapabilityAvailabilityCopy: Record<
+  BrokerCapability,
+  { available: string; pending: string }
+> = {
+  credential_storage: {
+    available: "Secure credential storage",
+    pending: "Credential storage",
+  },
+  credential_validation: {
+    available: "Validate credentials",
+    pending: "Credential validation",
+  },
+  account_discovery: {
+    available: "Discover accounts",
+    pending: "Account discovery",
+  },
+  portfolio_sync: {
+    available: "Sync balances",
+    pending: "Balance sync",
+  },
+  market_data: {
+    available: "Market data",
+    pending: "Market data",
+  },
+  order_preview: {
+    available: "Preview orders",
+    pending: "Order preview",
+  },
+  order_submit: {
+    available: "Submit orders",
+    pending: "Order submit",
+  },
+  order_modify: {
+    available: "Modify orders",
+    pending: "Order modify",
+  },
+  order_cancel: {
+    available: "Cancel orders",
+    pending: "Order cancel",
+  },
+  paper_trading: {
+    available: "Paper trading",
+    pending: "Paper trading",
+  },
+  live_trading: {
+    available: "Live trading",
+    pending: "Live trading",
+  },
+};
+
+function formatBrokerTimestamp(value: string | null) {
+  if (!value) {
+    return "Never";
+  }
+  return `${formatDate(value)} at ${formatTime(value)}`;
+}
+
 const defaultBrokerIntegrationSetups: BrokerIntegrationSetup[] = [
   {
     provider: "alpaca",
@@ -2054,6 +2181,8 @@ export default function Home() {
   const [accountBrokerCredentialsState, setAccountBrokerCredentialsState] =
     useState<BrokerCredential[]>([]);
   const [validatingBrokerCredentialIds, setValidatingBrokerCredentialIds] =
+    useState<Set<string>>(new Set());
+  const [syncingBrokerCredentialIds, setSyncingBrokerCredentialIds] =
     useState<Set<string>>(new Set());
   const [brokerIntegrationSetups, setBrokerIntegrationSetups] = useState<
     BrokerIntegrationSetup[]
@@ -2913,6 +3042,52 @@ export default function Home() {
     }
   }
 
+  async function syncStoredBrokerCredential(credential: BrokerCredential) {
+    if (!activeAccount) {
+      throw new Error("No active account selected.");
+    }
+    setSyncingBrokerCredentialIds((currentIds) => {
+      const nextIds = new Set(currentIds);
+      nextIds.add(credential.id);
+      return nextIds;
+    });
+    try {
+      const snapshot = await stakesApi.syncBrokerCredential(
+        activeAccount.id,
+        credential.id,
+        sessionToken,
+      );
+      const syncedAt = snapshot.asOf ?? new Date().toISOString();
+      setAccountBrokerCredentialsState((currentCredentials) =>
+        currentCredentials.map((currentCredential) =>
+          currentCredential.id === credential.id
+            ? { ...currentCredential, lastUsedAt: syncedAt }
+            : currentCredential,
+        ),
+      );
+      setAccountPortfolioSnapshotsState((currentSnapshots) => [
+        snapshot,
+        ...currentSnapshots.filter(
+          (currentSnapshot) => currentSnapshot.id !== snapshot.id,
+        ),
+      ]);
+      return snapshot;
+    } catch (error) {
+      setDataError(
+        error instanceof Error
+          ? error.message
+          : "Unable to sync broker credentials.",
+      );
+      throw error;
+    } finally {
+      setSyncingBrokerCredentialIds((currentIds) => {
+        const nextIds = new Set(currentIds);
+        nextIds.delete(credential.id);
+        return nextIds;
+      });
+    }
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -3120,7 +3295,9 @@ export default function Home() {
                   onDiscoverSchwabOAuth={discoverSchwabOAuthAccounts}
                   onStartSchwabOAuth={startSchwabOAuth}
                   onValidateBrokerCredential={validateStoredBrokerCredential}
+                  onSyncBrokerCredential={syncStoredBrokerCredential}
                   validatingBrokerCredentialIds={validatingBrokerCredentialIds}
+                  syncingBrokerCredentialIds={syncingBrokerCredentialIds}
                 />
               )}
               {activeScreenId === "connected-accounts" && (
@@ -3136,7 +3313,9 @@ export default function Home() {
                   onDiscoverSchwabOAuth={discoverSchwabOAuthAccounts}
                   onStartSchwabOAuth={startSchwabOAuth}
                   onValidateBrokerCredential={validateStoredBrokerCredential}
+                  onSyncBrokerCredential={syncStoredBrokerCredential}
                   validatingBrokerCredentialIds={validatingBrokerCredentialIds}
+                  syncingBrokerCredentialIds={syncingBrokerCredentialIds}
                 />
               )}
               {activeScreenId === "research-management" && (
@@ -3581,12 +3760,14 @@ function PortfolioManagementScreen({
   onDiscoverSchwabOAuth,
   onStartSchwabOAuth,
   onValidateBrokerCredential,
+  onSyncBrokerCredential,
   snapshots: apiSnapshots,
   strategies,
   totalCash,
   totalEquity,
   totalStockMarketValue,
   validatingBrokerCredentialIds,
+  syncingBrokerCredentialIds,
 }: {
   account?: PlatformAccountView;
   alerts: AlertSummary[];
@@ -3616,12 +3797,16 @@ function PortfolioManagementScreen({
   onValidateBrokerCredential: (
     credential: BrokerCredential,
   ) => Promise<BrokerCredentialValidation>;
+  onSyncBrokerCredential: (
+    credential: BrokerCredential,
+  ) => Promise<PortfolioSnapshot>;
   snapshots: PortfolioSnapshot[];
   strategies: Strategy[];
   totalCash: number;
   totalEquity: number;
   totalStockMarketValue: number;
   validatingBrokerCredentialIds: Set<string>;
+  syncingBrokerCredentialIds: Set<string>;
 }) {
   const [activePortfolioView, setActivePortfolioView] = useState<
     "overview" | "accounts" | "evidence"
@@ -3792,7 +3977,9 @@ function PortfolioManagementScreen({
             onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
             onStartSchwabOAuth={onStartSchwabOAuth}
             onValidateBrokerCredential={onValidateBrokerCredential}
+            onSyncBrokerCredential={onSyncBrokerCredential}
             validatingBrokerCredentialIds={validatingBrokerCredentialIds}
+            syncingBrokerCredentialIds={syncingBrokerCredentialIds}
           />
       <section className="surface portfolio-unified-section">
         <div className="panel-heading">
@@ -4008,7 +4195,9 @@ function ConnectedAccountsScreen({
   onDiscoverSchwabOAuth,
   onStartSchwabOAuth,
   onValidateBrokerCredential,
+  onSyncBrokerCredential,
   validatingBrokerCredentialIds,
+  syncingBrokerCredentialIds,
 }: {
   accounts: ConnectedAccount[];
   brokerCredentials: BrokerCredential[];
@@ -4033,7 +4222,11 @@ function ConnectedAccountsScreen({
   onValidateBrokerCredential: (
     credential: BrokerCredential,
   ) => Promise<BrokerCredentialValidation>;
+  onSyncBrokerCredential: (
+    credential: BrokerCredential,
+  ) => Promise<PortfolioSnapshot>;
   validatingBrokerCredentialIds: Set<string>;
+  syncingBrokerCredentialIds: Set<string>;
 }) {
   const [activeAccountsView, setActiveAccountsView] = useState<
     "mapped" | "routing" | "evidence"
@@ -4108,7 +4301,9 @@ function ConnectedAccountsScreen({
           onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
           onStartSchwabOAuth={onStartSchwabOAuth}
           onValidateBrokerCredential={onValidateBrokerCredential}
+          onSyncBrokerCredential={onSyncBrokerCredential}
           validatingBrokerCredentialIds={validatingBrokerCredentialIds}
+          syncingBrokerCredentialIds={syncingBrokerCredentialIds}
         />
       )}
       {activeAccountsView === "mapped" && (
@@ -4295,7 +4490,9 @@ function BrokerConnectionPanel({
   onDiscoverSchwabOAuth,
   onStartSchwabOAuth,
   onValidateBrokerCredential,
+  onSyncBrokerCredential,
   validatingBrokerCredentialIds,
+  syncingBrokerCredentialIds,
 }: {
   brokerCredentials: BrokerCredential[];
   brokerIntegrationSetups: BrokerIntegrationSetup[];
@@ -4320,7 +4517,11 @@ function BrokerConnectionPanel({
   onValidateBrokerCredential: (
     credential: BrokerCredential,
   ) => Promise<BrokerCredentialValidation>;
+  onSyncBrokerCredential: (
+    credential: BrokerCredential,
+  ) => Promise<PortfolioSnapshot>;
   validatingBrokerCredentialIds: Set<string>;
+  syncingBrokerCredentialIds: Set<string>;
 }) {
   const [isAddOverlayOpen, setIsAddOverlayOpen] = useState(false);
   const [validationMessage, setValidationMessage] = useState("");
@@ -4338,6 +4539,20 @@ function BrokerConnectionPanel({
     } catch (error) {
       setValidationMessage(
         error instanceof Error ? error.message : "Unable to validate route.",
+      );
+    }
+  }
+
+  async function syncCredential(credential: BrokerCredential) {
+    setValidationMessage("");
+    try {
+      await onSyncBrokerCredential(credential);
+      setValidationMessage(
+        `${getBrokerCredentialAccountLabel(credential)} balances synced.`,
+      );
+    } catch (error) {
+      setValidationMessage(
+        error instanceof Error ? error.message : "Unable to sync route.",
       );
     }
   }
@@ -4390,84 +4605,151 @@ function BrokerConnectionPanel({
             connectedAccounts={connectedAccounts}
           />
           {brokerCredentials.length > 0 && (
-            <div className="table broker-credentials-table">
-              <div className="table-row table-head">
-                <span>Provider</span>
-                <span>Environment</span>
-                <span>Account</span>
-                <span>Readiness</span>
-                <span>Operations</span>
-                <span>Default</span>
-                <span>Created</span>
-                <span>Action</span>
+            <div className="broker-saved-routes">
+              <div className="panel-heading">
+                <div>
+                  <h4 className="broker-subsection-title">Saved broker routes</h4>
+                  <p className="body-copy">
+                    Stored credentials and their validation, sync, and execution
+                    readiness. Balances only appear once a route is synced.
+                  </p>
+                </div>
+                <StatusChip
+                  label={`${brokerCredentials.length} stored`}
+                  tone="neutral"
+                />
               </div>
-              {brokerCredentials.map((credential) => {
-                const setup = brokerIntegrationSetups.find(
-                  (integrationSetup) =>
-                    integrationSetup.provider === credential.provider,
-                );
-                const isValidating = validatingBrokerCredentialIds.has(
-                  credential.id,
-                );
-                const canValidate = brokerCredentialCanValidate(
-                  credential,
-                  setup,
-                );
-                return (
-                  <div className="table-row" key={credential.id}>
-                    <span>{getBrokerProviderLabel(credential.provider)}</span>
-                    <span>{credential.environment}</span>
-                    <span>{getBrokerCredentialAccountLabel(credential)}</span>
-                    <span className="status-stack">
-                      <StatusChip
-                        label={formatCredentialStatus(
-                          credential.readinessStatus,
-                        )}
-                        tone={getReadinessStatusTone(credential.readinessStatus)}
-                      />
-                      <StatusChip
-                        label={`Validation ${formatCredentialStatus(
-                          credential.validationStatus,
-                        )}`}
-                        tone={getValidationStatusTone(credential.validationStatus)}
-                      />
-                    </span>
-                    <span className="status-stack">
-                      <StatusChip
-                        label={`Sync ${formatCredentialStatus(
-                          credential.syncStatus,
-                        )}`}
-                        tone={getOperationalStatusTone(credential.syncStatus)}
-                      />
-                      <StatusChip
-                        label={`Execution ${formatCredentialStatus(
-                          credential.executionStatus,
-                        )}`}
-                        tone={getOperationalStatusTone(
-                          credential.executionStatus,
-                        )}
-                      />
-                    </span>
-                    <span>{credential.isDefault ? "default" : "secondary"}</span>
-                    <span>{formatDate(credential.createdAt)}</span>
-                    <span>
-                      <button
-                        className="secondary-action broker-route-action-button"
-                        disabled={!canValidate || isValidating}
-                        onClick={() => void validateCredential(credential)}
-                        type="button"
-                      >
-                        {isValidating
-                          ? "Validating"
-                          : getBrokerCredentialValidationActionLabel(
+              <div className="table broker-credentials-table">
+                <div className="table-row table-head">
+                  <span>Provider</span>
+                  <span>Environment</span>
+                  <span>Account</span>
+                  <span>Readiness</span>
+                  <span>Operations</span>
+                  <span>Default</span>
+                  <span>Last validated</span>
+                  <span>Last used</span>
+                  <span>Actions</span>
+                </div>
+                {brokerCredentials.map((credential) => {
+                  const setup = brokerIntegrationSetups.find(
+                    (integrationSetup) =>
+                      integrationSetup.provider === credential.provider,
+                  );
+                  const isValidating = validatingBrokerCredentialIds.has(
+                    credential.id,
+                  );
+                  const isSyncing = syncingBrokerCredentialIds.has(
+                    credential.id,
+                  );
+                  const canValidate = brokerCredentialCanValidate(
+                    credential,
+                    setup,
+                  );
+                  const canSync = brokerCredentialCanSyncWith(credential, setup);
+                  const validationHelp = getValidationActionHelpText(
+                    credential,
+                    setup,
+                  );
+                  const syncHelp = getSyncActionHelpText(credential, setup);
+                  return (
+                    <div className="table-row" key={credential.id}>
+                      <span>{getBrokerProviderLabel(credential.provider)}</span>
+                      <span>{credential.environment}</span>
+                      <span>{getBrokerCredentialAccountLabel(credential)}</span>
+                      <span className="status-stack">
+                        <StatusChip
+                          label={formatCredentialStatus(
+                            credential.readinessStatus,
+                          )}
+                          tone={getReadinessStatusTone(
+                            credential.readinessStatus,
+                          )}
+                        />
+                        <StatusChip
+                          label={`Validation ${formatCredentialStatus(
+                            credential.validationStatus,
+                          )}`}
+                          tone={getValidationStatusTone(
+                            credential.validationStatus,
+                          )}
+                        />
+                      </span>
+                      <span className="status-stack">
+                        <StatusChip
+                          label={`Sync ${formatCredentialStatus(
+                            credential.syncStatus,
+                          )}`}
+                          tone={getOperationalStatusTone(credential.syncStatus)}
+                        />
+                        <StatusChip
+                          label={`Execution ${formatCredentialStatus(
+                            credential.executionStatus,
+                          )}`}
+                          tone={getOperationalStatusTone(
+                            credential.executionStatus,
+                          )}
+                        />
+                      </span>
+                      <span>
+                        {credential.isDefault ? "default" : "secondary"}
+                      </span>
+                      <span>{formatBrokerTimestamp(credential.lastValidatedAt)}</span>
+                      <span>{formatBrokerTimestamp(credential.lastUsedAt)}</span>
+                      <span className="broker-route-actions">
+                        <span
+                          className="broker-action-with-help"
+                          title={validationHelp}
+                        >
+                          <button
+                            aria-label={`${getBrokerCredentialValidationActionLabel(
                               credential,
                               setup,
-                            )}
-                      </button>
-                    </span>
-                  </div>
-                );
-              })}
+                            )} ${getBrokerCredentialAccountLabel(credential)}`}
+                            className="secondary-action broker-route-action-button"
+                            disabled={!canValidate || isValidating}
+                            onClick={() => void validateCredential(credential)}
+                            type="button"
+                          >
+                            {isValidating
+                              ? "Validating"
+                              : getBrokerCredentialValidationActionLabel(
+                                  credential,
+                                  setup,
+                                )}
+                          </button>
+                          {!canValidate && !isValidating && (
+                            <span className="broker-action-help" role="note">
+                              {validationHelp}
+                            </span>
+                          )}
+                        </span>
+                        <span
+                          className="broker-action-with-help"
+                          title={syncHelp}
+                        >
+                          <button
+                            aria-label={`Sync ${getBrokerCredentialAccountLabel(
+                              credential,
+                            )}`}
+                            className="secondary-action broker-route-action-button"
+                            disabled={!canSync || isSyncing}
+                            onClick={() => void syncCredential(credential)}
+                            type="button"
+                          >
+                            {isSyncing ? "Syncing" : "Sync"}
+                          </button>
+                          {!canSync && !isSyncing && (
+                            <span className="broker-action-help" role="note">
+                              {syncHelp}
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
           {validationMessage && (
@@ -4579,16 +4861,18 @@ function BrokerAccountOverlay({
                 <strong>{setup.label}</strong>
                 <small>{setup.tradingScope}</small>
                 <div className="broker-capability-row">
-                  {brokerCapabilitySummary
-                    .filter((capability) => setup.capabilities.includes(capability))
-                    .slice(0, 3)
-                    .map((capability) => (
+                  {brokerCapabilitySummary.map((capability) => {
+                    const available = setup.capabilities.includes(capability);
+                    return (
                       <StatusChip
                         key={capability}
-                        label={brokerCapabilityLabels[capability]}
-                        tone="good"
+                        label={`${
+                          brokerCapabilityAvailabilityCopy[capability].pending
+                        }: ${available ? "Available now" : "Not enabled yet"}`}
+                        tone={available ? "good" : "neutral"}
                       />
-                    ))}
+                    );
+                  })}
                 </div>
                 <em>
                   {
@@ -4643,13 +4927,22 @@ function BrokerAccountOverlay({
                     <div>
                       <dt>Capabilities</dt>
                       <dd className="status-stack">
-                        {selectedSetup.capabilities.map((capability) => (
-                          <StatusChip
-                            key={capability}
-                            label={brokerCapabilityLabels[capability]}
-                            tone="good"
-                          />
-                        ))}
+                        {brokerCapabilitySummary.map((capability) => {
+                          const available =
+                            selectedSetup.capabilities.includes(capability);
+                          return (
+                            <StatusChip
+                              key={capability}
+                              label={`${
+                                brokerCapabilityAvailabilityCopy[capability]
+                                  .pending
+                              }: ${
+                                available ? "Available now" : "Not enabled yet"
+                              }`}
+                              tone={available ? "good" : "neutral"}
+                            />
+                          );
+                        })}
                       </dd>
                     </div>
                     <div>
@@ -4797,98 +5090,171 @@ function AccountBalanceOverview({
           <strong>{brokerCredentials.length}</strong>
         </div>
       </div>
-      <div className="linked-balance-grid">
-        {connectedAccounts.map((account) => (
-          <section className="linked-balance-card" key={account.id}>
-            <div className="balance-card-header">
-              <div>
-                <span>{account.provider}</span>
-                <strong>{account.nickname}</strong>
-              </div>
-              <StatusChip
-                label={account.freshness}
-                tone={account.freshness === "fresh" ? "good" : "warn"}
-              />
-            </div>
-            <div className="balance-card-values">
-              <div>
-                <span>Equity</span>
-                <strong>{formatCurrency(account.equity)}</strong>
-              </div>
-              <div>
-                <span>Cash</span>
-                <strong>{formatCurrency(account.cash)}</strong>
-              </div>
-              <div>
-                <span>Buying power</span>
-                <strong>{formatCurrency(account.buyingPower)}</strong>
-              </div>
-            </div>
-            <div className="balance-card-meta">
-              <span>{account.kind.replace(/_/g, " ")}</span>
-              <span>{account.syncStatus.replace(/_/g, " ")}</span>
-            </div>
-          </section>
-        ))}
-        {brokerCredentials.map((credential) => {
-          const canSync = brokerCredentialCanSync(credential);
-          const syncPlaceholder = getBrokerSyncPlaceholder(credential);
-          return (
-            <section
-              className="linked-balance-card pending"
-              key={credential.id}
-            >
-              <div className="balance-card-header">
-                <div>
-                  <span>{getBrokerProviderLabel(credential.provider)}</span>
-                  <strong>{getBrokerCredentialAccountLabel(credential)}</strong>
-                </div>
-                <StatusChip
-                  label={formatCredentialStatus(credential.readinessStatus)}
-                  tone={getCredentialStatusTone(credential)}
-                />
-              </div>
-              <div className="balance-card-values">
-                <div>
-                  <span>Equity</span>
-                  <strong>{syncPlaceholder}</strong>
-                </div>
-                <div>
-                  <span>Cash</span>
-                  <strong>{syncPlaceholder}</strong>
-                </div>
-                <div>
-                  <span>Buying power</span>
-                  <strong>{syncPlaceholder}</strong>
-                </div>
-              </div>
-              <div className="balance-card-meta">
-                <span>{credential.environment}</span>
-                <span>
-                  {credential.isDefault ? "default route" : "secondary route"}
-                </span>
-                <span>
-                  sync {formatCredentialStatus(credential.syncStatus)}
-                </span>
-                <span>
-                  execution {formatCredentialStatus(credential.executionStatus)}
-                </span>
-              </div>
-              <p className="balance-card-note">
-                {canSync
-                  ? "Balances appear after the server syncs this stored route."
-                  : "This provider route is stored, but balance sync is not enabled."}
+      <div className="linked-balance-split">
+        <div className="linked-balance-group">
+          <div className="linked-balance-group-head">
+            <div>
+              <h4 className="broker-subsection-title">Synced accounts</h4>
+              <p className="body-copy">
+                Brokerage accounts with balances pulled from the provider.
               </p>
-            </section>
-          );
-        })}
-        {linkedRouteCount === 0 && (
-          <div className="linked-balance-empty">
-            Add a broker route to start balance sync.
+            </div>
+            <StatusChip
+              label={`${connectedAccounts.length} synced`}
+              tone={connectedAccounts.length > 0 ? "good" : "neutral"}
+            />
           </div>
-        )}
+          <div className="linked-balance-grid">
+            {connectedAccounts.map((account) => (
+              <section className="linked-balance-card synced" key={account.id}>
+                <div className="balance-card-header">
+                  <div>
+                    <span>{account.provider}</span>
+                    <strong>{account.nickname}</strong>
+                  </div>
+                  <StatusChip
+                    label={account.freshness}
+                    tone={account.freshness === "fresh" ? "good" : "warn"}
+                  />
+                </div>
+                <div className="balance-card-values">
+                  <div>
+                    <span>Equity</span>
+                    <strong>{formatCurrency(account.equity)}</strong>
+                  </div>
+                  <div>
+                    <span>Cash</span>
+                    <strong>{formatCurrency(account.cash)}</strong>
+                  </div>
+                  <div>
+                    <span>Buying power</span>
+                    <strong>{formatCurrency(account.buyingPower)}</strong>
+                  </div>
+                </div>
+                <div className="balance-card-meta">
+                  <span>{account.kind.replace(/_/g, " ")}</span>
+                  <span>{account.syncStatus.replace(/_/g, " ")}</span>
+                </div>
+              </section>
+            ))}
+            {connectedAccounts.length === 0 && (
+              <div className="linked-balance-empty">
+                No accounts synced yet. Sync a stored route to pull balances.
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="linked-balance-group">
+          <div className="linked-balance-group-head">
+            <div>
+              <h4 className="broker-subsection-title">
+                Stored routes (pending sync)
+              </h4>
+              <p className="body-copy">
+                Credentials saved in the vault. Balances stay hidden until the
+                route is validated and synced.
+              </p>
+            </div>
+            <StatusChip
+              label={`${brokerCredentials.length} stored`}
+              tone="neutral"
+            />
+          </div>
+          <div className="linked-balance-grid">
+            {brokerCredentials.map((credential) => {
+              const canSync = brokerCredentialCanSync(credential);
+              const syncPlaceholder = getBrokerSyncPlaceholder(credential);
+              return (
+                <section
+                  className="linked-balance-card pending"
+                  key={credential.id}
+                >
+                  <div className="balance-card-header">
+                    <div>
+                      <span>{getBrokerProviderLabel(credential.provider)}</span>
+                      <strong>
+                        {getBrokerCredentialAccountLabel(credential)}
+                      </strong>
+                    </div>
+                    <StatusChip
+                      label={formatCredentialStatus(credential.readinessStatus)}
+                      tone={getCredentialStatusTone(credential)}
+                    />
+                  </div>
+                  <div className="balance-card-values">
+                    <div>
+                      <span>Equity</span>
+                      <strong>{syncPlaceholder}</strong>
+                    </div>
+                    <div>
+                      <span>Cash</span>
+                      <strong>{syncPlaceholder}</strong>
+                    </div>
+                    <div>
+                      <span>Buying power</span>
+                      <strong>{syncPlaceholder}</strong>
+                    </div>
+                  </div>
+                  <div className="balance-card-meta">
+                    <span>{credential.environment}</span>
+                    <span>
+                      {credential.isDefault ? "default route" : "secondary route"}
+                    </span>
+                    <span>sync {formatCredentialStatus(credential.syncStatus)}</span>
+                    <span>
+                      execution{" "}
+                      {formatCredentialStatus(credential.executionStatus)}
+                    </span>
+                  </div>
+                  <p className="balance-card-note">
+                    {canSync
+                      ? "Balances appear after the server syncs this stored route."
+                      : "This provider route is stored, but balance sync is not enabled."}
+                  </p>
+                </section>
+              );
+            })}
+            {brokerCredentials.length === 0 && (
+              <div className="linked-balance-empty">
+                No stored routes yet. Add a broker route to start balance sync.
+              </div>
+            )}
+          </div>
+        </div>
       </div>
     </div>
+  );
+}
+
+function OnboardingStepper({
+  steps,
+  activeStep,
+  completedSteps,
+}: {
+  steps: { id: string; label: string }[];
+  activeStep: string;
+  completedSteps: Set<string>;
+}) {
+  return (
+    <ol className="onboarding-stepper" aria-label="Onboarding steps">
+      {steps.map((step, index) => {
+        const isActive = step.id === activeStep;
+        const isComplete = completedSteps.has(step.id);
+        const state = isActive ? "active" : isComplete ? "complete" : "upcoming";
+        return (
+          <li
+            aria-current={isActive ? "step" : undefined}
+            className={`onboarding-step is-${state}`}
+            key={step.id}
+          >
+            <span className="onboarding-step-index" aria-hidden="true">
+              {isComplete && !isActive ? "✓" : index + 1}
+            </span>
+            <span className="onboarding-step-label">{step.label}</span>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -5059,6 +5425,15 @@ function SchwabBrokerCredentialForm({
   const [isStarting, setIsStarting] = useState(false);
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
+  const [activeStep, setActiveStep] = useState<
+    "credentials" | "authorize" | "accounts"
+  >("credentials");
+
+  useEffect(() => {
+    if (discovery) {
+      setActiveStep("accounts");
+    }
+  }, [discovery]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -5247,161 +5622,278 @@ function SchwabBrokerCredentialForm({
     duplicateAccountHashes.length === 0 &&
     !isConnecting;
 
+  const credentialsComplete =
+    Boolean(form.appKey.trim()) &&
+    Boolean(form.appSecret.trim()) &&
+    Boolean(form.redirectUri.trim());
+  const authorizeComplete =
+    Boolean(form.code.trim()) && Boolean(form.state.trim());
+  const completedSteps = new Set<string>();
+  if (credentialsComplete) {
+    completedSteps.add("credentials");
+  }
+  if (authorizeComplete) {
+    completedSteps.add("authorize");
+  }
+  if (discovery) {
+    completedSteps.add("accounts");
+  }
+
   return (
     <form
-      className="credential-form"
+      className="credential-form onboarding-form"
       onSubmit={(event) => void discoverAccounts(event)}
     >
-      <div className="form-grid broker-form-grid">
-        <label>
-          <span>Route nickname</span>
-          <input
-            onChange={(event) =>
-              setForm((current) => ({ ...current, nickname: event.target.value }))
-            }
-            required
-            value={form.nickname}
-          />
-        </label>
-        <label>
-          <span>Callback URL</span>
-          <input
-            onChange={(event) =>
-              setForm((current) => ({ ...current, redirectUri: event.target.value }))
-            }
-            required
-            value={form.redirectUri}
-          />
-        </label>
-        <label>
-          <span>App key</span>
-          <input
-            autoComplete="off"
-            onChange={(event) =>
-              setForm((current) => ({ ...current, appKey: event.target.value }))
-            }
-            required
-            type="password"
-            value={form.appKey}
-          />
-        </label>
-        <label>
-          <span>App secret</span>
-          <input
-            autoComplete="off"
-            onChange={(event) =>
-              setForm((current) => ({ ...current, appSecret: event.target.value }))
-            }
-            required
-            type="password"
-            value={form.appSecret}
-          />
-        </label>
-        <label>
-          <span>Authorization code</span>
-          <input
-            autoComplete="off"
-            onChange={(event) =>
-              setForm((current) => ({
-                ...current,
-                code: event.target.value,
-              }))
-            }
-            required
-            type="password"
-            value={form.code}
-          />
-        </label>
-        <label>
-          <span>Returned state</span>
-          <input
-            onChange={(event) =>
-              setForm((current) => ({ ...current, state: event.target.value }))
-            }
-            required
-            value={form.state}
-          />
-        </label>
-      </div>
-      <div className="action-row">
-        <button disabled={isStarting} onClick={() => void startOAuth()} type="button">
-          {isStarting ? "Opening" : "Open Schwab OAuth"}
-        </button>
-        <button disabled={isDiscovering} type="submit">
-          {isDiscovering ? "Discovering" : "Discover accounts"}
-        </button>
-      </div>
-      {authorizationUrl && (
-        <a className="oauth-link" href={authorizationUrl} rel="noreferrer" target="_blank">
-          Open authorization URL
-        </a>
-      )}
-      {discovery && (
-        <div className="schwab-account-selection">
-          <div className="schwab-selection-summary">
-            <StatusChip
-              label={`${selectedAccounts.length} selected`}
-              tone={selectedAccounts.length > 0 ? "good" : "warn"}
-            />
-            <StatusChip
-              label={defaultIsSelected ? "Default selected" : "Default required"}
-              tone={defaultIsSelected ? "good" : "warn"}
-            />
-            {duplicateAccountHashes.length > 0 && (
-              <StatusChip label="Duplicate account hash" tone="warn" />
-            )}
+      <OnboardingStepper
+        activeStep={activeStep}
+        completedSteps={completedSteps}
+        steps={[
+          { id: "credentials", label: "App credentials" },
+          { id: "authorize", label: "Authorize" },
+          { id: "accounts", label: "Select accounts" },
+        ]}
+      />
+
+      {activeStep === "credentials" && (
+        <div className="onboarding-step-panel">
+          <div className="onboarding-step-intro">
+            <strong>Step 1 — Enter your Schwab app credentials</strong>
+            <p className="body-copy">
+              These come from your Individual Trader API app in the Schwab
+              Developer Portal. The callback URL must match the one registered
+              there.
+            </p>
           </div>
-          <div className="schwab-account-selection-list">
-            {accountSelections.map((account) => (
-              <div className="schwab-account-selection-row" key={account.accountHash}>
-                <span className="schwab-selection-control">
-                  <input
-                    checked={account.selected}
-                    onChange={(event) =>
-                      updateAccountSelected(
-                        account.accountHash,
-                        event.target.checked,
-                      )
-                    }
-                    title={`Select ${account.displayName}`}
-                    type="checkbox"
-                  />
-                </span>
-                <span className="schwab-account-label">
-                  <strong>{account.displayName}</strong>
-                  <small>{formatSchwabAccountIdentifier(account)}</small>
-                </span>
-                <label>
-                  <span>Nickname</span>
-                  <input
-                    onChange={(event) =>
-                      updateAccountNickname(account.accountHash, event.target.value)
-                    }
-                    value={account.nickname}
-                  />
-                </label>
-                <label className="schwab-default-choice">
-                  <input
-                    checked={defaultAccountHash === account.accountHash}
-                    disabled={!account.selected}
-                    name="schwab-default-account"
-                    onChange={() => setDefaultAccountHash(account.accountHash)}
-                    type="radio"
-                  />
-                  <span>Default</span>
-                </label>
-              </div>
-            ))}
+          <div className="form-grid broker-form-grid">
+            <label>
+              <span>Route nickname</span>
+              <input
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    nickname: event.target.value,
+                  }))
+                }
+                required
+                value={form.nickname}
+              />
+            </label>
+            <label>
+              <span>Callback URL</span>
+              <input
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    redirectUri: event.target.value,
+                  }))
+                }
+                required
+                value={form.redirectUri}
+              />
+            </label>
+            <label>
+              <span>App key</span>
+              <input
+                autoComplete="off"
+                onChange={(event) =>
+                  setForm((current) => ({ ...current, appKey: event.target.value }))
+                }
+                required
+                type="password"
+                value={form.appKey}
+              />
+            </label>
+            <label>
+              <span>App secret</span>
+              <input
+                autoComplete="off"
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    appSecret: event.target.value,
+                  }))
+                }
+                required
+                type="password"
+                value={form.appSecret}
+              />
+            </label>
+          </div>
+          <div className="action-row onboarding-step-actions">
+            <button
+              disabled={!credentialsComplete}
+              onClick={() => setActiveStep("authorize")}
+              type="button"
+            >
+              Next: Authorize
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeStep === "authorize" && (
+        <div className="onboarding-step-panel">
+          <div className="onboarding-step-intro">
+            <strong>Step 2 — Authorize with Schwab</strong>
+            <p className="body-copy">
+              Open the Schwab consent screen, sign in, and paste the returned
+              authorization code and state back here.
+            </p>
           </div>
           <div className="action-row">
             <button
-              disabled={!canConnectSelectedAccounts}
-              onClick={() => void connectSelectedAccounts()}
+              disabled={isStarting}
+              onClick={() => void startOAuth()}
               type="button"
             >
-              {isConnecting ? "Saving" : "Store selected accounts"}
+              {isStarting ? "Opening" : "Open Schwab OAuth"}
             </button>
           </div>
+          {authorizationUrl && (
+            <a
+              className="oauth-link"
+              href={authorizationUrl}
+              rel="noreferrer"
+              target="_blank"
+            >
+              Open authorization URL
+            </a>
+          )}
+          <div className="form-grid broker-form-grid">
+            <label>
+              <span>Authorization code</span>
+              <input
+                autoComplete="off"
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    code: event.target.value,
+                  }))
+                }
+                required
+                type="password"
+                value={form.code}
+              />
+            </label>
+            <label>
+              <span>Returned state</span>
+              <input
+                onChange={(event) =>
+                  setForm((current) => ({ ...current, state: event.target.value }))
+                }
+                required
+                value={form.state}
+              />
+            </label>
+          </div>
+          <div className="action-row onboarding-step-actions">
+            <button
+              className="secondary-action"
+              onClick={() => setActiveStep("credentials")}
+              type="button"
+            >
+              Back
+            </button>
+            <button disabled={isDiscovering || !authorizeComplete} type="submit">
+              {isDiscovering ? "Discovering" : "Discover accounts"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeStep === "accounts" && (
+        <div className="onboarding-step-panel">
+          <div className="onboarding-step-intro">
+            <strong>Step 3 — Select accounts to store</strong>
+            <p className="body-copy">
+              Choose the tradable account routes to save and pick one default.
+            </p>
+          </div>
+          {discovery ? (
+            <div className="schwab-account-selection">
+              <div className="schwab-selection-summary">
+                <StatusChip
+                  label={`${selectedAccounts.length} selected`}
+                  tone={selectedAccounts.length > 0 ? "good" : "warn"}
+                />
+                <StatusChip
+                  label={defaultIsSelected ? "Default selected" : "Default required"}
+                  tone={defaultIsSelected ? "good" : "warn"}
+                />
+                {duplicateAccountHashes.length > 0 && (
+                  <StatusChip label="Duplicate account hash" tone="warn" />
+                )}
+              </div>
+              <div className="schwab-account-selection-list">
+                {accountSelections.map((account) => (
+                  <div
+                    className="schwab-account-selection-row"
+                    key={account.accountHash}
+                  >
+                    <span className="schwab-selection-control">
+                      <input
+                        checked={account.selected}
+                        onChange={(event) =>
+                          updateAccountSelected(
+                            account.accountHash,
+                            event.target.checked,
+                          )
+                        }
+                        title={`Select ${account.displayName}`}
+                        type="checkbox"
+                      />
+                    </span>
+                    <span className="schwab-account-label">
+                      <strong>{account.displayName}</strong>
+                      <small>{formatSchwabAccountIdentifier(account)}</small>
+                    </span>
+                    <label>
+                      <span>Nickname</span>
+                      <input
+                        onChange={(event) =>
+                          updateAccountNickname(
+                            account.accountHash,
+                            event.target.value,
+                          )
+                        }
+                        value={account.nickname}
+                      />
+                    </label>
+                    <label className="schwab-default-choice">
+                      <input
+                        checked={defaultAccountHash === account.accountHash}
+                        disabled={!account.selected}
+                        name="schwab-default-account"
+                        onChange={() => setDefaultAccountHash(account.accountHash)}
+                        type="radio"
+                      />
+                      <span>Default</span>
+                    </label>
+                  </div>
+                ))}
+              </div>
+              <div className="action-row onboarding-step-actions">
+                <button
+                  className="secondary-action"
+                  onClick={() => setActiveStep("authorize")}
+                  type="button"
+                >
+                  Back
+                </button>
+                <button
+                  disabled={!canConnectSelectedAccounts}
+                  onClick={() => void connectSelectedAccounts()}
+                  type="button"
+                >
+                  {isConnecting ? "Saving" : "Store selected accounts"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="body-copy">
+              Discover accounts in the previous step to choose routes here.
+            </p>
+          )}
         </div>
       )}
       {status && <div className="form-status">{status}</div>}
