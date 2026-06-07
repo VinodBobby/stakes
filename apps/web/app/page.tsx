@@ -21,6 +21,8 @@ import type {
   ProviderRequestMetadata,
   PortfolioHolding,
   ProfileType,
+  RobinhoodCryptoAccountDiscoveryResponse,
+  RobinhoodCryptoDiscoveredAccount,
   SchwabDiscoveredAccount,
   SchwabOAuthAccountDiscoveryResponse,
   SchwabOAuthStartResponse,
@@ -201,6 +203,29 @@ type RobinhoodBrokerCredentialInput = {
   base64PrivateKey: string;
   accountNumber: string;
   isDefault: boolean;
+};
+
+type RobinhoodCryptoDiscoveryInput = {
+  apiKey: string;
+  base64PrivateKey: string;
+};
+
+type RobinhoodCryptoDiscoveredAccountInput = {
+  accountNumber: string;
+  nickname?: string | null;
+};
+
+type RobinhoodCryptoConnectDiscoveredInput = {
+  nickname: string;
+  apiKey: string;
+  base64PrivateKey: string;
+  accounts: RobinhoodCryptoDiscoveredAccountInput[];
+  defaultAccountNumber?: string | null;
+};
+
+type RobinhoodCryptoAccountSelection = RobinhoodCryptoDiscoveredAccount & {
+  selected: boolean;
+  nickname: string;
 };
 
 type Strategy = StrategyVersion & {
@@ -2693,6 +2718,69 @@ export default function Home() {
     }
   }
 
+  async function discoverRobinhoodCryptoAccounts(
+    input: RobinhoodCryptoDiscoveryInput,
+  ): Promise<RobinhoodCryptoAccountDiscoveryResponse> {
+    if (!activeAccount) {
+      throw new Error("No active account selected.");
+    }
+    try {
+      return await stakesApi.discoverRobinhoodCryptoAccounts(
+        activeAccount.id,
+        {
+          environment: "live",
+          apiKey: input.apiKey,
+          base64PrivateKey: input.base64PrivateKey,
+        },
+        sessionToken,
+      );
+    } catch (error) {
+      setDataError(
+        error instanceof Error
+          ? error.message
+          : "Unable to discover Robinhood accounts.",
+      );
+      throw error;
+    }
+  }
+
+  async function connectDiscoveredRobinhoodAccounts(
+    input: RobinhoodCryptoConnectDiscoveredInput,
+  ) {
+    if (!activeAccount) {
+      throw new Error("No active account selected.");
+    }
+    try {
+      const credentials = await stakesApi.connectRobinhoodBrokerCredentials(
+        activeAccount.id,
+        {
+          environment: "live",
+          nickname: input.nickname,
+          apiKey: input.apiKey,
+          base64PrivateKey: input.base64PrivateKey,
+          accounts: input.accounts,
+          defaultAccountNumber: input.defaultAccountNumber ?? null,
+          apiVersion: "v2",
+        },
+        sessionToken,
+      );
+      const credentialIds = new Set(credentials.map((credential) => credential.id));
+      setAccountBrokerCredentialsState((currentCredentials) => [
+        ...credentials,
+        ...currentCredentials.filter(
+          (currentCredential) => !credentialIds.has(currentCredential.id),
+        ),
+      ]);
+    } catch (error) {
+      setDataError(
+        error instanceof Error
+          ? error.message
+          : "Unable to connect Robinhood accounts.",
+      );
+      throw error;
+    }
+  }
+
   async function connectRobinhoodBrokerCredential(
     input: RobinhoodBrokerCredentialInput,
   ) {
@@ -2928,7 +3016,9 @@ export default function Home() {
                   totalStockMarketValue={totalStockMarketValue}
                   onConnectAlpaca={connectAlpacaBrokerCredential}
                   onConnectDiscoveredSchwab={connectDiscoveredSchwabAccounts}
+                  onConnectDiscoveredRobinhood={connectDiscoveredRobinhoodAccounts}
                   onConnectRobinhood={connectRobinhoodBrokerCredential}
+                  onDiscoverRobinhoodCrypto={discoverRobinhoodCryptoAccounts}
                   onDiscoverSchwabOAuth={discoverSchwabOAuthAccounts}
                   onStartSchwabOAuth={startSchwabOAuth}
                 />
@@ -2940,7 +3030,9 @@ export default function Home() {
                   brokerIntegrationSetups={brokerIntegrationSetups}
                   onConnectAlpaca={connectAlpacaBrokerCredential}
                   onConnectDiscoveredSchwab={connectDiscoveredSchwabAccounts}
+                  onConnectDiscoveredRobinhood={connectDiscoveredRobinhoodAccounts}
                   onConnectRobinhood={connectRobinhoodBrokerCredential}
+                  onDiscoverRobinhoodCrypto={discoverRobinhoodCryptoAccounts}
                   onDiscoverSchwabOAuth={discoverSchwabOAuthAccounts}
                   onStartSchwabOAuth={startSchwabOAuth}
                 />
@@ -3381,7 +3473,9 @@ function PortfolioManagementScreen({
   jobs,
   onConnectAlpaca,
   onConnectDiscoveredSchwab,
+  onConnectDiscoveredRobinhood,
   onConnectRobinhood,
+  onDiscoverRobinhoodCrypto,
   onDiscoverSchwabOAuth,
   onStartSchwabOAuth,
   snapshots: apiSnapshots,
@@ -3402,7 +3496,13 @@ function PortfolioManagementScreen({
   onConnectDiscoveredSchwab: (
     input: SchwabOAuthConnectDiscoveredInput,
   ) => Promise<void>;
+  onConnectDiscoveredRobinhood: (
+    input: RobinhoodCryptoConnectDiscoveredInput,
+  ) => Promise<void>;
   onConnectRobinhood: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
+  onDiscoverRobinhoodCrypto: (
+    input: RobinhoodCryptoDiscoveryInput,
+  ) => Promise<RobinhoodCryptoAccountDiscoveryResponse>;
   onDiscoverSchwabOAuth: (
     input: SchwabOAuthDiscoveryInput,
   ) => Promise<SchwabOAuthAccountDiscoveryResponse>;
@@ -3578,7 +3678,9 @@ function PortfolioManagementScreen({
             connectedAccounts={connectedAccounts}
             onConnectAlpaca={onConnectAlpaca}
             onConnectDiscoveredSchwab={onConnectDiscoveredSchwab}
+            onConnectDiscoveredRobinhood={onConnectDiscoveredRobinhood}
             onConnectRobinhood={onConnectRobinhood}
+            onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
             onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
             onStartSchwabOAuth={onStartSchwabOAuth}
           />
@@ -3790,7 +3892,9 @@ function ConnectedAccountsScreen({
   brokerIntegrationSetups,
   onConnectAlpaca,
   onConnectDiscoveredSchwab,
+  onConnectDiscoveredRobinhood,
   onConnectRobinhood,
+  onDiscoverRobinhoodCrypto,
   onDiscoverSchwabOAuth,
   onStartSchwabOAuth,
 }: {
@@ -3801,7 +3905,13 @@ function ConnectedAccountsScreen({
   onConnectDiscoveredSchwab: (
     input: SchwabOAuthConnectDiscoveredInput,
   ) => Promise<void>;
+  onConnectDiscoveredRobinhood: (
+    input: RobinhoodCryptoConnectDiscoveredInput,
+  ) => Promise<void>;
   onConnectRobinhood: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
+  onDiscoverRobinhoodCrypto: (
+    input: RobinhoodCryptoDiscoveryInput,
+  ) => Promise<RobinhoodCryptoAccountDiscoveryResponse>;
   onDiscoverSchwabOAuth: (
     input: SchwabOAuthDiscoveryInput,
   ) => Promise<SchwabOAuthAccountDiscoveryResponse>;
@@ -3876,7 +3986,9 @@ function ConnectedAccountsScreen({
           connectedAccounts={accounts}
           onConnectAlpaca={onConnectAlpaca}
           onConnectDiscoveredSchwab={onConnectDiscoveredSchwab}
+          onConnectDiscoveredRobinhood={onConnectDiscoveredRobinhood}
           onConnectRobinhood={onConnectRobinhood}
+          onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
           onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
           onStartSchwabOAuth={onStartSchwabOAuth}
         />
@@ -4059,7 +4171,9 @@ function BrokerConnectionPanel({
   connectedAccounts,
   onConnectAlpaca,
   onConnectDiscoveredSchwab,
+  onConnectDiscoveredRobinhood,
   onConnectRobinhood,
+  onDiscoverRobinhoodCrypto,
   onDiscoverSchwabOAuth,
   onStartSchwabOAuth,
 }: {
@@ -4070,7 +4184,13 @@ function BrokerConnectionPanel({
   onConnectDiscoveredSchwab: (
     input: SchwabOAuthConnectDiscoveredInput,
   ) => Promise<void>;
+  onConnectDiscoveredRobinhood: (
+    input: RobinhoodCryptoConnectDiscoveredInput,
+  ) => Promise<void>;
   onConnectRobinhood: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
+  onDiscoverRobinhoodCrypto: (
+    input: RobinhoodCryptoDiscoveryInput,
+  ) => Promise<RobinhoodCryptoAccountDiscoveryResponse>;
   onDiscoverSchwabOAuth: (
     input: SchwabOAuthDiscoveryInput,
   ) => Promise<SchwabOAuthAccountDiscoveryResponse>;
@@ -4185,7 +4305,9 @@ function BrokerConnectionPanel({
           onClose={() => setIsAddOverlayOpen(false)}
           onConnectAlpaca={onConnectAlpaca}
           onConnectDiscoveredSchwab={onConnectDiscoveredSchwab}
+          onConnectDiscoveredRobinhood={onConnectDiscoveredRobinhood}
           onConnectRobinhood={onConnectRobinhood}
+          onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
           onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
           onStartSchwabOAuth={onStartSchwabOAuth}
         />
@@ -4200,7 +4322,9 @@ function BrokerAccountOverlay({
   onClose,
   onConnectAlpaca,
   onConnectDiscoveredSchwab,
+  onConnectDiscoveredRobinhood,
   onConnectRobinhood,
+  onDiscoverRobinhoodCrypto,
   onDiscoverSchwabOAuth,
   onStartSchwabOAuth,
 }: {
@@ -4211,7 +4335,13 @@ function BrokerAccountOverlay({
   onConnectDiscoveredSchwab: (
     input: SchwabOAuthConnectDiscoveredInput,
   ) => Promise<void>;
+  onConnectDiscoveredRobinhood: (
+    input: RobinhoodCryptoConnectDiscoveredInput,
+  ) => Promise<void>;
   onConnectRobinhood: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
+  onDiscoverRobinhoodCrypto: (
+    input: RobinhoodCryptoDiscoveryInput,
+  ) => Promise<RobinhoodCryptoAccountDiscoveryResponse>;
   onDiscoverSchwabOAuth: (
     input: SchwabOAuthDiscoveryInput,
   ) => Promise<SchwabOAuthAccountDiscoveryResponse>;
@@ -4421,6 +4551,8 @@ function BrokerAccountOverlay({
             )}
             {selectedSetup.provider === "robinhood" && (
               <RobinhoodBrokerCredentialForm
+                onConnectDiscovered={onConnectDiscoveredRobinhood}
+                onDiscoverAccounts={onDiscoverRobinhoodCrypto}
                 onSaved={onClose}
                 onSubmit={onConnectRobinhood}
               />
@@ -5098,10 +5230,57 @@ function SchwabBrokerCredentialForm({
   );
 }
 
+function duplicateRobinhoodAccountNumbers(
+  accounts: Pick<RobinhoodCryptoAccountSelection, "accountNumber">[],
+) {
+  const seen = new Set<string>();
+  const duplicateAccountNumbers = new Set<string>();
+  accounts.forEach((account) => {
+    if (seen.has(account.accountNumber)) {
+      duplicateAccountNumbers.add(account.accountNumber);
+      return;
+    }
+    seen.add(account.accountNumber);
+  });
+  return Array.from(duplicateAccountNumbers);
+}
+
+function formatRobinhoodAccountNumber(accountNumber: string) {
+  return accountNumber.length > 16
+    ? `${accountNumber.slice(0, 8)}...${accountNumber.slice(-4)}`
+    : accountNumber;
+}
+
+function formatRobinhoodAccountIdentifier(
+  account: RobinhoodCryptoAccountSelection,
+) {
+  return account.accountNumberLast4
+    ? `****${account.accountNumberLast4} / ${formatRobinhoodAccountNumber(
+        account.accountNumber,
+      )}`
+    : formatRobinhoodAccountNumber(account.accountNumber);
+}
+
+function formatRobinhoodAccountStatus(account: RobinhoodCryptoAccountSelection) {
+  const buyingPower =
+    account.buyingPower && account.buyingPowerCurrency
+      ? `${account.buyingPower} ${account.buyingPowerCurrency}`
+      : account.buyingPower;
+  return buyingPower ? `${account.status} / ${buyingPower}` : account.status;
+}
+
 function RobinhoodBrokerCredentialForm({
+  onConnectDiscovered,
+  onDiscoverAccounts,
   onSaved,
   onSubmit,
 }: {
+  onConnectDiscovered: (
+    input: RobinhoodCryptoConnectDiscoveredInput,
+  ) => Promise<void>;
+  onDiscoverAccounts: (
+    input: RobinhoodCryptoDiscoveryInput,
+  ) => Promise<RobinhoodCryptoAccountDiscoveryResponse>;
   onSaved?: () => void;
   onSubmit: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
 }) {
@@ -5112,34 +5291,183 @@ function RobinhoodBrokerCredentialForm({
     accountNumber: "",
     isDefault: true,
   });
+  const [discovery, setDiscovery] =
+    useState<RobinhoodCryptoAccountDiscoveryResponse | null>(null);
+  const [accountSelections, setAccountSelections] = useState<
+    RobinhoodCryptoAccountSelection[]
+  >([]);
+  const [defaultAccountNumber, setDefaultAccountNumber] = useState("");
   const [status, setStatus] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isDiscovering, setIsDiscovering] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [isSubmittingManual, setIsSubmittingManual] = useState(false);
 
-  async function submitForm(event: FormEvent<HTMLFormElement>) {
+  async function discoverAccounts(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setIsSubmitting(true);
+    if (!form.apiKey.trim() || !form.base64PrivateKey.trim()) {
+      setStatus("API key and private key are required.");
+      return;
+    }
+    setIsDiscovering(true);
     setStatus("");
     try {
-      await onSubmit(form);
-      setStatus("Credential saved for validation.");
+      const response = await onDiscoverAccounts({
+        apiKey: form.apiKey.trim(),
+        base64PrivateKey: form.base64PrivateKey,
+      });
+      const nextSelections = response.accounts.map((account) => ({
+        ...account,
+        selected: true,
+        nickname: account.displayName,
+      }));
+      setDiscovery(response);
+      setAccountSelections(nextSelections);
+      setDefaultAccountNumber(nextSelections[0]?.accountNumber ?? "");
+      const duplicateAccountNumbers =
+        duplicateRobinhoodAccountNumbers(nextSelections);
+      setStatus(
+        duplicateAccountNumbers.length > 0
+          ? "Duplicate Robinhood account numbers were returned. Refresh discovery before saving."
+          : `${response.accounts.length} Robinhood account routes found.`,
+      );
+    } catch (error) {
+      setStatus(
+        error instanceof Error ? error.message : "Unable to discover accounts.",
+      );
+    } finally {
+      setIsDiscovering(false);
+    }
+  }
+
+  async function connectSelectedAccounts() {
+    if (!discovery) return;
+    const selectedAccounts = accountSelections.filter((account) => account.selected);
+    if (selectedAccounts.length === 0) {
+      setStatus("Select at least one Robinhood account.");
+      return;
+    }
+    const duplicateAccountNumbers =
+      duplicateRobinhoodAccountNumbers(selectedAccounts);
+    if (duplicateAccountNumbers.length > 0) {
+      setStatus("Duplicate Robinhood account numbers cannot be saved.");
+      return;
+    }
+    const defaultIsSelected = selectedAccounts.some(
+      (account) => account.accountNumber === defaultAccountNumber,
+    );
+    if (!defaultAccountNumber || !defaultIsSelected) {
+      setStatus("Choose one selected Robinhood account as the default route.");
+      return;
+    }
+    setIsConnecting(true);
+    setStatus("");
+    try {
+      await onConnectDiscovered({
+        nickname: form.nickname.trim() || "Robinhood Crypto",
+        apiKey: form.apiKey.trim(),
+        base64PrivateKey: form.base64PrivateKey,
+        accounts: selectedAccounts.map((account) => ({
+          accountNumber: account.accountNumber,
+          nickname: account.nickname.trim() || undefined,
+        })),
+        defaultAccountNumber,
+      });
+      setStatus("Robinhood accounts saved for validation.");
       setForm((current) => ({
         ...current,
         apiKey: "",
         base64PrivateKey: "",
+        accountNumber: "",
       }));
+      setDiscovery(null);
+      setAccountSelections([]);
+      setDefaultAccountNumber("");
+      onSaved?.();
+    } catch (error) {
+      setStatus(
+        error instanceof Error ? error.message : "Unable to connect accounts.",
+      );
+    } finally {
+      setIsConnecting(false);
+    }
+  }
+
+  async function submitManualRoute() {
+    if (!form.apiKey.trim() || !form.base64PrivateKey.trim()) {
+      setStatus("API key and private key are required.");
+      return;
+    }
+    if (!form.accountNumber.trim()) {
+      setStatus("Enter a Robinhood account number or discover accounts.");
+      return;
+    }
+    setIsSubmittingManual(true);
+    setStatus("");
+    try {
+      await onSubmit({
+        ...form,
+        nickname: form.nickname.trim() || "Robinhood Crypto",
+        apiKey: form.apiKey.trim(),
+        accountNumber: form.accountNumber.trim(),
+      });
+      setStatus("Robinhood route saved for validation.");
+      setForm((current) => ({
+        ...current,
+        apiKey: "",
+        base64PrivateKey: "",
+        accountNumber: "",
+      }));
+      setDiscovery(null);
+      setAccountSelections([]);
+      setDefaultAccountNumber("");
       onSaved?.();
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Unable to save.");
     } finally {
-      setIsSubmitting(false);
+      setIsSubmittingManual(false);
     }
   }
 
+  function updateAccountNickname(accountNumber: string, nickname: string) {
+    setAccountSelections((current) =>
+      current.map((account) =>
+        account.accountNumber === accountNumber ? { ...account, nickname } : account,
+      ),
+    );
+  }
+
+  function updateAccountSelected(accountNumber: string, selected: boolean) {
+    const nextAccounts = accountSelections.map((account) =>
+      account.accountNumber === accountNumber ? { ...account, selected } : account,
+    );
+    setAccountSelections(nextAccounts);
+    if (!selected && defaultAccountNumber === accountNumber) {
+      setDefaultAccountNumber("");
+    }
+  }
+
+  const selectedAccounts = accountSelections.filter((account) => account.selected);
+  const duplicateAccountNumbers =
+    duplicateRobinhoodAccountNumbers(selectedAccounts);
+  const defaultIsSelected = selectedAccounts.some(
+    (account) => account.accountNumber === defaultAccountNumber,
+  );
+  const canConnectSelectedAccounts =
+    selectedAccounts.length > 0 &&
+    defaultIsSelected &&
+    duplicateAccountNumbers.length === 0 &&
+    Boolean(form.apiKey.trim()) &&
+    Boolean(form.base64PrivateKey.trim()) &&
+    !isConnecting;
+
   return (
-    <form className="credential-form" onSubmit={(event) => void submitForm(event)}>
+    <form
+      className="credential-form"
+      onSubmit={(event) => void discoverAccounts(event)}
+    >
       <div className="form-grid broker-form-grid">
         <label>
-          <span>Nickname</span>
+          <span>Route nickname</span>
           <input
             onChange={(event) =>
               setForm((current) => ({ ...current, nickname: event.target.value }))
@@ -5149,7 +5477,7 @@ function RobinhoodBrokerCredentialForm({
           />
         </label>
         <label>
-          <span>Crypto account number</span>
+          <span>Manual account number</span>
           <input
             onChange={(event) =>
               setForm((current) => ({
@@ -5157,7 +5485,6 @@ function RobinhoodBrokerCredentialForm({
                 accountNumber: event.target.value,
               }))
             }
-            required
             value={form.accountNumber}
           />
         </label>
@@ -5197,13 +5524,95 @@ function RobinhoodBrokerCredentialForm({
           }
           type="checkbox"
         />
-        <span>Default for Robinhood live</span>
+        <span>Default for manual Robinhood route</span>
       </label>
       <div className="action-row">
-        <button disabled={isSubmitting} type="submit">
-          {isSubmitting ? "Saving" : "Store Robinhood details"}
+        <button disabled={isDiscovering} type="submit">
+          {isDiscovering ? "Discovering" : "Discover accounts"}
+        </button>
+        <button
+          disabled={isSubmittingManual || !form.accountNumber.trim()}
+          onClick={() => void submitManualRoute()}
+          type="button"
+        >
+          {isSubmittingManual ? "Saving" : "Store manual route"}
         </button>
       </div>
+      {discovery && (
+        <div className="schwab-account-selection">
+          <div className="schwab-selection-summary">
+            <StatusChip
+              label={`${selectedAccounts.length} selected`}
+              tone={selectedAccounts.length > 0 ? "good" : "warn"}
+            />
+            <StatusChip
+              label={defaultIsSelected ? "Default selected" : "Default required"}
+              tone={defaultIsSelected ? "good" : "warn"}
+            />
+            {duplicateAccountNumbers.length > 0 && (
+              <StatusChip label="Duplicate account number" tone="warn" />
+            )}
+          </div>
+          <div className="schwab-account-selection-list">
+            {accountSelections.map((account) => (
+              <div
+                className="schwab-account-selection-row"
+                key={account.accountNumber}
+              >
+                <span className="schwab-selection-control">
+                  <input
+                    checked={account.selected}
+                    onChange={(event) =>
+                      updateAccountSelected(
+                        account.accountNumber,
+                        event.target.checked,
+                      )
+                    }
+                    title={`Select ${account.displayName}`}
+                    type="checkbox"
+                  />
+                </span>
+                <span className="schwab-account-label">
+                  <strong>{account.displayName}</strong>
+                  <small>{formatRobinhoodAccountIdentifier(account)}</small>
+                  <small>{formatRobinhoodAccountStatus(account)}</small>
+                </span>
+                <label>
+                  <span>Nickname</span>
+                  <input
+                    onChange={(event) =>
+                      updateAccountNickname(
+                        account.accountNumber,
+                        event.target.value,
+                      )
+                    }
+                    value={account.nickname}
+                  />
+                </label>
+                <label className="schwab-default-choice">
+                  <input
+                    checked={defaultAccountNumber === account.accountNumber}
+                    disabled={!account.selected}
+                    name="robinhood-default-account"
+                    onChange={() => setDefaultAccountNumber(account.accountNumber)}
+                    type="radio"
+                  />
+                  <span>Default</span>
+                </label>
+              </div>
+            ))}
+          </div>
+          <div className="action-row">
+            <button
+              disabled={!canConnectSelectedAccounts}
+              onClick={() => void connectSelectedAccounts()}
+              type="button"
+            >
+              {isConnecting ? "Saving" : "Store selected accounts"}
+            </button>
+          </div>
+        </div>
+      )}
       {status && <div className="form-status">{status}</div>}
     </form>
   );
