@@ -18,6 +18,7 @@ from app.supabase_broker_credentials import (
     create_robinhood_broker_credential,
     create_schwab_broker_credential,
     create_schwab_broker_credentials,
+    get_broker_credential_secret_material,
     list_broker_credentials,
     validate_alpaca_broker_credential,
 )
@@ -622,6 +623,132 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         self.assertEqual(response[0].secret_last4, "7890")
         self.assertNotIn("secret_ref", serialized)
         self.assertNotIn("raw-secret", serialized)
+
+    def test_get_secret_material_calls_service_role_rpc(self) -> None:
+        class CredentialClientStub:
+            posts: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+            ) -> httpx.Response:
+                self.__class__.posts.append({"path": path, "json": json})
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "broker_credential_id": (
+                                "11111111-1111-1111-1111-111111111111"
+                            ),
+                            "connected_broker_account_id": (
+                                "22222222-2222-2222-2222-222222222222"
+                            ),
+                            "provider": "schwab",
+                            "environment": "live",
+                            "provider_account_id": "hash-ira",
+                            "status": "pending_validation",
+                            "is_default": True,
+                            "primary_key": "schwab-app-key",
+                            "secondary_secret": (
+                                '{"app_secret":"schwab-app-secret",'
+                                '"refresh_token":"schwab-refresh-token"}'
+                            ),
+                        }
+                    ],
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
+        ):
+            material = get_broker_credential_secret_material(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                broker_credential_id="11111111-1111-1111-1111-111111111111",
+                provider="schwab",
+                environment="live",
+            )
+
+        self.assertEqual(
+            CredentialClientStub.posts[0],
+            {
+                "path": "/rest/v1/rpc/get_broker_credential_secret_material",
+                "json": {
+                    "p_supabase_user_id": PROFILE.user_id,
+                    "p_platform_account_id": (
+                        "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+                    ),
+                    "p_broker_credential_id": (
+                        "11111111-1111-1111-1111-111111111111"
+                    ),
+                    "p_connected_broker_account_id": None,
+                    "p_provider": "schwab",
+                    "p_environment": "live",
+                },
+            },
+        )
+        self.assertEqual(material.provider, "schwab")
+        self.assertEqual(material.provider_account_id, "hash-ira")
+        self.assertEqual(material.primary_key, "schwab-app-key")
+        self.assertIn("schwab-refresh-token", material.secondary_secret)
+
+    def test_get_secret_material_returns_not_found_without_leaking_details(
+        self,
+    ) -> None:
+        class CredentialClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json=[],
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
+        ):
+            with self.assertRaises(HTTPException) as error:
+                get_broker_credential_secret_material(
+                    PROFILE,
+                    "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                    broker_credential_id="11111111-1111-1111-1111-111111111111",
+                )
+
+        self.assertEqual(error.exception.status_code, 404)
+        self.assertEqual(
+            error.exception.detail,
+            "BROKER_CREDENTIAL_SECRET_MATERIAL_NOT_FOUND",
+        )
 
     def test_requires_service_role_key(self) -> None:
         settings.supabase_service_role_key = ""

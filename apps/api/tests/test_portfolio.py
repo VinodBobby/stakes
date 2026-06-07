@@ -1,5 +1,6 @@
 import unittest
 from datetime import UTC, datetime
+from unittest.mock import patch
 
 from app.alpaca import (
     AlpacaAccountRecord,
@@ -11,11 +12,27 @@ from app.portfolio import (
     PortfolioPosition,
     build_portfolio_snapshot,
     refresh_alpaca_portfolio,
+    refresh_broker_credential_portfolio,
     refresh_schwab_portfolio,
 )
-from app.schemas import ProviderRequestMetadataResponse
-from app.schwab import SchwabAccountRecord, SchwabPositionRecord
+from app.schemas import ProviderRequestMetadataResponse, UserProfileResponse
+from app.schwab import SchwabAccountRecord, SchwabOAuthTokens, SchwabPositionRecord
+from app.supabase_broker_credentials import BrokerCredentialSecretMaterial
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
+
+PROFILE = UserProfileResponse(
+    user_id="00000000-0000-0000-0000-000000000001",
+    email="operator@example.com",
+    display_name="Operator",
+    profile_type="admin",
+    status="active",
+    assigned_platform_account_id=None,
+    accessible_platform_account_ids=["6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"],
+    allowed_actions=[],
+    restricted_actions=[],
+    last_login_at="2026-05-27T04:00:00Z",
+)
 
 
 class PortfolioTests(unittest.TestCase):
@@ -225,3 +242,184 @@ class PortfolioTests(unittest.TestCase):
             snapshot.warnings,
         )
         self.assertNotIn("access-token", snapshot.model_dump_json())
+
+    def test_refresh_broker_credential_portfolio_uses_stored_schwab_route(
+        self,
+    ) -> None:
+        class SchwabGatewayStub:
+            def fetch_account_positions(
+                self,
+                *,
+                access_token: str,
+                account_hash: str,
+            ):
+                self.access_token = access_token
+                self.account_hash = account_hash
+                return (
+                    SchwabAccountRecord(
+                        account_id="123456789",
+                        currency="USD",
+                        equity=250000,
+                        cash=50000,
+                        buying_power=100000,
+                        status="MARGIN",
+                    ),
+                    [
+                        SchwabPositionRecord(
+                            symbol="AAPL",
+                            quantity=10,
+                            market_value=1852.5,
+                            average_entry_price=150,
+                        )
+                    ],
+                    ProviderRequestMetadataResponse(
+                        provider="SCHWAB",
+                        provider_environment="live",
+                        request_id="schwab-account-live-hash-ira",
+                        endpoint="/accounts/hash-ira",
+                        requested_at="2026-06-07T14:00:00Z",
+                        raw_payload_stored=False,
+                    ),
+                    [],
+                )
+
+        def fake_material(
+            profile: UserProfileResponse,
+            platform_account_id: str,
+            *,
+            broker_credential_id: str | None = None,
+        ) -> BrokerCredentialSecretMaterial:
+            self.assertEqual(profile.user_id, PROFILE.user_id)
+            self.assertEqual(
+                platform_account_id,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            )
+            self.assertEqual(
+                broker_credential_id,
+                "11111111-1111-1111-1111-111111111111",
+            )
+            return BrokerCredentialSecretMaterial(
+                broker_credential_id="11111111-1111-1111-1111-111111111111",
+                connected_broker_account_id="22222222-2222-2222-2222-222222222222",
+                provider="schwab",
+                environment="live",
+                provider_account_id="hash-ira",
+                status="pending_validation",
+                is_default=True,
+                primary_key="schwab-app-key",
+                secondary_secret=(
+                    '{"app_secret":"schwab-app-secret",'
+                    '"refresh_token":"schwab-refresh-token"}'
+                ),
+            )
+
+        def fake_refresh(
+            *,
+            app_key: str,
+            app_secret: str,
+            refresh_token: str,
+        ) -> SchwabOAuthTokens:
+            self.assertEqual(app_key, "schwab-app-key")
+            self.assertEqual(app_secret, "schwab-app-secret")
+            self.assertEqual(refresh_token, "schwab-refresh-token")
+            return SchwabOAuthTokens(
+                access_token="new-access-token",
+                refresh_token="schwab-refresh-token",
+                token_type="Bearer",
+                expires_in=1800,
+                refresh_token_expires_in=None,
+                scope=None,
+            )
+
+        gateway = SchwabGatewayStub()
+        with (
+            patch("app.portfolio.get_broker_credential_secret_material", fake_material),
+            patch("app.portfolio.refresh_schwab_access_token", fake_refresh),
+        ):
+            snapshot = refresh_broker_credential_portfolio(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                "11111111-1111-1111-1111-111111111111",
+                schwab_gateway=gateway,
+            )
+
+        self.assertEqual(gateway.access_token, "new-access-token")
+        self.assertEqual(gateway.account_hash, "hash-ira")
+        self.assertEqual(
+            snapshot.connected_financial_account_id,
+            "22222222-2222-2222-2222-222222222222",
+        )
+        self.assertEqual(snapshot.provider, "Charles Schwab")
+        self.assertEqual(snapshot.source, "schwab_account_sync")
+        self.assertNotIn("schwab-refresh-token", snapshot.model_dump_json())
+        self.assertNotIn("new-access-token", snapshot.model_dump_json())
+
+    def test_refresh_broker_credential_rejects_invalid_schwab_secret_material(
+        self,
+    ) -> None:
+        def fake_material(*_args, **_kwargs) -> BrokerCredentialSecretMaterial:
+            return BrokerCredentialSecretMaterial(
+                broker_credential_id="11111111-1111-1111-1111-111111111111",
+                connected_broker_account_id="22222222-2222-2222-2222-222222222222",
+                provider="schwab",
+                environment="live",
+                provider_account_id="hash-ira",
+                status="pending_validation",
+                is_default=True,
+                primary_key="schwab-app-key",
+                secondary_secret="not-json",
+            )
+
+        with patch(
+            "app.portfolio.get_broker_credential_secret_material",
+            fake_material,
+        ):
+            with self.assertRaises(HTTPException) as error:
+                refresh_broker_credential_portfolio(
+                    PROFILE,
+                    "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                    "11111111-1111-1111-1111-111111111111",
+                )
+
+        self.assertEqual(error.exception.status_code, 503)
+        self.assertEqual(
+            error.exception.detail,
+            "SCHWAB_CREDENTIAL_MATERIAL_INVALID",
+        )
+
+    def test_sync_broker_credential_endpoint_returns_portfolio_snapshot(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        snapshot = build_portfolio_snapshot(
+            platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            connected_financial_account_id="22222222-2222-2222-2222-222222222222",
+            provider="Charles Schwab",
+            provider_environment="live_read_only",
+            total_equity=250000,
+            cash_balance=50000,
+            positions=[PortfolioPosition("AAPL", 10, 1852.5, 150)],
+            as_of=datetime(2026, 6, 7, 14, 0, tzinfo=UTC),
+            source="schwab_account_sync",
+        )
+        calls: list[tuple[str, str]] = []
+
+        def fake_sync(profile, platform_account_id, broker_credential_id):
+            calls.append((platform_account_id, broker_credential_id))
+            return snapshot
+
+        with patch("app.main.refresh_broker_credential_portfolio", fake_sync):
+            response = client.post(
+                "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+                "broker-credentials/11111111-1111-1111-1111-111111111111/sync"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            calls,
+            [
+                (
+                    "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                    "11111111-1111-1111-1111-111111111111",
+                )
+            ],
+        )
+        self.assertEqual(response.json()["provider"], "Charles Schwab")

@@ -57,7 +57,11 @@ from app.paper_orders import (
     reconcile_paper_order,
     submit_paper_order,
 )
-from app.portfolio import refresh_alpaca_portfolio, sample_current_portfolio
+from app.portfolio import (
+    refresh_alpaca_portfolio,
+    refresh_broker_credential_portfolio,
+    sample_current_portfolio,
+)
 from app.rbac import Role, require_account_access, require_account_role
 from app.schemas import (
     AccountSettingsResponse,
@@ -471,6 +475,23 @@ def connect_robinhood_account(
 def broker_credentials(platform_account_id: str) -> list[BrokerCredentialResponse]:
     profile = current_user_profile()
     return list_broker_credentials(profile, platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/sync",
+    response_model=PortfolioSnapshotResponse,
+    dependencies=ACCOUNT_OPERATOR_DEPENDENCIES,
+)
+def sync_broker_credential(
+    platform_account_id: str,
+    broker_credential_id: str,
+) -> PortfolioSnapshotResponse:
+    profile = current_user_profile()
+    return refresh_broker_credential_portfolio(
+        profile,
+        platform_account_id,
+        broker_credential_id,
+    )
 
 
 @app.get(

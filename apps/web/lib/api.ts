@@ -379,6 +379,18 @@ export const stakesApi = {
       `/accounts/${accountId}/broker-credentials`,
       { token },
     ),
+  syncBrokerCredential: (
+    accountId: string,
+    brokerCredentialId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PortfolioSnapshot>(
+      `/accounts/${accountId}/broker-credentials/${brokerCredentialId}/sync`,
+      {
+        method: "POST",
+        token,
+      },
+    ),
   brokerFallbackPolicy: (accountId: string, token?: string | null) =>
     apiFetch<BrokerFallbackPolicy>(
       `/accounts/${accountId}/broker-fallback-policy`,

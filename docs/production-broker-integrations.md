@@ -42,13 +42,18 @@ Current API endpoints:
 - `POST /accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect`
   remains available for direct server-side connect flows that already know the
   selected account hashes.
+- `POST /accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/sync`
+  resolves a stored broker credential server-side, refreshes the Schwab access
+  token, fetches `/accounts/{hash}?fields=positions`, and returns a normalized
+  portfolio snapshot for the selected Schwab account route.
 
 Schwab production access is live-only for this integration. The backend has
 adapter primitives for token refresh, market data, account balance/position
 normalization, and account-hash-scoped order submit, replace, cancel, and fetch
-calls. Automated strategy routing must remain disabled until stored-credential
-retrieval, preview mapping, reconciliation, audit persistence, and live-trading
-safety gates are wired end to end.
+calls. Stored credential retrieval is wired for read-only portfolio sync through
+the provider-neutral broker credential route. Automated strategy routing must
+remain disabled until preview mapping, reconciliation, audit persistence,
+rotated-token persistence, and live-trading safety gates are wired end to end.
 
 Market data is handled server-side through the Schwab market data API base URL
 configured by `SCHWAB_MARKET_DATA_API_URL`. The adapter refreshes an access
@@ -82,15 +87,15 @@ routes.
 
 ## Balance sync
 
-Stored broker credentials are not shown as live balances until a provider sync
-adapter uses the selected route. The sync job should resolve the default or
-explicitly selected credential, refresh or sign the provider request, fetch
-accounts/holdings/balances, persist a portfolio snapshot, and return only
-balance metadata to the browser. Raw secrets remain in Supabase Vault.
+Stored Schwab broker credentials can be used for on-demand live balance sync via
+the broker credential sync route. The backend resolves the explicit credential,
+decrypts the Vault-backed app key, app secret, and refresh token through a
+service-role RPC, refreshes a Schwab access token, fetches the selected account
+hash, and returns only normalized balance metadata to the browser. Raw secrets
+remain in Supabase Vault.
 
 The Schwab adapter can fetch `/accounts/{hash}?fields=positions`, normalize cash,
 equity, buying power, and equity positions into the shared portfolio snapshot
 shape, and warn when non-equity positions cannot fit the current stock/cash
-portfolio model. It still requires the caller to supply a valid access token and
-account hash; Supabase Vault credential decryption and persisted snapshot writes
-are separate wiring steps.
+portfolio model. Persisted snapshot writes and scheduled sync jobs are still
+separate wiring steps.

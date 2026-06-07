@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -38,6 +39,19 @@ VALIDATION_COLUMNS = (
 )
 
 
+@dataclass(frozen=True)
+class BrokerCredentialSecretMaterial:
+    broker_credential_id: str
+    connected_broker_account_id: str
+    provider: str
+    environment: str
+    provider_account_id: str | None
+    status: str
+    is_default: bool
+    primary_key: str
+    secondary_secret: str
+
+
 def list_broker_credentials(
     profile: UserProfileResponse,
     platform_account_id: str,
@@ -55,6 +69,38 @@ def list_broker_credentials(
         )
     _raise_credential_store_error(response)
     return [_credential_from_row(row) for row in response.json()]
+
+
+def get_broker_credential_secret_material(
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    *,
+    broker_credential_id: str | None = None,
+    connected_broker_account_id: str | None = None,
+    provider: str | None = None,
+    environment: str | None = None,
+) -> BrokerCredentialSecretMaterial:
+    _require_profile_store()
+    with _client() as client:
+        response = client.post(
+            "/rest/v1/rpc/get_broker_credential_secret_material",
+            json={
+                "p_supabase_user_id": profile.user_id,
+                "p_platform_account_id": platform_account_id,
+                "p_broker_credential_id": broker_credential_id,
+                "p_connected_broker_account_id": connected_broker_account_id,
+                "p_provider": provider,
+                "p_environment": environment,
+            },
+        )
+    _raise_credential_store_error(response)
+    row = _optional_single_row(response.json())
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail="BROKER_CREDENTIAL_SECRET_MATERIAL_NOT_FOUND",
+        )
+    return _secret_material_from_row(row)
 
 
 def validate_alpaca_broker_credential(
@@ -414,6 +460,37 @@ def _validation_from_row(row: dict[str, Any]) -> BrokerCredentialValidationRespo
         request_metadata=ProviderRequestMetadataResponse(**row["request_metadata"]),
         created_at=row["created_at"],
     )
+
+
+def _secret_material_from_row(row: dict[str, Any]) -> BrokerCredentialSecretMaterial:
+    return BrokerCredentialSecretMaterial(
+        broker_credential_id=row["broker_credential_id"],
+        connected_broker_account_id=row["connected_broker_account_id"],
+        provider=row["provider"],
+        environment=row["environment"],
+        provider_account_id=row.get("provider_account_id"),
+        status=row["status"],
+        is_default=bool(row["is_default"]),
+        primary_key=row["primary_key"],
+        secondary_secret=row["secondary_secret"],
+    )
+
+
+def _optional_single_row(payload: Any) -> dict[str, Any] | None:
+    if isinstance(payload, list):
+        if not payload:
+            return None
+        row = payload[0]
+    else:
+        row = payload
+    if row is None:
+        return None
+    if not isinstance(row, dict):
+        raise HTTPException(
+            status_code=503,
+            detail="SUPABASE_CREDENTIAL_STORE_UNAVAILABLE",
+        )
+    return row
 
 
 def _single_row(payload: Any) -> dict[str, Any]:

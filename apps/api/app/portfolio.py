@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
+
+from fastapi import HTTPException
 
 from app.alpaca import (
     AlpacaPaperTradingGateway,
@@ -12,9 +15,15 @@ from app.schemas import (
     PortfolioHoldingResponse,
     PortfolioSnapshotResponse,
     ProviderRequestMetadataResponse,
+    UserProfileResponse,
 )
 from app.schwab import (
     SchwabPortfolioGateway,
+    refresh_schwab_access_token,
+)
+from app.supabase_broker_credentials import (
+    BrokerCredentialSecretMaterial,
+    get_broker_credential_secret_material,
 )
 
 
@@ -199,6 +208,64 @@ def refresh_schwab_portfolio(
         extra_warnings=warnings,
         source="schwab_account_sync",
     )
+
+
+def refresh_broker_credential_portfolio(
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    broker_credential_id: str,
+    *,
+    schwab_gateway: SchwabPortfolioGateway | None = None,
+) -> PortfolioSnapshotResponse:
+    material = get_broker_credential_secret_material(
+        profile,
+        platform_account_id,
+        broker_credential_id=broker_credential_id,
+    )
+    if material.provider != "schwab" or material.environment != "live":
+        raise HTTPException(
+            status_code=422,
+            detail="BROKER_CREDENTIAL_SYNC_NOT_SUPPORTED",
+        )
+
+    app_secret, refresh_token = _schwab_oauth_secret_values(material)
+    if not material.provider_account_id:
+        raise HTTPException(
+            status_code=503,
+            detail="SCHWAB_CREDENTIAL_ACCOUNT_HASH_MISSING",
+        )
+    tokens = refresh_schwab_access_token(
+        app_key=material.primary_key,
+        app_secret=app_secret,
+        refresh_token=refresh_token,
+    )
+    return refresh_schwab_portfolio(
+        platform_account_id,
+        material.connected_broker_account_id,
+        access_token=tokens.access_token,
+        account_hash=material.provider_account_id,
+        gateway=schwab_gateway,
+    )
+
+
+def _schwab_oauth_secret_values(
+    material: BrokerCredentialSecretMaterial,
+) -> tuple[str, str]:
+    try:
+        payload = json.loads(material.secondary_secret)
+    except json.JSONDecodeError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="SCHWAB_CREDENTIAL_MATERIAL_INVALID",
+        ) from error
+    app_secret = payload.get("app_secret")
+    refresh_token = payload.get("refresh_token")
+    if not isinstance(app_secret, str) or not isinstance(refresh_token, str):
+        raise HTTPException(
+            status_code=503,
+            detail="SCHWAB_CREDENTIAL_MATERIAL_INVALID",
+        )
+    return app_secret, refresh_token
 
 
 def sample_current_portfolio(platform_account_id: str) -> PortfolioSnapshotResponse:
