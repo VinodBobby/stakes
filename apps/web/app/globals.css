@@ -1706,6 +1706,73 @@ code {
   padding: 10px;
 }
 
+.oauth-link {
+  color: var(--foreground);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.schwab-account-selection {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.schwab-account-selection-list {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.schwab-account-selection-row {
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: 20px minmax(140px, 1fr) minmax(160px, 1fr) auto;
+  min-width: 0;
+  padding: 10px;
+}
+
+.schwab-selection-control,
+.schwab-default-choice {
+  align-items: center;
+  display: flex;
+}
+
+.schwab-selection-control input,
+.schwab-default-choice input {
+  min-height: 16px;
+  padding: 0;
+  width: 16px;
+}
+
+.schwab-account-label,
+.schwab-account-selection-row label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.schwab-account-label strong {
+  overflow-wrap: anywhere;
+}
+
+.schwab-account-label small,
+.schwab-account-selection-row label span {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.schwab-account-selection-row .schwab-default-choice {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+}
+
 .linked-balance-section {
   display: grid;
   gap: 12px;
@@ -1964,6 +2031,16 @@ code {
     max-width: none;
     position: static;
     width: 100%;
+  }
+
+  .schwab-account-selection-row {
+    align-items: start;
+    grid-template-columns: 20px minmax(0, 1fr);
+  }
+
+  .schwab-account-selection-row label,
+  .schwab-default-choice {
+    grid-column: 2;
   }
 
   .nav-list {
