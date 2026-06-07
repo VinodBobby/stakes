@@ -3958,7 +3958,10 @@ export default function Home() {
                 />
               )}
               {activeScreenId === "paper-orders" && (
-                <PaperOrdersScreen deployments={accountDeployments} />
+                <PaperOrdersScreen
+                  deployments={accountDeployments}
+                  onNavigate={setActiveScreenId}
+                />
               )}
               {activeScreenId === "paper-order-detail" && (
                 <PaperOrderDetailScreen deployment={accountDeployments[0]} />
@@ -13505,17 +13508,168 @@ function OrderApprovalScreen({
 }
 
 // Paper Orders Screen
-function PaperOrdersScreen({ deployments }: { deployments: Deployment[] }) {
+function PaperOrdersScreen({
+  deployments,
+  onNavigate,
+}: {
+  deployments: Deployment[];
+  onNavigate: (screen: ScreenId) => void;
+}) {
   const allOrders = deployments.flatMap((d) =>
-    d.paperOrders.map((o) => ({ ...o, strategyName: d.strategyName })),
+    d.paperOrders.map((o) => ({
+      ...o,
+      deploymentId: d.id,
+      strategyName: d.strategyName,
+    })),
   );
 
   if (allOrders.length === 0) {
     return <EmptyState label="No paper orders submitted yet." />;
   }
 
+  const openOrders = allOrders.filter(
+    (order) => order.status === "accepted" || order.status === "partially_filled",
+  );
+  const exceptionOrders = allOrders.filter(
+    (order) => order.status === "rejected" || order.status === "cancelled",
+  );
+  const filledOrders = allOrders.filter((order) => order.status === "filled");
+  const unreconciledOrders = allOrders.filter((order) => !order.reconciledAt);
+  const missingApprovalOrders = allOrders.filter(
+    (order) => !order.approverUserId,
+  );
+  const latestOrder = [...allOrders].sort(
+    (left, right) =>
+      new Date(right.submittedAt).getTime() - new Date(left.submittedAt).getTime(),
+  )[0];
+  const orderTriageItems: WorkflowReadinessItem[] = [
+    {
+      id: "queue-coverage",
+      label: "Queue coverage",
+      description: `${allOrders.length} submitted paper order${allOrders.length === 1 ? "" : "s"} are visible across ${deployments.length} deployment${deployments.length === 1 ? "" : "s"}.`,
+      status: allOrders.length > 0 ? "complete" : "blocked",
+      statusLabel: `${allOrders.length} orders`,
+      targetScreen: "paper-deployments",
+      actionLabel: "Review deployments",
+    },
+    {
+      id: "active-orders",
+      label: "Active orders",
+      description:
+        openOrders.length === 0
+          ? "No accepted or partially filled orders are waiting in the queue."
+          : `${openOrders.length} order${openOrders.length === 1 ? "" : "s"} need fill monitoring.`,
+      status: openOrders.length === 0 ? "complete" : "pending",
+      statusLabel: openOrders.length === 0 ? "clear" : `${openOrders.length} open`,
+      targetScreen: "paper-order-detail",
+      actionLabel: "Open order detail",
+    },
+    {
+      id: "exceptions",
+      label: "Exceptions",
+      description:
+        exceptionOrders.length === 0
+          ? "No rejected or cancelled paper orders are in the current queue."
+          : `${exceptionOrders.length} rejected or cancelled order${exceptionOrders.length === 1 ? "" : "s"} need review.`,
+      status: exceptionOrders.length === 0 ? "complete" : "blocked",
+      statusLabel:
+        exceptionOrders.length === 0
+          ? "none"
+          : `${exceptionOrders.length} exceptions`,
+      targetScreen: "paper-order-detail",
+      actionLabel: "Review exceptions",
+    },
+    {
+      id: "reconciliation",
+      label: "Reconciliation",
+      description:
+        unreconciledOrders.length === 0
+          ? `${filledOrders.length} filled order${filledOrders.length === 1 ? "" : "s"} reconciled.`
+          : `${unreconciledOrders.length} order${unreconciledOrders.length === 1 ? "" : "s"} still need reconciliation.`,
+      status: unreconciledOrders.length === 0 ? "complete" : "pending",
+      statusLabel:
+        unreconciledOrders.length === 0
+          ? "reconciled"
+          : `${unreconciledOrders.length} pending`,
+      targetScreen: "paper-order-detail",
+      actionLabel: "Open reconciliation",
+    },
+    {
+      id: "approval-lineage",
+      label: "Approval lineage",
+      description:
+        missingApprovalOrders.length === 0
+          ? "Every queued order has an approver recorded."
+          : `${missingApprovalOrders.length} order${missingApprovalOrders.length === 1 ? "" : "s"} are missing approver lineage.`,
+      status: missingApprovalOrders.length === 0 ? "complete" : "blocked",
+      statusLabel:
+        missingApprovalOrders.length === 0 ? "complete" : "missing",
+      targetScreen: "order-approval",
+      actionLabel: "Review approval",
+    },
+  ];
+  const nextOrderTriageItem = orderTriageItems.find(
+    (item) => item.status !== "complete",
+  );
+
   return (
     <div className="stack">
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Paper Orders Queue Triage</h3>
+            <p className="body-copy">
+              Prioritize active fills, exceptions, reconciliation gaps, and
+              approval lineage before audit review.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={`${openOrders.length} active`}
+              tone={openOrders.length > 0 ? "neutral" : "good"}
+            />
+            <StatusChip
+              label={`${exceptionOrders.length} exceptions`}
+              tone={exceptionOrders.length > 0 ? "warn" : "good"}
+            />
+          </div>
+        </div>
+        <div className="paper-order-triage-grid">
+          {orderTriageItems.map((item) => (
+            <button
+              className={`paper-order-triage-card ${item.status}`}
+              key={item.id}
+              onClick={() => onNavigate(item.targetScreen)}
+              type="button"
+            >
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </button>
+          ))}
+        </div>
+        <div className="paper-order-triage-footer">
+          <span>
+            {nextOrderTriageItem
+              ? `Next: ${nextOrderTriageItem.label} - ${nextOrderTriageItem.statusLabel}`
+              : `Queue clear for audit review. Latest order: ${latestOrder.clientOrderId}.`}
+          </span>
+          {nextOrderTriageItem && (
+            <button
+              onClick={() => onNavigate(nextOrderTriageItem.targetScreen)}
+              type="button"
+            >
+              {nextOrderTriageItem.actionLabel}
+            </button>
+          )}
+        </div>
+      </section>
+
       <section className="surface">
         <h3>Paper Orders List</h3>
         <div className="table paper-orders-table">
