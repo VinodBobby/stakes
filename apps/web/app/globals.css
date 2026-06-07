@@ -580,6 +580,8 @@ code {
 }
 
 .workflow-stepper {
+  --workflow-icon-size: 44px;
+  --workflow-icon-gutter: calc(var(--workflow-icon-size) / 2);
   display: flex;
   flex-wrap: nowrap;
   gap: 0;
@@ -587,7 +589,7 @@ code {
   margin: 0;
   min-width: 0;
   overflow-x: auto;
-  padding: 4px 0 6px;
+  padding: 8px 0 6px;
   scrollbar-width: thin;
 }
 
@@ -596,8 +598,8 @@ code {
   --workflow-step-bg: #616161;
   --workflow-step-border: #616161;
   --workflow-step-line: #616161;
-  flex: 0 0 118px;
-  min-width: 118px;
+  flex: 1 1 0;
+  min-width: 72px;
   position: relative;
 }
 
@@ -619,10 +621,10 @@ code {
   background: var(--workflow-step-line);
   content: "";
   height: 3px;
-  left: calc(50% + 26px);
+  left: calc(50% + var(--workflow-icon-gutter));
   position: absolute;
-  right: calc(-50% + 26px);
-  top: 25px;
+  right: calc(-50% + var(--workflow-icon-gutter));
+  top: calc(8px + var(--workflow-icon-gutter) - 1.5px);
   z-index: 0;
 }
 
@@ -650,7 +652,7 @@ code {
 }
 
 .workflow-step.is-selected button {
-  background: var(--panel-soft);
+  background: transparent;
 }
 
 .workflow-step-icon {
@@ -661,20 +663,20 @@ code {
   box-shadow: 0 1px 2px rgb(42 36 32 / 12%);
   color: #ffffff;
   display: inline-flex;
-  height: 52px;
+  height: var(--workflow-icon-size);
   justify-content: center;
-  width: 52px;
+  width: var(--workflow-icon-size);
 }
 
 .workflow-step.is-selected .workflow-step-icon {
   outline: 2px solid var(--workflow-step-main);
-  outline-offset: 3px;
+  outline-offset: 4px;
 }
 
 .workflow-step-icon svg {
   fill: currentColor;
-  height: 24px;
-  width: 24px;
+  height: clamp(13px, calc(var(--workflow-icon-size) * 0.48), 21px);
+  width: clamp(13px, calc(var(--workflow-icon-size) * 0.48), 21px);
 }
 
 .workflow-step-copy {
@@ -684,15 +686,8 @@ code {
   min-width: 0;
 }
 
-.workflow-step-copy span {
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
-}
-
 .workflow-step-copy strong {
+  color: var(--workflow-step-main);
   font-size: 13px;
   font-weight: 700;
   line-height: 1.2;
@@ -766,8 +761,10 @@ code {
 }
 
 .workflow-step-detail-status button {
+  font-size: 13px;
   min-height: 30px;
   padding: 0 12px;
+  box-shadow: none;
 }
 
 .compact-readiness-grid {
@@ -4177,7 +4174,15 @@ code {
   }
 
   .workflow-stepper {
-    padding: 3px 0 4px;
+    --workflow-icon-size: clamp(
+      24px,
+      calc((100cqw - 8px) / var(--workflow-step-count) - 4px),
+      44px
+    );
+    --workflow-icon-gutter: calc(var(--workflow-icon-size) / 2);
+    container-type: inline-size;
+    overflow-x: hidden;
+    padding: 5px 0 4px;
     scrollbar-width: none;
   }
 
@@ -4186,34 +4191,34 @@ code {
   }
 
   .workflow-step {
-    flex-basis: 44px;
-    min-width: 44px;
+    flex: 1 1 0;
+    min-width: 0;
   }
 
   .workflow-step:not(:last-child)::after {
-    left: calc(50% + 17px);
-    right: calc(-50% + 17px);
-    top: 17px;
+    left: calc(50% + var(--workflow-icon-gutter));
+    right: calc(-50% + var(--workflow-icon-gutter));
+    top: calc(5px + var(--workflow-icon-gutter) - 1.5px);
   }
 
   .workflow-step button {
     gap: 0;
-    min-height: 44px;
-    padding: 0 2px;
+    min-height: calc(var(--workflow-icon-size) + 8px);
+    padding: 0 1px;
   }
 
   .workflow-step-icon {
-    height: 34px;
-    width: 34px;
+    height: var(--workflow-icon-size);
+    width: var(--workflow-icon-size);
   }
 
   .workflow-step.is-selected .workflow-step-icon {
-    outline-offset: 2px;
+    outline-offset: 3px;
   }
 
   .workflow-step-icon svg {
-    height: 17px;
-    width: 17px;
+    height: clamp(13px, calc(var(--workflow-icon-size) * 0.48), 21px);
+    width: clamp(13px, calc(var(--workflow-icon-size) * 0.48), 21px);
   }
 
   .workflow-step-copy {

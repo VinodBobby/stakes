@@ -34,6 +34,10 @@ import type {
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
 import {
+  WorkflowReadinessStepper,
+  type WorkflowReadinessStepperItem,
+} from "../components/WorkflowReadinessStepper";
+import {
   type AccountSettings,
   type AlertSummary,
   type BacktestEquityCurvePoint,
@@ -391,15 +395,7 @@ type Job = {
   resultSummary?: Record<string, string>;
 };
 
-type WorkflowReadinessItem = {
-  id: string;
-  label: string;
-  description: string;
-  status: "complete" | "blocked" | "pending";
-  statusLabel: string;
-  targetScreen: ScreenId;
-  actionLabel: string;
-};
+type WorkflowReadinessItem = WorkflowReadinessStepperItem<ScreenId>;
 
 type ExecutionPreflightGate = {
   id: string;
@@ -4155,8 +4151,9 @@ function WorkflowReadinessPanel({
 }) {
   const completedCount = items.filter((item) => item.status === "complete").length;
   const blockedCount = items.filter((item) => item.status === "blocked").length;
-  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
-  const selectedItem = items.find((item) => item.id === selectedItemId);
+  const blockerLabel = `${blockedCount} ${
+    blockedCount === 1 ? "blocker" : "blockers"
+  }`;
 
   return (
     <section className="readiness-panel" aria-label="Workflow readiness">
@@ -4171,113 +4168,13 @@ function WorkflowReadinessPanel({
             tone={completedCount === items.length ? "good" : "neutral"}
           />
           <StatusChip
-            label={`${blockedCount} blockers`}
+            label={blockerLabel}
             tone={blockedCount > 0 ? "warn" : "good"}
           />
         </div>
       </div>
-      <ol className="workflow-stepper">
-        {items.map((item, index) => (
-          <li
-            className={`workflow-step ${item.status}${
-              item.id === selectedItemId ? " is-selected" : ""
-            }`}
-            key={item.id}
-          >
-            <button
-              aria-label={`${item.label}: ${item.statusLabel}. ${item.description}`}
-              aria-expanded={item.id === selectedItemId}
-              onClick={() =>
-                setSelectedItemId((currentId) =>
-                  currentId === item.id ? null : item.id,
-                )
-              }
-              title={`${item.label}: ${item.statusLabel}`}
-              type="button"
-            >
-              <span className="workflow-step-icon" aria-hidden="true">
-                <WorkflowStepIcon id={item.id} status={item.status} />
-              </span>
-              <span className="workflow-step-copy">
-                <span>{index + 1}</span>
-                <strong>{item.label}</strong>
-              </span>
-            </button>
-          </li>
-        ))}
-      </ol>
-      {selectedItem && (
-        <div className={`workflow-step-detail ${selectedItem.status}`}>
-          <div className="workflow-step-detail-copy">
-            <span>Stage message</span>
-            <strong>{selectedItem.label}</strong>
-            <p>{selectedItem.description}</p>
-          </div>
-          <div className="workflow-step-detail-status">
-            <span>{selectedItem.statusLabel}</span>
-            <button
-              onClick={() => onNavigate(selectedItem.targetScreen)}
-              type="button"
-            >
-              {selectedItem.actionLabel}
-            </button>
-          </div>
-        </div>
-      )}
+      <WorkflowReadinessStepper items={items} onNavigate={onNavigate} />
     </section>
-  );
-}
-
-function WorkflowStepIcon({
-  id,
-  status,
-}: {
-  id: WorkflowReadinessItem["id"];
-  status: WorkflowReadinessItem["status"];
-}) {
-  if (status === "complete") {
-    return (
-      <svg viewBox="0 0 24 24" role="img">
-        <path d="M9.2 16.6 4.8 12.2l1.4-1.4 3.8 3.8 7.8-8 1.4 1.4-9.2 9.6z" />
-      </svg>
-    );
-  }
-
-  if (status === "blocked") {
-    return (
-      <svg viewBox="0 0 24 24" role="img">
-        <path d="M11 6h2v8h-2V6zm0 10h2v2h-2v-2z" />
-      </svg>
-    );
-  }
-
-  const pathById: Record<string, string> = {
-    account:
-      "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 8a7 7 0 0 1 14 0H5z",
-    "broker-route":
-      "M7 7h5v2H7a3 3 0 0 0 0 6h5v2H7A5 5 0 0 1 7 7zm5 4h6v2h-6v-2zm0 4h5a3 3 0 0 0 0-6h-5V7h5a5 5 0 0 1 0 10h-5v-2z",
-    "broker-validation":
-      "M12 3 19 6v5c0 4.4-2.8 7.4-7 9-4.2-1.6-7-4.6-7-9V6l7-3zm0 3.2L7 8.3V11c0 3 1.6 5.2 5 6.7 3.4-1.5 5-3.7 5-6.7V8.3l-5-2.1z",
-    balances:
-      "M5 19V9h3v10H5zm5 0V5h3v14h-3zm5 0v-7h3v7h-3z",
-    strategy:
-      "M6 9a3 3 0 1 1 2.8-4H15a3 3 0 1 1 0 2H8.8A3 3 0 0 1 6 9zm0 10a3 3 0 1 1 2.8-4H15a3 3 0 1 1 0 2H8.8A3 3 0 0 1 6 19z",
-    backtest:
-      "M4 18h16v2H4V4h2v11.2l4-4 3 3L19 8l1.4 1.4-7.4 7.4-3-3-4 4V18z",
-    confidence:
-      "m12 4 2.2 4.6 5 .7-3.6 3.6.9 5-4.5-2.4L7.5 18l.9-5-3.6-3.6 5-.7L12 4z",
-    risk:
-      "M12 3 19 6v5c0 4.4-2.8 7.4-7 9-4.2-1.6-7-4.6-7-9V6l7-3zm-1 5v5h2V8h-2zm0 7v2h2v-2h-2z",
-    preview:
-      "M6 3h9l3 3v15H6V3zm8 2H8v16h8V8h-2V5zm-4 7h4v2h-4v-2zm0 4h4v2h-4v-2z",
-    orders:
-      "M5 4h14v17l-2-1-2 1-2-1-2 1-2-1-2 1-2-1V4zm3 5h8V7H8v2zm0 4h8v-2H8v2zm0 4h5v-2H8v2z",
-  };
-
-  return (
-    <svg viewBox="0 0 24 24" role="img">
-      <path d={pathById[id] ?? pathById.account} />
-    </svg>
   );
 }
 
