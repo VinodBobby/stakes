@@ -4940,40 +4940,41 @@ function BrokerAccountOverlay({
         </div>
         {!selectedSetup ? (
           <div className="broker-provider-grid" aria-label="Broker providers">
-            {brokerIntegrationSetups.map((setup) => (
-              <button
-                className="broker-provider-card"
-                key={setup.provider}
-                onClick={() => setSelectedProvider(setup.provider)}
-                type="button"
-              >
-                <span>{setup.supportedEnvironments.join(" / ")}</span>
-                <strong>{setup.label}</strong>
-                <small>{setup.tradingScope}</small>
-                <div className="broker-capability-row">
-                  {brokerCapabilitySummary.map((capability) => {
-                    const available = setup.capabilities.includes(capability);
-                    return (
-                      <StatusChip
-                        key={capability}
-                        label={`${
-                          brokerCapabilityAvailabilityCopy[capability].pending
-                        }: ${available ? "Available now" : "Not enabled yet"}`}
-                        tone={available ? "good" : "neutral"}
-                      />
-                    );
-                  })}
-                </div>
-                <em>
-                  {
-                    brokerCredentials.filter(
-                      (credential) => credential.provider === setup.provider,
-                    ).length
-                  }{" "}
-                  saved
-                </em>
-              </button>
-            ))}
+            {brokerIntegrationSetups.map((setup) => {
+              const availableCapabilities = brokerCapabilitySummary.filter(
+                (capability) => setup.capabilities.includes(capability),
+              ).length;
+              const savedCount = brokerCredentials.filter(
+                (credential) => credential.provider === setup.provider,
+              ).length;
+              return (
+                <button
+                  className="broker-provider-card"
+                  key={setup.provider}
+                  onClick={() => setSelectedProvider(setup.provider)}
+                  type="button"
+                >
+                  <div className="broker-provider-card-head">
+                    <strong>{setup.label}</strong>
+                    <span className="broker-provider-env">
+                      {setup.supportedEnvironments.join(" / ")}
+                    </span>
+                  </div>
+                  <p className="broker-provider-scope">{setup.tradingScope}</p>
+                  <div className="broker-provider-card-foot">
+                    <span className="broker-provider-meta">
+                      {availableCapabilities} of {brokerCapabilitySummary.length}{" "}
+                      features
+                    </span>
+                    {savedCount > 0 && (
+                      <span className="broker-provider-saved">
+                        {savedCount} saved
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         ) : (
           <div className="broker-detail-workspace">

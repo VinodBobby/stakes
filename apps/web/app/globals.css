@@ -57,16 +57,29 @@ button {
   border: 1px solid var(--foreground);
   border-radius: 999px;
   color: var(--background);
-  min-height: 36px;
-  padding: 0 12px;
+  font-weight: 600;
+  min-height: 38px;
+  padding: 0 18px;
+  box-shadow: 0 1px 2px rgb(42 36 32 / 12%);
   transition:
     background 180ms ease,
     border-color 180ms ease,
+    box-shadow 180ms ease,
     color 180ms ease;
 }
 
 button:hover {
   background: #2a2420;
+  box-shadow: 0 4px 10px rgb(42 36 32 / 16%);
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent-strong, var(--foreground));
+  outline-offset: 2px;
+}
+
+button:disabled {
+  box-shadow: none;
 }
 
 input,
@@ -1269,9 +1282,18 @@ code {
 }
 
 .status-stack {
+  align-items: center;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.status-stack button {
+  margin-left: 6px;
+}
+
+.status-stack button:only-child {
+  margin-left: 0;
 }
 
 .status-chip {
@@ -1376,9 +1398,11 @@ code {
 }
 
 .action-row {
+  align-items: center;
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
+  margin-top: 4px;
 }
 
 .action-row button:nth-child(n + 2) {
@@ -1413,7 +1437,7 @@ code {
 
 .secondary-action {
   background: #ffffff;
-  border-color: var(--border);
+  border-color: var(--foreground);
   color: var(--foreground);
 }
 
@@ -1446,14 +1470,18 @@ code {
   border: 1px dashed var(--border);
   border-radius: 4px;
   display: flex;
-  gap: 14px;
+  gap: 24px;
   justify-content: space-between;
-  padding: 16px;
+  padding: 20px;
 }
 
 .broker-empty-state div {
   display: grid;
   gap: 4px;
+}
+
+.broker-empty-state button {
+  flex-shrink: 0;
 }
 
 .account-overlay-backdrop {
@@ -1573,26 +1601,57 @@ code {
 }
 
 .broker-provider-card {
-  background: transparent;
+  background: var(--panel);
   border-color: var(--border);
-  border-radius: 4px;
+  border-radius: 8px;
   color: var(--foreground);
   display: grid;
-  gap: 6px;
-  min-height: 136px;
-  padding: 12px;
+  gap: 10px;
+  min-height: 128px;
+  padding: 16px;
   text-align: left;
+  transition:
+    background 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    transform 120ms ease;
 }
 
 .broker-provider-card:hover,
 .broker-provider-card.is-active {
   background: var(--panel-soft);
   border-color: var(--foreground);
+  box-shadow: 0 8px 22px rgb(42 36 32 / 10%);
+  transform: translateY(-1px);
 }
 
-.broker-provider-card span,
-.broker-provider-card small,
-.broker-provider-card em,
+.broker-provider-card-head {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  justify-content: space-between;
+}
+
+.broker-provider-card strong {
+  font-size: 16px;
+  line-height: 1.2;
+}
+
+.broker-provider-env {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.broker-provider-scope {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+  margin: 0;
+}
+
 .broker-scope-block span,
 .broker-requirements > span,
 .broker-context-strip span {
@@ -1602,21 +1661,34 @@ code {
   line-height: 1.35;
 }
 
-.broker-provider-card strong {
-  font-size: 15px;
-  line-height: 1.2;
+.broker-provider-card-foot {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  margin-top: auto;
+  padding-top: 4px;
 }
 
-.broker-provider-card small {
-  display: block;
+.broker-provider-meta {
+  color: var(--muted);
+  font-size: 12px;
 }
 
-.broker-provider-card em {
-  background: #ffffff;
+.broker-provider-saved {
+  background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 999px;
-  justify-self: start;
-  padding: 4px 8px;
+  color: var(--foreground);
+  font-size: 11px;
+  font-weight: 650;
+  padding: 3px 9px;
+}
+
+.broker-provider-card:hover .broker-provider-saved,
+.broker-provider-card.is-active .broker-provider-saved {
+  background: #ffffff;
 }
 
 .broker-capability-row {
