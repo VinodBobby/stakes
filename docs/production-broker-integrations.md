@@ -43,14 +43,21 @@ Current API endpoints:
   remains available for direct server-side connect flows that already know the
   selected account hashes.
 
-Schwab production access is live-only for this integration. Automated order
-routing must remain disabled until server-side token refresh, account sync,
-preview, order placement, and reconciliation are implemented.
+Schwab production access is live-only for this integration. The backend has
+adapter primitives for token refresh, market data, and account-hash-scoped order
+submit, replace, cancel, and fetch calls. Automated strategy routing must remain
+disabled until account sync, preview mapping, reconciliation, audit persistence,
+and live-trading safety gates are wired end to end.
 
 Market data is handled server-side through the Schwab market data API base URL
 configured by `SCHWAB_MARKET_DATA_API_URL`. The adapter refreshes an access
 token from the stored OAuth app and refresh token, calls price history, and
 normalizes bars plus request metadata without storing raw provider payloads.
+
+Schwab order placement is quantity-based and uses the selected account hash. The
+adapter builds a single-leg equity market order payload for `/accounts/{hash}/orders`
+and normalizes returned order status metadata, but it is not exposed to the UI or
+strategy execution flow yet.
 
 ## Robinhood Crypto
 

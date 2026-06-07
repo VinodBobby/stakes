@@ -15,6 +15,7 @@ from app.schemas import (
 from app.schwab import (
     SchwabMarketDataGateway,
     SchwabOAuthTokens,
+    SchwabTradingGateway,
     build_schwab_oauth_start,
     exchange_schwab_authorization_code,
     fetch_schwab_account_numbers,
@@ -403,6 +404,243 @@ class SchwabOAuthTests(unittest.TestCase):
             {
                 "code": "SCHWAB_PRICE_HISTORY_FAILED",
                 "provider_status_code": 401,
+            },
+        )
+
+    def test_trading_gateway_submits_equity_market_order(self) -> None:
+        class SchwabClientStub:
+            posts: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                url: str,
+                json: dict[str, object],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                self.__class__.posts.append(
+                    {"url": url, "json": json, "headers": headers}
+                )
+                return httpx.Response(
+                    201,
+                    headers={
+                        "Location": (
+                            "https://api.schwabapi.com/trader/v1/accounts/"
+                            "hash-ira/orders/100012345"
+                        )
+                    },
+                    request=httpx.Request("POST", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            record, metadata = SchwabTradingGateway().submit_order(
+                access_token="access-token",
+                account_hash="hash-ira",
+                client_order_id="client-order-1",
+                symbol="aapl",
+                side="buy",
+                quantity=12.5,
+            )
+
+        post = SchwabClientStub.posts[0]
+        self.assertEqual(
+            post["url"],
+            "https://api.schwabapi.com/trader/v1/accounts/hash-ira/orders",
+        )
+        self.assertEqual(post["headers"]["Authorization"], "Bearer access-token")
+        self.assertEqual(
+            post["json"],
+            {
+                "orderType": "MARKET",
+                "session": "NORMAL",
+                "duration": "DAY",
+                "orderStrategyType": "SINGLE",
+                "orderLegCollection": [
+                    {
+                        "instruction": "BUY",
+                        "quantity": 12.5,
+                        "instrument": {
+                            "symbol": "AAPL",
+                            "assetType": "EQUITY",
+                        },
+                    }
+                ],
+            },
+        )
+        self.assertEqual(record.provider_order_id, "100012345")
+        self.assertEqual(record.client_order_id, "client-order-1")
+        self.assertEqual(record.account_hash, "hash-ira")
+        self.assertEqual(record.symbol, "AAPL")
+        self.assertEqual(record.status, "accepted")
+        self.assertEqual(metadata.provider, "SCHWAB")
+        self.assertEqual(metadata.endpoint, "/accounts/hash-ira/orders")
+        self.assertNotIn("access-token", str(metadata))
+
+    def test_trading_gateway_replaces_and_cancels_order(self) -> None:
+        class SchwabClientStub:
+            puts: list[dict[str, object]] = []
+            deletes: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def put(
+                self,
+                url: str,
+                json: dict[str, object],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                self.__class__.puts.append(
+                    {"url": url, "json": json, "headers": headers}
+                )
+                return httpx.Response(200, request=httpx.Request("PUT", url))
+
+            def delete(self, url: str, headers: dict[str, str]) -> httpx.Response:
+                self.__class__.deletes.append({"url": url, "headers": headers})
+                return httpx.Response(200, request=httpx.Request("DELETE", url))
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            replace_metadata = SchwabTradingGateway().replace_order(
+                access_token="access-token",
+                account_hash="hash-ira",
+                provider_order_id="100012345",
+                symbol="AAPL",
+                side="sell",
+                quantity=5,
+            )
+            cancel_metadata = SchwabTradingGateway().cancel_order(
+                access_token="access-token",
+                account_hash="hash-ira",
+                provider_order_id="100012345",
+            )
+
+        self.assertEqual(
+            SchwabClientStub.puts[0]["url"],
+            "https://api.schwabapi.com/trader/v1/accounts/hash-ira/orders/100012345",
+        )
+        self.assertEqual(
+            SchwabClientStub.puts[0]["json"]["orderLegCollection"][0]["instruction"],
+            "SELL",
+        )
+        self.assertEqual(
+            SchwabClientStub.deletes[0]["url"],
+            "https://api.schwabapi.com/trader/v1/accounts/hash-ira/orders/100012345",
+        )
+        self.assertEqual(replace_metadata.endpoint, cancel_metadata.endpoint)
+        self.assertIn("replace", replace_metadata.request_id)
+        self.assertIn("cancel", cancel_metadata.request_id)
+
+    def test_trading_gateway_fetches_and_normalizes_order(self) -> None:
+        class SchwabClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(self, url: str, headers: dict[str, str]) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json={
+                        "orderId": 100012345,
+                        "clientOrderId": "client-order-1",
+                        "status": "FILLED",
+                        "enteredTime": "2026-06-07T14:00:00Z",
+                        "closeTime": "2026-06-07T14:01:00Z",
+                        "filledQuantity": 10,
+                        "averageFillPrice": 185.25,
+                        "orderLegCollection": [
+                            {
+                                "instruction": "BUY",
+                                "quantity": 10,
+                                "instrument": {
+                                    "symbol": "AAPL",
+                                    "assetType": "EQUITY",
+                                },
+                            }
+                        ],
+                    },
+                    request=httpx.Request("GET", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            record, metadata = SchwabTradingGateway().fetch_order(
+                access_token="access-token",
+                account_hash="hash-ira",
+                provider_order_id="100012345",
+            )
+
+        self.assertEqual(record.provider_order_id, "100012345")
+        self.assertEqual(record.client_order_id, "client-order-1")
+        self.assertEqual(record.symbol, "AAPL")
+        self.assertEqual(record.side, "buy")
+        self.assertEqual(record.quantity, 10)
+        self.assertEqual(record.status, "filled")
+        self.assertEqual(record.filled_quantity, 10)
+        self.assertEqual(record.filled_average_price, 185.25)
+        self.assertEqual(record.filled_at, "2026-06-07T14:01:00Z")
+        self.assertEqual(
+            metadata.endpoint,
+            "/accounts/hash-ira/orders/100012345",
+        )
+
+    def test_trading_gateway_reports_provider_failure(self) -> None:
+        class SchwabClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                url: str,
+                json: dict[str, object],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    403,
+                    json={"message": "Forbidden"},
+                    request=httpx.Request("POST", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            with self.assertRaises(HTTPException) as error:
+                SchwabTradingGateway().submit_order(
+                    access_token="access-token",
+                    account_hash="hash-ira",
+                    client_order_id="client-order-1",
+                    symbol="AAPL",
+                    side="buy",
+                    quantity=10,
+                )
+
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertEqual(
+            error.exception.detail,
+            {
+                "code": "SCHWAB_ORDER_SUBMIT_FAILED",
+                "provider_status_code": 403,
             },
         )
 

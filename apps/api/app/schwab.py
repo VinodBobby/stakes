@@ -9,7 +9,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from threading import Lock
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 import httpx
@@ -51,6 +51,27 @@ class SchwabBarRecord:
     symbol: str
     timestamp: str
     close: float
+
+
+@dataclass(frozen=True)
+class SchwabOrderRecord:
+    provider_order_id: str
+    client_order_id: str | None
+    account_hash: str
+    symbol: str
+    side: Literal["buy", "sell"]
+    quantity: float
+    filled_quantity: float
+    filled_average_price: float | None
+    status: Literal[
+        "accepted",
+        "filled",
+        "partially_filled",
+        "rejected",
+        "cancelled",
+    ]
+    submitted_at: str
+    filled_at: str | None
 
 
 _oauth_exchange_store: dict[str, SchwabOAuthExchange] = {}
@@ -294,6 +315,149 @@ class SchwabMarketDataGateway:
         )
 
 
+class SchwabTradingGateway:
+    def submit_order(
+        self,
+        *,
+        access_token: str,
+        account_hash: str,
+        client_order_id: str,
+        symbol: str,
+        side: Literal["buy", "sell"],
+        quantity: float,
+        order_type: Literal["MARKET"] = "MARKET",
+        duration: Literal["DAY"] = "DAY",
+        session: Literal["NORMAL"] = "NORMAL",
+    ) -> tuple[SchwabOrderRecord, ProviderRequestMetadataResponse]:
+        if quantity <= 0:
+            raise HTTPException(status_code=422, detail="SCHWAB_ORDER_QUANTITY_INVALID")
+        normalized_symbol = _normalize_symbol(symbol)
+        endpoint = f"/accounts/{account_hash}/orders"
+        body = _equity_order_payload(
+            symbol=normalized_symbol,
+            side=side,
+            quantity=quantity,
+            order_type=order_type,
+            duration=duration,
+            session=session,
+        )
+        with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
+            response = client.post(
+                f"{settings.schwab_trader_api_url}{endpoint}",
+                json=body,
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                },
+            )
+        if not response.is_success:
+            raise _schwab_provider_error("SCHWAB_ORDER_SUBMIT_FAILED", response)
+
+        provider_order_id = _order_id_from_response(response)
+        record = SchwabOrderRecord(
+            provider_order_id=provider_order_id,
+            client_order_id=client_order_id,
+            account_hash=account_hash,
+            symbol=normalized_symbol,
+            side=side,
+            quantity=quantity,
+            filled_quantity=0,
+            filled_average_price=None,
+            status="accepted",
+            submitted_at=_timestamp(datetime.now(UTC)),
+            filled_at=None,
+        )
+        return (
+            record,
+            _order_request_metadata("submit", account_hash, provider_order_id),
+        )
+
+    def replace_order(
+        self,
+        *,
+        access_token: str,
+        account_hash: str,
+        provider_order_id: str,
+        symbol: str,
+        side: Literal["buy", "sell"],
+        quantity: float,
+        order_type: Literal["MARKET"] = "MARKET",
+        duration: Literal["DAY"] = "DAY",
+        session: Literal["NORMAL"] = "NORMAL",
+    ) -> ProviderRequestMetadataResponse:
+        if quantity <= 0:
+            raise HTTPException(status_code=422, detail="SCHWAB_ORDER_QUANTITY_INVALID")
+        endpoint = f"/accounts/{account_hash}/orders/{provider_order_id}"
+        body = _equity_order_payload(
+            symbol=_normalize_symbol(symbol),
+            side=side,
+            quantity=quantity,
+            order_type=order_type,
+            duration=duration,
+            session=session,
+        )
+        with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
+            response = client.put(
+                f"{settings.schwab_trader_api_url}{endpoint}",
+                json=body,
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                },
+            )
+        if not response.is_success:
+            raise _schwab_provider_error("SCHWAB_ORDER_REPLACE_FAILED", response)
+        return _order_request_metadata("replace", account_hash, provider_order_id)
+
+    def cancel_order(
+        self,
+        *,
+        access_token: str,
+        account_hash: str,
+        provider_order_id: str,
+    ) -> ProviderRequestMetadataResponse:
+        endpoint = f"/accounts/{account_hash}/orders/{provider_order_id}"
+        with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
+            response = client.delete(
+                f"{settings.schwab_trader_api_url}{endpoint}",
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Accept": "application/json",
+                },
+            )
+        if not response.is_success:
+            raise _schwab_provider_error("SCHWAB_ORDER_CANCEL_FAILED", response)
+        return _order_request_metadata("cancel", account_hash, provider_order_id)
+
+    def fetch_order(
+        self,
+        *,
+        access_token: str,
+        account_hash: str,
+        provider_order_id: str,
+    ) -> tuple[SchwabOrderRecord, ProviderRequestMetadataResponse]:
+        endpoint = f"/accounts/{account_hash}/orders/{provider_order_id}"
+        with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
+            response = client.get(
+                f"{settings.schwab_trader_api_url}{endpoint}",
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Accept": "application/json",
+                },
+            )
+        if response.status_code == 404:
+            raise HTTPException(status_code=404, detail="PROVIDER_ORDER_NOT_FOUND")
+        if not response.is_success:
+            raise _schwab_provider_error("SCHWAB_ORDER_FETCH_FAILED", response)
+
+        return (
+            _order_from_payload(response.json(), account_hash),
+            _order_request_metadata("fetch", account_hash, provider_order_id),
+        )
+
+
 def create_schwab_oauth_exchange(
     *,
     profile: UserProfileResponse,
@@ -421,6 +585,123 @@ def _parse_price_history_payload(
     return bars
 
 
+def _equity_order_payload(
+    *,
+    symbol: str,
+    side: Literal["buy", "sell"],
+    quantity: float,
+    order_type: Literal["MARKET"],
+    duration: Literal["DAY"],
+    session: Literal["NORMAL"],
+) -> dict[str, Any]:
+    return {
+        "orderType": order_type,
+        "session": session,
+        "duration": duration,
+        "orderStrategyType": "SINGLE",
+        "orderLegCollection": [
+            {
+                "instruction": "BUY" if side == "buy" else "SELL",
+                "quantity": quantity,
+                "instrument": {
+                    "symbol": symbol,
+                    "assetType": "EQUITY",
+                },
+            }
+        ],
+    }
+
+
+def _order_from_payload(payload: Any, account_hash: str) -> SchwabOrderRecord:
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=502, detail="SCHWAB_ORDER_RESPONSE_INVALID")
+
+    leg = _first_order_leg(payload)
+    symbol = _normalize_symbol(str(_nested(leg, "instrument", "symbol") or ""))
+    side = _side_from_instruction(str(leg.get("instruction") or ""))
+    quantity = _float_or_none(leg.get("quantity")) or 0
+    filled_quantity = _float_or_none(payload.get("filledQuantity")) or 0
+    submitted_at = _string_or_none(payload.get("enteredTime")) or _timestamp(
+        datetime.now(UTC)
+    )
+    return SchwabOrderRecord(
+        provider_order_id=str(payload.get("orderId") or ""),
+        client_order_id=_string_or_none(payload.get("clientOrderId")),
+        account_hash=account_hash,
+        symbol=symbol,
+        side=side,
+        quantity=quantity,
+        filled_quantity=filled_quantity,
+        filled_average_price=_float_or_none(
+            payload.get("averageFillPrice") or payload.get("price")
+        ),
+        status=_map_order_status(str(payload.get("status") or "")),
+        submitted_at=submitted_at,
+        filled_at=_string_or_none(payload.get("closeTime")),
+    )
+
+
+def _first_order_leg(payload: dict[str, Any]) -> dict[str, Any]:
+    legs = payload.get("orderLegCollection")
+    if not isinstance(legs, list) or not legs or not isinstance(legs[0], dict):
+        raise HTTPException(status_code=502, detail="SCHWAB_ORDER_RESPONSE_INVALID")
+    return legs[0]
+
+
+def _nested(payload: dict[str, Any], *keys: str) -> Any:
+    current: Any = payload
+    for key in keys:
+        if not isinstance(current, dict):
+            return None
+        current = current.get(key)
+    return current
+
+
+def _side_from_instruction(instruction: str) -> Literal["buy", "sell"]:
+    normalized = instruction.upper()
+    if "SELL" in normalized:
+        return "sell"
+    return "buy"
+
+
+def _map_order_status(
+    status: str,
+) -> Literal["accepted", "filled", "partially_filled", "rejected", "cancelled"]:
+    normalized = status.upper()
+    if normalized == "FILLED":
+        return "filled"
+    if normalized in {"PARTIAL_FILL", "PARTIALLY_FILLED"}:
+        return "partially_filled"
+    if normalized in {"REJECTED", "EXPIRED"}:
+        return "rejected"
+    if normalized in {"CANCELED", "CANCELLED"}:
+        return "cancelled"
+    return "accepted"
+
+
+def _order_id_from_response(response: httpx.Response) -> str:
+    location = response.headers.get("Location") or response.headers.get("location")
+    if location:
+        return location.rstrip("/").split("/")[-1]
+    if response.content:
+        payload = response.json()
+        if isinstance(payload, dict):
+            order_id = payload.get("orderId") or payload.get("order_id")
+            if order_id is not None:
+                return str(order_id)
+    raise HTTPException(status_code=502, detail="SCHWAB_ORDER_ID_MISSING")
+
+
+def _schwab_provider_error(code: str, response: httpx.Response) -> HTTPException:
+    return HTTPException(
+        status_code=502,
+        detail={
+            "code": code,
+            "provider_status_code": response.status_code,
+        },
+    )
+
+
 def _price_history_request_metadata(
     symbol: str,
     start_date: str,
@@ -438,6 +719,26 @@ def _price_history_request_metadata(
             f"{frequency_type.lower()}-{frequency}-{normalized_start}-{normalized_end}"
         ),
         endpoint="/pricehistory",
+        requested_at=_timestamp(datetime.now(UTC)),
+        raw_payload_stored=False,
+    )
+
+
+def _order_request_metadata(
+    action: Literal["submit", "replace", "cancel", "fetch"],
+    account_hash: str,
+    provider_order_id: str,
+) -> ProviderRequestMetadataResponse:
+    endpoint = (
+        f"/accounts/{account_hash}/orders"
+        if action == "submit"
+        else f"/accounts/{account_hash}/orders/{provider_order_id}"
+    )
+    return ProviderRequestMetadataResponse(
+        provider="SCHWAB",
+        provider_environment="live",
+        request_id=f"schwab-orders-{action}-live-{provider_order_id}",
+        endpoint=endpoint,
         requested_at=_timestamp(datetime.now(UTC)),
         raw_payload_stored=False,
     )
