@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlencode, urlparse
 
 import httpx
 from fastapi import HTTPException
@@ -15,7 +16,10 @@ from nacl.exceptions import CryptoError
 from nacl.signing import SigningKey
 
 from app.config import settings
-from app.schemas import ProviderRequestMetadataResponse
+from app.schemas import (
+    ProviderRequestMetadataResponse,
+    RobinhoodCryptoDiscoveredAccountResponse,
+)
 
 
 @dataclass(frozen=True)
@@ -31,6 +35,12 @@ class RobinhoodCryptoSignedRequest:
     body: str
     headers: dict[str, str]
     request_metadata: ProviderRequestMetadataResponse
+
+
+@dataclass(frozen=True)
+class RobinhoodCryptoAccountDiscovery:
+    accounts: list[RobinhoodCryptoDiscoveredAccountResponse]
+    request_metadata: list[ProviderRequestMetadataResponse]
 
 
 class RobinhoodCryptoGateway:
@@ -118,6 +128,44 @@ class RobinhoodCryptoGateway:
             )
         return _json_response(response), signed_request.request_metadata
 
+    def fetch_accounts(
+        self,
+        *,
+        credentials: RobinhoodCryptoCredentials,
+        limit: int = 100,
+    ) -> RobinhoodCryptoAccountDiscovery:
+        path = _accounts_path(limit=limit)
+        accounts: list[RobinhoodCryptoDiscoveredAccountResponse] = []
+        request_metadata: list[ProviderRequestMetadataResponse] = []
+        visited_paths: set[str] = set()
+
+        while path:
+            if path in visited_paths:
+                raise HTTPException(
+                    status_code=502,
+                    detail="ROBINHOOD_CRYPTO_ACCOUNT_DISCOVERY_PAGINATION_INVALID",
+                )
+            visited_paths.add(path)
+            payload, metadata = self.request(
+                credentials=credentials,
+                method="GET",
+                path=path,
+            )
+            request_metadata.append(metadata)
+            parsed_accounts, next_path = _parse_accounts_payload(payload)
+            accounts.extend(parsed_accounts)
+            path = next_path
+
+        if not accounts:
+            raise HTTPException(
+                status_code=502,
+                detail="ROBINHOOD_CRYPTO_ACCOUNT_DISCOVERY_EMPTY",
+            )
+        return RobinhoodCryptoAccountDiscovery(
+            accounts=accounts,
+            request_metadata=request_metadata,
+        )
+
 
 def build_robinhood_crypto_signature(
     *,
@@ -132,6 +180,21 @@ def build_robinhood_crypto_signature(
     message = f"{api_key}{timestamp}{_normalize_path(path)}{method.upper()}{body}"
     signature = signing_key.sign(message.encode("utf-8")).signature
     return base64.b64encode(signature).decode("ascii")
+
+
+def discover_robinhood_crypto_accounts(
+    *,
+    api_key: str,
+    base64_private_key: str,
+    gateway: RobinhoodCryptoGateway | None = None,
+) -> RobinhoodCryptoAccountDiscovery:
+    adapter = gateway or RobinhoodCryptoGateway()
+    return adapter.fetch_accounts(
+        credentials=RobinhoodCryptoCredentials(
+            api_key=api_key,
+            base64_private_key=base64_private_key,
+        )
+    )
 
 
 def _signing_key(base64_private_key: str) -> SigningKey:
@@ -164,6 +227,71 @@ def _json_response(response: httpx.Response) -> dict[str, Any] | list[Any] | Non
     if isinstance(payload, dict | list):
         return payload
     raise HTTPException(status_code=502, detail="ROBINHOOD_CRYPTO_RESPONSE_INVALID")
+
+
+def _accounts_path(*, limit: int) -> str:
+    query = urlencode({"limit": str(limit)})
+    return f"/api/v2/crypto/trading/accounts/?{query}"
+
+
+def _parse_accounts_payload(
+    payload: dict[str, Any] | list[Any] | None,
+) -> tuple[list[RobinhoodCryptoDiscoveredAccountResponse], str | None]:
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=502,
+            detail="ROBINHOOD_CRYPTO_ACCOUNT_DISCOVERY_INVALID",
+        )
+    results = payload.get("results")
+    if not isinstance(results, list):
+        raise HTTPException(
+            status_code=502,
+            detail="ROBINHOOD_CRYPTO_ACCOUNT_DISCOVERY_INVALID",
+        )
+
+    accounts: list[RobinhoodCryptoDiscoveredAccountResponse] = []
+    for row in results:
+        if not isinstance(row, dict):
+            continue
+        account_number = _string_or_none(row.get("account_number"))
+        if account_number is None:
+            continue
+        last4 = account_number[-4:]
+        status = _string_or_none(row.get("status")) or "unknown"
+        accounts.append(
+            RobinhoodCryptoDiscoveredAccountResponse(
+                account_number=account_number,
+                account_number_last4=last4,
+                display_name=f"Robinhood Crypto account ****{last4}",
+                status=status,
+                buying_power=_string_or_none(row.get("buying_power")),
+                buying_power_currency=_string_or_none(
+                    row.get("buying_power_currency")
+                ),
+                fee_tier=_string_or_none(row.get("fee_tier")),
+            )
+        )
+    return accounts, _next_path(payload.get("next"))
+
+
+def _next_path(next_value: Any) -> str | None:
+    value = _string_or_none(next_value)
+    if value is None:
+        return None
+    parsed = urlparse(value)
+    if parsed.scheme or parsed.netloc:
+        path = parsed.path
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        return path
+    return _normalize_path(value)
+
+
+def _string_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
 
 
 def _request_metadata(

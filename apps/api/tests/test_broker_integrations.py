@@ -24,7 +24,11 @@ def test_broker_integration_setups_include_production_providers() -> None:
     }.issubset(set(setups["schwab"].capabilities))
     assert "live_trading" not in setups["schwab"].capabilities
     assert setups["robinhood"].supported_asset_classes == ["crypto"]
-    assert setups["robinhood"].capabilities == ["credential_storage"]
+    assert {
+        "credential_storage",
+        "credential_validation",
+        "account_discovery",
+    }.issubset(set(setups["robinhood"].capabilities))
     assert "portfolio_sync" not in setups["robinhood"].capabilities
     assert "order_submit" not in setups["robinhood"].capabilities
     assert "paper_trading" in setups["alpaca"].capabilities

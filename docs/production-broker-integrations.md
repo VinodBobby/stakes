@@ -120,6 +120,10 @@ Architecture support:
   signatures for `api_key + timestamp + path + method + body`, sends
   `x-api-key`, `x-signature`, and `x-timestamp`, and records provider request
   metadata without storing raw payloads.
+- Robinhood account discovery calls `GET /api/v2/crypto/trading/accounts/`,
+  follows paginated `next` links, returns selectable account numbers with
+  display-safe last-four labels, and never returns API key or private key
+  material.
 - Stored Robinhood Crypto credentials should resolve through the generic broker
   credential resolver without any paper fallback.
 

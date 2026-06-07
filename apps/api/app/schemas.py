@@ -217,6 +217,31 @@ class CreateRobinhoodBrokerCredentialRequest(BaseModel):
     is_default: bool = True
 
 
+class RobinhoodCryptoAccountDiscoveryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: Literal["live"] = "live"
+    api_key: SecretStr = Field(min_length=1)
+    base64_private_key: SecretStr = Field(min_length=1)
+
+
+class RobinhoodCryptoDiscoveredAccountResponse(BaseModel):
+    account_number: str
+    account_number_last4: str | None
+    display_name: str
+    status: str
+    buying_power: str | None = None
+    buying_power_currency: str | None = None
+    fee_tier: str | None = None
+
+
+class RobinhoodCryptoAccountDiscoveryResponse(BaseModel):
+    provider: Literal["robinhood"]
+    environment: Literal["live"]
+    accounts: list[RobinhoodCryptoDiscoveredAccountResponse]
+    request_metadata: list[ProviderRequestMetadataResponse]
+
+
 class BrokerCredentialFieldResponse(BaseModel):
     key: str
     label: str

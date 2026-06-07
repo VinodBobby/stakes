@@ -14,6 +14,8 @@ import type {
   CreateRobinhoodBrokerCredentialRequest,
   CreateSchwabBrokerCredentialRequest,
   CreateAutomationDeploymentRequest,
+  RobinhoodCryptoAccountDiscoveryRequest,
+  RobinhoodCryptoAccountDiscoveryResponse,
   ValidateAlpacaBrokerCredentialRequest,
   UpdateBrokerFallbackPolicyRequest,
   SchwabOAuthAccountDiscoveryRequest,
@@ -493,6 +495,15 @@ export const stakesApi = {
   ) =>
     apiFetch<BrokerCredential>(
       `/accounts/${accountId}/connected-accounts/robinhood/connect`,
+      { method: "POST", token, body },
+    ),
+  discoverRobinhoodCryptoAccounts: (
+    accountId: string,
+    body: RobinhoodCryptoAccountDiscoveryRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<RobinhoodCryptoAccountDiscoveryResponse>(
+      `/accounts/${accountId}/connected-accounts/robinhood/discover`,
       { method: "POST", token, body },
     ),
   currentPortfolio: (accountId: string, token?: string | null) =>

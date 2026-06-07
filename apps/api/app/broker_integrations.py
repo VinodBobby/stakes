@@ -151,6 +151,8 @@ def list_broker_integration_setups() -> list[BrokerIntegrationSetupResponse]:
             supported_asset_classes=["crypto"],
             capabilities=[
                 "credential_storage",
+                "credential_validation",
+                "account_discovery",
             ],
             official_docs_url="https://docs.robinhood.com/crypto/trading/",
             required_fields=[

@@ -63,6 +63,7 @@ from app.portfolio import (
     sample_current_portfolio,
 )
 from app.rbac import Role, require_account_access, require_account_role
+from app.robinhood_crypto import discover_robinhood_crypto_accounts
 from app.schemas import (
     AccountSettingsResponse,
     AccountSettingsUpdateRequest,
@@ -105,6 +106,8 @@ from app.schemas import (
     RetentionPolicyUpdateRequest,
     RiskCheckResponse,
     RiskPolicyResponse,
+    RobinhoodCryptoAccountDiscoveryRequest,
+    RobinhoodCryptoAccountDiscoveryResponse,
     SchwabOAuthAccountDiscoveryRequest,
     SchwabOAuthAccountDiscoveryResponse,
     SchwabOAuthConnectDiscoveredAccountsRequest,
@@ -450,6 +453,28 @@ def connect_schwab_oauth_accounts(
             accounts=request.accounts,
             default_account_hash=request.default_account_hash,
         ),
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/connected-accounts/robinhood/discover",
+    response_model=RobinhoodCryptoAccountDiscoveryResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def discover_robinhood_accounts(
+    platform_account_id: str,
+    request: RobinhoodCryptoAccountDiscoveryRequest,
+) -> RobinhoodCryptoAccountDiscoveryResponse:
+    current_user_profile()
+    discovery = discover_robinhood_crypto_accounts(
+        api_key=request.api_key.get_secret_value(),
+        base64_private_key=request.base64_private_key.get_secret_value(),
+    )
+    return RobinhoodCryptoAccountDiscoveryResponse(
+        provider="robinhood",
+        environment=request.environment,
+        accounts=discovery.accounts,
+        request_metadata=discovery.request_metadata,
     )
 
 

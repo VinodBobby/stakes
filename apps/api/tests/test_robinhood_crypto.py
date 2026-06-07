@@ -5,12 +5,19 @@ from unittest.mock import patch
 
 import httpx
 from app.config import settings
+from app.main import app
 from app.robinhood_crypto import (
+    RobinhoodCryptoAccountDiscovery,
     RobinhoodCryptoCredentials,
     RobinhoodCryptoGateway,
     build_robinhood_crypto_signature,
 )
+from app.schemas import (
+    ProviderRequestMetadataResponse,
+    RobinhoodCryptoDiscoveredAccountResponse,
+)
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from nacl.signing import SigningKey, VerifyKey
 
 PRIVATE_KEY_SEED = bytes(range(32))
@@ -24,12 +31,18 @@ BODY = '{"symbol":"BTC-USD","side":"buy"}'
 
 class RobinhoodCryptoSigningTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.original_auth_mode = settings.auth_mode
+        self.original_local_auth_token = settings.local_auth_token
         self.original_api_url = settings.robinhood_crypto_api_url
         self.original_timeout = settings.robinhood_crypto_api_timeout_seconds
+        settings.auth_mode = "local"
+        settings.local_auth_token = "local-test-token"
         settings.robinhood_crypto_api_url = "https://trading.robinhood.com"
         settings.robinhood_crypto_api_timeout_seconds = 10
 
     def tearDown(self) -> None:
+        settings.auth_mode = self.original_auth_mode
+        settings.local_auth_token = self.original_local_auth_token
         settings.robinhood_crypto_api_url = self.original_api_url
         settings.robinhood_crypto_api_timeout_seconds = self.original_timeout
 
@@ -201,6 +214,166 @@ class RobinhoodCryptoSigningTests(unittest.TestCase):
                 "provider_status_code": 403,
             },
         )
+
+    def test_gateway_discovers_paginated_accounts(self) -> None:
+        requested_at = datetime(2026, 1, 1, tzinfo=UTC)
+
+        class RobinhoodClientStub:
+            requests: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "RobinhoodClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def request(
+                self,
+                method: str,
+                url: str,
+                content: str | None,
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                self.__class__.requests.append(
+                    {
+                        "method": method,
+                        "url": url,
+                        "content": content,
+                        "headers": headers,
+                    }
+                )
+                if "cursor=page-2" in url:
+                    payload = {
+                        "next": None,
+                        "previous": None,
+                        "results": [
+                            {
+                                "account_number": "rh-crypto-2222",
+                                "status": "active",
+                                "buying_power": "42.00",
+                                "buying_power_currency": "USD",
+                                "fee_tier": "basic",
+                            }
+                        ],
+                    }
+                else:
+                    payload = {
+                        "next": (
+                            "https://trading.robinhood.com/api/v2/crypto/"
+                            "trading/accounts/?cursor=page-2"
+                        ),
+                        "previous": None,
+                        "results": [
+                            {
+                                "account_number": "rh-crypto-1111",
+                                "status": "active",
+                                "buying_power": "100.00",
+                                "buying_power_currency": "USD",
+                                "fee_tier": "basic",
+                            }
+                        ],
+                    }
+                return httpx.Response(
+                    200,
+                    json=payload,
+                    request=httpx.Request(method, url),
+                )
+
+        gateway = RobinhoodCryptoGateway(now=lambda: requested_at)
+
+        with patch("app.robinhood_crypto.httpx.Client", RobinhoodClientStub):
+            discovery = gateway.fetch_accounts(
+                credentials=RobinhoodCryptoCredentials(
+                    api_key=API_KEY,
+                    base64_private_key=BASE64_PRIVATE_KEY,
+                )
+            )
+
+        self.assertEqual(
+            [account.account_number for account in discovery.accounts],
+            ["rh-crypto-1111", "rh-crypto-2222"],
+        )
+        self.assertEqual(
+            [account.display_name for account in discovery.accounts],
+            [
+                "Robinhood Crypto account ****1111",
+                "Robinhood Crypto account ****2222",
+            ],
+        )
+        self.assertEqual(len(discovery.request_metadata), 2)
+        self.assertEqual(
+            discovery.request_metadata[0].endpoint,
+            "/api/v2/crypto/trading/accounts/?limit=100",
+        )
+        self.assertEqual(
+            discovery.request_metadata[1].endpoint,
+            "/api/v2/crypto/trading/accounts/?cursor=page-2",
+        )
+        self.assertEqual(RobinhoodClientStub.requests[0]["content"], None)
+        self.assertIn(
+            "x-signature",
+            RobinhoodClientStub.requests[0]["headers"],
+        )
+
+    def test_discovery_route_returns_accounts_without_credentials(self) -> None:
+        client = TestClient(
+            app,
+            headers={"Authorization": "Bearer local-test-token"},
+        )
+
+        def fake_discovery(
+            *,
+            api_key: str,
+            base64_private_key: str,
+        ) -> RobinhoodCryptoAccountDiscovery:
+            self.assertEqual(api_key, API_KEY)
+            self.assertEqual(base64_private_key, BASE64_PRIVATE_KEY)
+            return RobinhoodCryptoAccountDiscovery(
+                accounts=[
+                    RobinhoodCryptoDiscoveredAccountResponse(
+                        account_number="rh-crypto-1111",
+                        account_number_last4="1111",
+                        display_name="Robinhood Crypto account ****1111",
+                        status="active",
+                        buying_power="100.00",
+                        buying_power_currency="USD",
+                        fee_tier="basic",
+                    )
+                ],
+                request_metadata=[
+                    ProviderRequestMetadataResponse(
+                        provider="ROBINHOOD",
+                        provider_environment="live",
+                        request_id="robinhood-crypto-live-get-test",
+                        endpoint="/api/v2/crypto/trading/accounts/?limit=100",
+                        requested_at="2026-01-01T00:00:00Z",
+                        raw_payload_stored=False,
+                    )
+                ],
+            )
+
+        with patch("app.main.discover_robinhood_crypto_accounts", fake_discovery):
+            response = client.post(
+                "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+                "connected-accounts/robinhood/discover",
+                json={
+                    "api_key": API_KEY,
+                    "base64_private_key": BASE64_PRIVATE_KEY,
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["provider"], "robinhood")
+        self.assertEqual(
+            payload["accounts"][0]["display_name"],
+            "Robinhood Crypto account ****1111",
+        )
+        self.assertNotIn(API_KEY, response.text)
+        self.assertNotIn(BASE64_PRIVATE_KEY, response.text)
 
 
 if __name__ == "__main__":
