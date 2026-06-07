@@ -756,6 +756,25 @@ code {
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
 }
 
+.portfolio-decision-panel {
+  grid-column: 1 / -1;
+}
+
+.portfolio-decision-metrics {
+  margin-top: 12px;
+}
+
+.portfolio-decision-readiness {
+  margin-top: 12px;
+}
+
+.portfolio-decision-footer,
+.portfolio-decision-empty {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
 .holding-list,
 .portfolio-stat-list,
 .guardrail-list {

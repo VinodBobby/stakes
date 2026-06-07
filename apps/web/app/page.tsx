@@ -4387,6 +4387,26 @@ function PortfolioManagementScreen({
   const failedJobs = jobs.filter((job) => job.status === "failed").length;
   const latestConfidence = strategies[0]?.latestConfidence;
   const normalizedHoldings = connectedAccounts.flatMap(getNormalizedHoldings);
+  const selectedStrategy =
+    strategies.find(
+      (strategy) => strategy.strategyType === "single_stock_vs_cash",
+    ) ?? strategies[0];
+  const selectedConnectedAccount =
+    connectedAccounts.find(
+      (connectedAccount) => connectedAccount.platformAccountId === account.id,
+    ) ?? connectedAccounts[0];
+  const portfolioDecision = selectedStrategy
+    ? buildSingleStockDecisionSummary(selectedStrategy, selectedConnectedAccount)
+    : undefined;
+  const portfolioDecisionReadinessItems = portfolioDecision
+    ? buildDecisionPreviewReadinessItems(portfolioDecision)
+    : [];
+  const portfolioDecisionBlockedCount =
+    portfolioDecisionReadinessItems.filter((item) => item.status === "blocked")
+      .length;
+  const portfolioDecisionReadyCount =
+    portfolioDecisionReadinessItems.filter((item) => item.status === "complete")
+      .length;
   const snapshots =
     apiSnapshots.length > 0
       ? apiSnapshots.map((snapshot) => ({
@@ -4520,6 +4540,149 @@ function PortfolioManagementScreen({
               View snapshots
             </button>
           </div>
+        </section>
+        <section className="surface portfolio-decision-panel">
+          <div className="panel-heading">
+            <div>
+              <h3>Current Decision Status</h3>
+              <p className="body-copy">
+                See whether the active strategy has enough portfolio context to
+                move toward an order preview.
+              </p>
+            </div>
+            <div className="status-stack">
+              <StatusChip
+                label={
+                  portfolioDecision?.orderIntentAllowed
+                    ? "Preview eligible"
+                    : portfolioDecision
+                      ? "Review needed"
+                      : "Not ready"
+                }
+                tone={
+                  portfolioDecision?.orderIntentAllowed
+                    ? "good"
+                    : portfolioDecisionBlockedCount > 0
+                      ? "warn"
+                      : "neutral"
+                }
+              />
+              {portfolioDecision && (
+                <StatusChip
+                  label={`${portfolioDecisionBlockedCount} blockers`}
+                  tone={portfolioDecisionBlockedCount > 0 ? "warn" : "good"}
+                />
+              )}
+            </div>
+          </div>
+          {portfolioDecision && selectedStrategy && selectedConnectedAccount ? (
+            <>
+              <div className="summary-grid portfolio-decision-metrics">
+                <Metric label="Strategy" value={selectedStrategy.name} />
+                <Metric
+                  label="Action"
+                  value={
+                    <StatusChip
+                      label={portfolioDecision.action}
+                      tone={getDecisionTone(portfolioDecision.action)}
+                    />
+                  }
+                />
+                <Metric
+                  label="Stock drift"
+                  value={formatPercent(portfolioDecision.driftPct)}
+                />
+                <Metric
+                  label="Confidence"
+                  value={`${portfolioDecision.confidenceSnapshot.label} ${portfolioDecision.confidenceSnapshot.score}/100`}
+                />
+              </div>
+              <div className="decision-readiness-grid portfolio-decision-readiness">
+                {portfolioDecisionReadinessItems.map((item) => (
+                  <div
+                    className={`decision-readiness-card ${item.status}`}
+                    key={item.id}
+                  >
+                    <div>
+                      <strong>{item.label}</strong>
+                      <p>{item.description}</p>
+                    </div>
+                    <StatusChip
+                      label={item.statusLabel}
+                      tone={getReadinessTone(item.status)}
+                    />
+                  </div>
+                ))}
+              </div>
+              <div className="portfolio-decision-footer">
+                <div className="status-stack">
+                  <StatusChip
+                    label={`${portfolioDecisionReadyCount}/${portfolioDecisionReadinessItems.length} ready`}
+                    tone={
+                      portfolioDecisionReadyCount ===
+                      portfolioDecisionReadinessItems.length
+                        ? "good"
+                        : "neutral"
+                    }
+                  />
+                  {portfolioDecision.reasonCodes.map((reasonCode) => (
+                    <StatusChip key={reasonCode} label={reasonCode} />
+                  ))}
+                </div>
+                <div className="action-row">
+                  <button
+                    className="secondary-action"
+                    onClick={() => onNavigate("decision-workspace")}
+                    type="button"
+                  >
+                    Open decision workspace
+                  </button>
+                  <button
+                    className="secondary-action"
+                    onClick={() =>
+                      onNavigate(
+                        portfolioDecision.orderIntentAllowed
+                          ? "order-preview"
+                          : portfolioDecisionBlockedCount > 0
+                            ? "portfolio-snapshots"
+                            : "strategy-detail",
+                      )
+                    }
+                    type="button"
+                  >
+                    {portfolioDecision.orderIntentAllowed
+                      ? "Open order preview"
+                      : portfolioDecisionBlockedCount > 0
+                        ? "Review snapshots"
+                        : "Review strategy"}
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="portfolio-decision-empty">
+              <p className="body-copy">
+                A single-stock strategy and connected account are required
+                before the dashboard can compute decision readiness.
+              </p>
+              <div className="action-row">
+                <button
+                  className="secondary-action"
+                  onClick={() => onNavigate("strategy-builder")}
+                  type="button"
+                >
+                  Create strategy
+                </button>
+                <button
+                  className="secondary-action"
+                  onClick={() => onNavigate("connected-accounts")}
+                  type="button"
+                >
+                  Connect account
+                </button>
+              </div>
+            </div>
+          )}
         </section>
         <section className="surface">
           <div className="panel-heading">
