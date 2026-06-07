@@ -598,6 +598,7 @@ code {
   --workflow-step-bg: #616161;
   --workflow-step-border: #616161;
   --workflow-step-line: #616161;
+  --workflow-step-delay: 0ms;
   flex: 1 1 0;
   min-width: 72px;
   position: relative;
@@ -625,6 +626,7 @@ code {
   position: absolute;
   right: calc(-50% + var(--workflow-icon-gutter));
   top: calc(8px + var(--workflow-icon-gutter) - 1.5px);
+  transform-origin: left center;
   z-index: 0;
 }
 
@@ -695,6 +697,81 @@ code {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.workflow-step-icon,
+.workflow-step-copy strong {
+  animation: workflow-status-reveal 480ms ease-out both;
+  animation-delay: calc(140ms + var(--workflow-step-delay));
+}
+
+.workflow-step:not(:last-child)::after {
+  animation: workflow-connector-reveal 520ms ease-out both;
+  animation-delay: calc(280ms + var(--workflow-step-delay));
+}
+
+@keyframes workflow-status-reveal {
+  0% {
+    color: #757575;
+    opacity: 0.55;
+    transform: scale(0.72);
+  }
+
+  70% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+
+  100% {
+    color: var(--workflow-step-main);
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes workflow-connector-reveal {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+.workflow-step-icon {
+  animation-name: workflow-icon-status-reveal;
+}
+
+@keyframes workflow-icon-status-reveal {
+  0% {
+    background: #616161;
+    color: #ffffff;
+    opacity: 0.55;
+    transform: scale(0.72);
+  }
+
+  70% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+
+  100% {
+    background: var(--workflow-step-bg);
+    color: #ffffff;
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workflow-step-icon,
+  .workflow-step-copy strong,
+  .workflow-step:not(:last-child)::after {
+    animation: none;
+  }
 }
 
 .workflow-step-detail {
