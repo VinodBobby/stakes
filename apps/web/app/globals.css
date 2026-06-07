@@ -1133,6 +1133,57 @@ code {
   line-height: 1.4;
 }
 
+.approval-checklist-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.approval-checklist-card {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 10px;
+  grid-template-rows: 1fr auto;
+  min-width: 0;
+  padding: 12px;
+}
+
+.approval-checklist-card strong {
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.approval-checklist-card p {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+  margin: 5px 0 0;
+}
+
+.approval-acknowledgment {
+  align-items: flex-start;
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warning);
+  border-radius: 4px;
+  color: var(--foreground);
+  display: flex;
+  font-size: 13px;
+  gap: 10px;
+  line-height: 1.45;
+  padding: 12px;
+}
+
+.approval-acknowledgment input {
+  flex-shrink: 0;
+  margin-top: 2px;
+  min-height: 16px;
+  padding: 0;
+  width: 16px;
+}
+
 .settings-grid {
   display: grid;
   gap: 14px;
@@ -2590,6 +2641,7 @@ code {
   .broker-safety-grid,
   .broker-activation-grid,
   .execution-preflight-grid,
+  .approval-checklist-grid,
   .linked-balance-grid,
   .research-hero,
   .research-builder-grid,
@@ -2616,7 +2668,8 @@ code {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .execution-preflight-grid {
+  .execution-preflight-grid,
+  .approval-checklist-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -2656,6 +2709,7 @@ code {
   .broker-activation-grid,
   .broker-context-strip,
   .execution-preflight-grid,
+  .approval-checklist-grid,
   .linked-balance-grid,
   .form-grid,
   .data-list,

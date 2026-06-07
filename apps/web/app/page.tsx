@@ -10924,26 +10924,79 @@ function OrderApprovalScreen({
   strategy?: Strategy;
   profile: UserProfile;
 }) {
+  const [approvalAcknowledged, setApprovalAcknowledged] = useState(false);
+
   if (!strategy) {
     return <EmptyState label="No order preview available for approval." />;
   }
 
+  const previewId = `prev-${strategy.strategyVersionId}`;
+  const decisionRunId = `dec-${strategy.strategyVersionId}`;
+  const clientOrderId = `co-${previewId}`;
+  const approvalChecklist = [
+    {
+      id: "preview",
+      label: "Preview evidence",
+      description: `${previewId} is tied to ${decisionRunId}.`,
+      statusLabel: "reviewed",
+    },
+    {
+      id: "confidence",
+      label: "Confidence snapshot",
+      description: `${strategy.latestConfidence.label} confidence at ${strategy.latestConfidence.score}/100.`,
+      statusLabel: strategy.latestConfidence.status,
+    },
+    {
+      id: "risk",
+      label: "Risk controls",
+      description: `${strategy.riskRules.length} strategy risk rules remain attached to this order.`,
+      statusLabel: "attached",
+    },
+    {
+      id: "paper",
+      label: "Execution scope",
+      description: "Approval submits a paper order and does not authorize live-money execution.",
+      statusLabel: "paper only",
+    },
+  ];
+
   return (
     <div className="stack">
       <section className="surface">
-        <h3>Approval Confirmation</h3>
-        <p className="body-copy">
-          Review the order details below. By clicking approve, you confirm this
-          paper order for submission to Alpaca.
-        </p>
+        <div className="panel-heading">
+          <div>
+            <h3>Approval Confirmation</h3>
+            <p className="body-copy">
+              Review the evidence below and acknowledge the paper-order scope
+              before submission.
+            </p>
+          </div>
+          <StatusChip
+            label={approvalAcknowledged ? "acknowledged" : "acknowledgment required"}
+            tone={approvalAcknowledged ? "good" : "warn"}
+          />
+        </div>
+
+        <div className="approval-checklist-grid">
+          {approvalChecklist.map((item) => (
+            <div className="approval-checklist-card" key={item.id}>
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip label={item.statusLabel} tone="neutral" />
+            </div>
+          ))}
+        </div>
+
         <dl className="definition-list">
           <div>
             <dt>Preview ID</dt>
-            <dd>prev-{strategy.strategyVersionId}</dd>
+            <dd>{previewId}</dd>
           </div>
           <div>
             <dt>Decision run ID</dt>
-            <dd>dec-{strategy.strategyVersionId}</dd>
+            <dd>{decisionRunId}</dd>
           </div>
           <div>
             <dt>Strategy version ID</dt>
@@ -10962,6 +11015,14 @@ function OrderApprovalScreen({
             <dd>buy</dd>
           </div>
           <div>
+            <dt>Risk rules</dt>
+            <dd className="status-stack">
+              {strategy.riskRules.map((rule) => (
+                <StatusChip key={rule} label={rule} tone="neutral" />
+              ))}
+            </dd>
+          </div>
+          <div>
             <dt>Approver</dt>
             <dd>
               {profile.displayName} ({profile.userId})
@@ -10969,12 +11030,29 @@ function OrderApprovalScreen({
           </div>
           <div>
             <dt>Client order ID</dt>
-            <dd>co-prev-{strategy.strategyVersionId}</dd>
+            <dd>{clientOrderId}</dd>
           </div>
         </dl>
+
+        <label className="approval-acknowledgment">
+          <input
+            checked={approvalAcknowledged}
+            onChange={(event) => setApprovalAcknowledged(event.target.checked)}
+            type="checkbox"
+          />
+          <span>
+            I reviewed the preview, confidence snapshot, risk rules, and paper
+            execution scope for this order.
+          </span>
+        </label>
+
         <div className="action-row">
-          <button type="button">Approve and submit</button>
-          <button type="button">Cancel</button>
+          <button disabled={!approvalAcknowledged} type="button">
+            Approve and submit
+          </button>
+          <button className="secondary-action" type="button">
+            Cancel
+          </button>
         </div>
       </section>
     </div>
