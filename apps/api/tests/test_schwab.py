@@ -13,10 +13,12 @@ from app.schemas import (
     UserProfileResponse,
 )
 from app.schwab import (
+    SchwabMarketDataGateway,
     SchwabOAuthTokens,
     build_schwab_oauth_start,
     exchange_schwab_authorization_code,
     fetch_schwab_account_numbers,
+    refresh_schwab_access_token,
     verify_schwab_oauth_state,
 )
 from fastapi import HTTPException
@@ -66,6 +68,7 @@ class SchwabOAuthTests(unittest.TestCase):
         self.original_authorize_url = settings.schwab_oauth_authorize_url
         self.original_token_url = settings.schwab_oauth_token_url
         self.original_trader_api_url = settings.schwab_trader_api_url
+        self.original_market_data_api_url = settings.schwab_market_data_api_url
         self.original_exchange_ttl = settings.schwab_oauth_exchange_ttl_seconds
         settings.auth_mode = "local"
         settings.local_auth_token = "local-test-token"
@@ -75,6 +78,7 @@ class SchwabOAuthTests(unittest.TestCase):
         )
         settings.schwab_oauth_token_url = "https://api.schwabapi.com/v1/oauth/token"
         settings.schwab_trader_api_url = "https://api.schwabapi.com/trader/v1"
+        settings.schwab_market_data_api_url = "https://api.schwabapi.com/marketdata/v1"
         settings.schwab_oauth_exchange_ttl_seconds = 600
 
     def tearDown(self) -> None:
@@ -84,6 +88,7 @@ class SchwabOAuthTests(unittest.TestCase):
         settings.schwab_oauth_authorize_url = self.original_authorize_url
         settings.schwab_oauth_token_url = self.original_token_url
         settings.schwab_trader_api_url = self.original_trader_api_url
+        settings.schwab_market_data_api_url = self.original_market_data_api_url
         settings.schwab_oauth_exchange_ttl_seconds = self.original_exchange_ttl
 
     def test_oauth_start_builds_signed_authorization_url(self) -> None:
@@ -198,6 +203,61 @@ class SchwabOAuthTests(unittest.TestCase):
         self.assertEqual(post["headers"]["Authorization"], f"Basic {expected_auth}")
         self.assertEqual(tokens.refresh_token, "schwab-refresh-token")
 
+    def test_refresh_token_uses_basic_auth_and_preserves_refresh_token(self) -> None:
+        class SchwabClientStub:
+            posts: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                url: str,
+                data: dict[str, str],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                self.__class__.posts.append(
+                    {"url": url, "data": data, "headers": headers}
+                )
+                return httpx.Response(
+                    200,
+                    json={
+                        "access_token": "new-access-token",
+                        "token_type": "Bearer",
+                        "expires_in": 1800,
+                    },
+                    request=httpx.Request("POST", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            tokens = refresh_schwab_access_token(
+                app_key="schwab-client-id",
+                app_secret="schwab-client-secret",
+                refresh_token="stored-refresh-token",
+            )
+
+        expected_auth = base64.b64encode(
+            b"schwab-client-id:schwab-client-secret"
+        ).decode()
+        post = SchwabClientStub.posts[0]
+        self.assertEqual(post["url"], settings.schwab_oauth_token_url)
+        self.assertEqual(
+            post["data"],
+            {
+                "grant_type": "refresh_token",
+                "refresh_token": "stored-refresh-token",
+            },
+        )
+        self.assertEqual(post["headers"]["Authorization"], f"Basic {expected_auth}")
+        self.assertEqual(tokens.access_token, "new-access-token")
+        self.assertEqual(tokens.refresh_token, "stored-refresh-token")
+
     def test_account_discovery_fetches_hashes_and_masks_account_numbers(self) -> None:
         class SchwabClientStub:
             gets: list[dict[str, object]] = []
@@ -242,6 +302,109 @@ class SchwabOAuthTests(unittest.TestCase):
         self.assertEqual(accounts[1].account_hash, "hash-ira")
         self.assertIsNone(accounts[1].account_number_last4)
         self.assertNotIn("123456789", str(accounts))
+
+    def test_market_data_gateway_fetches_and_normalizes_price_history(self) -> None:
+        class SchwabClientStub:
+            gets: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                url: str,
+                params: dict[str, str],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                self.__class__.gets.append(
+                    {"url": url, "params": params, "headers": headers}
+                )
+                return httpx.Response(
+                    200,
+                    json={
+                        "symbol": "AAPL",
+                        "empty": False,
+                        "candles": [
+                            {"datetime": 1609783200000, "close": 129.41},
+                            {"datetime": "1641247200000", "close": "182.01"},
+                        ],
+                    },
+                    request=httpx.Request("GET", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            bars, metadata = SchwabMarketDataGateway().fetch_price_history(
+                access_token="access-token",
+                symbol="aapl",
+                start_date="2021-01-01",
+                end_date="2022-01-04",
+            )
+
+        get = SchwabClientStub.gets[0]
+        self.assertEqual(
+            get["url"],
+            "https://api.schwabapi.com/marketdata/v1/pricehistory",
+        )
+        self.assertEqual(get["headers"]["Authorization"], "Bearer access-token")
+        self.assertEqual(get["params"]["symbol"], "AAPL")
+        self.assertEqual(get["params"]["frequencyType"], "daily")
+        self.assertEqual(get["params"]["frequency"], "1")
+        self.assertEqual(get["params"]["needExtendedHoursData"], "false")
+        self.assertEqual([bar.symbol for bar in bars], ["AAPL", "AAPL"])
+        self.assertEqual([bar.close for bar in bars], [129.41, 182.01])
+        self.assertEqual(bars[0].timestamp, "2021-01-04T18:00:00Z")
+        self.assertEqual(metadata.provider, "SCHWAB")
+        self.assertEqual(metadata.provider_environment, "live")
+        self.assertEqual(metadata.endpoint, "/pricehistory")
+        self.assertFalse(metadata.raw_payload_stored)
+        self.assertNotIn("access-token", str(metadata))
+
+    def test_market_data_gateway_reports_provider_failure(self) -> None:
+        class SchwabClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                url: str,
+                params: dict[str, str],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    401,
+                    json={"message": "Unauthorized"},
+                    request=httpx.Request("GET", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            with self.assertRaises(HTTPException) as error:
+                SchwabMarketDataGateway().fetch_price_history(
+                    access_token="expired-access-token",
+                    symbol="AAPL",
+                    start_date="2021-01-01",
+                    end_date="2022-01-04",
+                )
+
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertEqual(
+            error.exception.detail,
+            {
+                "code": "SCHWAB_PRICE_HISTORY_FAILED",
+                "provider_status_code": 401,
+            },
+        )
 
     def test_oauth_connect_exchanges_code_and_stores_selected_accounts(self) -> None:
         client = TestClient(

@@ -67,6 +67,10 @@ class Settings:
             "SCHWAB_TRADER_API_URL",
             "https://api.schwabapi.com/trader/v1",
         ).rstrip("/")
+        self.schwab_market_data_api_url = os.getenv(
+            "SCHWAB_MARKET_DATA_API_URL",
+            "https://api.schwabapi.com/marketdata/v1",
+        ).rstrip("/")
         self.schwab_api_timeout_seconds = float(
             os.getenv("SCHWAB_API_TIMEOUT_SECONDS", "10")
         )

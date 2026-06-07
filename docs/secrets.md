@@ -52,6 +52,7 @@ Server-only values:
 | `SCHWAB_OAUTH_AUTHORIZE_URL` | API | Optional Schwab OAuth authorization endpoint override. Defaults to `https://api.schwabapi.com/v1/oauth/authorize`. |
 | `SCHWAB_OAUTH_TOKEN_URL` | API | Optional Schwab OAuth token endpoint override. Defaults to `https://api.schwabapi.com/v1/oauth/token`. |
 | `SCHWAB_TRADER_API_URL` | API | Optional Schwab Trader API base URL override. Defaults to `https://api.schwabapi.com/trader/v1`. |
+| `SCHWAB_MARKET_DATA_API_URL` | API | Optional Schwab market data API base URL override. Defaults to `https://api.schwabapi.com/marketdata/v1`. |
 | `SCHWAB_API_TIMEOUT_SECONDS` | API | Optional Schwab HTTP timeout. Defaults to `10`. |
 | `SCHWAB_OAUTH_STATE_TTL_SECONDS` | API | Optional Schwab OAuth state TTL. Defaults to `600`. |
 | `SCHWAB_OAUTH_EXCHANGE_TTL_SECONDS` | API | Optional TTL for short-lived server-side Schwab OAuth exchange tokens. Defaults to `600`. |

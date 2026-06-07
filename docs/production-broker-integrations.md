@@ -47,6 +47,11 @@ Schwab production access is live-only for this integration. Automated order
 routing must remain disabled until server-side token refresh, account sync,
 preview, order placement, and reconciliation are implemented.
 
+Market data is handled server-side through the Schwab market data API base URL
+configured by `SCHWAB_MARKET_DATA_API_URL`. The adapter refreshes an access
+token from the stored OAuth app and refresh token, calls price history, and
+normalizes bars plus request metadata without storing raw provider payloads.
+
 ## Robinhood Crypto
 
 Official docs: <https://docs.robinhood.com/crypto/trading/>
