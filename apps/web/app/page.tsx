@@ -5972,6 +5972,9 @@ function RobinhoodBrokerCredentialForm({
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [isSubmittingManual, setIsSubmittingManual] = useState(false);
+  const [activeStep, setActiveStep] = useState<"credentials" | "accounts">(
+    "credentials",
+  );
 
   async function discoverAccounts(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -5996,6 +5999,7 @@ function RobinhoodBrokerCredentialForm({
       setDefaultAccountNumber(nextSelections[0]?.accountNumber ?? "");
       const duplicateAccountNumbers =
         duplicateRobinhoodAccountNumbers(nextSelections);
+      setActiveStep("accounts");
       setStatus(
         duplicateAccountNumbers.length > 0
           ? "Duplicate Robinhood account numbers were returned. Refresh discovery before saving."
@@ -6053,6 +6057,7 @@ function RobinhoodBrokerCredentialForm({
       setDiscovery(null);
       setAccountSelections([]);
       setDefaultAccountNumber("");
+      setActiveStep("credentials");
       onSaved?.();
     } catch (error) {
       setStatus(
@@ -6091,6 +6096,7 @@ function RobinhoodBrokerCredentialForm({
       setDiscovery(null);
       setAccountSelections([]);
       setDefaultAccountNumber("");
+      setActiveStep("credentials");
       onSaved?.();
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Unable to save.");
@@ -6131,157 +6137,224 @@ function RobinhoodBrokerCredentialForm({
     Boolean(form.base64PrivateKey.trim()) &&
     !isConnecting;
 
+  const credentialsComplete =
+    Boolean(form.apiKey.trim()) && Boolean(form.base64PrivateKey.trim());
+  const completedSteps = new Set<string>();
+  if (credentialsComplete) {
+    completedSteps.add("credentials");
+  }
+  if (discovery) {
+    completedSteps.add("accounts");
+  }
+
   return (
     <form
-      className="credential-form"
+      className="credential-form onboarding-form"
       onSubmit={(event) => void discoverAccounts(event)}
     >
-      <div className="form-grid broker-form-grid">
-        <label>
-          <span>Route nickname</span>
-          <input
-            onChange={(event) =>
-              setForm((current) => ({ ...current, nickname: event.target.value }))
-            }
-            required
-            value={form.nickname}
-          />
-        </label>
-        <label>
-          <span>Manual account number</span>
-          <input
-            onChange={(event) =>
-              setForm((current) => ({
-                ...current,
-                accountNumber: event.target.value,
-              }))
-            }
-            value={form.accountNumber}
-          />
-        </label>
-        <label>
-          <span>API key</span>
-          <input
-            autoComplete="off"
-            onChange={(event) =>
-              setForm((current) => ({ ...current, apiKey: event.target.value }))
-            }
-            required
-            type="password"
-            value={form.apiKey}
-          />
-        </label>
-        <label>
-          <span>Base64 private key</span>
-          <input
-            autoComplete="off"
-            onChange={(event) =>
-              setForm((current) => ({
-                ...current,
-                base64PrivateKey: event.target.value,
-              }))
-            }
-            required
-            type="password"
-            value={form.base64PrivateKey}
-          />
-        </label>
-      </div>
-      <label className="checkbox-row">
-        <input
-          checked={form.isDefault}
-          onChange={(event) =>
-            setForm((current) => ({ ...current, isDefault: event.target.checked }))
-          }
-          type="checkbox"
-        />
-        <span>Default for manual Robinhood route</span>
-      </label>
-      <div className="action-row">
-        <button disabled={isDiscovering} type="submit">
-          {isDiscovering ? "Discovering" : "Discover accounts"}
-        </button>
-        <button
-          disabled={isSubmittingManual || !form.accountNumber.trim()}
-          onClick={() => void submitManualRoute()}
-          type="button"
-        >
-          {isSubmittingManual ? "Saving" : "Store manual route"}
-        </button>
-      </div>
-      {discovery && (
-        <div className="schwab-account-selection">
-          <div className="schwab-selection-summary">
-            <StatusChip
-              label={`${selectedAccounts.length} selected`}
-              tone={selectedAccounts.length > 0 ? "good" : "warn"}
-            />
-            <StatusChip
-              label={defaultIsSelected ? "Default selected" : "Default required"}
-              tone={defaultIsSelected ? "good" : "warn"}
-            />
-            {duplicateAccountNumbers.length > 0 && (
-              <StatusChip label="Duplicate account number" tone="warn" />
-            )}
+      <OnboardingStepper
+        activeStep={activeStep}
+        completedSteps={completedSteps}
+        steps={[
+          { id: "credentials", label: "API credentials" },
+          { id: "accounts", label: "Select accounts" },
+        ]}
+      />
+
+      {activeStep === "credentials" && (
+        <div className="onboarding-step-panel">
+          <div className="onboarding-step-intro">
+            <strong>Step 1 — Enter your Robinhood Crypto API keys</strong>
+            <p className="body-copy">
+              Generate an API key and base64 private key in Robinhood. You can
+              discover accounts automatically, or store a single route manually
+              with a known account number.
+            </p>
           </div>
-          <div className="schwab-account-selection-list">
-            {accountSelections.map((account) => (
-              <div
-                className="schwab-account-selection-row"
-                key={account.accountNumber}
-              >
-                <span className="schwab-selection-control">
-                  <input
-                    checked={account.selected}
-                    onChange={(event) =>
-                      updateAccountSelected(
-                        account.accountNumber,
-                        event.target.checked,
-                      )
-                    }
-                    title={`Select ${account.displayName}`}
-                    type="checkbox"
-                  />
-                </span>
-                <span className="schwab-account-label">
-                  <strong>{account.displayName}</strong>
-                  <small>{formatRobinhoodAccountIdentifier(account)}</small>
-                  <small>{formatRobinhoodAccountStatus(account)}</small>
-                </span>
-                <label>
-                  <span>Nickname</span>
-                  <input
-                    onChange={(event) =>
-                      updateAccountNickname(
-                        account.accountNumber,
-                        event.target.value,
-                      )
-                    }
-                    value={account.nickname}
-                  />
-                </label>
-                <label className="schwab-default-choice">
-                  <input
-                    checked={defaultAccountNumber === account.accountNumber}
-                    disabled={!account.selected}
-                    name="robinhood-default-account"
-                    onChange={() => setDefaultAccountNumber(account.accountNumber)}
-                    type="radio"
-                  />
-                  <span>Default</span>
-                </label>
-              </div>
-            ))}
+          <div className="form-grid broker-form-grid">
+            <label>
+              <span>Route nickname</span>
+              <input
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    nickname: event.target.value,
+                  }))
+                }
+                required
+                value={form.nickname}
+              />
+            </label>
+            <label>
+              <span>Manual account number</span>
+              <input
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    accountNumber: event.target.value,
+                  }))
+                }
+                value={form.accountNumber}
+              />
+            </label>
+            <label>
+              <span>API key</span>
+              <input
+                autoComplete="off"
+                onChange={(event) =>
+                  setForm((current) => ({ ...current, apiKey: event.target.value }))
+                }
+                required
+                type="password"
+                value={form.apiKey}
+              />
+            </label>
+            <label>
+              <span>Base64 private key</span>
+              <input
+                autoComplete="off"
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    base64PrivateKey: event.target.value,
+                  }))
+                }
+                required
+                type="password"
+                value={form.base64PrivateKey}
+              />
+            </label>
           </div>
-          <div className="action-row">
+          <label className="checkbox-row">
+            <input
+              checked={form.isDefault}
+              onChange={(event) =>
+                setForm((current) => ({
+                  ...current,
+                  isDefault: event.target.checked,
+                }))
+              }
+              type="checkbox"
+            />
+            <span>Default for manual Robinhood route</span>
+          </label>
+          <div className="action-row onboarding-step-actions">
+            <button disabled={isDiscovering || !credentialsComplete} type="submit">
+              {isDiscovering ? "Discovering" : "Next: Discover accounts"}
+            </button>
             <button
-              disabled={!canConnectSelectedAccounts}
-              onClick={() => void connectSelectedAccounts()}
+              className="secondary-action"
+              disabled={
+                isSubmittingManual ||
+                !credentialsComplete ||
+                !form.accountNumber.trim()
+              }
+              onClick={() => void submitManualRoute()}
               type="button"
             >
-              {isConnecting ? "Saving" : "Store selected accounts"}
+              {isSubmittingManual ? "Saving" : "Store manual route"}
             </button>
           </div>
+        </div>
+      )}
+
+      {activeStep === "accounts" && (
+        <div className="onboarding-step-panel">
+          <div className="onboarding-step-intro">
+            <strong>Step 2 — Select accounts to store</strong>
+            <p className="body-copy">
+              Choose the discovered Robinhood routes to save and pick one
+              default.
+            </p>
+          </div>
+          {discovery ? (
+            <div className="schwab-account-selection">
+              <div className="schwab-selection-summary">
+                <StatusChip
+                  label={`${selectedAccounts.length} selected`}
+                  tone={selectedAccounts.length > 0 ? "good" : "warn"}
+                />
+                <StatusChip
+                  label={defaultIsSelected ? "Default selected" : "Default required"}
+                  tone={defaultIsSelected ? "good" : "warn"}
+                />
+                {duplicateAccountNumbers.length > 0 && (
+                  <StatusChip label="Duplicate account number" tone="warn" />
+                )}
+              </div>
+              <div className="schwab-account-selection-list">
+                {accountSelections.map((account) => (
+                  <div
+                    className="schwab-account-selection-row"
+                    key={account.accountNumber}
+                  >
+                    <span className="schwab-selection-control">
+                      <input
+                        checked={account.selected}
+                        onChange={(event) =>
+                          updateAccountSelected(
+                            account.accountNumber,
+                            event.target.checked,
+                          )
+                        }
+                        title={`Select ${account.displayName}`}
+                        type="checkbox"
+                      />
+                    </span>
+                    <span className="schwab-account-label">
+                      <strong>{account.displayName}</strong>
+                      <small>{formatRobinhoodAccountIdentifier(account)}</small>
+                      <small>{formatRobinhoodAccountStatus(account)}</small>
+                    </span>
+                    <label>
+                      <span>Nickname</span>
+                      <input
+                        onChange={(event) =>
+                          updateAccountNickname(
+                            account.accountNumber,
+                            event.target.value,
+                          )
+                        }
+                        value={account.nickname}
+                      />
+                    </label>
+                    <label className="schwab-default-choice">
+                      <input
+                        checked={defaultAccountNumber === account.accountNumber}
+                        disabled={!account.selected}
+                        name="robinhood-default-account"
+                        onChange={() =>
+                          setDefaultAccountNumber(account.accountNumber)
+                        }
+                        type="radio"
+                      />
+                      <span>Default</span>
+                    </label>
+                  </div>
+                ))}
+              </div>
+              <div className="action-row onboarding-step-actions">
+                <button
+                  className="secondary-action"
+                  onClick={() => setActiveStep("credentials")}
+                  type="button"
+                >
+                  Back
+                </button>
+                <button
+                  disabled={!canConnectSelectedAccounts}
+                  onClick={() => void connectSelectedAccounts()}
+                  type="button"
+                >
+                  {isConnecting ? "Saving" : "Store selected accounts"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="body-copy">
+              Discover accounts in the previous step to choose routes here.
+            </p>
+          )}
         </div>
       )}
       {status && <div className="form-status">{status}</div>}

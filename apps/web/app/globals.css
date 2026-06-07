@@ -1899,9 +1899,36 @@ code {
   padding: 12px;
 }
 
-.broker-credentials-table .table-row {
-  grid-template-columns: 1fr 0.65fr 1.05fr 0.85fr 1.05fr 0.65fr 0.75fr 0.8fr;
-  min-width: 1020px;
+.broker-credentials-table .table-row,
+.broker-credentials-table .table-row:has(span:nth-child(9)) {
+  grid-template-columns: 1fr 0.6fr 1fr 1.05fr 1.05fr 0.55fr 0.95fr 0.95fr 1.2fr;
+  min-width: 1180px;
+}
+
+.broker-saved-routes {
+  display: grid;
+  gap: 12px;
+}
+
+.broker-subsection-title {
+  font-size: 14px;
+  margin: 0;
+}
+
+.broker-route-actions {
+  display: grid;
+  gap: 6px;
+}
+
+.broker-action-with-help {
+  display: grid;
+  gap: 4px;
+}
+
+.broker-action-help {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
 }
 
 .broker-route-action-button {
@@ -1917,6 +1944,103 @@ code {
 
 .broker-route-validation-message {
   margin: 0;
+}
+
+.linked-balance-split {
+  display: grid;
+  gap: 16px;
+}
+
+.linked-balance-group {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+}
+
+.linked-balance-group-head {
+  align-items: start;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.linked-balance-group-head div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.linked-balance-card.synced {
+  border-left: 3px solid var(--accent, var(--border));
+}
+
+.onboarding-form {
+  gap: 16px;
+}
+
+.onboarding-stepper {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.onboarding-step {
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  display: flex;
+  gap: 8px;
+  padding: 6px 12px;
+}
+
+.onboarding-step.is-active {
+  border-color: var(--accent, var(--fg));
+  color: var(--fg);
+}
+
+.onboarding-step.is-complete {
+  color: var(--fg);
+}
+
+.onboarding-step-index {
+  align-items: center;
+  background: var(--panel-soft);
+  border-radius: 999px;
+  display: inline-flex;
+  font-size: 12px;
+  height: 20px;
+  justify-content: center;
+  width: 20px;
+}
+
+.onboarding-step.is-active .onboarding-step-index {
+  background: var(--accent, var(--fg));
+  color: var(--bg, var(--panel));
+}
+
+.onboarding-step-label {
+  font-size: 12px;
+}
+
+.onboarding-step-panel {
+  display: grid;
+  gap: 14px;
+}
+
+.onboarding-step-intro {
+  display: grid;
+  gap: 6px;
+}
+
+.onboarding-step-actions {
+  justify-content: space-between;
 }
 
 .allocation-list {
