@@ -1963,6 +1963,57 @@ code {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.builder-readiness-panel {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.builder-readiness-panel h4 {
+  font-size: 14px;
+  line-height: 1.25;
+  margin: 0 0 4px;
+}
+
+.builder-readiness-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.builder-readiness-card {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 10px;
+  grid-template-rows: 1fr auto;
+  min-height: 126px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.builder-readiness-card.complete {
+  border-color: var(--success-border);
+}
+
+.builder-readiness-card.blocked,
+.builder-readiness-card.pending {
+  border-color: var(--warning-border);
+}
+
+.builder-readiness-card strong {
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.builder-readiness-card p {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+  margin: 5px 0 0;
+}
+
 .form-grid label {
   display: grid;
   gap: 6px;
@@ -2953,6 +3004,7 @@ code {
   .linked-balance-grid,
   .research-hero,
   .research-builder-grid,
+  .builder-readiness-grid,
   .workspace-hero,
   .settings-grid {
     grid-template-columns: 1fr;
@@ -2983,7 +3035,8 @@ code {
   .provider-evidence-grid,
   .retention-impact-grid,
   .audit-health-grid,
-  .risk-guardrail-grid {
+  .risk-guardrail-grid,
+  .builder-readiness-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -3039,6 +3092,7 @@ code {
   .guardrail-list,
   .research-hero,
   .research-builder-grid,
+  .builder-readiness-grid,
   .workspace-hero,
   .workspace-metadata-grid,
   .settings-grid {

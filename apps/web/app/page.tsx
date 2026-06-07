@@ -9953,6 +9953,23 @@ function ResearchManagementScreen({
 }
 
 // Strategy Builder Screen (moved from registry)
+type BuilderReadinessItem = {
+  id: string;
+  label: string;
+  description: string;
+  status: WorkflowReadinessItem["status"];
+  statusLabel: string;
+};
+
+function parseBuilderNumber(value: string) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function formatBuilderPercent(value: number | null) {
+  return value === null ? "invalid" : `${value}%`;
+}
+
 function StrategyBuilderScreen({
   connectedAccount,
   onCreateSingleStockStrategy,
@@ -9987,6 +10004,162 @@ function StrategyBuilderScreen({
   });
   const [singleBuilderError, setSingleBuilderError] = useState("");
   const [twoBuilderError, setTwoBuilderError] = useState("");
+  const singleSymbol = singleBuilder.symbol.trim().toUpperCase();
+  const singleCashBufferPct = parseBuilderNumber(singleBuilder.cashBufferPct);
+  const singleMaxStockAllocationPct = parseBuilderNumber(
+    singleBuilder.maxStockAllocationPct,
+  );
+  const singleEntryMovingAverageDays = parseBuilderNumber(
+    singleBuilder.entryMovingAverageDays,
+  );
+  const singleExitMovingAverageDays = parseBuilderNumber(
+    singleBuilder.exitMovingAverageDays,
+  );
+  const singleRebalanceDriftThresholdPct = parseBuilderNumber(
+    singleBuilder.rebalanceDriftThresholdPct,
+  );
+  const singleSymbolIsValid = /^[A-Z]{1,5}$/.test(singleSymbol) && singleSymbol !== "CASH";
+  const singleCashBufferIsValid =
+    singleCashBufferPct !== null && singleCashBufferPct >= 0 && singleCashBufferPct <= 100;
+  const singleMaxStockIsValid =
+    singleMaxStockAllocationPct !== null &&
+    singleMaxStockAllocationPct >= 0 &&
+    singleMaxStockAllocationPct <= 100;
+  const singleAllocationIsValid =
+    singleCashBufferIsValid &&
+    singleMaxStockIsValid &&
+    singleMaxStockAllocationPct <= 100 - singleCashBufferPct;
+  const singleTimingIsValid =
+    singleEntryMovingAverageDays !== null &&
+    singleEntryMovingAverageDays > 0 &&
+    singleExitMovingAverageDays !== null &&
+    singleExitMovingAverageDays > 0 &&
+    singleRebalanceDriftThresholdPct !== null &&
+    singleRebalanceDriftThresholdPct > 0;
+  const singleReadinessItems: BuilderReadinessItem[] = [
+    {
+      id: "single-symbol",
+      label: "Symbol",
+      description: singleSymbolIsValid
+        ? `${singleSymbol} is eligible for asset validation.`
+        : "Use a 1-5 letter stock symbol other than CASH.",
+      status: singleSymbolIsValid ? "complete" : "blocked",
+      statusLabel: singleSymbolIsValid ? "valid" : "blocked",
+    },
+    {
+      id: "single-allocation",
+      label: "Allocation",
+      description: singleAllocationIsValid
+        ? `${formatBuilderPercent(singleMaxStockAllocationPct)} stock cap leaves ${formatBuilderPercent(singleCashBufferPct)} cash buffer.`
+        : "Max stock allocation must fit inside the cash buffer limit.",
+      status: singleAllocationIsValid ? "complete" : "blocked",
+      statusLabel: singleAllocationIsValid ? "balanced" : "conflict",
+    },
+    {
+      id: "single-timing",
+      label: "Timing rules",
+      description: singleTimingIsValid
+        ? `${singleEntryMovingAverageDays}/${singleExitMovingAverageDays} day moving averages with ${formatBuilderPercent(singleRebalanceDriftThresholdPct)} rebalance drift.`
+        : "Moving averages and rebalance drift must be positive numbers.",
+      status: singleTimingIsValid ? "complete" : "blocked",
+      statusLabel: singleTimingIsValid ? "ready" : "missing",
+    },
+  ];
+  const singleBuilderIsReady = singleReadinessItems.every(
+    (item) => item.status === "complete",
+  );
+  const primarySymbol = twoBuilder.primarySymbol.trim().toUpperCase();
+  const secondarySymbol = twoBuilder.secondarySymbol.trim().toUpperCase();
+  const twoCashBufferPct = parseBuilderNumber(twoBuilder.cashBufferPct);
+  const primaryStockAllocationPct = parseBuilderNumber(
+    twoBuilder.primaryStockAllocationPct,
+  );
+  const secondaryStockAllocationPct = parseBuilderNumber(
+    twoBuilder.secondaryStockAllocationPct,
+  );
+  const targetCashAllocationPct = parseBuilderNumber(
+    twoBuilder.targetCashAllocationPct,
+  );
+  const relativeStrengthLookbackDays = parseBuilderNumber(
+    twoBuilder.relativeStrengthLookbackDays,
+  );
+  const cashDefenseMovingAverageDays = parseBuilderNumber(
+    twoBuilder.cashDefenseMovingAverageDays,
+  );
+  const twoRebalanceDriftThresholdPct = parseBuilderNumber(
+    twoBuilder.rebalanceDriftThresholdPct,
+  );
+  const primarySymbolIsValid = /^[A-Z]{1,5}$/.test(primarySymbol);
+  const secondarySymbolIsValid = /^[A-Z]{1,5}$/.test(secondarySymbol);
+  const twoSymbolsAreValid =
+    primarySymbolIsValid &&
+    secondarySymbolIsValid &&
+    primarySymbol !== secondarySymbol;
+  const twoAllocationTotal =
+    (primaryStockAllocationPct ?? 0) +
+    (secondaryStockAllocationPct ?? 0) +
+    (targetCashAllocationPct ?? 0);
+  const twoAllocationIsValid =
+    primaryStockAllocationPct !== null &&
+    primaryStockAllocationPct >= 0 &&
+    secondaryStockAllocationPct !== null &&
+    secondaryStockAllocationPct >= 0 &&
+    targetCashAllocationPct !== null &&
+    targetCashAllocationPct >= 0 &&
+    Math.abs(twoAllocationTotal - 100) <= 0.01;
+  const twoCashBufferIsValid =
+    twoCashBufferPct !== null &&
+    twoCashBufferPct >= 0 &&
+    targetCashAllocationPct !== null &&
+    targetCashAllocationPct >= twoCashBufferPct;
+  const twoTimingIsValid =
+    relativeStrengthLookbackDays !== null &&
+    relativeStrengthLookbackDays > 0 &&
+    cashDefenseMovingAverageDays !== null &&
+    cashDefenseMovingAverageDays > 0 &&
+    twoRebalanceDriftThresholdPct !== null &&
+    twoRebalanceDriftThresholdPct > 0;
+  const twoReadinessItems: BuilderReadinessItem[] = [
+    {
+      id: "two-symbols",
+      label: "Symbols",
+      description: twoSymbolsAreValid
+        ? `${primarySymbol} and ${secondarySymbol} are distinct stock legs.`
+        : "Use two distinct 1-5 letter stock symbols.",
+      status: twoSymbolsAreValid ? "complete" : "blocked",
+      statusLabel: twoSymbolsAreValid ? "valid" : "blocked",
+    },
+    {
+      id: "two-allocation",
+      label: "Allocation",
+      description: twoAllocationIsValid
+        ? `Targets total ${formatBuilderPercent(twoAllocationTotal)} across both stocks and cash.`
+        : `Targets must total 100%; current total is ${formatBuilderPercent(twoAllocationTotal)}.`,
+      status: twoAllocationIsValid ? "complete" : "blocked",
+      statusLabel: twoAllocationIsValid ? "balanced" : "conflict",
+    },
+    {
+      id: "two-cash",
+      label: "Cash buffer",
+      description: twoCashBufferIsValid
+        ? `${formatBuilderPercent(targetCashAllocationPct)} cash target covers ${formatBuilderPercent(twoCashBufferPct)} buffer.`
+        : "Cash target must be a positive value at or above the buffer.",
+      status: twoCashBufferIsValid ? "complete" : "blocked",
+      statusLabel: twoCashBufferIsValid ? "covered" : "blocked",
+    },
+    {
+      id: "two-timing",
+      label: "Timing rules",
+      description: twoTimingIsValid
+        ? `${relativeStrengthLookbackDays} day strength lookback with ${cashDefenseMovingAverageDays} day cash defense.`
+        : "Lookback, cash defense, and rebalance drift must be positive numbers.",
+      status: twoTimingIsValid ? "complete" : "blocked",
+      statusLabel: twoTimingIsValid ? "ready" : "missing",
+    },
+  ];
+  const twoBuilderIsReady = twoReadinessItems.every(
+    (item) => item.status === "complete",
+  );
 
   function updateSingleBuilder(key: keyof typeof singleBuilder, value: string) {
     setSingleBuilder((current) => ({ ...current, [key]: value }));
@@ -9999,59 +10172,69 @@ function StrategyBuilderScreen({
   }
 
   function submitSingleBuilder() {
-    const symbol = singleBuilder.symbol.trim().toUpperCase();
-    const cashBufferPct = Number(singleBuilder.cashBufferPct);
-    const maxStockAllocationPct = Number(singleBuilder.maxStockAllocationPct);
-
-    if (!/^[A-Z]{1,5}$/.test(symbol) || symbol === "CASH") {
+    if (!singleSymbolIsValid) {
       setSingleBuilderError("Unsupported symbol");
       return;
     }
-    if (maxStockAllocationPct > 100 - cashBufferPct) {
+    if (
+      !singleAllocationIsValid ||
+      singleCashBufferPct === null ||
+      singleMaxStockAllocationPct === null
+    ) {
       setSingleBuilderError("Cash buffer conflict");
+      return;
+    }
+    if (
+      !singleTimingIsValid ||
+      singleEntryMovingAverageDays === null ||
+      singleExitMovingAverageDays === null ||
+      singleRebalanceDriftThresholdPct === null
+    ) {
+      setSingleBuilderError("Timing rules incomplete");
       return;
     }
 
     onCreateSingleStockStrategy({
       name: singleBuilder.name,
-      symbol,
+      symbol: singleSymbol,
       source: singleBuilder.source,
-      cashBufferPct,
-      maxStockAllocationPct,
-      entryMovingAverageDays: Number(singleBuilder.entryMovingAverageDays),
-      exitMovingAverageDays: Number(singleBuilder.exitMovingAverageDays),
-      rebalanceDriftThresholdPct: Number(singleBuilder.rebalanceDriftThresholdPct),
+      cashBufferPct: singleCashBufferPct,
+      maxStockAllocationPct: singleMaxStockAllocationPct,
+      entryMovingAverageDays: singleEntryMovingAverageDays,
+      exitMovingAverageDays: singleExitMovingAverageDays,
+      rebalanceDriftThresholdPct: singleRebalanceDriftThresholdPct,
     });
   }
 
   function submitTwoBuilder() {
-    const primarySymbol = twoBuilder.primarySymbol.trim().toUpperCase();
-    const secondarySymbol = twoBuilder.secondarySymbol.trim().toUpperCase();
-    const stockAllocations = [
-      Number(twoBuilder.primaryStockAllocationPct),
-      Number(twoBuilder.secondaryStockAllocationPct),
-    ];
-    const cashBufferPct = Number(twoBuilder.cashBufferPct);
-    const targetCashAllocationPct = Number(twoBuilder.targetCashAllocationPct);
-
-    if (
-      !/^[A-Z]{1,5}$/.test(primarySymbol) ||
-      !/^[A-Z]{1,5}$/.test(secondarySymbol)
-    ) {
+    if (!primarySymbolIsValid || !secondarySymbolIsValid) {
       setTwoBuilderError("Unsupported symbol");
       return;
     }
-    if (primarySymbol === secondarySymbol) {
+    if (!twoSymbolsAreValid) {
       setTwoBuilderError("Use two distinct symbols");
       return;
     }
-    const total = stockAllocations[0] + stockAllocations[1] + targetCashAllocationPct;
-    if (Math.abs(total - 100) > 0.01) {
+    if (
+      !twoAllocationIsValid ||
+      primaryStockAllocationPct === null ||
+      secondaryStockAllocationPct === null ||
+      targetCashAllocationPct === null
+    ) {
       setTwoBuilderError("Targets must sum to 100%");
       return;
     }
-    if (targetCashAllocationPct < cashBufferPct) {
+    if (!twoCashBufferIsValid || twoCashBufferPct === null) {
       setTwoBuilderError("Cash target below buffer");
+      return;
+    }
+    if (
+      !twoTimingIsValid ||
+      relativeStrengthLookbackDays === null ||
+      cashDefenseMovingAverageDays === null ||
+      twoRebalanceDriftThresholdPct === null
+    ) {
+      setTwoBuilderError("Timing rules incomplete");
       return;
     }
 
@@ -10060,13 +10243,13 @@ function StrategyBuilderScreen({
       primarySymbol,
       secondarySymbol,
       source: twoBuilder.source,
-      cashBufferPct,
-      primaryStockAllocationPct: stockAllocations[0],
-      secondaryStockAllocationPct: stockAllocations[1],
+      cashBufferPct: twoCashBufferPct,
+      primaryStockAllocationPct,
+      secondaryStockAllocationPct,
       targetCashAllocationPct,
-      relativeStrengthLookbackDays: Number(twoBuilder.relativeStrengthLookbackDays),
-      cashDefenseMovingAverageDays: Number(twoBuilder.cashDefenseMovingAverageDays),
-      rebalanceDriftThresholdPct: Number(twoBuilder.rebalanceDriftThresholdPct),
+      relativeStrengthLookbackDays,
+      cashDefenseMovingAverageDays,
+      rebalanceDriftThresholdPct: twoRebalanceDriftThresholdPct,
     });
   }
 
@@ -10143,6 +10326,37 @@ function StrategyBuilderScreen({
               value={singleBuilder.rebalanceDriftThresholdPct}
             />
           </label>
+        </div>
+        <div className="builder-readiness-panel">
+          <div className="panel-heading">
+            <div>
+              <h4>Creation readiness</h4>
+              <p className="body-copy">
+                Resolve blocked checks before creating a strategy version.
+              </p>
+            </div>
+            <StatusChip
+              label={singleBuilderIsReady ? "Ready" : "Needs attention"}
+              tone={singleBuilderIsReady ? "good" : "warn"}
+            />
+          </div>
+          <div className="builder-readiness-grid">
+            {singleReadinessItems.map((item) => (
+              <div
+                className={`builder-readiness-card ${item.status}`}
+                key={item.id}
+              >
+                <div>
+                  <strong>{item.label}</strong>
+                  <p>{item.description}</p>
+                </div>
+                <StatusChip
+                  label={item.statusLabel}
+                  tone={getReadinessTone(item.status)}
+                />
+              </div>
+            ))}
+          </div>
         </div>
         <div className="action-row">
           <button onClick={submitSingleBuilder} type="button">
@@ -10221,6 +10435,38 @@ function StrategyBuilderScreen({
               value={twoBuilder.targetCashAllocationPct}
             />
           </label>
+        </div>
+        <div className="builder-readiness-panel">
+          <div className="panel-heading">
+            <div>
+              <h4>Creation readiness</h4>
+              <p className="body-copy">
+                Confirm each leg, target allocation, and timing rule before
+                creating the version.
+              </p>
+            </div>
+            <StatusChip
+              label={twoBuilderIsReady ? "Ready" : "Needs attention"}
+              tone={twoBuilderIsReady ? "good" : "warn"}
+            />
+          </div>
+          <div className="builder-readiness-grid">
+            {twoReadinessItems.map((item) => (
+              <div
+                className={`builder-readiness-card ${item.status}`}
+                key={item.id}
+              >
+                <div>
+                  <strong>{item.label}</strong>
+                  <p>{item.description}</p>
+                </div>
+                <StatusChip
+                  label={item.statusLabel}
+                  tone={getReadinessTone(item.status)}
+                />
+              </div>
+            ))}
+          </div>
         </div>
         <div className="action-row">
           <button onClick={submitTwoBuilder} type="button">
