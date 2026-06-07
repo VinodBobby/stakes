@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Protocol
 
 from fastapi import HTTPException
 
@@ -34,6 +36,48 @@ class PortfolioPosition:
     market_value: float
     average_entry_price: float | None = None
     data_status: str = "fresh"
+
+
+class BrokerPortfolioSyncAdapter(Protocol):
+    def refresh(
+        self,
+        *,
+        material: BrokerCredentialSecretMaterial,
+        platform_account_id: str,
+    ) -> PortfolioSnapshotResponse: ...
+
+
+class SchwabBrokerPortfolioSyncAdapter:
+    def __init__(self, *, gateway: SchwabPortfolioGateway | None = None) -> None:
+        self.gateway = gateway
+
+    def refresh(
+        self,
+        *,
+        material: BrokerCredentialSecretMaterial,
+        platform_account_id: str,
+    ) -> PortfolioSnapshotResponse:
+        app_secret, refresh_token = _schwab_oauth_secret_values(material)
+        if not material.provider_account_id:
+            raise HTTPException(
+                status_code=503,
+                detail="SCHWAB_CREDENTIAL_ACCOUNT_HASH_MISSING",
+            )
+        tokens = refresh_schwab_access_token(
+            app_key=material.primary_key,
+            app_secret=app_secret,
+            refresh_token=refresh_token,
+        )
+        return refresh_schwab_portfolio(
+            platform_account_id,
+            material.connected_broker_account_id,
+            access_token=tokens.access_token,
+            account_hash=material.provider_account_id,
+            gateway=self.gateway,
+        )
+
+
+BrokerPortfolioSyncRegistry = Mapping[tuple[str, str], BrokerPortfolioSyncAdapter]
 
 
 def _allocation_pct(market_value: float, total_equity: float) -> float:
@@ -216,36 +260,42 @@ def refresh_broker_credential_portfolio(
     broker_credential_id: str,
     *,
     schwab_gateway: SchwabPortfolioGateway | None = None,
+    sync_adapters: BrokerPortfolioSyncRegistry | None = None,
 ) -> PortfolioSnapshotResponse:
     material = get_broker_credential_secret_material(
         profile,
         platform_account_id,
         broker_credential_id=broker_credential_id,
     )
-    if material.provider != "schwab" or material.environment != "live":
+    adapter = _broker_portfolio_sync_adapter(
+        material,
+        sync_adapters=sync_adapters,
+        schwab_gateway=schwab_gateway,
+    )
+    if adapter is None:
         raise HTTPException(
             status_code=422,
             detail="BROKER_CREDENTIAL_SYNC_NOT_SUPPORTED",
         )
 
-    app_secret, refresh_token = _schwab_oauth_secret_values(material)
-    if not material.provider_account_id:
-        raise HTTPException(
-            status_code=503,
-            detail="SCHWAB_CREDENTIAL_ACCOUNT_HASH_MISSING",
+    return adapter.refresh(
+        material=material,
+        platform_account_id=platform_account_id,
+    )
+
+
+def _broker_portfolio_sync_adapter(
+    material: BrokerCredentialSecretMaterial,
+    *,
+    sync_adapters: BrokerPortfolioSyncRegistry | None = None,
+    schwab_gateway: SchwabPortfolioGateway | None = None,
+) -> BrokerPortfolioSyncAdapter | None:
+    adapters = sync_adapters or {
+        ("schwab", "live"): SchwabBrokerPortfolioSyncAdapter(
+            gateway=schwab_gateway,
         )
-    tokens = refresh_schwab_access_token(
-        app_key=material.primary_key,
-        app_secret=app_secret,
-        refresh_token=refresh_token,
-    )
-    return refresh_schwab_portfolio(
-        platform_account_id,
-        material.connected_broker_account_id,
-        access_token=tokens.access_token,
-        account_hash=material.provider_account_id,
-        gateway=schwab_gateway,
-    )
+    }
+    return adapters.get((material.provider, material.environment))
 
 
 def _schwab_oauth_secret_values(

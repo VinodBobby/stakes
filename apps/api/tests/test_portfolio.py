@@ -354,6 +354,100 @@ class PortfolioTests(unittest.TestCase):
         self.assertNotIn("schwab-refresh-token", snapshot.model_dump_json())
         self.assertNotIn("new-access-token", snapshot.model_dump_json())
 
+    def test_refresh_broker_credential_rejects_provider_without_sync_adapter(
+        self,
+    ) -> None:
+        def fake_material(*_args, **_kwargs) -> BrokerCredentialSecretMaterial:
+            return BrokerCredentialSecretMaterial(
+                broker_credential_id="11111111-1111-1111-1111-111111111111",
+                connected_broker_account_id="22222222-2222-2222-2222-222222222222",
+                provider="robinhood",
+                environment="live",
+                provider_account_id="rh-crypto-account",
+                status="pending_validation",
+                is_default=True,
+                primary_key="rh-api-key",
+                secondary_secret="rh-private-key",
+            )
+
+        with patch(
+            "app.portfolio.get_broker_credential_secret_material",
+            fake_material,
+        ):
+            with self.assertRaises(HTTPException) as error:
+                refresh_broker_credential_portfolio(
+                    PROFILE,
+                    "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                    "11111111-1111-1111-1111-111111111111",
+                )
+
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(
+            error.exception.detail,
+            "BROKER_CREDENTIAL_SYNC_NOT_SUPPORTED",
+        )
+
+    def test_refresh_broker_credential_dispatches_to_registered_provider_adapter(
+        self,
+    ) -> None:
+        material = BrokerCredentialSecretMaterial(
+            broker_credential_id="11111111-1111-1111-1111-111111111111",
+            connected_broker_account_id="22222222-2222-2222-2222-222222222222",
+            provider="robinhood",
+            environment="live",
+            provider_account_id="rh-crypto-account",
+            status="pending_validation",
+            is_default=True,
+            primary_key="rh-api-key",
+            secondary_secret="rh-private-key",
+        )
+        snapshot = build_portfolio_snapshot(
+            platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            connected_financial_account_id=material.connected_broker_account_id,
+            provider="Robinhood Crypto",
+            provider_environment="live_read_only",
+            total_equity=1000,
+            cash_balance=1000,
+            positions=[],
+            as_of=datetime(2026, 6, 7, 14, 0, tzinfo=UTC),
+            source="robinhood_account_sync",
+        )
+
+        class ProviderAdapterStub:
+            called_with: tuple[BrokerCredentialSecretMaterial, str] | None = None
+
+            def refresh(
+                self,
+                *,
+                material: BrokerCredentialSecretMaterial,
+                platform_account_id: str,
+            ):
+                self.called_with = (material, platform_account_id)
+                return snapshot
+
+        adapter = ProviderAdapterStub()
+
+        def fake_material(*_args, **_kwargs) -> BrokerCredentialSecretMaterial:
+            return material
+
+        with patch(
+            "app.portfolio.get_broker_credential_secret_material",
+            fake_material,
+        ):
+            response = refresh_broker_credential_portfolio(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                "11111111-1111-1111-1111-111111111111",
+                sync_adapters={("robinhood", "live"): adapter},
+            )
+
+        self.assertEqual(
+            adapter.called_with,
+            (material, "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"),
+        )
+        self.assertEqual(response.provider, "Robinhood Crypto")
+        self.assertEqual(response.source, "robinhood_account_sync")
+
     def test_refresh_broker_credential_rejects_invalid_schwab_secret_material(
         self,
     ) -> None:

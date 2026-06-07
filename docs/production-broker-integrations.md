@@ -132,21 +132,23 @@ routes.
 
 ## Balance sync
 
-Stored Schwab broker credentials can be used for on-demand live balance sync via
-the broker credential sync route. The backend resolves the explicit credential,
-decrypts the Vault-backed app key, app secret, and refresh token through a
-service-role RPC, refreshes a Schwab access token, fetches the selected account
-hash, and returns only normalized balance metadata to the browser. Raw secrets
-remain in Supabase Vault.
+Stored broker credentials can be used for on-demand balance sync through the
+broker credential sync route when a provider/environment adapter is registered.
+The backend resolves the explicit credential, dispatches by `(provider,
+environment)`, and returns only normalized balance metadata to the browser. Raw
+secrets remain in Supabase Vault.
 
-The Schwab adapter can fetch `/accounts/{hash}?fields=positions`, normalize cash,
-equity, buying power, and equity positions into the shared portfolio snapshot
-shape, and warn when non-equity positions cannot fit the current stock/cash
-portfolio model. Persisted snapshot writes and scheduled sync jobs are still
-separate wiring steps.
+The registered Schwab adapter decrypts the Vault-backed app key, app secret, and
+refresh token through a service-role RPC, refreshes a Schwab access token, fetches
+`/accounts/{hash}?fields=positions`, normalizes cash, equity, buying power, and
+equity positions into the shared portfolio snapshot shape, and warns when
+non-equity positions cannot fit the current stock/cash portfolio model.
+Persisted snapshot writes and scheduled sync jobs are still separate wiring
+steps.
 
 Robinhood Crypto balance sync is not enabled yet. The official API exposes crypto
 accounts, holdings, orders, trading pairs, and market data, but the current
 portfolio snapshot contract only models stock/cash holdings. Enabling Robinhood
-sync requires a crypto-aware holding model plus a signed Robinhood Crypto gateway
-that records request metadata without storing raw provider payloads.
+sync requires registering a Robinhood Crypto sync adapter after adding a
+crypto-aware holding model plus a signed gateway that records request metadata
+without storing raw provider payloads.
