@@ -1251,6 +1251,86 @@ code {
   overflow-wrap: anywhere;
 }
 
+.operations-attention-panel {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+}
+
+.operations-attention-header {
+  align-items: flex-start;
+  display: flex;
+  gap: 14px;
+  justify-content: space-between;
+}
+
+.operations-attention-header h3 {
+  font-size: 16px;
+  margin-bottom: 4px;
+}
+
+.operations-attention-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.operations-attention-card {
+  align-items: flex-start;
+  background: #ffffff;
+  border-color: var(--border);
+  border-radius: 4px;
+  color: var(--foreground);
+  display: grid;
+  gap: 10px;
+  grid-template-rows: 1fr auto;
+  min-height: 152px;
+  padding: 12px;
+  text-align: left;
+}
+
+.operations-attention-card.complete {
+  border-color: var(--success-border);
+}
+
+.operations-attention-card.blocked {
+  border-color: var(--warning-border);
+}
+
+.operations-attention-card:hover {
+  background: var(--panel-soft);
+  border-color: var(--foreground);
+}
+
+.operations-attention-card strong {
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.operations-attention-card p {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+  margin: 5px 0 0;
+}
+
+.operations-attention-actions {
+  align-items: center;
+  border-top: 1px solid var(--panel-soft);
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  padding-top: 12px;
+}
+
+.operations-attention-actions span {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
 .settings-grid {
   display: grid;
   gap: 14px;
@@ -2710,6 +2790,7 @@ code {
   .execution-preflight-grid,
   .approval-checklist-grid,
   .order-lifecycle-grid,
+  .operations-attention-grid,
   .linked-balance-grid,
   .research-hero,
   .research-builder-grid,
@@ -2738,7 +2819,8 @@ code {
 
   .execution-preflight-grid,
   .approval-checklist-grid,
-  .order-lifecycle-grid {
+  .order-lifecycle-grid,
+  .operations-attention-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -2780,6 +2862,7 @@ code {
   .execution-preflight-grid,
   .approval-checklist-grid,
   .order-lifecycle-grid,
+  .operations-attention-grid,
   .linked-balance-grid,
   .form-grid,
   .data-list,
@@ -2797,7 +2880,9 @@ code {
   }
 
   .execution-preflight-header,
-  .execution-preflight-actions {
+  .execution-preflight-actions,
+  .operations-attention-header,
+  .operations-attention-actions {
     align-items: stretch;
     flex-direction: column;
   }

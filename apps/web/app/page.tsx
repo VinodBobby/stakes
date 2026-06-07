@@ -410,6 +410,16 @@ type ExecutionPreflightGate = {
   actionLabel: string;
 };
 
+type OperationsAttentionItem = {
+  id: string;
+  label: string;
+  description: string;
+  status: WorkflowReadinessItem["status"];
+  statusLabel: string;
+  targetScreen: ScreenId;
+  actionLabel: string;
+};
+
 const screenTemplates: ScreenTemplate[] = [
   {
     id: "login",
@@ -11297,6 +11307,76 @@ function PaperOrderDetailScreen({ deployment }: { deployment?: Deployment }) {
   );
 }
 
+function OperationsAttentionQueue({
+  items,
+  onNavigate,
+}: {
+  items: OperationsAttentionItem[];
+  onNavigate: (screen: ScreenId) => void;
+}) {
+  const readyCount = items.filter((item) => item.status === "complete").length;
+  const blockerCount = items.filter((item) => item.status === "blocked").length;
+  const nextItem = items.find((item) => item.status !== "complete");
+
+  return (
+    <section className="operations-attention-panel" aria-label="Operations attention queue">
+      <div className="operations-attention-header">
+        <div>
+          <div className="eyebrow">Operations Attention</div>
+          <h3>Items to clear before the next run</h3>
+          <p className="body-copy">
+            Review account safety, risk posture, failed jobs, audit evidence,
+            and provider payload handling in one queue.
+          </p>
+        </div>
+        <div className="status-stack">
+          <StatusChip
+            label={`${readyCount}/${items.length} clear`}
+            tone={readyCount === items.length ? "good" : "neutral"}
+          />
+          <StatusChip
+            label={`${blockerCount} blockers`}
+            tone={blockerCount > 0 ? "warn" : "good"}
+          />
+        </div>
+      </div>
+
+      <div className="operations-attention-grid">
+        {items.map((item) => (
+          <button
+            className={`operations-attention-card ${item.status}`}
+            key={item.id}
+            onClick={() => onNavigate(item.targetScreen)}
+            type="button"
+          >
+            <div>
+              <strong>{item.label}</strong>
+              <p>{item.description}</p>
+            </div>
+            <StatusChip
+              label={item.statusLabel}
+              tone={getReadinessTone(item.status)}
+            />
+          </button>
+        ))}
+      </div>
+
+      <div className="operations-attention-actions">
+        <span>
+          {nextItem
+            ? `Next: ${nextItem.label} - ${nextItem.statusLabel}`
+            : "All operations attention items are clear."}
+        </span>
+        {nextItem && (
+          <button onClick={() => onNavigate(nextItem.targetScreen)} type="button">
+            {nextItem.actionLabel}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function OperationsManagementScreen({
   account,
   auditEvents,
@@ -11381,6 +11461,90 @@ function OperationsManagementScreen({
     return <EmptyState label="No platform account selected." />;
   }
 
+  const providerRequestErrors = allRequests.filter(
+    (request) => Boolean(request.error),
+  );
+  const rawPayloadRequests = allRequests.filter(
+    (request) => request.rawPayloadStored,
+  );
+  const operationsAttentionItems: OperationsAttentionItem[] = [
+    {
+      id: "kill-switch",
+      label: "Kill switch",
+      description:
+        account.killSwitch === "inactive"
+          ? "Trading controls are inactive and the account is available for paper workflows."
+          : "Kill switch is armed; pause execution work until the account is cleared.",
+      status: account.killSwitch === "inactive" ? "complete" : "blocked",
+      statusLabel: account.killSwitch,
+      targetScreen: "risk-guardrails",
+      actionLabel: "Review controls",
+    },
+    {
+      id: "risk-checks",
+      label: "Risk checks",
+      description:
+        blockedRiskChecks.length === 0
+          ? "All visible risk checks passed."
+          : `${blockedRiskChecks.length} risk check${blockedRiskChecks.length === 1 ? "" : "s"} need review.`,
+      status: blockedRiskChecks.length === 0 ? "complete" : "blocked",
+      statusLabel:
+        blockedRiskChecks.length === 0 ? "clear" : `${blockedRiskChecks.length} blocked`,
+      targetScreen: "risk-guardrails",
+      actionLabel: "Open risk",
+    },
+    {
+      id: "jobs",
+      label: "Jobs",
+      description:
+        failedJobs.length === 0
+          ? "No failed jobs are currently visible for this account."
+          : `${failedJobs.length} failed job${failedJobs.length === 1 ? "" : "s"} require follow-up.`,
+      status: failedJobs.length === 0 ? "complete" : "blocked",
+      statusLabel: failedJobs.length === 0 ? "healthy" : `${failedJobs.length} failed`,
+      targetScreen: "audit-health",
+      actionLabel: "Open jobs",
+    },
+    {
+      id: "audit",
+      label: "Audit evidence",
+      description:
+        auditEvents.length > 0
+          ? `Latest action: ${latestAuditEvent?.action ?? "n/a"}.`
+          : "No audit events are available for this account yet.",
+      status: auditEvents.length > 0 ? "complete" : "pending",
+      statusLabel: auditEvents.length > 0 ? "recorded" : "missing",
+      targetScreen: "audit-health",
+      actionLabel: "Open audit",
+    },
+    {
+      id: "provider-payloads",
+      label: "Provider payloads",
+      description:
+        providerRequestErrors.length > 0
+          ? `${providerRequestErrors.length} provider request${providerRequestErrors.length === 1 ? "" : "s"} returned errors.`
+          : rawPayloadRequests.length > 0
+            ? `${rawPayloadRequests.length} raw payload${rawPayloadRequests.length === 1 ? "" : "s"} are stored temporarily.`
+            : "Provider requests are metadata-only or have no retained raw payloads.",
+      status:
+        providerRequestErrors.length > 0
+          ? "blocked"
+          : rawPayloadRequests.length > 0
+            ? "pending"
+            : "complete",
+      statusLabel:
+        providerRequestErrors.length > 0
+          ? "errors"
+          : rawPayloadRequests.length > 0
+            ? "review retention"
+            : "metadata only",
+      targetScreen:
+        providerRequestErrors.length > 0 ? "provider-requests" : "settings-retention",
+      actionLabel:
+        providerRequestErrors.length > 0 ? "Open requests" : "Review retention",
+    },
+  ];
+
   return (
     <div className="stack">
       <div className="summary-grid operations-summary">
@@ -11449,6 +11613,11 @@ function OperationsManagementScreen({
           />
         </div>
       </section>
+
+      <OperationsAttentionQueue
+        items={operationsAttentionItems}
+        onNavigate={onNavigate}
+      />
 
       <TaskViewTabs
         activeId={activeOperationsView}
