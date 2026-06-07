@@ -852,7 +852,7 @@ code {
   align-items: stretch;
   display: grid;
   gap: 16px;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
 }
 
 .portfolio-decision-panel {
@@ -885,8 +885,9 @@ code {
   align-items: center;
   display: grid;
   gap: 10px;
-  grid-template-columns: minmax(92px, 0.75fr) minmax(120px, 1fr) 64px;
+  grid-template-columns: minmax(80px, 0.85fr) minmax(0, 1fr) minmax(48px, auto);
   min-height: 42px;
+  min-width: 0;
 }
 
 .holding-row > div:first-child {
@@ -909,7 +910,13 @@ code {
   border: 1px solid var(--border);
   border-radius: 999px;
   height: 8px;
+  min-width: 0;
   overflow: hidden;
+}
+
+.holding-row > span:last-child {
+  min-width: 0;
+  text-align: right;
 }
 
 .holding-row-meter span {
