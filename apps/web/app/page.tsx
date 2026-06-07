@@ -3927,7 +3927,10 @@ export default function Home() {
                 />
               )}
               {activeScreenId === "confidence-center" && (
-                <ConfidenceCenterScreen strategy={accountStrategies[0]} />
+                <ConfidenceCenterScreen
+                  onNavigate={setActiveScreenId}
+                  strategy={accountStrategies[0]}
+                />
               )}
               {activeScreenId === "backtest-detail" && (
                 <BacktestDetailScreen
@@ -11900,12 +11903,90 @@ function DecisionDetailScreen({
 }
 
 // Confidence Center Screen
-function ConfidenceCenterScreen({ strategy }: { strategy?: Strategy }) {
+function ConfidenceCenterScreen({
+  onNavigate,
+  strategy,
+}: {
+  onNavigate: (screen: ScreenId) => void;
+  strategy?: Strategy;
+}) {
   if (!strategy) {
     return <EmptyState label="Select a strategy to view confidence." />;
   }
 
   const confidence = strategy.latestConfidence;
+  const confidenceIsReady =
+    confidence.status === "validated" ||
+    confidence.status === "backtested" ||
+    confidence.status === "paper_observed";
+  const confidenceIsBlocked =
+    confidence.status === "degraded" || confidence.status === "expired";
+  const scoreIsStrong = confidence.score >= 70;
+  const hasEvidence = confidence.evidence.length > 0;
+  const hasBlockingLimitations = confidence.limitations.some((limitation) =>
+    /pending|expired|missing|degraded/i.test(limitation),
+  );
+  const confidenceInterpretationItems: WorkflowReadinessItem[] = [
+    {
+      id: "status",
+      label: "Assessment status",
+      description: confidenceIsReady
+        ? `${confidence.status} confidence can be used as supporting evidence.`
+        : "Confidence status needs review before it supports execution decisions.",
+      status: confidenceIsReady
+        ? "complete"
+        : confidenceIsBlocked
+          ? "blocked"
+          : "pending",
+      statusLabel: confidence.status,
+      targetScreen: "strategy-detail",
+      actionLabel: "Open strategy",
+    },
+    {
+      id: "score",
+      label: "Score strength",
+      description: scoreIsStrong
+        ? `${confidence.label} score at ${confidence.score}/100 is above the review threshold.`
+        : `${confidence.label} score at ${confidence.score}/100 needs more evidence before promotion.`,
+      status: scoreIsStrong ? "complete" : "pending",
+      statusLabel: `${confidence.score}/100`,
+      targetScreen: "leaderboard",
+      actionLabel: "Open leaderboard",
+    },
+    {
+      id: "evidence",
+      label: "Evidence coverage",
+      description: hasEvidence
+        ? `${confidence.evidence.length} evidence record${confidence.evidence.length === 1 ? "" : "s"} attached to this assessment.`
+        : "Attach validation or backtest evidence before using this confidence score.",
+      status: hasEvidence ? "complete" : "blocked",
+      statusLabel: hasEvidence ? `${confidence.evidence.length} linked` : "missing",
+      targetScreen: "backtest-lab",
+      actionLabel: "Open backtests",
+    },
+    {
+      id: "limitations",
+      label: "Limitations",
+      description: hasBlockingLimitations
+        ? confidence.limitations.join(", ")
+        : "No blocking confidence limitations are currently attached.",
+      status: hasBlockingLimitations ? "pending" : "complete",
+      statusLabel: hasBlockingLimitations
+        ? `${confidence.limitations.length} open`
+        : "clear",
+      targetScreen: "research-management",
+      actionLabel: "Open research",
+    },
+  ];
+  const confidenceReadyCount = confidenceInterpretationItems.filter(
+    (item) => item.status === "complete",
+  ).length;
+  const confidenceBlockerCount = confidenceInterpretationItems.filter(
+    (item) => item.status === "blocked",
+  ).length;
+  const nextConfidenceItem = confidenceInterpretationItems.find(
+    (item) => item.status !== "complete",
+  );
 
   return (
     <div className="stack">
@@ -11915,6 +11996,64 @@ function ConfidenceCenterScreen({ strategy }: { strategy?: Strategy }) {
         <Metric label="Status" value={confidence.status} />
         <Metric label="Source" value={confidence.source} />
       </div>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Confidence Interpretation</h3>
+            <p className="body-copy">
+              Translate score, status, evidence, and limitations into the next
+              research action for this strategy.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={`${confidenceReadyCount}/${confidenceInterpretationItems.length} ready`}
+              tone={
+                confidenceReadyCount === confidenceInterpretationItems.length
+                  ? "good"
+                  : "neutral"
+              }
+            />
+            <StatusChip
+              label={`${confidenceBlockerCount} blockers`}
+              tone={confidenceBlockerCount > 0 ? "warn" : "good"}
+            />
+          </div>
+        </div>
+        <div className="confidence-interpretation-grid">
+          {confidenceInterpretationItems.map((item) => (
+            <div
+              className={`confidence-interpretation-card ${item.status}`}
+              key={item.id}
+            >
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </div>
+          ))}
+        </div>
+        <div className="confidence-interpretation-footer">
+          <span>
+            {nextConfidenceItem
+              ? `Next: ${nextConfidenceItem.label} - ${nextConfidenceItem.statusLabel}`
+              : "Confidence interpretation is clear for decision review."}
+          </span>
+          <button
+            onClick={() =>
+              onNavigate(nextConfidenceItem?.targetScreen ?? "decision-workspace")
+            }
+            type="button"
+          >
+            {nextConfidenceItem?.actionLabel ?? "Open decisions"}
+          </button>
+        </div>
+      </section>
 
       <section className="surface">
         <h3>Confidence Trend</h3>
