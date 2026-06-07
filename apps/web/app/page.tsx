@@ -229,6 +229,12 @@ type RobinhoodCryptoAccountSelection = RobinhoodCryptoDiscoveredAccount & {
   nickname: string;
 };
 
+type BrokerAccountOverlayStep =
+  | "provider"
+  | "safety"
+  | "credentials"
+  | "activate";
+
 type Strategy = StrategyVersion & {
   owner: string;
   backtests: number;
@@ -5322,6 +5328,8 @@ function BrokerAccountOverlay({
 }) {
   const [selectedProvider, setSelectedProvider] =
     useState<BrokerProvider | null>(null);
+  const [activeStep, setActiveStep] =
+    useState<BrokerAccountOverlayStep>("provider");
   const selectedSetup = selectedProvider
     ? brokerIntegrationSetups.find((setup) => setup.provider === selectedProvider)
     : null;
@@ -5333,12 +5341,47 @@ function BrokerAccountOverlay({
   const defaultCredential = selectedCredentials.find(
     (credential) => credential.isDefault,
   );
+  const isRecommendedPaperRoute = selectedSetup?.provider === "alpaca";
+  const completedSteps = new Set<string>();
+  if (selectedSetup) {
+    completedSteps.add("provider");
+  }
+  if (activeStep === "credentials" || activeStep === "activate") {
+    completedSteps.add("safety");
+  }
+  if (activeStep === "activate") {
+    completedSteps.add("credentials");
+  }
+
+  function selectProvider(provider: BrokerProvider) {
+    setSelectedProvider(provider);
+    setActiveStep("safety");
+  }
+
+  function goBackFromProviderDetail() {
+    if (activeStep === "activate") {
+      setActiveStep("credentials");
+      return;
+    }
+    if (activeStep === "credentials") {
+      setActiveStep("safety");
+      return;
+    }
+    setSelectedProvider(null);
+    setActiveStep("provider");
+  }
+
+  function restartProviderSelection() {
+    setSelectedProvider(null);
+    setActiveStep("provider");
+  }
 
   return (
     <div className="account-overlay-backdrop" role="presentation">
       <section
         aria-labelledby="account-overlay-title"
         className="account-overlay"
+        aria-modal="true"
         role="dialog"
       >
         <div className="panel-heading">
@@ -5359,49 +5402,83 @@ function BrokerAccountOverlay({
           </button>
         </div>
         {!selectedSetup ? (
-          <div className="broker-provider-grid" aria-label="Broker providers">
-            {brokerIntegrationSetups.map((setup) => {
-              const availableCapabilities = brokerCapabilitySummary.filter(
-                (capability) => setup.capabilities.includes(capability),
-              ).length;
-              const savedCount = brokerCredentials.filter(
-                (credential) => credential.provider === setup.provider,
-              ).length;
-              return (
-                <button
-                  className="broker-provider-card"
-                  key={setup.provider}
-                  onClick={() => setSelectedProvider(setup.provider)}
-                  type="button"
-                >
-                  <div className="broker-provider-card-head">
-                    <strong>{setup.label}</strong>
-                    <span className="broker-provider-env">
-                      {setup.supportedEnvironments.join(" / ")}
-                    </span>
-                  </div>
-                  <p className="broker-provider-scope">{setup.tradingScope}</p>
-                  <div className="broker-provider-card-foot">
-                    <span className="broker-provider-meta">
-                      {availableCapabilities} of {brokerCapabilitySummary.length}{" "}
-                      features
-                    </span>
-                    {savedCount > 0 && (
-                      <span className="broker-provider-saved">
-                        {savedCount} saved
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+          <>
+            <OnboardingStepper
+              activeStep={activeStep}
+              completedSteps={completedSteps}
+              steps={[
+                { id: "provider", label: "Provider" },
+                { id: "safety", label: "Safety review" },
+                { id: "credentials", label: "Credentials" },
+                { id: "activate", label: "Validate and sync" },
+              ]}
+            />
+            <div className="overlay-step-panel">
+              <div className="onboarding-step-intro">
+                <strong>Step 1 - Choose a broker route</strong>
+                <p className="body-copy">
+                  Start with a paper route when possible. Live-capable providers
+                  stay behind explicit provider setup and still require backend
+                  validation before balances or execution are trusted.
+                </p>
+              </div>
+              <div className="broker-provider-grid" aria-label="Broker providers">
+                {brokerIntegrationSetups.map((setup) => {
+                  const availableCapabilities = brokerCapabilitySummary.filter(
+                    (capability) => setup.capabilities.includes(capability),
+                  ).length;
+                  const savedCount = brokerCredentials.filter(
+                    (credential) => credential.provider === setup.provider,
+                  ).length;
+                  const isRecommended = setup.provider === "alpaca";
+                  return (
+                    <button
+                      className={
+                        isRecommended
+                          ? "broker-provider-card is-recommended"
+                          : "broker-provider-card"
+                      }
+                      key={setup.provider}
+                      onClick={() => selectProvider(setup.provider)}
+                      type="button"
+                    >
+                      <div className="broker-provider-card-head">
+                        <strong>{setup.label}</strong>
+                        <span className="broker-provider-env">
+                          {setup.supportedEnvironments.join(" / ")}
+                        </span>
+                      </div>
+                      <p className="broker-provider-scope">
+                        {setup.tradingScope}
+                      </p>
+                      <div className="broker-provider-card-foot">
+                        <span className="broker-provider-meta">
+                          {availableCapabilities} of{" "}
+                          {brokerCapabilitySummary.length} features
+                        </span>
+                        {isRecommended && (
+                          <span className="broker-provider-saved">
+                            Recommended paper route
+                          </span>
+                        )}
+                        {savedCount > 0 && (
+                          <span className="broker-provider-saved">
+                            {savedCount} saved
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </>
         ) : (
           <div className="broker-detail-workspace">
             <div className="broker-detail-header">
               <button
                 className="secondary-action"
-                onClick={() => setSelectedProvider(null)}
+                onClick={goBackFromProviderDetail}
                 type="button"
               >
                 Back
@@ -5488,57 +5565,216 @@ function BrokerAccountOverlay({
                 </div>
               </details>
             </div>
-            <div className="broker-context-strip">
-              <div>
-                <span>Default account</span>
-                <strong>
-                  {defaultCredential
-                    ? getBrokerCredentialAccountLabel(defaultCredential)
-                    : "Not set"}
-                </strong>
+            <OnboardingStepper
+              activeStep={activeStep}
+              completedSteps={completedSteps}
+              steps={[
+                { id: "provider", label: "Provider" },
+                { id: "safety", label: "Safety review" },
+                { id: "credentials", label: "Credentials" },
+                { id: "activate", label: "Validate and sync" },
+              ]}
+            />
+            {activeStep === "safety" && (
+              <div className="overlay-step-panel">
+                <div className="broker-safety-grid">
+                  <section className="broker-safety-copy">
+                    <div className="onboarding-step-intro">
+                      <strong>Step 2 - Confirm route safety</strong>
+                      <p className="body-copy">
+                        Review what this route can do before entering secrets.
+                        Credentials are stored server-side; the browser only
+                        sends them to the Stakes API during this setup step.
+                      </p>
+                    </div>
+                    <div className="status-stack">
+                      <StatusChip
+                        label={
+                          isRecommendedPaperRoute
+                            ? "Paper route recommended"
+                            : "Live-capable route"
+                        }
+                        tone={isRecommendedPaperRoute ? "good" : "warn"}
+                      />
+                      <StatusChip
+                        label={
+                          brokerHasCapability(selectedSetup, "portfolio_sync")
+                            ? "Balance sync supported"
+                            : "Balance sync not enabled"
+                        }
+                        tone={
+                          brokerHasCapability(selectedSetup, "portfolio_sync")
+                            ? "good"
+                            : "neutral"
+                        }
+                      />
+                      <StatusChip
+                        label={
+                          brokerHasCapability(selectedSetup, "paper_trading")
+                            ? "Paper trading available"
+                            : "Paper trading unavailable"
+                        }
+                        tone={
+                          brokerHasCapability(selectedSetup, "paper_trading")
+                            ? "good"
+                            : "warn"
+                        }
+                      />
+                    </div>
+                    <div className="broker-scope-block">
+                      <span>Connection model</span>
+                      <strong>{selectedSetup.tradingScope}</strong>
+                    </div>
+                    {selectedSetup.limitations.length > 0 && (
+                      <div className="data-list wide">
+                        {selectedSetup.limitations.map((limitation) => (
+                          <span key={limitation}>{limitation}</span>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                  <section className="broker-safety-copy">
+                    <div className="broker-requirements">
+                      <span>What you need</span>
+                      <div>
+                        {selectedSetup.requiredFields.map((field) => (
+                          <strong key={field.key}>
+                            {field.label}
+                            {field.secret ? " (secret)" : ""}
+                          </strong>
+                        ))}
+                      </div>
+                    </div>
+                    <ol className="setup-list">
+                      {selectedSetup.setupSteps.map((step) => (
+                        <li key={step}>{step}</li>
+                      ))}
+                    </ol>
+                  </section>
+                </div>
+                <div className="action-row onboarding-step-actions">
+                  <button
+                    className="secondary-action"
+                    onClick={restartProviderSelection}
+                    type="button"
+                  >
+                    Change provider
+                  </button>
+                  <button
+                    onClick={() => setActiveStep("credentials")}
+                    type="button"
+                  >
+                    Continue to credentials
+                  </button>
+                </div>
               </div>
-              <div>
-                <span>Mapped routes</span>
-                <strong>{selectedCredentials.length}</strong>
-              </div>
-              <div>
-                <span>Account mapping</span>
-                <strong>{brokerAccountModelCopy[selectedSetup.provider]}</strong>
-              </div>
-              <div>
-                <span>Balance sync</span>
-                <strong>
-                  {brokerHasCapability(selectedSetup, "portfolio_sync")
-                    ? "Supported"
-                    : "Not enabled"}
-                </strong>
-              </div>
-            </div>
-            <div className="broker-scope-block">
-              <span>Connection model</span>
-              <strong>{selectedSetup.tradingScope}</strong>
-            </div>
-            {selectedSetup.provider === "alpaca" && (
-              <AlpacaBrokerCredentialForm
-                onSaved={onClose}
-                onSubmit={onConnectAlpaca}
-              />
             )}
-            {selectedSetup.provider === "schwab" && (
-              <SchwabBrokerCredentialForm
-                onConnectDiscovered={onConnectDiscoveredSchwab}
-                onDiscoverAccounts={onDiscoverSchwabOAuth}
-                onSaved={onClose}
-                onStartOAuth={onStartSchwabOAuth}
-              />
-            )}
-            {selectedSetup.provider === "robinhood" && (
-              <RobinhoodBrokerCredentialForm
-                onConnectDiscovered={onConnectDiscoveredRobinhood}
-                onDiscoverAccounts={onDiscoverRobinhoodCrypto}
-                onSaved={onClose}
-                onSubmit={onConnectRobinhood}
-              />
+            {(activeStep === "credentials" || activeStep === "activate") && (
+              <>
+                <div className="broker-context-strip">
+                  <div>
+                    <span>Default account</span>
+                    <strong>
+                      {defaultCredential
+                        ? getBrokerCredentialAccountLabel(defaultCredential)
+                        : "Not set"}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>Mapped routes</span>
+                    <strong>{selectedCredentials.length}</strong>
+                  </div>
+                  <div>
+                    <span>Account mapping</span>
+                    <strong>
+                      {brokerAccountModelCopy[selectedSetup.provider]}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>Balance sync</span>
+                    <strong>
+                      {brokerHasCapability(selectedSetup, "portfolio_sync")
+                        ? "Supported"
+                        : "Not enabled"}
+                    </strong>
+                  </div>
+                </div>
+                {activeStep === "credentials" && (
+                  <div className="overlay-step-panel">
+                    <div className="onboarding-step-intro">
+                      <strong>Step 3 - Store route credentials</strong>
+                      <p className="body-copy">
+                        Save the provider details first. Validation and balance
+                        sync are unlocked from the saved routes table after the
+                        route exists.
+                      </p>
+                    </div>
+                    {selectedSetup.provider === "alpaca" && (
+                      <AlpacaBrokerCredentialForm
+                        onSaved={() => setActiveStep("activate")}
+                        onSubmit={onConnectAlpaca}
+                      />
+                    )}
+                    {selectedSetup.provider === "schwab" && (
+                      <SchwabBrokerCredentialForm
+                        onConnectDiscovered={onConnectDiscoveredSchwab}
+                        onDiscoverAccounts={onDiscoverSchwabOAuth}
+                        onSaved={() => setActiveStep("activate")}
+                        onStartOAuth={onStartSchwabOAuth}
+                      />
+                    )}
+                    {selectedSetup.provider === "robinhood" && (
+                      <RobinhoodBrokerCredentialForm
+                        onConnectDiscovered={onConnectDiscoveredRobinhood}
+                        onDiscoverAccounts={onDiscoverRobinhoodCrypto}
+                        onSaved={() => setActiveStep("activate")}
+                        onSubmit={onConnectRobinhood}
+                      />
+                    )}
+                  </div>
+                )}
+                {activeStep === "activate" && (
+                  <div className="overlay-step-panel">
+                    <div className="onboarding-step-intro">
+                      <strong>Step 4 - Validate and sync the route</strong>
+                      <p className="body-copy">
+                        The route was saved. Close this setup flow, validate the
+                        saved route, then sync balances before using it for
+                        allocation or execution decisions.
+                      </p>
+                    </div>
+                    <div className="broker-activation-grid">
+                      <div>
+                        <span>1</span>
+                        <strong>Validate route</strong>
+                        <p>Confirms the broker credentials and account mapping.</p>
+                      </div>
+                      <div>
+                        <span>2</span>
+                        <strong>Sync balances</strong>
+                        <p>Pulls holdings and cash into the portfolio views.</p>
+                      </div>
+                      <div>
+                        <span>3</span>
+                        <strong>Review readiness</strong>
+                        <p>Use the workflow checklist before previewing orders.</p>
+                      </div>
+                    </div>
+                    <div className="action-row onboarding-step-actions">
+                      <button
+                        className="secondary-action"
+                        onClick={restartProviderSelection}
+                        type="button"
+                      >
+                        Add another route
+                      </button>
+                      <button onClick={onClose} type="button">
+                        Close and validate route
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
