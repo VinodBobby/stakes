@@ -1144,6 +1144,61 @@ code {
   line-height: 1.4;
 }
 
+.decision-detail-action-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-top: 12px;
+}
+
+.decision-detail-action-card {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 10px;
+  grid-template-rows: 1fr auto;
+  min-height: 132px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.decision-detail-action-card.complete {
+  border-color: var(--success-border);
+}
+
+.decision-detail-action-card.blocked,
+.decision-detail-action-card.pending {
+  border-color: var(--warning-border);
+}
+
+.decision-detail-action-card strong {
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.decision-detail-action-card p {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+  margin: 5px 0 0;
+}
+
+.decision-detail-action-footer {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+  margin-top: 12px;
+}
+
+.decision-detail-action-footer span {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
 .inline-field {
   display: grid;
   gap: 6px;
@@ -3271,6 +3326,7 @@ code {
   .research-priority-grid,
   .registry-priority-grid,
   .strategy-detail-readiness-grid,
+  .decision-detail-action-grid,
   .research-builder-grid,
   .builder-readiness-grid,
   .decision-readiness-grid,
@@ -3309,6 +3365,7 @@ code {
   .research-priority-grid,
   .registry-priority-grid,
   .strategy-detail-readiness-grid,
+  .decision-detail-action-grid,
   .builder-readiness-grid,
   .decision-readiness-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3369,6 +3426,7 @@ code {
   .research-priority-grid,
   .registry-priority-grid,
   .strategy-detail-readiness-grid,
+  .decision-detail-action-grid,
   .research-builder-grid,
   .builder-readiness-grid,
   .decision-readiness-grid,

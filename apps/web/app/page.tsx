@@ -3923,6 +3923,7 @@ export default function Home() {
                 <DecisionDetailScreen
                   strategy={accountStrategies[0]}
                   connectedAccount={accountConnectedAccounts[0]}
+                  onNavigate={setActiveScreenId}
                 />
               )}
               {activeScreenId === "confidence-center" && (
@@ -11644,9 +11645,11 @@ function DecisionWorkspaceScreen({
 function DecisionDetailScreen({
   strategy,
   connectedAccount,
+  onNavigate,
 }: {
   strategy?: Strategy;
   connectedAccount?: ConnectedAccount;
+  onNavigate: (screen: ScreenId) => void;
 }) {
   if (!strategy) {
     return <EmptyState label="No decision run selected." />;
@@ -11656,6 +11659,101 @@ function DecisionDetailScreen({
   if (!decision) {
     return <EmptyState label="Unable to compute decision for this strategy." />;
   }
+
+  const dataIsFresh = decision.dataFreshnessStatus === "fresh";
+  const riskPassed = decision.riskCheckStatus === "passed";
+  const confidenceStatus = decision.confidenceSnapshot.status;
+  const confidenceIsReady =
+    confidenceStatus === "validated" ||
+    confidenceStatus === "backtested" ||
+    confidenceStatus === "paper_observed";
+  const confidenceIsBlocked =
+    confidenceStatus === "degraded" || confidenceStatus === "expired";
+  const actionableDecision =
+    decision.action !== "HOLD_STOCK" && decision.action !== "HOLD_CASH";
+  const decisionActionItems: WorkflowReadinessItem[] = [
+    {
+      id: "lineage",
+      label: "Lineage evidence",
+      description: `${decision.decisionId} links strategy and confidence evidence.`,
+      status: "complete",
+      statusLabel: "linked",
+      targetScreen: "strategy-detail",
+      actionLabel: "Open strategy",
+    },
+    {
+      id: "freshness",
+      label: "Data freshness",
+      description: dataIsFresh
+        ? "Portfolio data is fresh for this decision."
+        : "Refresh portfolio data before using this decision for preview.",
+      status: dataIsFresh ? "complete" : "blocked",
+      statusLabel: dataIsFresh ? "fresh" : decision.dataFreshnessStatus,
+      targetScreen: "portfolio-snapshots",
+      actionLabel: "Open snapshots",
+    },
+    {
+      id: "risk",
+      label: "Risk gate",
+      description: riskPassed
+        ? "Risk checks passed for the current account snapshot."
+        : decision.riskReasonCodes.join(", ") ||
+          "Risk checks are blocking this decision.",
+      status: riskPassed ? "complete" : "blocked",
+      statusLabel: riskPassed ? "passed" : "blocked",
+      targetScreen: "risk-guardrails",
+      actionLabel: "Open guardrails",
+    },
+    {
+      id: "confidence",
+      label: "Confidence evidence",
+      description: confidenceIsReady
+        ? `${decision.confidenceSnapshot.label} confidence at ${decision.confidenceSnapshot.score}/100 is attached.`
+        : "Confidence evidence needs review before preview generation.",
+      status: confidenceIsReady
+        ? "complete"
+        : confidenceIsBlocked
+          ? "blocked"
+          : "pending",
+      statusLabel: confidenceStatus,
+      targetScreen: "confidence-center",
+      actionLabel: "Open confidence",
+    },
+    {
+      id: "intent",
+      label: "Order intent",
+      description: decision.orderIntentAllowed
+        ? `${decision.action} action can generate an order preview.`
+        : actionableDecision
+          ? `${decision.action} action is blocked until gates clear.`
+          : `${decision.action} decision does not need a paper order preview.`,
+      status: decision.orderIntentAllowed
+        ? "complete"
+        : actionableDecision
+          ? "blocked"
+          : "pending",
+      statusLabel: decision.orderIntentAllowed
+        ? "eligible"
+        : actionableDecision
+          ? "blocked"
+          : "no trade",
+      targetScreen: decision.orderIntentAllowed
+        ? "order-preview"
+        : "decision-workspace",
+      actionLabel: decision.orderIntentAllowed
+        ? "Open preview"
+        : "Open workspace",
+    },
+  ];
+  const decisionActionReadyCount = decisionActionItems.filter(
+    (item) => item.status === "complete",
+  ).length;
+  const decisionActionBlockerCount = decisionActionItems.filter(
+    (item) => item.status === "blocked",
+  ).length;
+  const nextDecisionActionItem = decisionActionItems.find(
+    (item) => item.status !== "complete",
+  );
 
   return (
     <div className="stack">
@@ -11673,6 +11771,64 @@ function DecisionDetailScreen({
         <Metric label="Evaluated at" value={formatDate(decision.evaluatedAt)} />
         <Metric label="Risk gate" value={decision.riskCheckStatus} />
       </div>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Decision Action Summary</h3>
+            <p className="body-copy">
+              See whether lineage, data freshness, risk, confidence, and order
+              intent are ready for preview.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={`${decisionActionReadyCount}/${decisionActionItems.length} ready`}
+              tone={
+                decisionActionReadyCount === decisionActionItems.length
+                  ? "good"
+                  : "neutral"
+              }
+            />
+            <StatusChip
+              label={`${decisionActionBlockerCount} blockers`}
+              tone={decisionActionBlockerCount > 0 ? "warn" : "good"}
+            />
+          </div>
+        </div>
+        <div className="decision-detail-action-grid">
+          {decisionActionItems.map((item) => (
+            <div
+              className={`decision-detail-action-card ${item.status}`}
+              key={item.id}
+            >
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </div>
+          ))}
+        </div>
+        <div className="decision-detail-action-footer">
+          <span>
+            {nextDecisionActionItem
+              ? `Next: ${nextDecisionActionItem.label} - ${nextDecisionActionItem.statusLabel}`
+              : "Decision is ready for order preview review."}
+          </span>
+          <button
+            onClick={() =>
+              onNavigate(nextDecisionActionItem?.targetScreen ?? "order-preview")
+            }
+            type="button"
+          >
+            {nextDecisionActionItem?.actionLabel ?? "Open preview"}
+          </button>
+        </div>
+      </section>
 
       <section className="surface">
         <h3>Allocation Snapshot</h3>
