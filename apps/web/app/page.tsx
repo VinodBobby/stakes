@@ -3948,6 +3948,7 @@ export default function Home() {
                 <OrderPreviewScreen
                   strategy={accountStrategies[0]}
                   connectedAccount={accountConnectedAccounts[0]}
+                  onNavigate={setActiveScreenId}
                 />
               )}
               {activeScreenId === "order-approval" && (
@@ -13109,16 +13110,92 @@ function BacktestDetailScreen({
 function OrderPreviewScreen({
   strategy,
   connectedAccount,
+  onNavigate,
 }: {
   strategy?: Strategy;
   connectedAccount?: ConnectedAccount;
+  onNavigate: (screen: ScreenId) => void;
 }) {
   if (!strategy || !connectedAccount) {
     return <EmptyState label="Select a strategy and account for preview." />;
   }
 
   const decision = buildSingleStockDecisionSummary(strategy, connectedAccount);
-  const previewApproved = decision?.orderIntentAllowed ?? false;
+  if (!decision) {
+    return <EmptyState label="No order preview available for this strategy." />;
+  }
+
+  const previewApproved = decision.orderIntentAllowed;
+  const previewReadinessItems = buildDecisionPreviewReadinessItems(decision);
+  const readinessById = new Map(
+    previewReadinessItems.map((item) => [item.id, item]),
+  );
+  const previewActionItems: WorkflowReadinessItem[] = [
+    {
+      id: "fresh-data",
+      label: "Fresh data",
+      description:
+        readinessById.get("data")?.description ??
+        "Refresh portfolio data before generating a preview.",
+      status: readinessById.get("data")?.status ?? "blocked",
+      statusLabel: readinessById.get("data")?.statusLabel ?? "missing",
+      targetScreen: "portfolio-snapshots",
+      actionLabel: "Review snapshots",
+    },
+    {
+      id: "risk-gates",
+      label: "Risk gates",
+      description:
+        readinessById.get("risk")?.description ??
+        "Risk checks are required before preview approval.",
+      status: readinessById.get("risk")?.status ?? "blocked",
+      statusLabel: readinessById.get("risk")?.statusLabel ?? "blocked",
+      targetScreen: "risk-guardrails",
+      actionLabel: "Review risk",
+    },
+    {
+      id: "confidence-evidence",
+      label: "Confidence evidence",
+      description:
+        readinessById.get("confidence")?.description ??
+        "Confidence evidence must be available before preview approval.",
+      status: readinessById.get("confidence")?.status ?? "pending",
+      statusLabel: readinessById.get("confidence")?.statusLabel ?? "pending",
+      targetScreen: "confidence-center",
+      actionLabel: "Open confidence",
+    },
+    {
+      id: "cash-buffer",
+      label: "Cash buffer",
+      description: previewApproved
+        ? "Projected cash allocation clears the preview buffer."
+        : "INSUFFICIENT_CASH_AFTER_BUFFER is blocking this preview.",
+      status: previewApproved ? "complete" : "blocked",
+      statusLabel: previewApproved ? "passed" : "blocked",
+      targetScreen: "connected-accounts",
+      actionLabel: "Review account",
+    },
+    {
+      id: "approval-action",
+      label: "Approval action",
+      description: previewApproved
+        ? "Preview passed and can move to approval."
+        : "No submit action is available for a rejected preview.",
+      status: previewApproved ? "pending" : "blocked",
+      statusLabel: previewApproved ? "ready" : "locked",
+      targetScreen: "order-approval",
+      actionLabel: "Open approval",
+    },
+  ];
+  const previewReadyCount = previewActionItems.filter(
+    (item) => item.status === "complete",
+  ).length;
+  const previewBlockedCount = previewActionItems.filter(
+    (item) => item.status === "blocked",
+  ).length;
+  const nextPreviewItem = previewActionItems.find(
+    (item) => item.status !== "complete",
+  );
 
   return (
     <div className="stack">
@@ -13134,8 +13211,67 @@ function OrderPreviewScreen({
             />
           }
         />
-        <Metric label="Side" value={decision?.action ?? "—"} />
+        <Metric label="Side" value={decision.action} />
       </div>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Order Preview Action Summary</h3>
+            <p className="body-copy">
+              Resolve blockers before a rejected preview can move to approval.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={`${previewReadyCount}/${previewActionItems.length} ready`}
+              tone={
+                previewReadyCount === previewActionItems.length
+                  ? "good"
+                  : "neutral"
+              }
+            />
+            <StatusChip
+              label={`${previewBlockedCount} blockers`}
+              tone={previewBlockedCount > 0 ? "warn" : "good"}
+            />
+          </div>
+        </div>
+        <div className="order-preview-action-grid">
+          {previewActionItems.map((item) => (
+            <button
+              className={`order-preview-action-card ${item.status}`}
+              key={item.id}
+              onClick={() => onNavigate(item.targetScreen)}
+              type="button"
+            >
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </button>
+          ))}
+        </div>
+        <div className="order-preview-action-footer">
+          <span>
+            {nextPreviewItem
+              ? `Next: ${nextPreviewItem.label} - ${nextPreviewItem.statusLabel}`
+              : "Preview is ready for approval."}
+          </span>
+          {nextPreviewItem && (
+            <button
+              onClick={() => onNavigate(nextPreviewItem.targetScreen)}
+              type="button"
+            >
+              {nextPreviewItem.actionLabel}
+            </button>
+          )}
+        </div>
+      </section>
 
       <section className="surface">
         <h3>Order Intent</h3>
@@ -13216,7 +13352,9 @@ function OrderPreviewScreen({
 
       {previewApproved && (
         <div className="action-row">
-          <button type="button">Proceed to approval</button>
+          <button onClick={() => onNavigate("order-approval")} type="button">
+            Proceed to approval
+          </button>
         </div>
       )}
     </div>

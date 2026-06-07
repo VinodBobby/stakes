@@ -1480,6 +1480,64 @@ code {
   line-height: 1.4;
 }
 
+.order-preview-action-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-top: 12px;
+}
+
+.order-preview-action-card {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: inherit;
+  cursor: pointer;
+  display: grid;
+  gap: 10px;
+  grid-template-rows: 1fr auto;
+  min-height: 132px;
+  min-width: 0;
+  padding: 12px;
+  text-align: left;
+}
+
+.order-preview-action-card.complete {
+  border-color: var(--success-border);
+}
+
+.order-preview-action-card.blocked,
+.order-preview-action-card.pending {
+  border-color: var(--warning-border);
+}
+
+.order-preview-action-card strong {
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.order-preview-action-card p {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+  margin: 5px 0 0;
+}
+
+.order-preview-action-footer {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+  margin-top: 12px;
+}
+
+.order-preview-action-footer span {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
 .inline-field {
   display: grid;
   gap: 6px;
@@ -3613,6 +3671,7 @@ code {
   .backtest-result-health-grid,
   .leaderboard-decision-grid,
   .deployment-readiness-grid,
+  .order-preview-action-grid,
   .research-builder-grid,
   .builder-readiness-grid,
   .decision-readiness-grid,
@@ -3657,6 +3716,7 @@ code {
   .backtest-result-health-grid,
   .leaderboard-decision-grid,
   .deployment-readiness-grid,
+  .order-preview-action-grid,
   .builder-readiness-grid,
   .decision-readiness-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3723,6 +3783,7 @@ code {
   .backtest-result-health-grid,
   .leaderboard-decision-grid,
   .deployment-readiness-grid,
+  .order-preview-action-grid,
   .research-builder-grid,
   .builder-readiness-grid,
   .decision-readiness-grid,
