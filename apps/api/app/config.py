@@ -74,6 +74,13 @@ class Settings:
         self.schwab_api_timeout_seconds = float(
             os.getenv("SCHWAB_API_TIMEOUT_SECONDS", "10")
         )
+        self.robinhood_crypto_api_url = os.getenv(
+            "ROBINHOOD_CRYPTO_API_URL",
+            "https://trading.robinhood.com",
+        ).rstrip("/")
+        self.robinhood_crypto_api_timeout_seconds = float(
+            os.getenv("ROBINHOOD_CRYPTO_API_TIMEOUT_SECONDS", "10")
+        )
         self.schwab_oauth_state_ttl_seconds = int(
             os.getenv("SCHWAB_OAUTH_STATE_TTL_SECONDS", "600")
         )

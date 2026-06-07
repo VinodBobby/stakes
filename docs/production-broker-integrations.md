@@ -116,6 +116,10 @@ Architecture support:
 - A Robinhood Crypto route is keyed by the API key plus one selected crypto
   `account_number`, stored as `provider_account_id`; additional crypto account
   numbers can be added as separate credential/account routes for the same user.
+- The backend has a Robinhood Crypto signing gateway that creates Ed25519
+  signatures for `api_key + timestamp + path + method + body`, sends
+  `x-api-key`, `x-signature`, and `x-timestamp`, and records provider request
+  metadata without storing raw payloads.
 - Stored Robinhood Crypto credentials should resolve through the generic broker
   credential resolver without any paper fallback.
 
@@ -155,5 +159,4 @@ Robinhood Crypto balance sync is not enabled yet. The official API exposes crypt
 accounts, holdings, orders, trading pairs, and market data, but the current
 portfolio snapshot contract only models stock/cash holdings. Enabling Robinhood
 sync requires registering a Robinhood Crypto sync adapter after adding a
-crypto-aware holding model plus a signed gateway that records request metadata
-without storing raw provider payloads.
+crypto-aware holding model.
