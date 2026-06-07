@@ -205,6 +205,27 @@ code {
   font-size: 13px;
 }
 
+.topbar-kill-switch {
+  align-items: center;
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  display: inline-flex;
+  gap: 8px;
+  min-height: 38px;
+  padding: 4px 6px 4px 12px;
+}
+
+.topbar-kill-switch > span:first-child {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.2;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
 .profile-menu {
   position: relative;
 }
@@ -519,20 +540,6 @@ code {
   padding: 28px;
 }
 
-.context-band {
-  align-items: center;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  box-shadow: var(--shadow);
-  display: flex;
-  gap: 24px;
-  justify-content: space-between;
-  margin-bottom: 18px;
-  padding: 20px;
-}
-
-.context-band h1,
 .screen-header h2,
 .panel-heading h3,
 .surface h3 {
@@ -542,20 +549,9 @@ code {
   margin: 0;
 }
 
-.context-band h1 {
-  font-size: 28px;
-  line-height: 1.15;
-}
-
-.context-metrics,
 .summary-grid {
   display: grid;
   gap: 10px;
-}
-
-.context-metrics {
-  grid-template-columns: repeat(3, minmax(120px, 1fr));
-  min-width: 460px;
 }
 
 .readiness-panel {
@@ -3949,8 +3945,7 @@ code {
 
 @media (max-width: 840px) {
   .topbar,
-  .topbar-controls,
-  .context-band {
+  .topbar-controls {
     align-items: stretch;
     flex-direction: column;
   }
@@ -3968,7 +3963,10 @@ code {
     padding: 18px;
   }
 
-  .context-metrics,
+  .topbar-kill-switch {
+    justify-content: flex-start;
+  }
+
   .readiness-grid,
   .summary-grid,
   .balance-summary-grid,
@@ -4105,10 +4103,6 @@ code {
     position: static;
     margin-top: 8px;
     width: 100%;
-  }
-
-  .context-band h1 {
-    font-size: 24px;
   }
 }
 

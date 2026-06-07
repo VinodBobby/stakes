@@ -2872,6 +2872,9 @@ export default function Home() {
     activeAccountState ??
     platformAccountRows.find((account) => account.id === activeAccountId) ??
     platformAccountRows[0];
+  const contextKillSwitch = activeAccount?.killSwitch ?? "unknown";
+  const contextKillSwitchTone =
+    activeAccount?.killSwitch === "inactive" ? "good" : "warn";
   const accountConnectedAccounts = accountConnectedAccountsState.filter(
     (account) => account.platformAccountId === activeAccount?.id,
   );
@@ -3653,8 +3656,15 @@ export default function Home() {
                     {account.name}
                   </option>
                 ))}
-              </select>
+            </select>
           </label>
+          <div className="topbar-kill-switch" aria-label="Kill switch status">
+            <span>Kill switch</span>
+            <StatusChip
+              label={contextKillSwitch}
+              tone={contextKillSwitchTone}
+            />
+          </div>
           <details className="profile-menu">
             <summary aria-label="Profile menu">
               <span className="profile-avatar" aria-hidden="true">
@@ -3781,24 +3791,6 @@ export default function Home() {
           </aside>
 
         <main className="main">
-          <section className="context-band" aria-label="Active context">
-            <div>
-              <div className="eyebrow">Active Account Context</div>
-              <h1>{activeAccount?.name}</h1>
-            </div>
-            <div className="context-metrics">
-              <Metric label="Profile" value={profile.profileType} />
-              <Metric
-                label="Account status"
-                value={activeAccount?.status ?? "unknown"}
-              />
-              <Metric
-                label="Kill switch"
-                value={activeAccount?.killSwitch ?? "unknown"}
-              />
-            </div>
-          </section>
-
           <WorkflowReadinessPanel
             items={readinessItems}
             onNavigate={handleNavigate}
