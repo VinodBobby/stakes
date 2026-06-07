@@ -11104,7 +11104,12 @@ function PaperOrdersScreen({ deployments }: { deployments: Deployment[] }) {
               <span>{order.filledQuantity}</span>
               <span>{order.averageFillPrice}</span>
               <span>{order.approverUserId}</span>
-              <span>{order.reconciledAt ?? "pending"}</span>
+              <span>
+                <StatusChip
+                  label={order.reconciledAt ? "reconciled" : "pending"}
+                  tone={order.reconciledAt ? "good" : "warn"}
+                />
+              </span>
             </div>
           ))}
         </div>
@@ -11120,6 +11125,55 @@ function PaperOrderDetailScreen({ deployment }: { deployment?: Deployment }) {
   }
 
   const order = deployment.paperOrders[0];
+  const isTerminalBlocked =
+    order.status === "rejected" || order.status === "cancelled";
+  const hasFill =
+    order.status === "filled" || order.status === "partially_filled";
+  const isReconciled = Boolean(order.reconciledAt);
+  const lifecycleSteps = [
+    {
+      id: "submitted",
+      label: "Submitted",
+      description: "Approval generated a deterministic paper client order ID.",
+      status: "complete" as const,
+      timestamp: order.submittedAt,
+    },
+    {
+      id: "broker",
+      label: "Broker status",
+      description: isTerminalBlocked
+        ? "Broker returned a terminal blocked status for this paper order."
+        : "Broker accepted the order for paper execution tracking.",
+      status: isTerminalBlocked ? ("blocked" as const) : ("complete" as const),
+      timestamp: order.status,
+    },
+    {
+      id: "fill",
+      label: "Fill capture",
+      description: hasFill
+        ? `${order.filledQuantity} filled at ${order.averageFillPrice}.`
+        : "Fill details are still pending from the broker.",
+      status: hasFill
+        ? ("complete" as const)
+        : isTerminalBlocked
+          ? ("blocked" as const)
+          : ("pending" as const),
+      timestamp: hasFill ? order.averageFillPrice : "pending",
+    },
+    {
+      id: "reconciliation",
+      label: "Reconciliation",
+      description: isReconciled
+        ? "Order fill was reconciled back into the portfolio record."
+        : "Reconcile the fill before treating portfolio state as final.",
+      status: isReconciled
+        ? ("complete" as const)
+        : isTerminalBlocked
+          ? ("blocked" as const)
+          : ("pending" as const),
+      timestamp: order.reconciledAt ?? "pending",
+    },
+  ];
 
   return (
     <div className="stack">
@@ -11136,7 +11190,50 @@ function PaperOrderDetailScreen({ deployment }: { deployment?: Deployment }) {
         />
         <Metric label="Side" value={order.side} />
         <Metric label="Notional" value={order.notional} />
+        <Metric
+          label="Reconciliation"
+          value={
+            <StatusChip
+              label={isReconciled ? "reconciled" : "pending"}
+              tone={isReconciled ? "good" : "warn"}
+            />
+          }
+        />
       </div>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Reconciliation Timeline</h3>
+            <p className="body-copy">
+              Follow the paper order from approval through fill capture and
+              portfolio reconciliation.
+            </p>
+          </div>
+          <StatusChip
+            label={isReconciled ? "complete" : "needs review"}
+            tone={isReconciled ? "good" : "warn"}
+          />
+        </div>
+        <div className="order-lifecycle-grid">
+          {lifecycleSteps.map((step, index) => (
+            <div className={`order-lifecycle-card ${step.status}`} key={step.id}>
+              <span className="order-lifecycle-index">{index + 1}</span>
+              <div>
+                <strong>{step.label}</strong>
+                <p>{step.description}</p>
+              </div>
+              <div className="order-lifecycle-foot">
+                <StatusChip
+                  label={step.status}
+                  tone={getReadinessTone(step.status)}
+                />
+                <span>{step.timestamp}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
 
       <section className="surface">
         <h3>Fill Summary</h3>
@@ -11192,7 +11289,9 @@ function PaperOrderDetailScreen({ deployment }: { deployment?: Deployment }) {
       </section>
 
       <div className="action-row">
-        <button type="button">Reconcile</button>
+        <button disabled={isReconciled || isTerminalBlocked} type="button">
+          {isReconciled ? "Reconciled" : "Reconcile"}
+        </button>
       </div>
     </div>
   );

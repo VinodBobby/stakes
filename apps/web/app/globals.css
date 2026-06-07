@@ -1184,6 +1184,73 @@ code {
   width: 16px;
 }
 
+.order-lifecycle-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.order-lifecycle-card {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 10px;
+  grid-template-rows: auto 1fr auto;
+  min-height: 174px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.order-lifecycle-card.complete {
+  border-color: var(--success-border);
+}
+
+.order-lifecycle-card.blocked {
+  border-color: var(--warning-border);
+}
+
+.order-lifecycle-index {
+  align-items: center;
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: var(--muted);
+  display: inline-flex;
+  font-size: 12px;
+  font-weight: 700;
+  height: 26px;
+  justify-content: center;
+  width: 26px;
+}
+
+.order-lifecycle-card strong {
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.order-lifecycle-card p {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+  margin: 5px 0 0;
+}
+
+.order-lifecycle-foot {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.order-lifecycle-foot > span:last-child {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
 .settings-grid {
   display: grid;
   gap: 14px;
@@ -2642,6 +2709,7 @@ code {
   .broker-activation-grid,
   .execution-preflight-grid,
   .approval-checklist-grid,
+  .order-lifecycle-grid,
   .linked-balance-grid,
   .research-hero,
   .research-builder-grid,
@@ -2669,7 +2737,8 @@ code {
   }
 
   .execution-preflight-grid,
-  .approval-checklist-grid {
+  .approval-checklist-grid,
+  .order-lifecycle-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -2710,6 +2779,7 @@ code {
   .broker-context-strip,
   .execution-preflight-grid,
   .approval-checklist-grid,
+  .order-lifecycle-grid,
   .linked-balance-grid,
   .form-grid,
   .data-list,
