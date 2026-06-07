@@ -270,6 +270,49 @@ export type SchwabOAuthConnectRequest = z.infer<
   typeof SchwabOAuthConnectRequestSchema
 >;
 
+export const SchwabOAuthAccountDiscoveryRequestSchema = z.object({
+  environment: z.literal("live").default("live"),
+  appKey: z.string().min(1),
+  appSecret: z.string().min(1),
+  code: z.string().min(1),
+  redirectUri: z.string().min(1).max(300),
+  state: z.string().min(1).max(4096),
+});
+export type SchwabOAuthAccountDiscoveryRequest = z.infer<
+  typeof SchwabOAuthAccountDiscoveryRequestSchema
+>;
+
+export const SchwabDiscoveredAccountSchema = z.object({
+  accountHash: z.string().min(1),
+  accountNumberLast4: z.string().min(1).nullable(),
+  displayName: z.string().min(1),
+});
+export type SchwabDiscoveredAccount = z.infer<
+  typeof SchwabDiscoveredAccountSchema
+>;
+
+export const SchwabOAuthAccountDiscoveryResponseSchema = z.object({
+  provider: z.literal("schwab"),
+  environment: z.literal("live"),
+  oauthExchangeToken: z.string().min(1),
+  accounts: z.array(SchwabDiscoveredAccountSchema),
+  expiresAt: z.string().datetime(),
+});
+export type SchwabOAuthAccountDiscoveryResponse = z.infer<
+  typeof SchwabOAuthAccountDiscoveryResponseSchema
+>;
+
+export const SchwabOAuthConnectDiscoveredAccountsRequestSchema = z.object({
+  environment: z.literal("live").default("live"),
+  nickname: z.string().min(1).max(80).default("Charles Schwab"),
+  oauthExchangeToken: z.string().min(1),
+  accounts: z.array(SchwabBrokerAccountSelectionRequestSchema).min(1).max(25),
+  defaultAccountHash: z.string().min(1).max(160).nullable().optional(),
+});
+export type SchwabOAuthConnectDiscoveredAccountsRequest = z.infer<
+  typeof SchwabOAuthConnectDiscoveredAccountsRequestSchema
+>;
+
 export const CreateRobinhoodBrokerCredentialRequestSchema = z.object({
   environment: z.literal("live").default("live"),
   nickname: z.string().min(1).max(80).default("Robinhood Crypto"),

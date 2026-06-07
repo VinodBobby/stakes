@@ -101,6 +101,9 @@ from app.schemas import (
     RetentionPolicyUpdateRequest,
     RiskCheckResponse,
     RiskPolicyResponse,
+    SchwabOAuthAccountDiscoveryRequest,
+    SchwabOAuthAccountDiscoveryResponse,
+    SchwabOAuthConnectDiscoveredAccountsRequest,
     SchwabOAuthConnectRequest,
     SchwabOAuthStartRequest,
     SchwabOAuthStartResponse,
@@ -115,7 +118,10 @@ from app.schemas import (
 )
 from app.schwab import (
     build_schwab_oauth_start,
+    consume_schwab_oauth_exchange,
+    create_schwab_oauth_exchange,
     exchange_schwab_authorization_code,
+    fetch_schwab_account_numbers,
     verify_schwab_oauth_state,
 )
 from app.strategies import (
@@ -313,6 +319,86 @@ def start_schwab_oauth(
         profile=profile,
         platform_account_id=platform_account_id,
         request=request,
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/discover",
+    response_model=SchwabOAuthAccountDiscoveryResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def discover_schwab_oauth_accounts(
+    platform_account_id: str,
+    request: SchwabOAuthAccountDiscoveryRequest,
+) -> SchwabOAuthAccountDiscoveryResponse:
+    profile = current_user_profile()
+    app_key = request.app_key.get_secret_value()
+    app_secret = request.app_secret.get_secret_value()
+    verify_schwab_oauth_state(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        app_key=app_key,
+        redirect_uri=request.redirect_uri,
+        state=request.state,
+    )
+    tokens = exchange_schwab_authorization_code(
+        app_key=app_key,
+        app_secret=app_secret,
+        code=request.code.get_secret_value(),
+        redirect_uri=request.redirect_uri,
+    )
+    if not tokens.refresh_token:
+        raise HTTPException(
+            status_code=502,
+            detail="SCHWAB_OAUTH_REFRESH_TOKEN_MISSING",
+        )
+    accounts = fetch_schwab_account_numbers(access_token=tokens.access_token)
+    exchange_token, expires_at = create_schwab_oauth_exchange(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        app_key=app_key,
+        app_secret=app_secret,
+        refresh_token=tokens.refresh_token,
+        redirect_uri=request.redirect_uri,
+    )
+    return SchwabOAuthAccountDiscoveryResponse(
+        provider="schwab",
+        environment=request.environment,
+        oauth_exchange_token=exchange_token,
+        accounts=accounts,
+        expires_at=expires_at,
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect-discovered",
+    response_model=list[BrokerCredentialResponse],
+    status_code=201,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def connect_discovered_schwab_oauth_accounts(
+    platform_account_id: str,
+    request: SchwabOAuthConnectDiscoveredAccountsRequest,
+) -> list[BrokerCredentialResponse]:
+    profile = current_user_profile()
+    exchange = consume_schwab_oauth_exchange(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        oauth_exchange_token=request.oauth_exchange_token.get_secret_value(),
+    )
+    return create_schwab_broker_credentials(
+        profile,
+        platform_account_id,
+        CreateSchwabBrokerCredentialsRequest(
+            environment=request.environment,
+            nickname=request.nickname,
+            app_key=exchange.app_key,
+            app_secret=exchange.app_secret,
+            refresh_token=exchange.refresh_token,
+            redirect_uri=exchange.redirect_uri,
+            accounts=request.accounts,
+            default_account_hash=request.default_account_hash,
+        ),
     )
 
 

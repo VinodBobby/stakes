@@ -8,6 +8,7 @@ import json
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from threading import Lock
 from typing import Any
 from urllib.parse import urlencode
 
@@ -16,6 +17,7 @@ from fastapi import HTTPException
 
 from app.config import settings
 from app.schemas import (
+    SchwabDiscoveredAccountResponse,
     SchwabOAuthStartRequest,
     SchwabOAuthStartResponse,
     UserProfileResponse,
@@ -30,6 +32,21 @@ class SchwabOAuthTokens:
     expires_in: int | None
     refresh_token_expires_in: int | None
     scope: str | None
+
+
+@dataclass(frozen=True)
+class SchwabOAuthExchange:
+    app_key: str
+    app_secret: str
+    refresh_token: str
+    redirect_uri: str
+    supabase_user_id: str
+    platform_account_id: str
+    expires_at: datetime
+
+
+_oauth_exchange_store: dict[str, SchwabOAuthExchange] = {}
+_oauth_exchange_store_lock = Lock()
 
 
 def build_schwab_oauth_start(
@@ -142,6 +159,130 @@ def exchange_schwab_authorization_code(
     )
 
 
+def fetch_schwab_account_numbers(
+    *,
+    access_token: str,
+) -> list[SchwabDiscoveredAccountResponse]:
+    with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
+        response = client.get(
+            f"{settings.schwab_trader_api_url}/accounts/accountNumbers",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Accept": "application/json",
+            },
+        )
+    if not response.is_success:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "code": "SCHWAB_ACCOUNT_DISCOVERY_FAILED",
+                "provider_status_code": response.status_code,
+            },
+        )
+
+    accounts = _parse_account_numbers_payload(response.json())
+    if not accounts:
+        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_DISCOVERY_EMPTY")
+    return accounts
+
+
+def create_schwab_oauth_exchange(
+    *,
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    app_key: str,
+    app_secret: str,
+    refresh_token: str,
+    redirect_uri: str,
+) -> tuple[str, str]:
+    expires_at = datetime.now(UTC) + timedelta(
+        seconds=settings.schwab_oauth_exchange_ttl_seconds
+    )
+    token = secrets.token_urlsafe(32)
+    exchange = SchwabOAuthExchange(
+        app_key=app_key,
+        app_secret=app_secret,
+        refresh_token=refresh_token,
+        redirect_uri=redirect_uri,
+        supabase_user_id=profile.user_id,
+        platform_account_id=platform_account_id,
+        expires_at=expires_at,
+    )
+    with _oauth_exchange_store_lock:
+        _prune_expired_oauth_exchanges()
+        _oauth_exchange_store[token] = exchange
+    return token, _timestamp(expires_at)
+
+
+def consume_schwab_oauth_exchange(
+    *,
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    oauth_exchange_token: str,
+) -> SchwabOAuthExchange:
+    now = datetime.now(UTC)
+    with _oauth_exchange_store_lock:
+        _prune_expired_oauth_exchanges(now)
+        exchange = _oauth_exchange_store.get(oauth_exchange_token)
+        if exchange is None:
+            raise HTTPException(
+                status_code=422,
+                detail="SCHWAB_OAUTH_EXCHANGE_TOKEN_INVALID",
+            )
+        if exchange.expires_at <= now:
+            _oauth_exchange_store.pop(oauth_exchange_token, None)
+            raise HTTPException(
+                status_code=422,
+                detail="SCHWAB_OAUTH_EXCHANGE_TOKEN_EXPIRED",
+            )
+        if (
+            exchange.supabase_user_id != profile.user_id
+            or exchange.platform_account_id != platform_account_id
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="SCHWAB_OAUTH_EXCHANGE_TOKEN_MISMATCH",
+            )
+        return _oauth_exchange_store.pop(oauth_exchange_token)
+
+
+def _parse_account_numbers_payload(
+    payload: Any,
+) -> list[SchwabDiscoveredAccountResponse]:
+    if not isinstance(payload, list):
+        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_DISCOVERY_INVALID")
+
+    accounts: list[SchwabDiscoveredAccountResponse] = []
+    for row in payload:
+        if not isinstance(row, dict):
+            continue
+        account_hash = _string_or_none(
+            row.get("hashValue")
+            or row.get("hash_value")
+            or row.get("accountHash")
+            or row.get("account_hash")
+        )
+        if account_hash is None:
+            continue
+        account_number = _string_or_none(
+            row.get("accountNumber") or row.get("account_number")
+        )
+        last4 = account_number[-4:] if account_number else None
+        display_name = (
+            f"Schwab account ****{last4}"
+            if last4
+            else f"Schwab account {account_hash[:8]}"
+        )
+        accounts.append(
+            SchwabDiscoveredAccountResponse(
+                account_hash=account_hash,
+                account_number_last4=last4,
+                display_name=display_name,
+            )
+        )
+    return accounts
+
+
 def _sign_state(payload: dict[str, str]) -> str:
     secret = _state_secret()
     payload_json = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
@@ -229,3 +370,14 @@ def _int_or_none(value: Any) -> int | None:
     if isinstance(value, str) and value.isdigit():
         return int(value)
     return None
+
+
+def _prune_expired_oauth_exchanges(now: datetime | None = None) -> None:
+    current_time = now or datetime.now(UTC)
+    expired_tokens = [
+        token
+        for token, exchange in _oauth_exchange_store.items()
+        if exchange.expires_at <= current_time
+    ]
+    for token in expired_tokens:
+        _oauth_exchange_store.pop(token, None)

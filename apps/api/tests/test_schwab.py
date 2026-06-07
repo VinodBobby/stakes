@@ -8,6 +8,7 @@ from app.config import settings
 from app.main import app
 from app.schemas import (
     BrokerCredentialResponse,
+    SchwabDiscoveredAccountResponse,
     SchwabOAuthStartRequest,
     UserProfileResponse,
 )
@@ -15,6 +16,7 @@ from app.schwab import (
     SchwabOAuthTokens,
     build_schwab_oauth_start,
     exchange_schwab_authorization_code,
+    fetch_schwab_account_numbers,
     verify_schwab_oauth_state,
 )
 from fastapi import HTTPException
@@ -63,6 +65,8 @@ class SchwabOAuthTests(unittest.TestCase):
         self.original_state_secret = settings.broker_oauth_state_secret
         self.original_authorize_url = settings.schwab_oauth_authorize_url
         self.original_token_url = settings.schwab_oauth_token_url
+        self.original_trader_api_url = settings.schwab_trader_api_url
+        self.original_exchange_ttl = settings.schwab_oauth_exchange_ttl_seconds
         settings.auth_mode = "local"
         settings.local_auth_token = "local-test-token"
         settings.broker_oauth_state_secret = "test-oauth-state-secret"
@@ -70,6 +74,8 @@ class SchwabOAuthTests(unittest.TestCase):
             "https://api.schwabapi.com/v1/oauth/authorize"
         )
         settings.schwab_oauth_token_url = "https://api.schwabapi.com/v1/oauth/token"
+        settings.schwab_trader_api_url = "https://api.schwabapi.com/trader/v1"
+        settings.schwab_oauth_exchange_ttl_seconds = 600
 
     def tearDown(self) -> None:
         settings.auth_mode = self.original_auth_mode
@@ -77,6 +83,8 @@ class SchwabOAuthTests(unittest.TestCase):
         settings.broker_oauth_state_secret = self.original_state_secret
         settings.schwab_oauth_authorize_url = self.original_authorize_url
         settings.schwab_oauth_token_url = self.original_token_url
+        settings.schwab_trader_api_url = self.original_trader_api_url
+        settings.schwab_oauth_exchange_ttl_seconds = self.original_exchange_ttl
 
     def test_oauth_start_builds_signed_authorization_url(self) -> None:
         response = build_schwab_oauth_start(
@@ -190,6 +198,51 @@ class SchwabOAuthTests(unittest.TestCase):
         self.assertEqual(post["headers"]["Authorization"], f"Basic {expected_auth}")
         self.assertEqual(tokens.refresh_token, "schwab-refresh-token")
 
+    def test_account_discovery_fetches_hashes_and_masks_account_numbers(self) -> None:
+        class SchwabClientStub:
+            gets: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(self, url: str, headers: dict[str, str]) -> httpx.Response:
+                self.__class__.gets.append({"url": url, "headers": headers})
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "accountNumber": "123456789",
+                            "hashValue": "hash-taxable",
+                        },
+                        {"hashValue": "hash-ira"},
+                    ],
+                    request=httpx.Request("GET", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            accounts = fetch_schwab_account_numbers(access_token="access-token")
+
+        self.assertEqual(
+            SchwabClientStub.gets[0]["url"],
+            "https://api.schwabapi.com/trader/v1/accounts/accountNumbers",
+        )
+        self.assertEqual(
+            SchwabClientStub.gets[0]["headers"]["Authorization"],
+            "Bearer access-token",
+        )
+        self.assertEqual(accounts[0].account_hash, "hash-taxable")
+        self.assertEqual(accounts[0].account_number_last4, "6789")
+        self.assertEqual(accounts[0].display_name, "Schwab account ****6789")
+        self.assertEqual(accounts[1].account_hash, "hash-ira")
+        self.assertIsNone(accounts[1].account_number_last4)
+        self.assertNotIn("123456789", str(accounts))
+
     def test_oauth_connect_exchanges_code_and_stores_selected_accounts(self) -> None:
         client = TestClient(
             app,
@@ -261,6 +314,128 @@ class SchwabOAuthTests(unittest.TestCase):
             "server-side-refresh-token",
         )
         self.assertEqual(created_requests[0]["accounts"], ["hash-ira"])
+        self.assertNotIn("server-side-refresh-token", response.text)
+
+    def test_oauth_discovery_returns_accounts_and_connects_hashes(self) -> None:
+        client = TestClient(
+            app,
+            headers={"Authorization": "Bearer local-test-token"},
+        )
+        start_response = client.post(
+            f"/accounts/{ACCOUNT_ID}/connected-accounts/schwab/oauth/start",
+            json={
+                "app_key": "schwab-client-id",
+                "redirect_uri": "https://stakes.example.com/oauth/schwab",
+            },
+        )
+        state = start_response.json()["state"]
+        created_requests = []
+
+        def fake_exchange(
+            *,
+            app_key: str,
+            app_secret: str,
+            code: str,
+            redirect_uri: str,
+        ) -> SchwabOAuthTokens:
+            self.assertEqual(app_key, "schwab-client-id")
+            self.assertEqual(app_secret, "schwab-client-secret")
+            self.assertEqual(code, "oauth-code")
+            self.assertEqual(redirect_uri, "https://stakes.example.com/oauth/schwab")
+            return SchwabOAuthTokens(
+                access_token="access-token",
+                refresh_token="server-side-refresh-token",
+                token_type="Bearer",
+                expires_in=1800,
+                refresh_token_expires_in=604800,
+                scope="AccountsAndTrading",
+            )
+
+        def fake_discover(*, access_token: str):
+            self.assertEqual(access_token, "access-token")
+            return [
+                SchwabDiscoveredAccountResponse(
+                    account_hash="hash-taxable",
+                    account_number_last4="6789",
+                    display_name="Schwab account ****6789",
+                ),
+                SchwabDiscoveredAccountResponse(
+                    account_hash="hash-ira",
+                    account_number_last4="4321",
+                    display_name="Schwab account ****4321",
+                ),
+            ]
+
+        def fake_create(profile, platform_account_id, request):
+            created_requests.append(
+                {
+                    "profile_user_id": profile.user_id,
+                    "platform_account_id": platform_account_id,
+                    "app_key": request.app_key.get_secret_value(),
+                    "app_secret": request.app_secret.get_secret_value(),
+                    "refresh_token": request.refresh_token.get_secret_value(),
+                    "accounts": [account.account_hash for account in request.accounts],
+                    "default_account_hash": request.default_account_hash,
+                }
+            )
+            return [credential_row(provider_account_id="hash-taxable")]
+
+        with (
+            patch("app.main.exchange_schwab_authorization_code", fake_exchange),
+            patch("app.main.fetch_schwab_account_numbers", fake_discover),
+        ):
+            discovery = client.post(
+                f"/accounts/{ACCOUNT_ID}/connected-accounts/schwab/oauth/discover",
+                json={
+                    "app_key": "schwab-client-id",
+                    "app_secret": "schwab-client-secret",
+                    "code": "oauth-code",
+                    "redirect_uri": "https://stakes.example.com/oauth/schwab",
+                    "state": state,
+                },
+            )
+
+        self.assertEqual(discovery.status_code, 200)
+        discovery_payload = discovery.json()
+        self.assertEqual(discovery_payload["provider"], "schwab")
+        self.assertEqual(
+            [account["account_hash"] for account in discovery_payload["accounts"]],
+            ["hash-taxable", "hash-ira"],
+        )
+        self.assertEqual(
+            discovery_payload["accounts"][0]["account_number_last4"],
+            "6789",
+        )
+        self.assertNotIn("server-side-refresh-token", discovery.text)
+        self.assertNotIn("schwab-client-secret", discovery.text)
+
+        with patch("app.main.create_schwab_broker_credentials", fake_create):
+            response = client.post(
+                (
+                    f"/accounts/{ACCOUNT_ID}/connected-accounts/schwab/oauth/"
+                    "connect-discovered"
+                ),
+                json={
+                    "nickname": "Schwab OAuth",
+                    "oauth_exchange_token": discovery_payload["oauth_exchange_token"],
+                    "accounts": [
+                        {
+                            "account_hash": "hash-taxable",
+                            "nickname": "Taxable",
+                        }
+                    ],
+                    "default_account_hash": "hash-taxable",
+                },
+            )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(created_requests[0]["app_key"], "schwab-client-id")
+        self.assertEqual(created_requests[0]["app_secret"], "schwab-client-secret")
+        self.assertEqual(
+            created_requests[0]["refresh_token"],
+            "server-side-refresh-token",
+        )
+        self.assertEqual(created_requests[0]["accounts"], ["hash-taxable"])
         self.assertNotIn("server-side-refresh-token", response.text)
 
 

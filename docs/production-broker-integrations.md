@@ -31,9 +31,17 @@ Current API endpoints:
 
 - `POST /accounts/{platform_account_id}/connected-accounts/schwab/oauth/start`
   returns a Schwab authorization URL and signed `state`.
+- `POST /accounts/{platform_account_id}/connected-accounts/schwab/oauth/discover`
+  verifies `state`, exchanges the returned authorization code server-side, calls
+  Schwab `accountNumbers`, and returns account hash choices plus masked account
+  number metadata. The response includes a short-lived opaque exchange token,
+  not Schwab access or refresh tokens.
+- `POST /accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect-discovered`
+  consumes the opaque exchange token and stores credentials for the selected
+  account hashes.
 - `POST /accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect`
-  verifies `state`, exchanges the returned authorization code server-side, and
-  stores the refresh token against the selected Schwab account hashes.
+  remains available for direct server-side connect flows that already know the
+  selected account hashes.
 
 Schwab production access is live-only for this integration. Automated order
 routing must remain disabled until server-side token refresh, account sync,

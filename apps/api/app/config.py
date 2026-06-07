@@ -63,11 +63,18 @@ class Settings:
             "SCHWAB_OAUTH_TOKEN_URL",
             "https://api.schwabapi.com/v1/oauth/token",
         )
+        self.schwab_trader_api_url = os.getenv(
+            "SCHWAB_TRADER_API_URL",
+            "https://api.schwabapi.com/trader/v1",
+        ).rstrip("/")
         self.schwab_api_timeout_seconds = float(
             os.getenv("SCHWAB_API_TIMEOUT_SECONDS", "10")
         )
         self.schwab_oauth_state_ttl_seconds = int(
             os.getenv("SCHWAB_OAUTH_STATE_TTL_SECONDS", "600")
+        )
+        self.schwab_oauth_exchange_ttl_seconds = int(
+            os.getenv("SCHWAB_OAUTH_EXCHANGE_TTL_SECONDS", "600")
         )
         self.lean_workspace_root = os.getenv(
             "LEAN_WORKSPACE_ROOT",

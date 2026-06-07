@@ -167,6 +167,44 @@ class SchwabOAuthConnectRequest(BaseModel):
     default_account_hash: str | None = Field(default=None, min_length=1, max_length=160)
 
 
+class SchwabOAuthAccountDiscoveryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: Literal["live"] = "live"
+    app_key: SecretStr = Field(min_length=1)
+    app_secret: SecretStr = Field(min_length=1)
+    code: SecretStr = Field(min_length=1)
+    redirect_uri: str = Field(min_length=1, max_length=300)
+    state: str = Field(min_length=1, max_length=4096)
+
+
+class SchwabDiscoveredAccountResponse(BaseModel):
+    account_hash: str
+    account_number_last4: str | None
+    display_name: str
+
+
+class SchwabOAuthAccountDiscoveryResponse(BaseModel):
+    provider: Literal["schwab"]
+    environment: Literal["live"]
+    oauth_exchange_token: str
+    accounts: list[SchwabDiscoveredAccountResponse]
+    expires_at: str
+
+
+class SchwabOAuthConnectDiscoveredAccountsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: Literal["live"] = "live"
+    nickname: str = Field(default="Charles Schwab", min_length=1, max_length=80)
+    oauth_exchange_token: SecretStr = Field(min_length=1)
+    accounts: list[SchwabBrokerAccountSelectionRequest] = Field(
+        min_length=1,
+        max_length=25,
+    )
+    default_account_hash: str | None = Field(default=None, min_length=1, max_length=160)
+
+
 class CreateRobinhoodBrokerCredentialRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
