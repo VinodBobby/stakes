@@ -3872,7 +3872,10 @@ export default function Home() {
                 />
               )}
               {activeScreenId === "paper-deployments" && (
-                <PaperDeploymentsScreen deployments={accountDeployments} />
+                <PaperDeploymentsScreen
+                  deployments={accountDeployments}
+                  onNavigate={setActiveScreenId}
+                />
               )}
               {activeScreenId === "operations-management" && (
                 <OperationsManagementScreen
@@ -9447,15 +9450,202 @@ function ExecutionManagementScreen({
 
 function PaperDeploymentsScreen({
   deployments,
+  onNavigate,
 }: {
   deployments: Deployment[];
+  onNavigate: (screen: ScreenId) => void;
 }) {
   if (deployments.length === 0) {
     return <EmptyState label="No paper deployments for this account." />;
   }
 
+  const activeDeployments = deployments.filter(
+    (deployment) => deployment.status === "running",
+  );
+  const pausedDeployments = deployments.filter(
+    (deployment) => deployment.status === "paused",
+  );
+  const approvedPreviews = deployments.filter(
+    (deployment) => deployment.previewStatus === "approved",
+  );
+  const approvedDeployments = deployments.filter((deployment) =>
+    Boolean(deployment.approvedByUserId),
+  );
+  const submittedOrders = deployments.flatMap((deployment) =>
+    deployment.paperOrders.map((order) => ({
+      ...order,
+      deploymentId: deployment.id,
+    })),
+  );
+  const unreconciledOrders = submittedOrders.filter(
+    (order) => !order.reconciledAt,
+  );
+  const runnableDeployment = activeDeployments[0] ?? deployments[0];
+  const hasOrderCaps = deployments.every(
+    (deployment) =>
+      deployment.caps.maxNotionalPerOrder > 0 &&
+      deployment.caps.maxDailyNotional > 0 &&
+      deployment.caps.maxDailyOrders > 0,
+  );
+  const deploymentReadinessItems: WorkflowReadinessItem[] = [
+    {
+      id: "run-schedule",
+      label: "Run schedule",
+      description:
+        activeDeployments.length > 0
+          ? `${activeDeployments.length} deployment${activeDeployments.length === 1 ? "" : "s"} running; next run ${runnableDeployment.nextRun}.`
+          : pausedDeployments.length > 0
+            ? "A deployment is paused and cannot run until resumed."
+            : "Deployment is configured but not running yet.",
+      status:
+        activeDeployments.length > 0
+          ? "complete"
+          : pausedDeployments.length > 0
+            ? "blocked"
+            : "pending",
+      statusLabel:
+        activeDeployments.length > 0
+          ? "scheduled"
+          : pausedDeployments.length > 0
+            ? "paused"
+            : "ready",
+      targetScreen: "paper-deployments",
+      actionLabel: "Review runs",
+    },
+    {
+      id: "account-caps",
+      label: "Account and caps",
+      description: hasOrderCaps
+        ? `${runnableDeployment.connectedAccountName} has ${formatDeploymentCap(runnableDeployment)} caps.`
+        : "Set per-order, daily notional, and daily order caps before running.",
+      status: hasOrderCaps ? "complete" : "blocked",
+      statusLabel: hasOrderCaps ? "capped" : "missing caps",
+      targetScreen: "connected-accounts",
+      actionLabel: "Review account",
+    },
+    {
+      id: "preview-gates",
+      label: "Preview gates",
+      description:
+        approvedPreviews.length === deployments.length
+          ? "Every deployment has an approved order preview."
+          : deployments
+              .flatMap((deployment) => deployment.rejectionReasons)
+              .join(", ") || "Run a preview before the deployment can submit.",
+      status:
+        approvedPreviews.length === deployments.length
+          ? "complete"
+          : approvedPreviews.length > 0
+            ? "pending"
+            : "blocked",
+      statusLabel:
+        approvedPreviews.length === deployments.length
+          ? "approved"
+          : approvedPreviews.length > 0
+            ? "partial"
+            : "blocked",
+      targetScreen: "order-preview",
+      actionLabel: "Open preview",
+    },
+    {
+      id: "approval-lineage",
+      label: "Approval lineage",
+      description:
+        approvedDeployments.length === deployments.length
+          ? "Every deployment has a recorded human approver."
+          : approvedPreviews.length > 0
+            ? "Preview approval exists, but human approval is still incomplete."
+            : "Human approval unlocks only after a preview passes.",
+      status:
+        approvedDeployments.length === deployments.length
+          ? "complete"
+          : approvedPreviews.length > 0
+            ? "pending"
+            : "blocked",
+      statusLabel:
+        approvedDeployments.length === deployments.length
+          ? "approved"
+          : approvedPreviews.length > 0
+            ? "waiting"
+            : "locked",
+      targetScreen: "order-approval",
+      actionLabel: "Open approval",
+    },
+    {
+      id: "order-reconciliation",
+      label: "Order reconciliation",
+      description:
+        submittedOrders.length === 0
+          ? "No paper orders have been submitted from the deployment."
+          : unreconciledOrders.length === 0
+            ? `${submittedOrders.length} paper order${submittedOrders.length === 1 ? "" : "s"} reconciled.`
+            : `${unreconciledOrders.length} submitted order${unreconciledOrders.length === 1 ? "" : "s"} still pending reconciliation.`,
+      status:
+        submittedOrders.length === 0
+          ? approvedDeployments.length > 0
+            ? "pending"
+            : "blocked"
+          : unreconciledOrders.length === 0
+            ? "complete"
+            : "pending",
+      statusLabel:
+        submittedOrders.length === 0
+          ? "not submitted"
+          : unreconciledOrders.length === 0
+            ? "reconciled"
+            : "pending",
+      targetScreen: "paper-orders",
+      actionLabel: "View orders",
+    },
+  ];
+  const nextDeploymentItem = deploymentReadinessItems.find(
+    (item) => item.status !== "complete",
+  );
+
   return (
     <div className="stack">
+      <section className="surface">
+        <div className="panel-heading">
+          <h3>Paper Deployment Run Readiness</h3>
+          <span className="step-indicator">
+            {activeDeployments.length}/{deployments.length} running
+          </span>
+        </div>
+        <div className="deployment-readiness-grid">
+          {deploymentReadinessItems.map((item) => (
+            <button
+              className={`deployment-readiness-card ${item.status}`}
+              key={item.id}
+              onClick={() => onNavigate(item.targetScreen)}
+              type="button"
+            >
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </button>
+          ))}
+        </div>
+        <div className="deployment-readiness-footer">
+          <span>
+            {nextDeploymentItem
+              ? `Next: ${nextDeploymentItem.label} - ${nextDeploymentItem.statusLabel}`
+              : "Paper deployment is ready for the next scheduled run."}
+          </span>
+          {nextDeploymentItem && (
+            <button
+              onClick={() => onNavigate(nextDeploymentItem.targetScreen)}
+              type="button"
+            >
+              {nextDeploymentItem.actionLabel}
+            </button>
+          )}
+        </div>
+      </section>
       <section className="surface">
         <h3>Paper Deployment Runs</h3>
         <div className="table deployment-table">
