@@ -9223,8 +9223,9 @@ function PortfolioSnapshotsScreen({
   connectedAccounts: ConnectedAccount[];
   snapshots: PortfolioSnapshot[];
 }) {
+  const hasPersistedSnapshots = apiSnapshots.length > 0;
   const snapshots =
-    apiSnapshots.length > 0
+    hasPersistedSnapshots
       ? apiSnapshots.map((snapshot) => ({
           id: snapshot.id,
           accountName:
@@ -9265,6 +9266,89 @@ function PortfolioSnapshotsScreen({
     0,
   );
   const snapshotHoldings = snapshots.flatMap((snapshot) => snapshot.holdings);
+  const staleSnapshots = snapshots.filter(
+    (snapshot) => snapshot.freshness !== "fresh",
+  );
+  const unreconciledSnapshots = snapshots.filter(
+    (snapshot) => snapshot.reconciliation !== "reconciled",
+  );
+  const staleHoldings = snapshotHoldings.filter(
+    (holding) => holding.dataStatus !== "fresh",
+  );
+  const latestSnapshotAsOf = snapshots.length > 0
+    ? snapshots
+        .map((snapshot) => snapshot.asOf)
+        .sort()
+        .at(-1)
+    : undefined;
+  const snapshotCoverageComplete =
+    connectedAccounts.length > 0 && snapshots.length >= connectedAccounts.length;
+  const snapshotReconciliationItems: Array<{
+    id: string;
+    label: string;
+    description: string;
+    status: WorkflowReadinessItem["status"];
+    statusLabel: string;
+  }> = [
+    {
+      id: "coverage",
+      label: "Account coverage",
+      description: snapshotCoverageComplete
+        ? `${snapshots.length} snapshot${snapshots.length === 1 ? "" : "s"} cover ${connectedAccounts.length} connected account${connectedAccounts.length === 1 ? "" : "s"}.`
+        : "Connect and sync accounts before relying on portfolio totals.",
+      status: snapshotCoverageComplete
+        ? hasPersistedSnapshots
+          ? "complete"
+          : "pending"
+        : "blocked",
+      statusLabel: snapshotCoverageComplete
+        ? hasPersistedSnapshots
+          ? "covered"
+          : "derived"
+        : "missing",
+    },
+    {
+      id: "freshness",
+      label: "Freshness",
+      description:
+        staleSnapshots.length === 0
+          ? latestSnapshotAsOf
+            ? `Latest snapshot timestamp is ${formatDate(latestSnapshotAsOf)}.`
+            : "No snapshot timestamp is available yet."
+          : `${staleSnapshots.length} account snapshot${staleSnapshots.length === 1 ? "" : "s"} need a fresh sync.`,
+      status: staleSnapshots.length === 0 ? "complete" : "blocked",
+      statusLabel: staleSnapshots.length === 0 ? "fresh" : `${staleSnapshots.length} stale`,
+    },
+    {
+      id: "reconciliation",
+      label: "Reconciliation",
+      description:
+        unreconciledSnapshots.length === 0
+          ? "All visible snapshots are reconciled against the account state."
+          : `${unreconciledSnapshots.map((snapshot) => snapshot.accountName).join(", ")} need reconciliation review.`,
+      status: unreconciledSnapshots.length === 0 ? "complete" : "blocked",
+      statusLabel:
+        unreconciledSnapshots.length === 0
+          ? "reconciled"
+          : `${unreconciledSnapshots.length} open`,
+    },
+    {
+      id: "holdings",
+      label: "Holding rows",
+      description:
+        staleHoldings.length === 0
+          ? `${snapshotHoldings.length} holding row${snapshotHoldings.length === 1 ? "" : "s"} are fresh.`
+          : `${staleHoldings.length} holding row${staleHoldings.length === 1 ? "" : "s"} need provider refresh.`,
+      status: staleHoldings.length === 0 ? "complete" : "pending",
+      statusLabel: staleHoldings.length === 0 ? "fresh" : `${staleHoldings.length} stale`,
+    },
+  ];
+  const snapshotBlockerCount = snapshotReconciliationItems.filter(
+    (item) => item.status === "blocked",
+  ).length;
+  const snapshotReadyCount = snapshotReconciliationItems.filter(
+    (item) => item.status === "complete",
+  ).length;
 
   return (
     <div className="stack">
@@ -9278,6 +9362,48 @@ function PortfolioSnapshotsScreen({
         totalEquity={totalEquity}
         totalStockMarketValue={totalStockMarketValue}
       />
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Reconciliation Summary</h3>
+            <p className="body-copy">
+              Check whether snapshot coverage, freshness, reconciliation, and
+              holding rows are ready for decisions.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={`${snapshotReadyCount}/${snapshotReconciliationItems.length} ready`}
+              tone={
+                snapshotReadyCount === snapshotReconciliationItems.length
+                  ? "good"
+                  : "neutral"
+              }
+            />
+            <StatusChip
+              label={`${snapshotBlockerCount} blockers`}
+              tone={snapshotBlockerCount > 0 ? "warn" : "good"}
+            />
+          </div>
+        </div>
+        <div className="snapshot-reconciliation-grid">
+          {snapshotReconciliationItems.map((item) => (
+            <div
+              className={`snapshot-reconciliation-card ${item.status}`}
+              key={item.id}
+            >
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </div>
+          ))}
+        </div>
+      </section>
       <section className="surface">
         <div className="panel-heading">
           <h3>Largest Holdings</h3>
