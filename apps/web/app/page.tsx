@@ -1334,29 +1334,41 @@ function formatCredentialStatus(status: string) {
 
 function getReadinessStatusTone(
   status: BrokerCredential["readinessStatus"],
-): "neutral" | "good" | "warn" {
+): "neutral" | "good" | "warn" | "danger" {
   if (status === "validated") {
     return "good";
   }
-  return status === "stored" ? "neutral" : "warn";
+  if (status === "stored") {
+    return "neutral";
+  }
+  if (status === "invalid" || status === "revoked") {
+    return "danger";
+  }
+  return "warn";
 }
 
 function getValidationStatusTone(
   status: BrokerCredential["validationStatus"],
-): "neutral" | "good" | "warn" {
+): "neutral" | "good" | "warn" | "danger" {
   if (status === "validated") {
     return "good";
   }
-  return status === "unavailable" ? "neutral" : "warn";
+  if (status === "unavailable") {
+    return "neutral";
+  }
+  return status === "failed" ? "danger" : "warn";
 }
 
 function getOperationalStatusTone(
   status: BrokerCredential["syncStatus"] | BrokerCredential["executionStatus"],
-): "neutral" | "good" | "warn" {
+): "neutral" | "good" | "warn" | "danger" {
   if (status === "ready") {
     return "good";
   }
-  return status === "unavailable" ? "neutral" : "warn";
+  if (status === "unavailable") {
+    return "neutral";
+  }
+  return status === "disabled" ? "danger" : "warn";
 }
 
 function brokerCredentialCanSync(credential: BrokerCredential) {
@@ -1668,7 +1680,7 @@ function getBrokerCredentialAccountLabel(credential: BrokerCredential) {
 
 function getCredentialStatusTone(
   credential: BrokerCredential,
-): "neutral" | "good" | "warn" {
+): "neutral" | "good" | "warn" | "danger" {
   return getReadinessStatusTone(credential.readinessStatus);
 }
 
@@ -5817,13 +5829,22 @@ function SchwabBrokerCredentialForm({
                   tone={selectedAccounts.length > 0 ? "good" : "warn"}
                 />
                 <StatusChip
-                  label={defaultIsSelected ? "Default selected" : "Default required"}
+                  label={defaultIsSelected ? "Default set" : "Default required"}
                   tone={defaultIsSelected ? "good" : "warn"}
                 />
                 {duplicateAccountHashes.length > 0 && (
-                  <StatusChip label="Duplicate account hash" tone="warn" />
+                  <StatusChip label="Duplicate account" tone="danger" />
                 )}
               </div>
+              {!canConnectSelectedAccounts && (
+                <p className="inline-warning" role="alert">
+                  {selectedAccounts.length === 0
+                    ? "Select at least one account to store."
+                    : duplicateAccountHashes.length > 0
+                      ? "Two selected accounts share the same account hash. Deselect the duplicate before continuing."
+                      : "Choose which selected account should be the default route."}
+                </p>
+              )}
               <div className="schwab-account-selection-list">
                 {accountSelections.map((account) => (
                   <div
@@ -6275,13 +6296,22 @@ function RobinhoodBrokerCredentialForm({
                   tone={selectedAccounts.length > 0 ? "good" : "warn"}
                 />
                 <StatusChip
-                  label={defaultIsSelected ? "Default selected" : "Default required"}
+                  label={defaultIsSelected ? "Default set" : "Default required"}
                   tone={defaultIsSelected ? "good" : "warn"}
                 />
                 {duplicateAccountNumbers.length > 0 && (
-                  <StatusChip label="Duplicate account number" tone="warn" />
+                  <StatusChip label="Duplicate account" tone="danger" />
                 )}
               </div>
+              {!canConnectSelectedAccounts && (
+                <p className="inline-warning" role="alert">
+                  {selectedAccounts.length === 0
+                    ? "Select at least one account to store."
+                    : duplicateAccountNumbers.length > 0
+                      ? "Two selected accounts share the same account number. Deselect the duplicate before continuing."
+                      : "Choose which selected account should be the default route."}
+                </p>
+              )}
               <div className="schwab-account-selection-list">
                 {accountSelections.map((account) => (
                   <div
@@ -7875,11 +7905,18 @@ function AuditHealthScreen({
 function StatusChip({
   label,
   tone = "neutral",
+  withDot = true,
 }: {
   label: string;
-  tone?: "neutral" | "good" | "warn";
+  tone?: "neutral" | "good" | "warn" | "danger";
+  withDot?: boolean;
 }) {
-  return <span className={`status-chip ${tone}`}>{label}</span>;
+  return (
+    <span className={`status-chip ${tone}`}>
+      {withDot && <span aria-hidden="true" className="status-chip-dot" />}
+      {label}
+    </span>
+  );
 }
 
 // Portfolio Snapshots Screen
