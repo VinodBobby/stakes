@@ -1408,6 +1408,45 @@ code {
   margin: 5px 0 0;
 }
 
+.audit-health-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.audit-health-card {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 10px;
+  grid-template-rows: 1fr auto;
+  min-height: 142px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.audit-health-card.complete {
+  border-color: var(--success-border);
+}
+
+.audit-health-card.blocked,
+.audit-health-card.pending {
+  border-color: var(--warning-border);
+}
+
+.audit-health-card strong {
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.audit-health-card p {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+  margin: 5px 0 0;
+}
+
 .settings-grid {
   display: grid;
   gap: 14px;
@@ -2870,6 +2909,7 @@ code {
   .operations-attention-grid,
   .provider-evidence-grid,
   .retention-impact-grid,
+  .audit-health-grid,
   .linked-balance-grid,
   .research-hero,
   .research-builder-grid,
@@ -2901,7 +2941,8 @@ code {
   .order-lifecycle-grid,
   .operations-attention-grid,
   .provider-evidence-grid,
-  .retention-impact-grid {
+  .retention-impact-grid,
+  .audit-health-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -2946,6 +2987,7 @@ code {
   .operations-attention-grid,
   .provider-evidence-grid,
   .retention-impact-grid,
+  .audit-health-grid,
   .linked-balance-grid,
   .form-grid,
   .data-list,

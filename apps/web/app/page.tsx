@@ -8784,6 +8784,77 @@ function AuditHealthScreen({
   auditEvents: AuditEvent[];
   jobs: Job[];
 }) {
+  const blockedAuditEvents = auditEvents.filter(
+    (event) => event.outcome === "blocked",
+  );
+  const failedAuditEvents = auditEvents.filter(
+    (event) => event.outcome === "failed",
+  );
+  const auditEventsWithEvidence = auditEvents.filter(
+    (event) => Boolean(event.requestId) || event.reasonCodes.length > 0,
+  );
+  const failedJobs = jobs.filter((job) => job.status === "failed");
+  const auditHealthItems: Array<{
+    id: string;
+    label: string;
+    description: string;
+    status: WorkflowReadinessItem["status"];
+    statusLabel: string;
+  }> = [
+    {
+      id: "coverage",
+      label: "Audit coverage",
+      description:
+        auditEvents.length > 0
+          ? `${auditEvents.length} audit event${auditEvents.length === 1 ? "" : "s"} are available for this account.`
+          : "No audit events are available for this account yet.",
+      status: auditEvents.length > 0 ? "complete" : "pending",
+      statusLabel: auditEvents.length > 0 ? "recorded" : "missing",
+    },
+    {
+      id: "outcomes",
+      label: "Blocked or failed events",
+      description:
+        blockedAuditEvents.length + failedAuditEvents.length > 0
+          ? `${blockedAuditEvents.length} blocked and ${failedAuditEvents.length} failed audit event${blockedAuditEvents.length + failedAuditEvents.length === 1 ? "" : "s"} need review.`
+          : "No blocked or failed audit events are visible.",
+      status:
+        blockedAuditEvents.length + failedAuditEvents.length > 0
+          ? "blocked"
+          : "complete",
+      statusLabel:
+        blockedAuditEvents.length + failedAuditEvents.length > 0
+          ? "review"
+          : "clear",
+    },
+    {
+      id: "evidence",
+      label: "Evidence references",
+      description:
+        auditEvents.length > 0
+          ? `${auditEventsWithEvidence.length} of ${auditEvents.length} events include request IDs or reason codes.`
+          : "Evidence references appear after audit events are recorded.",
+      status:
+        auditEvents.length > 0 && auditEventsWithEvidence.length === auditEvents.length
+          ? "complete"
+          : "pending",
+      statusLabel:
+        auditEvents.length > 0
+          ? `${auditEventsWithEvidence.length}/${auditEvents.length}`
+          : "none",
+    },
+    {
+      id: "jobs",
+      label: "Job health",
+      description:
+        failedJobs.length > 0
+          ? `${failedJobs.length} failed job${failedJobs.length === 1 ? "" : "s"} require follow-up.`
+          : "No failed jobs are visible for this account.",
+      status: failedJobs.length > 0 ? "blocked" : "complete",
+      statusLabel: failedJobs.length > 0 ? `${failedJobs.length} failed` : "healthy",
+    },
+  ];
+
   return (
     <div className="stack">
       <div className="summary-grid">
@@ -8791,6 +8862,45 @@ function AuditHealthScreen({
         <Metric label="Jobs" value={String(jobs.length)} />
         <Metric label="Kill switch" value={account?.killSwitch ?? "unknown"} />
       </div>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Audit Health Summary</h3>
+            <p className="body-copy">
+              Check whether audit coverage, evidence references, and background
+              jobs are ready for incident review.
+            </p>
+          </div>
+          <StatusChip
+            label={
+              blockedAuditEvents.length + failedAuditEvents.length + failedJobs.length > 0
+                ? "review needed"
+                : "healthy"
+            }
+            tone={
+              blockedAuditEvents.length + failedAuditEvents.length + failedJobs.length > 0
+                ? "warn"
+                : "good"
+            }
+          />
+        </div>
+        <div className="audit-health-grid">
+          {auditHealthItems.map((item) => (
+            <div className={`audit-health-card ${item.status}`} key={item.id}>
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </div>
+          ))}
+        </div>
+      </section>
+
       <section className="surface">
         <h3>Audit Timeline</h3>
         <div className="table audit-table">
