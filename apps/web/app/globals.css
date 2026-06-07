@@ -350,6 +350,14 @@ code {
   gap: 10px;
 }
 
+.nav-secondary-list {
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 16px;
+}
+
 .nav-primary-item {
   background: transparent;
   border: 1px solid transparent;

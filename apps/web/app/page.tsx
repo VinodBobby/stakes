@@ -406,8 +406,63 @@ const screenTemplates: ScreenTemplate[] = [
     group: "Portfolio",
   },
   {
+    id: "connected-accounts",
+    label: "Connected Accounts",
+    group: "Portfolio",
+  },
+  {
+    id: "portfolio-snapshots",
+    label: "Portfolio Snapshots",
+    group: "Portfolio",
+  },
+  {
     id: "research-management",
     label: "Research Management",
+    group: "Research",
+  },
+  {
+    id: "strategy-builder",
+    label: "Strategy Builder",
+    group: "Research",
+  },
+  {
+    id: "strategy-registry",
+    label: "Strategy Registry",
+    group: "Research",
+  },
+  {
+    id: "strategy-detail",
+    label: "Strategy Detail",
+    group: "Research",
+  },
+  {
+    id: "decision-workspace",
+    label: "Decision Workspace",
+    group: "Research",
+  },
+  {
+    id: "decision-detail",
+    label: "Decision Detail",
+    group: "Research",
+  },
+  {
+    id: "confidence-center",
+    label: "Confidence Center",
+    group: "Research",
+  },
+  {
+    id: "backtest-lab",
+    label: "Backtest Lab",
+    group: "Research",
+  },
+  {
+    id: "backtest-detail",
+    label: "Backtest Detail",
+    group: "Research",
+  },
+  {
+    id: "leaderboard",
+    label: "Leaderboard",
     group: "Research",
   },
   {
@@ -416,8 +471,53 @@ const screenTemplates: ScreenTemplate[] = [
     group: "Execution",
   },
   {
+    id: "paper-deployments",
+    label: "Paper Deployments",
+    group: "Execution",
+  },
+  {
+    id: "order-preview",
+    label: "Order Preview",
+    group: "Execution",
+  },
+  {
+    id: "order-approval",
+    label: "Order Approval",
+    group: "Execution",
+  },
+  {
+    id: "paper-orders",
+    label: "Paper Orders",
+    group: "Execution",
+  },
+  {
+    id: "paper-order-detail",
+    label: "Paper Order Detail",
+    group: "Execution",
+  },
+  {
     id: "operations-management",
     label: "Operations Management",
+    group: "Operations",
+  },
+  {
+    id: "risk-guardrails",
+    label: "Risk Guardrails",
+    group: "Operations",
+  },
+  {
+    id: "audit-health",
+    label: "Audit Health",
+    group: "Operations",
+  },
+  {
+    id: "provider-requests",
+    label: "Provider Requests",
+    group: "Operations",
+  },
+  {
+    id: "settings-retention",
+    label: "Settings & Retention",
     group: "Operations",
   },
 ];
@@ -2704,25 +2804,35 @@ export default function Home() {
   });
   const profileScreenId: ScreenId =
     profileType === "admin" ? "admin-profile" : "regular-profile";
-  const primaryNavigationScreens = visibleScreens.filter(
+  const primaryScreenIds: Record<NavigationGroup, ScreenId> = {
+    Portfolio: "account-dashboard",
+    Research: "research-management",
+    Execution: "execution-management",
+    Operations: "operations-management",
+  };
+  const navigationScreens = visibleScreens.filter(
     (screen): screen is ScreenTemplate & { group: NavigationGroup } =>
-      screen.group !== "Access" &&
-      screen.id !== "connected-accounts" &&
-      screen.id !== "portfolio-snapshots",
+      screen.group !== "Access",
   );
   const groupedNavigationScreens = navigationGroupOrder
     .map((group) => {
-      const screens = primaryNavigationScreens.filter(
+      const screens = navigationScreens.filter(
         (screen) => screen.group === group,
       );
+      const primaryScreen =
+        screens.find((screen) => screen.id === primaryScreenIds[group]) ??
+        screens[0];
       return {
         group,
         isActive: screens.some((screen) => screen.id === activeScreenId),
+        primaryScreen,
         screens,
       };
     })
     .filter(
-      (navigationGroup) => navigationGroup.screens.length > 0,
+      (navigationGroup) =>
+        navigationGroup.primaryScreen !== undefined &&
+        navigationGroup.screens.length > 0,
     );
   const activeNavigationGroup =
     activeTemplate?.group !== "Access" ? activeTemplate?.group : null;
@@ -2739,7 +2849,7 @@ export default function Home() {
   const nextNavigationScreen = nextNavigationGroup
     ? groupedNavigationScreens.find(
         (navigationGroup) => navigationGroup.group === nextNavigationGroup,
-      )?.screens[0]
+      )?.primaryScreen
     : undefined;
   const profileDisplayName =
     profile.displayName?.trim() || profile.email || "User";
@@ -3244,7 +3354,7 @@ export default function Home() {
                   }
                   key={navigationGroup.group}
                   onClick={() =>
-                    setActiveScreenId(navigationGroup.screens[0].id)
+                    setActiveScreenId(navigationGroup.primaryScreen.id)
                   }
                   type="button"
                 >
@@ -3253,7 +3363,7 @@ export default function Home() {
                     {navigationJourney[navigationGroup.group].phase}
                   </span>
                   <span className="nav-primary-label">
-                    {navigationGroup.screens[0].label}
+                    {navigationGroup.primaryScreen.label}
                   </span>
                   <span className="nav-primary-description">
                     {navigationJourney[navigationGroup.group].description}
@@ -3261,6 +3371,36 @@ export default function Home() {
                 </button>
               ))}
             </nav>
+            <div className="nav-secondary-list" aria-label="Screen shortcuts">
+              {groupedNavigationScreens.map((navigationGroup) => (
+                <details
+                  className="nav-group"
+                  key={`${navigationGroup.group}-secondary`}
+                  open={navigationGroup.isActive}
+                >
+                  <summary>
+                    <span>{navigationGroup.group}</span>
+                    <span>{navigationGroup.screens.length}</span>
+                  </summary>
+                  <div className="nav-submenu">
+                    {navigationGroup.screens.map((screen) => (
+                      <button
+                        className={
+                          screen.id === activeScreenId
+                            ? "nav-item is-active"
+                            : "nav-item"
+                        }
+                        key={screen.id}
+                        onClick={() => setActiveScreenId(screen.id)}
+                        type="button"
+                      >
+                        <span>{screen.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </details>
+              ))}
+            </div>
           </aside>
 
         <main className="main">
@@ -3356,6 +3496,7 @@ export default function Home() {
                   onStartSchwabOAuth={startSchwabOAuth}
                   onValidateBrokerCredential={validateStoredBrokerCredential}
                   onSyncBrokerCredential={syncStoredBrokerCredential}
+                  onNavigate={setActiveScreenId}
                   validatingBrokerCredentialIds={validatingBrokerCredentialIds}
                   syncingBrokerCredentialIds={syncingBrokerCredentialIds}
                 />
@@ -3387,6 +3528,7 @@ export default function Home() {
                   jobs={accountJobs}
                   onCreateSingleStockStrategy={createSingleStockStrategy}
                   onCreateTwoStockStrategy={createTwoStockStrategy}
+                  onNavigate={setActiveScreenId}
                   profile={profile}
                   progressLastUpdatedAt={progressLastUpdatedAt}
                   progressPollError={progressPollError}
@@ -3421,6 +3563,7 @@ export default function Home() {
                 <ExecutionManagementScreen
                   connectedAccount={accountConnectedAccounts[0]}
                   deployments={accountDeployments}
+                  onNavigate={setActiveScreenId}
                   profile={profile}
                   strategy={accountStrategies[0]}
                 />
@@ -3438,6 +3581,7 @@ export default function Home() {
                   retentionPolicy={accountRetentionPolicyState}
                   riskChecks={accountRiskChecksState}
                   riskPolicy={accountRiskPolicyState}
+                  onNavigate={setActiveScreenId}
                   settings={accountSettingsState}
                 />
               )}
@@ -3821,6 +3965,7 @@ function PortfolioManagementScreen({
   onStartSchwabOAuth,
   onValidateBrokerCredential,
   onSyncBrokerCredential,
+  onNavigate,
   snapshots: apiSnapshots,
   strategies,
   totalCash,
@@ -3860,6 +4005,7 @@ function PortfolioManagementScreen({
   onSyncBrokerCredential: (
     credential: BrokerCredential,
   ) => Promise<PortfolioSnapshot>;
+  onNavigate: (screen: ScreenId) => void;
   snapshots: PortfolioSnapshot[];
   strategies: Strategy[];
   totalCash: number;
@@ -3995,6 +4141,22 @@ function PortfolioManagementScreen({
               <span>Strategies</span>
               <strong>{strategies.length}</strong>
             </div>
+          </div>
+          <div className="action-row">
+            <button
+              className="secondary-action"
+              onClick={() => onNavigate("connected-accounts")}
+              type="button"
+            >
+              View accounts
+            </button>
+            <button
+              className="secondary-action"
+              onClick={() => onNavigate("portfolio-snapshots")}
+              type="button"
+            >
+              View snapshots
+            </button>
           </div>
         </section>
         <section className="surface">
@@ -7455,11 +7617,13 @@ function LeaderboardScreen({
 function ExecutionManagementScreen({
   connectedAccount,
   deployments,
+  onNavigate,
   profile,
   strategy,
 }: {
   connectedAccount?: ConnectedAccount;
   deployments: Deployment[];
+  onNavigate: (screen: ScreenId) => void;
   profile: UserProfile;
   strategy?: Strategy;
 }) {
@@ -7687,6 +7851,20 @@ function ExecutionManagementScreen({
               Approve and submit
             </button>
             <button type="button">Refresh preview</button>
+            <button
+              className="secondary-action"
+              onClick={() => onNavigate("order-preview")}
+              type="button"
+            >
+              View preview
+            </button>
+            <button
+              className="secondary-action"
+              onClick={() => onNavigate("order-approval")}
+              type="button"
+            >
+              Open approval
+            </button>
           </div>
         </section>
       </div>
@@ -7738,6 +7916,23 @@ function ExecutionManagementScreen({
             ))}
           </div>
         )}
+        <div className="action-row">
+          <button
+            className="secondary-action"
+            onClick={() => onNavigate("paper-orders")}
+            type="button"
+          >
+            View orders list
+          </button>
+          <button
+            className="secondary-action"
+            disabled={!selectedOrder}
+            onClick={() => onNavigate("paper-order-detail")}
+            type="button"
+          >
+            View order detail
+          </button>
+        </div>
       </section>
       )}
 
@@ -8151,6 +8346,7 @@ function ResearchManagementScreen({
   jobs,
   onCreateSingleStockStrategy,
   onCreateTwoStockStrategy,
+  onNavigate,
   profile,
   progressLastUpdatedAt,
   progressPollError,
@@ -8163,6 +8359,7 @@ function ResearchManagementScreen({
   jobs: Job[];
   onCreateSingleStockStrategy: (input: SingleStockBuilderInput) => void;
   onCreateTwoStockStrategy: (input: TwoStockBuilderInput) => void;
+  onNavigate: (screen: ScreenId) => void;
   profile: UserProfile;
   progressLastUpdatedAt: string;
   progressPollError: string;
@@ -8501,6 +8698,13 @@ function ResearchManagementScreen({
           <div className="action-row">
             <button type="button">Generate proposal</button>
             <button type="button">Save draft</button>
+            <button
+              className="secondary-action"
+              onClick={() => onNavigate("strategy-builder")}
+              type="button"
+            >
+              Open builder
+            </button>
           </div>
         </section>
 
@@ -8549,6 +8753,29 @@ function ResearchManagementScreen({
               </dd>
             </div>
           </dl>
+          <div className="action-row">
+            <button
+              className="secondary-action"
+              onClick={() => onNavigate("strategy-detail")}
+              type="button"
+            >
+              View strategy detail
+            </button>
+            <button
+              className="secondary-action"
+              onClick={() => onNavigate("decision-workspace")}
+              type="button"
+            >
+              Open decisions
+            </button>
+            <button
+              className="secondary-action"
+              onClick={() => onNavigate("confidence-center")}
+              type="button"
+            >
+              View confidence
+            </button>
+          </div>
         </section>
       </div>
       )}
@@ -8910,6 +9137,24 @@ function ResearchManagementScreen({
               <span>Bars: {selectedBacktest.barCount}</span>
               <span>Hash: {selectedBacktest.inputHash}</span>
               <span>{selectedBacktest.decisionCounts}</span>
+            </div>
+          )}
+          {selectedBacktest && (
+            <div className="action-row">
+              <button
+                className="secondary-action"
+                onClick={() => onNavigate("backtest-detail")}
+                type="button"
+              >
+                View backtest detail
+              </button>
+              <button
+                className="secondary-action"
+                onClick={() => onNavigate("leaderboard")}
+                type="button"
+              >
+                Open leaderboard
+              </button>
             </div>
           )}
         </section>
@@ -10223,6 +10468,7 @@ function OperationsManagementScreen({
   auditEvents,
   connectedAccounts,
   jobs,
+  onNavigate,
   providerRequests,
   retentionPolicy,
   riskChecks,
@@ -10233,6 +10479,7 @@ function OperationsManagementScreen({
   auditEvents: AuditEvent[];
   connectedAccounts: ConnectedAccount[];
   jobs: Job[];
+  onNavigate: (screen: ScreenId) => void;
   providerRequests: ProviderRequest[];
   retentionPolicy: RetentionPolicy | null;
   riskChecks: RiskCheck[];
@@ -10437,6 +10684,15 @@ function OperationsManagementScreen({
               </div>
             ))}
           </div>
+          <div className="action-row">
+            <button
+              className="secondary-action"
+              onClick={() => onNavigate("risk-guardrails")}
+              type="button"
+            >
+              View risk guardrails
+            </button>
+          </div>
         </section>
 
         <section className="surface">
@@ -10471,6 +10727,15 @@ function OperationsManagementScreen({
                 <span>{job.updatedAt}</span>
               </div>
             ))}
+          </div>
+          <div className="action-row">
+            <button
+              className="secondary-action"
+              onClick={() => onNavigate("audit-health")}
+              type="button"
+            >
+              View audit health
+            </button>
           </div>
         </section>
       </div>
@@ -10511,6 +10776,15 @@ function OperationsManagementScreen({
             Symbols: {allRequests[0]?.symbols.join(", ") || "n/a"}
           </span>
           <span>Raw provider payloads are not stored permanently</span>
+        </div>
+        <div className="action-row">
+          <button
+            className="secondary-action"
+            onClick={() => onNavigate("provider-requests")}
+            type="button"
+          >
+            View provider requests
+          </button>
         </div>
       </section>
       )}
@@ -10592,6 +10866,13 @@ function OperationsManagementScreen({
           </dl>
           <div className="action-row">
             <button type="button">Save settings</button>
+            <button
+              className="secondary-action"
+              onClick={() => onNavigate("settings-retention")}
+              type="button"
+            >
+              View all settings
+            </button>
           </div>
         </section>
       </div>
