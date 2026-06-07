@@ -132,23 +132,25 @@ def validate_broker_credential(
         platform_account_id,
         broker_credential_id=broker_credential_id,
     )
-    if material.provider != "robinhood":
+    if material.provider == "alpaca":
+        validation = _validate_alpaca_secret_material(material)
+    elif material.provider == "robinhood":
+        if material.environment != "live":
+            raise HTTPException(
+                status_code=422,
+                detail="BROKER_CREDENTIAL_VALIDATION_UNSUPPORTED",
+            )
+        if not material.provider_account_id:
+            raise HTTPException(
+                status_code=422,
+                detail="ROBINHOOD_ACCOUNT_NUMBER_REQUIRED",
+            )
+        validation = _validate_robinhood_secret_material(material)
+    else:
         raise HTTPException(
             status_code=422,
             detail="BROKER_CREDENTIAL_VALIDATION_UNSUPPORTED",
         )
-    if material.environment != "live":
-        raise HTTPException(
-            status_code=422,
-            detail="BROKER_CREDENTIAL_VALIDATION_UNSUPPORTED",
-        )
-    if not material.provider_account_id:
-        raise HTTPException(
-            status_code=422,
-            detail="ROBINHOOD_ACCOUNT_NUMBER_REQUIRED",
-        )
-
-    validation = _validate_robinhood_secret_material(material)
     attempt = _record_validation(
         profile=profile,
         platform_account_id=platform_account_id,
@@ -476,6 +478,30 @@ def _validate_alpaca_values(
         "request_metadata": metadata,
         "requested_at": metadata.requested_at,
     }
+
+
+def _validate_alpaca_secret_material(
+    material: BrokerCredentialSecretMaterial,
+) -> dict[str, Any]:
+    validation = _validate_alpaca_values(
+        ValidateAlpacaBrokerCredentialRequest(
+            environment=material.environment,
+            api_key=material.primary_key,
+            api_secret=material.secondary_secret,
+        )
+    )
+    if (
+        validation["outcome"] == "validated"
+        and material.provider_account_id
+        and validation["provider_account_id"] != material.provider_account_id
+    ):
+        return {
+            **validation,
+            "outcome": "failed",
+            "provider_account_id": material.provider_account_id,
+            "error_category": "account_mismatch",
+        }
+    return validation
 
 
 def _validate_robinhood_secret_material(

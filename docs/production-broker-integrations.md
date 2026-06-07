@@ -28,6 +28,14 @@ execution surfaces do not need to interpret raw storage status values:
 - `execution_status` reports whether that specific route can currently be used
   for order execution.
 
+Saved broker routes that advertise credential validation can be validated from
+the browser without re-entering secrets. The UI calls
+`POST /accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/validate`;
+the API resolves stored secret material server-side, records provider request
+metadata only, and updates the route to active after a successful provider
+check. Schwab remains unsupported for this validation route because OAuth account
+discovery and token refresh are separate flows.
+
 ## Charles Schwab
 
 Official docs: <https://developer.schwab.com/products/trader-api--individual/details/documentation/Retail%20Trader%20API%20Production>

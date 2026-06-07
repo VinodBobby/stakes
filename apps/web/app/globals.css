@@ -1900,8 +1900,23 @@ code {
 }
 
 .broker-credentials-table .table-row {
-  grid-template-columns: 1fr 0.7fr 1.1fr 0.8fr 1.1fr 0.7fr 0.8fr;
-  min-width: 900px;
+  grid-template-columns: 1fr 0.65fr 1.05fr 0.85fr 1.05fr 0.65fr 0.75fr 0.8fr;
+  min-width: 1020px;
+}
+
+.broker-route-action-button {
+  min-height: 34px;
+  padding: 7px 10px;
+  width: 100%;
+}
+
+.broker-route-action-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.68;
+}
+
+.broker-route-validation-message {
+  margin: 0;
 }
 
 .allocation-list {

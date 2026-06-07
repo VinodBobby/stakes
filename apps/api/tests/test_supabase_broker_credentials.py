@@ -297,6 +297,129 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         )
         self.assertNotIn("raw-secret-value", str(CredentialClientStub.posts[0]))
 
+    def test_validate_alpaca_stored_credential_records_and_marks_active(
+        self,
+    ) -> None:
+        class CredentialClientStub:
+            posts: list[dict[str, object]] = []
+            patches: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+                params: dict[str, str] | None = None,
+                headers: dict[str, str] | None = None,
+            ) -> httpx.Response:
+                self.__class__.posts.append(
+                    {"path": path, "json": json, "params": params or {}}
+                )
+                return httpx.Response(
+                    201,
+                    json=[_validation_row(json)],
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+            def patch(
+                self,
+                path: str,
+                params: dict[str, str],
+                json: dict[str, object],
+            ) -> httpx.Response:
+                self.__class__.patches.append(
+                    {"path": path, "params": params, "json": json}
+                )
+                return httpx.Response(
+                    204,
+                    request=httpx.Request(
+                        "PATCH",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        def fake_material(
+            *args: object,
+            **kwargs: object,
+        ) -> BrokerCredentialSecretMaterial:
+            return BrokerCredentialSecretMaterial(
+                broker_credential_id="11111111-1111-1111-1111-111111111111",
+                connected_broker_account_id="22222222-2222-2222-2222-222222222222",
+                provider="alpaca",
+                environment="paper",
+                provider_account_id="alpaca-account-id",
+                status="pending_validation",
+                is_default=True,
+                primary_key="PK1234567890",
+                secondary_secret="raw-secret-value",
+            )
+
+        def fake_validate(
+            *,
+            api_key: str,
+            api_secret: str,
+            environment: str,
+        ) -> tuple[AlpacaAccountRecord, AlpacaRequestMetadataResponse]:
+            self.assertEqual(api_key, "PK1234567890")
+            self.assertEqual(api_secret, "raw-secret-value")
+            self.assertEqual(environment, "paper")
+            return (
+                AlpacaAccountRecord(
+                    account_id="alpaca-account-id",
+                    currency="USD",
+                    equity=100,
+                    cash=100,
+                    buying_power=100,
+                    status="ACTIVE",
+                ),
+                _metadata(),
+            )
+
+        with (
+            patch(
+                "app.supabase_broker_credentials.httpx.Client",
+                CredentialClientStub,
+            ),
+            patch(
+                "app.supabase_broker_credentials.get_broker_credential_secret_material",
+                fake_material,
+            ),
+            patch(
+                "app.supabase_broker_credentials.validate_alpaca_account_credentials",
+                fake_validate,
+            ),
+        ):
+            response = validate_broker_credential(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                "11111111-1111-1111-1111-111111111111",
+            )
+
+        self.assertEqual(response.provider, "alpaca")
+        self.assertEqual(response.outcome, "validated")
+        self.assertEqual(response.provider_account_id, "alpaca-account-id")
+        self.assertEqual(CredentialClientStub.posts[0]["json"]["provider"], "alpaca")
+        self.assertNotIn("raw-secret-value", str(CredentialClientStub.posts[0]))
+        self.assertEqual(
+            [patch["path"] for patch in CredentialClientStub.patches],
+            ["/rest/v1/broker_credentials", "/rest/v1/connected_broker_accounts"],
+        )
+        self.assertEqual(
+            [patch["json"]["status"] for patch in CredentialClientStub.patches],
+            ["active", "active"],
+        )
+
     def test_validate_robinhood_stored_credential_records_and_marks_active(
         self,
     ) -> None:

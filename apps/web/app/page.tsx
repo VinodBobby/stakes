@@ -12,6 +12,7 @@ import type {
   BacktestResult,
   BrokerCapability,
   BrokerCredential,
+  BrokerCredentialValidation,
   BrokerIntegrationSetup,
   BrokerProvider,
   ConnectedFinancialAccountKind,
@@ -1544,6 +1545,62 @@ function getCredentialStatusTone(
   return getReadinessStatusTone(credential.readinessStatus);
 }
 
+function brokerCredentialCanValidate(
+  credential: BrokerCredential,
+  setup: BrokerIntegrationSetup | undefined,
+) {
+  if (!brokerHasCapability(setup, "credential_validation")) {
+    return false;
+  }
+  if (credential.validationStatus === "validated") {
+    return false;
+  }
+  return !["revoked", "rotated"].includes(credential.status);
+}
+
+function getBrokerCredentialValidationActionLabel(
+  credential: BrokerCredential,
+  setup: BrokerIntegrationSetup | undefined,
+) {
+  if (credential.validationStatus === "validated") {
+    return "Validated";
+  }
+  if (!brokerHasCapability(setup, "credential_validation")) {
+    return "Unavailable";
+  }
+  return credential.validationStatus === "failed" ? "Retry" : "Validate";
+}
+
+function applyBrokerCredentialValidation(
+  credential: BrokerCredential,
+  validation: BrokerCredentialValidation,
+): BrokerCredential {
+  if (validation.outcome !== "validated") {
+    return {
+      ...credential,
+      validationStatus: "failed",
+    };
+  }
+
+  return {
+    ...credential,
+    status: "active",
+    readinessStatus: "validated",
+    validationStatus: "validated",
+    syncStatus:
+      credential.provider === "alpaca" && credential.environment === "paper"
+        ? "ready"
+        : credential.syncStatus,
+    executionStatus:
+      credential.provider === "alpaca" && credential.environment === "paper"
+        ? "ready"
+        : credential.executionStatus,
+    providerAccountId:
+      validation.providerAccountId ?? credential.providerAccountId,
+    lastValidatedAt: validation.requestMetadata.requestedAt,
+  };
+}
+
 function TaskViewTabs({
   activeId,
   onChange,
@@ -1996,6 +2053,8 @@ export default function Home() {
     useState<ConnectedAccount[]>([]);
   const [accountBrokerCredentialsState, setAccountBrokerCredentialsState] =
     useState<BrokerCredential[]>([]);
+  const [validatingBrokerCredentialIds, setValidatingBrokerCredentialIds] =
+    useState<Set<string>>(new Set());
   const [brokerIntegrationSetups, setBrokerIntegrationSetups] = useState<
     BrokerIntegrationSetup[]
   >(defaultBrokerIntegrationSetups);
@@ -2815,6 +2874,45 @@ export default function Home() {
     }
   }
 
+  async function validateStoredBrokerCredential(credential: BrokerCredential) {
+    if (!activeAccount) {
+      throw new Error("No active account selected.");
+    }
+    setValidatingBrokerCredentialIds((currentIds) => {
+      const nextIds = new Set(currentIds);
+      nextIds.add(credential.id);
+      return nextIds;
+    });
+    try {
+      const validation = await stakesApi.validateBrokerCredential(
+        activeAccount.id,
+        credential.id,
+        sessionToken,
+      );
+      setAccountBrokerCredentialsState((currentCredentials) =>
+        currentCredentials.map((currentCredential) =>
+          currentCredential.id === credential.id
+            ? applyBrokerCredentialValidation(currentCredential, validation)
+            : currentCredential,
+        ),
+      );
+      return validation;
+    } catch (error) {
+      setDataError(
+        error instanceof Error
+          ? error.message
+          : "Unable to validate broker credentials.",
+      );
+      throw error;
+    } finally {
+      setValidatingBrokerCredentialIds((currentIds) => {
+        const nextIds = new Set(currentIds);
+        nextIds.delete(credential.id);
+        return nextIds;
+      });
+    }
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -3021,6 +3119,8 @@ export default function Home() {
                   onDiscoverRobinhoodCrypto={discoverRobinhoodCryptoAccounts}
                   onDiscoverSchwabOAuth={discoverSchwabOAuthAccounts}
                   onStartSchwabOAuth={startSchwabOAuth}
+                  onValidateBrokerCredential={validateStoredBrokerCredential}
+                  validatingBrokerCredentialIds={validatingBrokerCredentialIds}
                 />
               )}
               {activeScreenId === "connected-accounts" && (
@@ -3035,6 +3135,8 @@ export default function Home() {
                   onDiscoverRobinhoodCrypto={discoverRobinhoodCryptoAccounts}
                   onDiscoverSchwabOAuth={discoverSchwabOAuthAccounts}
                   onStartSchwabOAuth={startSchwabOAuth}
+                  onValidateBrokerCredential={validateStoredBrokerCredential}
+                  validatingBrokerCredentialIds={validatingBrokerCredentialIds}
                 />
               )}
               {activeScreenId === "research-management" && (
@@ -3478,11 +3580,13 @@ function PortfolioManagementScreen({
   onDiscoverRobinhoodCrypto,
   onDiscoverSchwabOAuth,
   onStartSchwabOAuth,
+  onValidateBrokerCredential,
   snapshots: apiSnapshots,
   strategies,
   totalCash,
   totalEquity,
   totalStockMarketValue,
+  validatingBrokerCredentialIds,
 }: {
   account?: PlatformAccountView;
   alerts: AlertSummary[];
@@ -3509,11 +3613,15 @@ function PortfolioManagementScreen({
   onStartSchwabOAuth: (
     input: SchwabOAuthStartInput,
   ) => Promise<SchwabOAuthStartResponse>;
+  onValidateBrokerCredential: (
+    credential: BrokerCredential,
+  ) => Promise<BrokerCredentialValidation>;
   snapshots: PortfolioSnapshot[];
   strategies: Strategy[];
   totalCash: number;
   totalEquity: number;
   totalStockMarketValue: number;
+  validatingBrokerCredentialIds: Set<string>;
 }) {
   const [activePortfolioView, setActivePortfolioView] = useState<
     "overview" | "accounts" | "evidence"
@@ -3683,6 +3791,8 @@ function PortfolioManagementScreen({
             onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
             onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
             onStartSchwabOAuth={onStartSchwabOAuth}
+            onValidateBrokerCredential={onValidateBrokerCredential}
+            validatingBrokerCredentialIds={validatingBrokerCredentialIds}
           />
       <section className="surface portfolio-unified-section">
         <div className="panel-heading">
@@ -3897,6 +4007,8 @@ function ConnectedAccountsScreen({
   onDiscoverRobinhoodCrypto,
   onDiscoverSchwabOAuth,
   onStartSchwabOAuth,
+  onValidateBrokerCredential,
+  validatingBrokerCredentialIds,
 }: {
   accounts: ConnectedAccount[];
   brokerCredentials: BrokerCredential[];
@@ -3918,6 +4030,10 @@ function ConnectedAccountsScreen({
   onStartSchwabOAuth: (
     input: SchwabOAuthStartInput,
   ) => Promise<SchwabOAuthStartResponse>;
+  onValidateBrokerCredential: (
+    credential: BrokerCredential,
+  ) => Promise<BrokerCredentialValidation>;
+  validatingBrokerCredentialIds: Set<string>;
 }) {
   const [activeAccountsView, setActiveAccountsView] = useState<
     "mapped" | "routing" | "evidence"
@@ -3991,6 +4107,8 @@ function ConnectedAccountsScreen({
           onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
           onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
           onStartSchwabOAuth={onStartSchwabOAuth}
+          onValidateBrokerCredential={onValidateBrokerCredential}
+          validatingBrokerCredentialIds={validatingBrokerCredentialIds}
         />
       )}
       {activeAccountsView === "mapped" && (
@@ -4176,6 +4294,8 @@ function BrokerConnectionPanel({
   onDiscoverRobinhoodCrypto,
   onDiscoverSchwabOAuth,
   onStartSchwabOAuth,
+  onValidateBrokerCredential,
+  validatingBrokerCredentialIds,
 }: {
   brokerCredentials: BrokerCredential[];
   brokerIntegrationSetups: BrokerIntegrationSetup[];
@@ -4197,9 +4317,30 @@ function BrokerConnectionPanel({
   onStartSchwabOAuth: (
     input: SchwabOAuthStartInput,
   ) => Promise<SchwabOAuthStartResponse>;
+  onValidateBrokerCredential: (
+    credential: BrokerCredential,
+  ) => Promise<BrokerCredentialValidation>;
+  validatingBrokerCredentialIds: Set<string>;
 }) {
   const [isAddOverlayOpen, setIsAddOverlayOpen] = useState(false);
+  const [validationMessage, setValidationMessage] = useState("");
   const linkedRouteCount = connectedAccounts.length + brokerCredentials.length;
+
+  async function validateCredential(credential: BrokerCredential) {
+    setValidationMessage("");
+    try {
+      const validation = await onValidateBrokerCredential(credential);
+      setValidationMessage(
+        validation.outcome === "validated"
+          ? `${getBrokerCredentialAccountLabel(credential)} validated.`
+          : `${getBrokerCredentialAccountLabel(credential)} validation failed.`,
+      );
+    } catch (error) {
+      setValidationMessage(
+        error instanceof Error ? error.message : "Unable to validate route.",
+      );
+    }
+  }
 
   return (
     <section className="surface broker-connection-panel">
@@ -4258,43 +4399,81 @@ function BrokerConnectionPanel({
                 <span>Operations</span>
                 <span>Default</span>
                 <span>Created</span>
+                <span>Action</span>
               </div>
-              {brokerCredentials.map((credential) => (
-                <div className="table-row" key={credential.id}>
-                  <span>{getBrokerProviderLabel(credential.provider)}</span>
-                  <span>{credential.environment}</span>
-                  <span>{getBrokerCredentialAccountLabel(credential)}</span>
-                  <span className="status-stack">
-                    <StatusChip
-                      label={formatCredentialStatus(credential.readinessStatus)}
-                      tone={getReadinessStatusTone(credential.readinessStatus)}
-                    />
-                    <StatusChip
-                      label={`Validation ${formatCredentialStatus(
-                        credential.validationStatus,
-                      )}`}
-                      tone={getValidationStatusTone(credential.validationStatus)}
-                    />
-                  </span>
-                  <span className="status-stack">
-                    <StatusChip
-                      label={`Sync ${formatCredentialStatus(
-                        credential.syncStatus,
-                      )}`}
-                      tone={getOperationalStatusTone(credential.syncStatus)}
-                    />
-                    <StatusChip
-                      label={`Execution ${formatCredentialStatus(
-                        credential.executionStatus,
-                      )}`}
-                      tone={getOperationalStatusTone(credential.executionStatus)}
-                    />
-                  </span>
-                  <span>{credential.isDefault ? "default" : "secondary"}</span>
-                  <span>{formatDate(credential.createdAt)}</span>
-                </div>
-              ))}
+              {brokerCredentials.map((credential) => {
+                const setup = brokerIntegrationSetups.find(
+                  (integrationSetup) =>
+                    integrationSetup.provider === credential.provider,
+                );
+                const isValidating = validatingBrokerCredentialIds.has(
+                  credential.id,
+                );
+                const canValidate = brokerCredentialCanValidate(
+                  credential,
+                  setup,
+                );
+                return (
+                  <div className="table-row" key={credential.id}>
+                    <span>{getBrokerProviderLabel(credential.provider)}</span>
+                    <span>{credential.environment}</span>
+                    <span>{getBrokerCredentialAccountLabel(credential)}</span>
+                    <span className="status-stack">
+                      <StatusChip
+                        label={formatCredentialStatus(
+                          credential.readinessStatus,
+                        )}
+                        tone={getReadinessStatusTone(credential.readinessStatus)}
+                      />
+                      <StatusChip
+                        label={`Validation ${formatCredentialStatus(
+                          credential.validationStatus,
+                        )}`}
+                        tone={getValidationStatusTone(credential.validationStatus)}
+                      />
+                    </span>
+                    <span className="status-stack">
+                      <StatusChip
+                        label={`Sync ${formatCredentialStatus(
+                          credential.syncStatus,
+                        )}`}
+                        tone={getOperationalStatusTone(credential.syncStatus)}
+                      />
+                      <StatusChip
+                        label={`Execution ${formatCredentialStatus(
+                          credential.executionStatus,
+                        )}`}
+                        tone={getOperationalStatusTone(
+                          credential.executionStatus,
+                        )}
+                      />
+                    </span>
+                    <span>{credential.isDefault ? "default" : "secondary"}</span>
+                    <span>{formatDate(credential.createdAt)}</span>
+                    <span>
+                      <button
+                        className="secondary-action broker-route-action-button"
+                        disabled={!canValidate || isValidating}
+                        onClick={() => void validateCredential(credential)}
+                        type="button"
+                      >
+                        {isValidating
+                          ? "Validating"
+                          : getBrokerCredentialValidationActionLabel(
+                              credential,
+                              setup,
+                            )}
+                      </button>
+                    </span>
+                  </div>
+                );
+              })}
             </div>
+          )}
+          {validationMessage && (
+            <p className="body-copy broker-route-validation-message">
+              {validationMessage}
+            </p>
           )}
         </>
       )}
