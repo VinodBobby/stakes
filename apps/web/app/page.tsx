@@ -12262,8 +12262,89 @@ function SettingsRetentionScreen({
     return <EmptyState label="No platform account selected." />;
   }
 
+  const decisionRunsDays = retentionPolicy?.decisionRunsDays ?? 90;
+  const backtestResultsDays = retentionPolicy?.backtestResultsDays ?? 180;
+  const auditEventsDays = retentionPolicy?.auditEventsDays ?? 365;
+  const providerRequestMetadataDays =
+    retentionPolicy?.providerRequestMetadataDays ?? 365;
+  const rawDebugPayloadDays = retentionPolicy?.rawDebugPayloadDays ?? 7;
+  const rawDebugPayloadsEnabled =
+    retentionPolicy?.rawDebugPayloadsEnabled ?? false;
+  const fullHistoricalOhlcvPersisted =
+    retentionPolicy?.fullHistoricalOhlcvPersisted ?? false;
+  const retentionImpactItems: Array<{
+    id: string;
+    label: string;
+    description: string;
+    status: WorkflowReadinessItem["status"];
+    statusLabel: string;
+  }> = [
+    {
+      id: "audit",
+      label: "Audit evidence",
+      description: `Audit events are retained for ${auditEventsDays} days for compliance and incident review.`,
+      status: auditEventsDays >= 365 ? "complete" : "pending",
+      statusLabel: `${auditEventsDays} days`,
+    },
+    {
+      id: "provider-metadata",
+      label: "Provider metadata",
+      description: `Provider request hashes and metadata are retained for ${providerRequestMetadataDays} days.`,
+      status: providerRequestMetadataDays >= decisionRunsDays ? "complete" : "pending",
+      statusLabel: `${providerRequestMetadataDays} days`,
+    },
+    {
+      id: "raw-payloads",
+      label: "Raw debug payloads",
+      description: rawDebugPayloadsEnabled
+        ? `Raw debug payloads are temporarily retained for ${rawDebugPayloadDays} days.`
+        : "Raw debug payload storage is disabled.",
+      status: rawDebugPayloadsEnabled ? "pending" : "complete",
+      statusLabel: rawDebugPayloadsEnabled ? `${rawDebugPayloadDays} days` : "disabled",
+    },
+    {
+      id: "ohlcv",
+      label: "Historical OHLCV",
+      description: fullHistoricalOhlcvPersisted
+        ? "Full historical OHLCV is persisted in OLTP storage."
+        : "Full historical OHLCV is not persisted in OLTP storage.",
+      status: fullHistoricalOhlcvPersisted ? "pending" : "complete",
+      statusLabel: fullHistoricalOhlcvPersisted ? "persisted" : "not persisted",
+    },
+  ];
+
   return (
     <div className="stack">
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Retention Impact</h3>
+            <p className="body-copy">
+              Review how long evidence, metadata, debug payloads, and market
+              data artifacts remain available.
+            </p>
+          </div>
+          <StatusChip
+            label={rawDebugPayloadsEnabled ? "payload review needed" : "metadata first"}
+            tone={rawDebugPayloadsEnabled ? "warn" : "good"}
+          />
+        </div>
+        <div className="retention-impact-grid">
+          {retentionImpactItems.map((item) => (
+            <div className={`retention-impact-card ${item.status}`} key={item.id}>
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </div>
+          ))}
+        </div>
+      </section>
+
       <div className="two-column">
         <section className="surface">
           <h3>Decision Settings</h3>
@@ -12325,29 +12406,31 @@ function SettingsRetentionScreen({
         <dl className="definition-list">
           <div>
             <dt>Decision runs</dt>
-            <dd>{retentionPolicy?.decisionRunsDays ?? 90} days</dd>
+            <dd>{decisionRunsDays} days</dd>
           </div>
           <div>
             <dt>Backtest results</dt>
-            <dd>{retentionPolicy?.backtestResultsDays ?? 180} days</dd>
+            <dd>{backtestResultsDays} days</dd>
           </div>
           <div>
             <dt>Audit events</dt>
-            <dd>{retentionPolicy?.auditEventsDays ?? 365} days</dd>
+            <dd>{auditEventsDays} days</dd>
+          </div>
+          <div>
+            <dt>Provider request metadata</dt>
+            <dd>{providerRequestMetadataDays} days</dd>
           </div>
           <div>
             <dt>Raw debug payloads</dt>
             <dd>
-              {retentionPolicy?.rawDebugPayloadsEnabled ? "Enabled" : "Disabled"} (
-              {retentionPolicy?.rawDebugPayloadDays ?? 7} days if enabled)
+              {rawDebugPayloadsEnabled ? "Enabled" : "Disabled"} (
+              {rawDebugPayloadDays} days if enabled)
             </dd>
           </div>
           <div>
             <dt>Full historical OHLCV</dt>
             <dd>
-              {retentionPolicy?.fullHistoricalOhlcvPersisted
-                ? "Persisted"
-                : "Not persisted in OLTP"}
+              {fullHistoricalOhlcvPersisted ? "Persisted" : "Not persisted in OLTP"}
             </dd>
           </div>
         </dl>
