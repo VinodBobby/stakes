@@ -400,6 +400,16 @@ type WorkflowReadinessItem = {
   actionLabel: string;
 };
 
+type ExecutionPreflightGate = {
+  id: string;
+  label: string;
+  description: string;
+  status: WorkflowReadinessItem["status"];
+  statusLabel: string;
+  targetScreen: ScreenId;
+  actionLabel: string;
+};
+
 const screenTemplates: ScreenTemplate[] = [
   {
     id: "login",
@@ -8108,6 +8118,77 @@ function LeaderboardScreen({
   );
 }
 
+function ExecutionPreflightPanel({
+  gates,
+  onNavigate,
+}: {
+  gates: ExecutionPreflightGate[];
+  onNavigate: (screen: ScreenId) => void;
+}) {
+  const readyCount = gates.filter((gate) => gate.status === "complete").length;
+  const blockerCount = gates.filter((gate) => gate.status === "blocked").length;
+  const nextGate = gates.find((gate) => gate.status !== "complete");
+
+  return (
+    <section className="execution-preflight-panel" aria-label="Execution pre-flight">
+      <div className="execution-preflight-header">
+        <div>
+          <div className="eyebrow">Execution Pre-flight</div>
+          <h3>Gate sequence before paper submission</h3>
+          <p className="body-copy">
+            Resolve each gate in order before approving a preview or tracking a
+            submitted paper order.
+          </p>
+        </div>
+        <div className="status-stack">
+          <StatusChip
+            label={`${readyCount}/${gates.length} ready`}
+            tone={readyCount === gates.length ? "good" : "neutral"}
+          />
+          <StatusChip
+            label={`${blockerCount} blockers`}
+            tone={blockerCount > 0 ? "warn" : "good"}
+          />
+        </div>
+      </div>
+
+      <div className="execution-preflight-grid">
+        {gates.map((gate, index) => (
+          <button
+            className={`execution-preflight-card ${gate.status}`}
+            key={gate.id}
+            onClick={() => onNavigate(gate.targetScreen)}
+            type="button"
+          >
+            <span className="execution-preflight-index">{index + 1}</span>
+            <div>
+              <strong>{gate.label}</strong>
+              <p>{gate.description}</p>
+            </div>
+            <StatusChip
+              label={gate.statusLabel}
+              tone={getReadinessTone(gate.status)}
+            />
+          </button>
+        ))}
+      </div>
+
+      <div className="execution-preflight-actions">
+        <span>
+          {nextGate
+            ? `Next: ${nextGate.label} - ${nextGate.statusLabel}`
+            : "All gates are ready for paper execution review."}
+        </span>
+        {nextGate && (
+          <button onClick={() => onNavigate(nextGate.targetScreen)} type="button">
+            {nextGate.actionLabel}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function ExecutionManagementScreen({
   connectedAccount,
   deployments,
@@ -8146,6 +8227,83 @@ function ExecutionManagementScreen({
   const blockedPreviews = deployments.filter(
     (deployment) => deployment.previewStatus === "rejected",
   );
+  const approvalComplete = Boolean(selectedDeployment?.approvedByUserId);
+  const executionGateItems: ExecutionPreflightGate[] = [
+    {
+      id: "account",
+      label: "Account route",
+      description: connectedAccount
+        ? `${connectedAccount.nickname} has synced balances for execution review.`
+        : "Select and sync a broker route before previewing orders.",
+      status: connectedAccount ? "complete" : "blocked",
+      statusLabel: connectedAccount ? "synced" : "missing",
+      targetScreen: "connected-accounts",
+      actionLabel: "Review account",
+    },
+    {
+      id: "strategy",
+      label: "Strategy decision",
+      description: strategy
+        ? `${strategy.name} has a decision run and confidence snapshot.`
+        : "Choose a strategy before building an order preview.",
+      status: strategy ? "complete" : "blocked",
+      statusLabel: strategy ? "selected" : "missing",
+      targetScreen: "strategy-builder",
+      actionLabel: "Review strategy",
+    },
+    {
+      id: "preview",
+      label: "Order preview",
+      description: previewApproved
+        ? "Risk gates passed and the preview is ready for approval."
+        : selectedDeployment?.rejectionReasons.join(", ") ||
+          "Run the preview and resolve any blocking gate reason.",
+      status: previewApproved ? "complete" : "blocked",
+      statusLabel: previewApproved ? "approved" : "blocked",
+      targetScreen: "order-preview",
+      actionLabel: "Open preview",
+    },
+    {
+      id: "approval",
+      label: "Human approval",
+      description: approvalComplete
+        ? `Approved by ${selectedDeployment?.approvedByUserId}.`
+        : previewApproved
+          ? "A user approval is still required before paper submission."
+          : "Approval unlocks only after the preview passes.",
+      status: approvalComplete
+        ? "complete"
+        : previewApproved
+          ? "pending"
+          : "blocked",
+      statusLabel: approvalComplete
+        ? "approved"
+        : previewApproved
+          ? "waiting"
+          : "locked",
+      targetScreen: "order-approval",
+      actionLabel: "Open approval",
+    },
+    {
+      id: "submission",
+      label: "Paper submission",
+      description:
+        allOrders.length > 0
+          ? `${allOrders.length} paper order${allOrders.length === 1 ? "" : "s"} recorded.`
+          : approvalComplete
+            ? "Submit the approved preview, then track reconciliation."
+            : "Paper submission remains locked until approval completes.",
+      status:
+        allOrders.length > 0
+          ? "complete"
+          : approvalComplete
+            ? "pending"
+            : "blocked",
+      statusLabel: allOrders.length > 0 ? "submitted" : "not submitted",
+      targetScreen: "paper-orders",
+      actionLabel: "View orders",
+    },
+  ];
   const [activeExecutionView, setActiveExecutionView] = useState<
     "overview" | "orders" | "lineage"
   >("overview");
@@ -8216,6 +8374,11 @@ function ExecutionManagementScreen({
           />
         </div>
       </section>
+
+      <ExecutionPreflightPanel
+        gates={executionGateItems}
+        onNavigate={onNavigate}
+      />
 
       <TaskViewTabs
         activeId={activeExecutionView}
