@@ -2226,6 +2226,84 @@ const buildSingleStockDecisionSummary = (
   };
 };
 
+type DecisionPreviewReadinessItem = {
+  id: string;
+  label: string;
+  description: string;
+  status: WorkflowReadinessItem["status"];
+  statusLabel: string;
+};
+
+function buildDecisionPreviewReadinessItems(
+  decision: SingleStockDecision,
+): DecisionPreviewReadinessItem[] {
+  const dataIsFresh = decision.dataFreshnessStatus === "fresh";
+  const riskPassed = decision.riskCheckStatus === "passed";
+  const confidenceStatus = decision.confidenceSnapshot.status;
+  const confidenceIsReady =
+    confidenceStatus === "validated" ||
+    confidenceStatus === "backtested" ||
+    confidenceStatus === "paper_observed";
+  const confidenceIsBlocked =
+    confidenceStatus === "degraded" || confidenceStatus === "expired";
+  const actionableDecision =
+    decision.action !== "HOLD_STOCK" && decision.action !== "HOLD_CASH";
+
+  return [
+    {
+      id: "data",
+      label: "Data freshness",
+      description: dataIsFresh
+        ? "Portfolio data is fresh enough for preview generation."
+        : "Refresh portfolio data before generating a preview.",
+      status: dataIsFresh ? "complete" : "blocked",
+      statusLabel: dataIsFresh ? "fresh" : decision.dataFreshnessStatus,
+    },
+    {
+      id: "risk",
+      label: "Risk gate",
+      description: riskPassed
+        ? "Risk checks passed for the current account snapshot."
+        : decision.riskReasonCodes.join(", ") ||
+          "Risk checks are blocking this decision.",
+      status: riskPassed ? "complete" : "blocked",
+      statusLabel: riskPassed ? "passed" : "blocked",
+    },
+    {
+      id: "confidence",
+      label: "Confidence",
+      description: confidenceIsReady
+        ? `${decision.confidenceSnapshot.label} confidence at ${decision.confidenceSnapshot.score}/100 is available for evidence.`
+        : "Confidence evidence needs review before preview generation.",
+      status: confidenceIsReady
+        ? "complete"
+        : confidenceIsBlocked
+          ? "blocked"
+          : "pending",
+      statusLabel: confidenceStatus,
+    },
+    {
+      id: "intent",
+      label: "Order intent",
+      description: decision.orderIntentAllowed
+        ? `${decision.action} action can generate an order preview.`
+        : actionableDecision
+          ? `${decision.action} action is blocked until readiness items clear.`
+          : `${decision.action} decision does not require a paper order preview.`,
+      status: decision.orderIntentAllowed
+        ? "complete"
+        : actionableDecision
+          ? "blocked"
+          : "pending",
+      statusLabel: decision.orderIntentAllowed
+        ? "eligible"
+        : actionableDecision
+          ? "blocked"
+          : "no trade",
+    },
+  ];
+}
+
 function connectedAccountsFromApi(
   accountSummaries: ConnectedAccountSummary[],
   currentPortfolio?: PortfolioSnapshot,
@@ -10602,6 +10680,15 @@ function DecisionWorkspaceScreen({
   const decision = selectedStrategy
     ? buildSingleStockDecisionSummary(selectedStrategy, connectedAccount)
     : undefined;
+  const previewReadinessItems = decision
+    ? buildDecisionPreviewReadinessItems(decision)
+    : [];
+  const previewBlockedCount = previewReadinessItems.filter(
+    (item) => item.status === "blocked",
+  ).length;
+  const previewReadyCount = previewReadinessItems.filter(
+    (item) => item.status === "complete",
+  ).length;
 
   return (
     <div className="stack">
@@ -10657,6 +10744,49 @@ function DecisionWorkspaceScreen({
               <Metric label="Stock drift" value={formatPercent(decision.driftPct)} />
               <Metric label="Data freshness" value={decision.dataFreshnessStatus} />
               <Metric label="Risk gate" value={decision.riskCheckStatus} />
+            </div>
+          </section>
+
+          <section className="surface">
+            <div className="panel-heading">
+              <div>
+                <h3>Preview Readiness</h3>
+                <p className="body-copy">
+                  Check the data, risk, confidence, and order intent gates before
+                  generating a paper-order preview.
+                </p>
+              </div>
+              <div className="status-stack">
+                <StatusChip
+                  label={`${previewReadyCount}/${previewReadinessItems.length} ready`}
+                  tone={
+                    previewReadyCount === previewReadinessItems.length
+                      ? "good"
+                      : "neutral"
+                  }
+                />
+                <StatusChip
+                  label={`${previewBlockedCount} blockers`}
+                  tone={previewBlockedCount > 0 ? "warn" : "good"}
+                />
+              </div>
+            </div>
+            <div className="decision-readiness-grid">
+              {previewReadinessItems.map((item) => (
+                <div
+                  className={`decision-readiness-card ${item.status}`}
+                  key={item.id}
+                >
+                  <div>
+                    <strong>{item.label}</strong>
+                    <p>{item.description}</p>
+                  </div>
+                  <StatusChip
+                    label={item.statusLabel}
+                    tone={getReadinessTone(item.status)}
+                  />
+                </div>
+              ))}
             </div>
           </section>
 

@@ -2014,6 +2014,46 @@ code {
   margin: 5px 0 0;
 }
 
+.decision-readiness-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-top: 12px;
+}
+
+.decision-readiness-card {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 10px;
+  grid-template-rows: 1fr auto;
+  min-height: 132px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.decision-readiness-card.complete {
+  border-color: var(--success-border);
+}
+
+.decision-readiness-card.blocked,
+.decision-readiness-card.pending {
+  border-color: var(--warning-border);
+}
+
+.decision-readiness-card strong {
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.decision-readiness-card p {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+  margin: 5px 0 0;
+}
+
 .form-grid label {
   display: grid;
   gap: 6px;
@@ -3005,6 +3045,7 @@ code {
   .research-hero,
   .research-builder-grid,
   .builder-readiness-grid,
+  .decision-readiness-grid,
   .workspace-hero,
   .settings-grid {
     grid-template-columns: 1fr;
@@ -3036,7 +3077,8 @@ code {
   .retention-impact-grid,
   .audit-health-grid,
   .risk-guardrail-grid,
-  .builder-readiness-grid {
+  .builder-readiness-grid,
+  .decision-readiness-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -3093,6 +3135,7 @@ code {
   .research-hero,
   .research-builder-grid,
   .builder-readiness-grid,
+  .decision-readiness-grid,
   .workspace-hero,
   .workspace-metadata-grid,
   .settings-grid {
