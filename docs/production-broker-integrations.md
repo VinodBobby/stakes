@@ -73,13 +73,36 @@ Required setup details:
 
 1. Generate an Ed25519 public/private key pair.
 2. Create a Robinhood Crypto API credential with the public key.
-3. Store the API key, base64 private key, and crypto account number.
-4. Sign authenticated requests with x-api-key, x-signature, and x-timestamp.
+3. Enable only the Robinhood Crypto API actions needed for the workflow.
+4. Store the API key, base64 private key, and crypto account number.
+5. Sign authenticated requests with x-api-key, x-signature, and x-timestamp.
 
 Use the Robinhood Crypto Get Accounts endpoint to discover account numbers and
 route v2 orders with the selected account_number. Multiple crypto account
 numbers can be stored as separate routes for the same platform user when the API
 credential can access them.
+
+Architecture support:
+
+- The provider-neutral broker credential tables, default-route handling, and
+  service-role secret material RPC already support `provider = robinhood`.
+- A Robinhood Crypto route is keyed by the API key plus one selected crypto
+  `account_number`, stored as `provider_account_id`; additional crypto account
+  numbers can be added as separate credential/account routes for the same user.
+- Stored Robinhood Crypto credentials should resolve through the generic broker
+  credential resolver without any paper fallback.
+
+Compliance and product constraints:
+
+- The Robinhood Crypto Trading API is available to Robinhood Crypto customers in
+  the United States only.
+- API credentials are action-scoped in Robinhood. Use read-only actions for
+  discovery/sync and enable order placement/cancellation only after Stakes has a
+  Robinhood Crypto execution adapter with audit events and kill-switch controls.
+- Robinhood Crypto v2 order endpoints are account-scoped and require
+  `account_number`; fee-tier order behavior depends on Robinhood eligibility.
+- Cryptocurrency held through Robinhood Crypto is not FDIC insured or SIPC
+  protected.
 
 Robinhood's official automated trading API is for crypto trading only. Do not
 model Robinhood equities or options as officially supported automated execution
@@ -99,3 +122,9 @@ equity, buying power, and equity positions into the shared portfolio snapshot
 shape, and warn when non-equity positions cannot fit the current stock/cash
 portfolio model. Persisted snapshot writes and scheduled sync jobs are still
 separate wiring steps.
+
+Robinhood Crypto balance sync is not enabled yet. The official API exposes crypto
+accounts, holdings, orders, trading pairs, and market data, but the current
+portfolio snapshot contract only models stock/cash holdings. Enabling Robinhood
+sync requires a crypto-aware holding model plus a signed Robinhood Crypto gateway
+that records request metadata without storing raw provider payloads.

@@ -12,3 +12,11 @@ def test_broker_integration_setups_include_production_providers() -> None:
         "crypto trading only" in limitation
         for limitation in setups["robinhood"].limitations
     )
+    assert any(
+        "United States only" in limitation
+        for limitation in setups["robinhood"].limitations
+    )
+    assert any(
+        "order placement and cancellation must remain disabled" in limitation
+        for limitation in setups["robinhood"].limitations
+    )

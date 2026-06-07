@@ -1376,17 +1376,24 @@ const defaultBrokerIntegrationSetups: BrokerIntegrationSetup[] = [
         label: "Crypto account number",
         required: true,
         secret: false,
-        helpText: "Required for v2 orders.",
+        helpText: "Required for v2 account-scoped holdings and orders.",
       },
     ],
     setupSteps: [
       "Generate a public/private Ed25519 key pair.",
       "Create a Robinhood Crypto API credential with the public key.",
+      "Enable only the Robinhood Crypto API actions needed for the workflow.",
       "Store the API key, base64 private key, and crypto account number.",
       "Use Get Accounts to confirm each crypto account number you want to route through.",
       "Sign requests with x-api-key, x-signature, and x-timestamp.",
     ],
-    limitations: ["Robinhood official automated trading is crypto only."],
+    limitations: [
+      "Robinhood Crypto Trading API is available to Robinhood Crypto customers in the United States only.",
+      "Robinhood official automated trading is crypto only.",
+      "Robinhood equity and option automation are not supported by the official API.",
+      "Robinhood Crypto order placement is disabled until Stakes has a crypto execution adapter, audit trail, and kill-switch controls.",
+      "Cryptocurrency held through Robinhood Crypto is not FDIC insured or SIPC protected.",
+    ],
   },
 ];
 

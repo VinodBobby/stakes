@@ -240,7 +240,7 @@ def _provider_display_label(provider: str, environment: str) -> str:
     labels = {
         "alpaca": "Alpaca",
         "schwab": "Charles Schwab",
-        "robinhood": "Robinhood",
+        "robinhood": "Robinhood Crypto",
     }
     return f"User-supplied {labels.get(provider, provider)} {environment} credentials"
 
@@ -249,7 +249,7 @@ def _missing_provider_display_label(provider: str, environment: str) -> str:
     labels = {
         "alpaca": "Alpaca",
         "schwab": "Charles Schwab",
-        "robinhood": "Robinhood",
+        "robinhood": "Robinhood Crypto",
     }
     return f"No {labels.get(provider, provider)} {environment} credential available"
 

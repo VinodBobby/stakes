@@ -279,6 +279,46 @@ class SupabaseFallbackPolicyTests(unittest.TestCase):
         self.assertFalse(resolution.fallback_allowed)
         self.assertIsNone(resolution.fallback_policy_id)
 
+    def test_resolver_labels_missing_robinhood_crypto_credential(self) -> None:
+        settings.supabase_url = "https://project-ref.supabase.co"
+        settings.supabase_service_role_key = "sb_service_role_test"
+
+        class PolicyClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "PolicyClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(self, path: str, params: dict[str, str]) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json=[],
+                    request=httpx.Request("GET", f"https://project-ref.supabase.co{path}"),
+                )
+
+        with patch("app.supabase_fallback_policies.httpx.Client", PolicyClientStub):
+            resolution = resolve_broker_credential_source(
+                PROFILE,
+                ACCOUNT_ID,
+                BrokerCredentialResolutionRequest(
+                    provider="robinhood",
+                    environment="live",
+                ),
+            )
+
+        self.assertEqual(resolution.provider, "robinhood")
+        self.assertEqual(resolution.credential_source, "none")
+        self.assertEqual(
+            resolution.display_label,
+            "No Robinhood Crypto live credential available",
+        )
+        self.assertEqual(resolution.reason_codes, ["USER_CREDENTIAL_REQUIRED"])
+        self.assertFalse(resolution.fallback_allowed)
+
     def test_resolver_uses_and_audits_allowed_env_paper_fallback(self) -> None:
         settings.supabase_url = "https://project-ref.supabase.co"
         settings.supabase_service_role_key = "sb_service_role_test"

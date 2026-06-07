@@ -156,12 +156,19 @@ def list_broker_integration_setups() -> list[BrokerIntegrationSetupResponse]:
                     label="Crypto account number",
                     required=True,
                     secret=False,
-                    help_text="Required for v2 holdings and order endpoints.",
+                    help_text=(
+                        "Required for v2 account-scoped holdings and order "
+                        "endpoints."
+                    ),
                 ),
             ],
             setup_steps=[
                 "Generate a public/private Ed25519 key pair.",
                 "Create a Robinhood Crypto API credential with the public key.",
+                (
+                    "Enable only the Robinhood Crypto API actions needed for "
+                    "the workflow."
+                ),
                 "Store the API key, base64 private key, and crypto account number.",
                 (
                     "Use the Get Accounts endpoint to confirm each crypto account "
@@ -170,10 +177,23 @@ def list_broker_integration_setups() -> list[BrokerIntegrationSetupResponse]:
                 "Use signed requests with x-api-key, x-signature, and x-timestamp.",
             ],
             limitations=[
+                (
+                    "The Robinhood Crypto Trading API is available to Robinhood "
+                    "Crypto customers in the United States only."
+                ),
                 "The official Robinhood API supports crypto trading only.",
                 (
                     "Equity and option automation are not supported by "
                     "Robinhood's official API."
+                ),
+                (
+                    "Robinhood Crypto order placement and cancellation must remain "
+                    "disabled in Stakes until a server-side crypto execution adapter, "
+                    "audit trail, and kill-switch controls are implemented."
+                ),
+                (
+                    "Cryptocurrency held through Robinhood Crypto is not FDIC "
+                    "insured or SIPC protected."
                 ),
             ],
         ),
