@@ -2498,6 +2498,8 @@ export default function Home() {
   );
   const [activeScreenId, setActiveScreenId] =
     useState<ScreenId>("account-dashboard");
+  const [expandedNavigationGroup, setExpandedNavigationGroup] =
+    useState<NavigationGroup | null>("Portfolio");
   const [strategies, setStrategies] = useState<Strategy[]>([]);
 
   async function loadAccountResources(accountId: string, token?: string | null) {
@@ -2624,6 +2626,7 @@ export default function Home() {
     setSelectedAdminAccountId(nextAccountId);
     setIsLoggedIn(true);
     setActiveScreenId("account-dashboard");
+    setExpandedNavigationGroup("Portfolio");
   }
 
   async function handleLogin(email: string, password: string) {
@@ -3177,6 +3180,24 @@ export default function Home() {
     }
   }
 
+  function getNavigationGroupForScreen(
+    screenId: ScreenId,
+  ): NavigationGroup | null {
+    const template = screenTemplates.find((screen) => screen.id === screenId);
+    if (!template || template.group === "Access") {
+      return null;
+    }
+    return template.group;
+  }
+
+  function handleNavigate(nextScreenId: ScreenId) {
+    setActiveScreenId(nextScreenId);
+    const nextNavigationGroup = getNavigationGroupForScreen(nextScreenId);
+    if (nextNavigationGroup) {
+      setExpandedNavigationGroup(nextNavigationGroup);
+    }
+  }
+
   async function handleSignOut() {
     await getSupabaseClient()?.auth.signOut({ scope: "local" });
     setIsLoggedIn(false);
@@ -3635,67 +3656,93 @@ export default function Home() {
       </header>
 
         <div className="workspace">
-          <aside className="sidebar" aria-label="MVP templates">
+          <aside className="sidebar" aria-label="Application navigation">
             <div className="sidebar-section">
               <div className="eyebrow">Navigation</div>
             </div>
             <nav className="nav-list" aria-label="Application navigation">
-              {groupedNavigationScreens.map((navigationGroup) => (
-                <button
-                  className={
-                    navigationGroup.isActive
-                      ? "nav-primary-item is-active"
-                      : "nav-primary-item"
-                  }
-                  key={navigationGroup.group}
-                  onClick={() =>
-                    setActiveScreenId(navigationGroup.primaryScreen.id)
-                  }
-                  type="button"
-                >
-                  <span className="nav-primary-kicker">
-                    {navigationJourney[navigationGroup.group].step} /{" "}
-                    {navigationJourney[navigationGroup.group].phase}
-                  </span>
-                  <span className="nav-primary-label">
-                    {navigationGroup.primaryScreen.label}
-                  </span>
-                  <span className="nav-primary-description">
-                    {navigationJourney[navigationGroup.group].description}
-                  </span>
-                </button>
-              ))}
-            </nav>
-            <div className="nav-secondary-list" aria-label="Screen shortcuts">
-              {groupedNavigationScreens.map((navigationGroup) => (
-                <details
-                  className="nav-group"
-                  key={`${navigationGroup.group}-secondary`}
-                  open={navigationGroup.isActive}
-                >
-                  <summary>
-                    <span>{navigationGroup.group}</span>
-                    <span>{navigationGroup.screens.length}</span>
-                  </summary>
-                  <div className="nav-submenu">
-                    {navigationGroup.screens.map((screen) => (
-                      <button
-                        className={
-                          screen.id === activeScreenId
-                            ? "nav-item is-active"
-                            : "nav-item"
-                        }
-                        key={screen.id}
-                        onClick={() => setActiveScreenId(screen.id)}
-                        type="button"
+              {groupedNavigationScreens.map((navigationGroup) => {
+                const journey = navigationJourney[navigationGroup.group];
+                const activeNavigationScreen =
+                  navigationGroup.screens.find(
+                    (screen) => screen.id === activeScreenId,
+                  ) ?? navigationGroup.primaryScreen;
+                const isExpanded =
+                  expandedNavigationGroup === navigationGroup.group;
+                const submenuId = `nav-${navigationGroup.group.toLowerCase()}-screens`;
+
+                return (
+                  <section
+                    className={[
+                      "nav-group",
+                      navigationGroup.isActive ? "is-active" : "",
+                      isExpanded ? "is-expanded" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    key={navigationGroup.group}
+                  >
+                    <button
+                      aria-controls={submenuId}
+                      aria-expanded={isExpanded}
+                      className="nav-group-summary"
+                      onClick={() =>
+                        setExpandedNavigationGroup(
+                          isExpanded ? null : navigationGroup.group,
+                        )
+                      }
+                      type="button"
+                    >
+                      <span className="nav-group-step">{journey.step}</span>
+                      <span className="nav-group-copy">
+                        <span className="nav-primary-kicker">
+                          {journey.phase}
+                        </span>
+                        <span className="nav-primary-label">
+                          {navigationGroup.group}
+                        </span>
+                        <span className="nav-group-current">
+                          {navigationGroup.isActive
+                            ? activeNavigationScreen.label
+                            : `${navigationGroup.screens.length} screens`}
+                        </span>
+                      </span>
+                      <span
+                        aria-label={`${navigationGroup.screens.length} screens`}
+                        className="nav-group-count"
                       >
-                        <span>{screen.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </details>
-              ))}
-            </div>
+                        {navigationGroup.screens.length}
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        className="nav-group-indicator"
+                      />
+                    </button>
+                    {isExpanded && (
+                      <div className="nav-submenu" id={submenuId}>
+                        <p className="nav-group-description">
+                          {journey.description}
+                        </p>
+                        {navigationGroup.screens.map((screen) => (
+                          <button
+                            className={
+                              screen.id === activeScreenId
+                                ? "nav-item is-active"
+                                : "nav-item"
+                            }
+                            key={screen.id}
+                            onClick={() => handleNavigate(screen.id)}
+                            type="button"
+                          >
+                            <span>{screen.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+            </nav>
           </aside>
 
         <main className="main">
@@ -3719,7 +3766,7 @@ export default function Home() {
 
           <WorkflowReadinessPanel
             items={readinessItems}
-            onNavigate={setActiveScreenId}
+            onNavigate={handleNavigate}
           />
 
           <section className="screen-layout">
@@ -3739,7 +3786,7 @@ export default function Home() {
                 {nextNavigationScreen && (
                   <button
                     className="journey-next-button"
-                    onClick={() => setActiveScreenId(nextNavigationScreen.id)}
+                    onClick={() => handleNavigate(nextNavigationScreen.id)}
                     type="button"
                   >
                     <span>Next</span>
@@ -3796,7 +3843,7 @@ export default function Home() {
                   onStartSchwabOAuth={startSchwabOAuth}
                   onValidateBrokerCredential={validateStoredBrokerCredential}
                   onSyncBrokerCredential={syncStoredBrokerCredential}
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                   validatingBrokerCredentialIds={validatingBrokerCredentialIds}
                   syncingBrokerCredentialIds={syncingBrokerCredentialIds}
                 />
@@ -3828,7 +3875,7 @@ export default function Home() {
                   jobs={accountJobs}
                   onCreateSingleStockStrategy={createSingleStockStrategy}
                   onCreateTwoStockStrategy={createTwoStockStrategy}
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                   profile={profile}
                   progressLastUpdatedAt={progressLastUpdatedAt}
                   progressPollError={progressPollError}
@@ -3840,7 +3887,7 @@ export default function Home() {
                   connectedAccount={accountConnectedAccounts[0]}
                   onCreateSingleStockStrategy={createSingleStockStrategy}
                   onCreateTwoStockStrategy={createTwoStockStrategy}
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                   strategies={accountStrategies}
                 />
               )}
@@ -3849,7 +3896,7 @@ export default function Home() {
                   backtests={accountBacktests}
                   isPollingProgress={isPollingProgress}
                   jobs={accountJobs}
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                   progressLastUpdatedAt={progressLastUpdatedAt}
                   progressPollError={progressPollError}
                   strategies={accountStrategies}
@@ -3858,7 +3905,7 @@ export default function Home() {
               {activeScreenId === "leaderboard" && (
                 <LeaderboardScreen
                   backtests={accountBacktests}
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                   strategies={accountStrategies}
                 />
               )}
@@ -3866,7 +3913,7 @@ export default function Home() {
                 <ExecutionManagementScreen
                   connectedAccount={accountConnectedAccounts[0]}
                   deployments={accountDeployments}
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                   profile={profile}
                   strategy={accountStrategies[0]}
                 />
@@ -3874,7 +3921,7 @@ export default function Home() {
               {activeScreenId === "paper-deployments" && (
                 <PaperDeploymentsScreen
                   deployments={accountDeployments}
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                 />
               )}
               {activeScreenId === "operations-management" && (
@@ -3887,7 +3934,7 @@ export default function Home() {
                   retentionPolicy={accountRetentionPolicyState}
                   riskChecks={accountRiskChecks}
                   riskPolicy={accountRiskPolicyState}
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                   settings={accountSettingsState}
                 />
               )}
@@ -3915,7 +3962,7 @@ export default function Home() {
                 <StrategyDetailScreen
                   strategy={accountStrategies[0]}
                   connectedAccount={accountConnectedAccounts[0]}
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                 />
               )}
               {activeScreenId === "decision-workspace" && (
@@ -3928,19 +3975,19 @@ export default function Home() {
                 <DecisionDetailScreen
                   strategy={accountStrategies[0]}
                   connectedAccount={accountConnectedAccounts[0]}
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                 />
               )}
               {activeScreenId === "confidence-center" && (
                 <ConfidenceCenterScreen
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                   strategy={accountStrategies[0]}
                 />
               )}
               {activeScreenId === "backtest-detail" && (
                 <BacktestDetailScreen
                   backtest={accountBacktests[0]}
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                   token={sessionToken}
                 />
               )}
@@ -3948,7 +3995,7 @@ export default function Home() {
                 <OrderPreviewScreen
                   strategy={accountStrategies[0]}
                   connectedAccount={accountConnectedAccounts[0]}
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                 />
               )}
               {activeScreenId === "order-approval" && (
@@ -3960,7 +4007,7 @@ export default function Home() {
               {activeScreenId === "paper-orders" && (
                 <PaperOrdersScreen
                   deployments={accountDeployments}
-                  onNavigate={setActiveScreenId}
+                  onNavigate={handleNavigate}
                 />
               )}
               {activeScreenId === "paper-order-detail" && (
@@ -4018,6 +4065,58 @@ function getReadinessTone(status: WorkflowReadinessItem["status"]) {
   return "neutral";
 }
 
+type CompactReadinessCardItem = {
+  id: string;
+  label: string;
+  description: string;
+  status: WorkflowReadinessItem["status"];
+  statusLabel: string;
+  targetScreen?: ScreenId;
+  actionLabel?: string;
+};
+
+function CompactReadinessGrid({
+  className,
+  items,
+  onNavigate,
+}: {
+  className?: string;
+  items: CompactReadinessCardItem[];
+  onNavigate?: (screen: ScreenId) => void;
+}) {
+  return (
+    <div className={`compact-readiness-grid ${className ?? ""}`.trim()}>
+      {items.map((item) => {
+        const actionLabel = item.actionLabel;
+        const targetScreen = item.targetScreen;
+
+        return (
+          <details
+            className={`compact-readiness-card ${item.status}`}
+            key={item.id}
+          >
+            <summary>
+              <span className="compact-readiness-title">
+                <strong>{item.label}</strong>
+              </span>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </summary>
+            <p>{item.description}</p>
+            {onNavigate && targetScreen && actionLabel && (
+              <button onClick={() => onNavigate(targetScreen)} type="button">
+                {actionLabel}
+              </button>
+            )}
+          </details>
+        );
+      })}
+    </div>
+  );
+}
+
 function WorkflowReadinessPanel({
   items,
   onNavigate,
@@ -4046,26 +4145,11 @@ function WorkflowReadinessPanel({
           />
         </div>
       </div>
-      <div className="readiness-grid">
-        {items.map((item) => (
-          <button
-            className={`readiness-item ${item.status}`}
-            key={item.id}
-            onClick={() => onNavigate(item.targetScreen)}
-            type="button"
-          >
-            <span className="readiness-item-top">
-              <strong>{item.label}</strong>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </span>
-            <span>{item.description}</span>
-            <em>{item.actionLabel}</em>
-          </button>
-        ))}
-      </div>
+      <CompactReadinessGrid
+        className="readiness-grid"
+        items={items}
+        onNavigate={onNavigate}
+      />
     </section>
   );
 }
@@ -4613,23 +4697,10 @@ function PortfolioManagementScreen({
                   value={`${portfolioDecision.confidenceSnapshot.label} ${portfolioDecision.confidenceSnapshot.score}/100`}
                 />
               </div>
-              <div className="decision-readiness-grid portfolio-decision-readiness">
-                {portfolioDecisionReadinessItems.map((item) => (
-                  <div
-                    className={`decision-readiness-card ${item.status}`}
-                    key={item.id}
-                  >
-                    <div>
-                      <strong>{item.label}</strong>
-                      <p>{item.description}</p>
-                    </div>
-                    <StatusChip
-                      label={item.statusLabel}
-                      tone={getReadinessTone(item.status)}
-                    />
-                  </div>
-                ))}
-              </div>
+              <CompactReadinessGrid
+                className="decision-readiness-grid portfolio-decision-readiness"
+                items={portfolioDecisionReadinessItems}
+              />
               <div className="portfolio-decision-footer">
                 <div className="status-stack">
                   <StatusChip
@@ -7757,20 +7828,11 @@ function StrategyRegistryScreen({
             />
           </div>
         </div>
-        <div className="registry-priority-grid">
-          {registryPriorityItems.map((item) => (
-            <div className={`registry-priority-card ${item.status}`} key={item.id}>
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </div>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="registry-priority-grid"
+          items={registryPriorityItems}
+          onNavigate={onNavigate}
+        />
         <div className="registry-priority-footer">
           <span>
             {nextRegistryPriorityItem
@@ -8361,23 +8423,11 @@ function BacktestLabScreen({
             />
           </div>
         </div>
-        <div className="backtest-run-readiness-grid">
-          {backtestRunReadinessItems.map((item) => (
-            <div
-              className={`backtest-run-readiness-card ${item.status}`}
-              key={item.id}
-            >
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </div>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="backtest-run-readiness-grid"
+          items={backtestRunReadinessItems}
+          onNavigate={onNavigate}
+        />
         <div className="backtest-run-readiness-footer">
           <span>
             {nextBacktestRunItem
@@ -8814,25 +8864,11 @@ function LeaderboardScreen({
             {comparisons.length} matching result{comparisons.length === 1 ? "" : "s"}
           </span>
         </div>
-        <div className="leaderboard-decision-grid">
-          {leaderboardDecisionItems.map((item) => (
-            <button
-              className={`leaderboard-decision-card ${item.status}`}
-              key={item.id}
-              onClick={() => onNavigate(item.targetScreen)}
-              type="button"
-            >
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </button>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="leaderboard-decision-grid"
+          items={leaderboardDecisionItems}
+          onNavigate={onNavigate}
+        />
         <div className="leaderboard-decision-footer">
           <span>
             {nextDecisionItem
@@ -9615,25 +9651,11 @@ function PaperDeploymentsScreen({
             {activeDeployments.length}/{deployments.length} running
           </span>
         </div>
-        <div className="deployment-readiness-grid">
-          {deploymentReadinessItems.map((item) => (
-            <button
-              className={`deployment-readiness-card ${item.status}`}
-              key={item.id}
-              onClick={() => onNavigate(item.targetScreen)}
-              type="button"
-            >
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </button>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="deployment-readiness-grid"
+          items={deploymentReadinessItems}
+          onNavigate={onNavigate}
+        />
         <div className="deployment-readiness-footer">
           <span>
             {nextDeploymentItem
@@ -9881,20 +9903,10 @@ function AuditHealthScreen({
             }
           />
         </div>
-        <div className="audit-health-grid">
-          {auditHealthItems.map((item) => (
-            <div className={`audit-health-card ${item.status}`} key={item.id}>
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </div>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="audit-health-grid"
+          items={auditHealthItems}
+        />
       </section>
 
       <section className="surface">
@@ -10141,23 +10153,10 @@ function PortfolioSnapshotsScreen({
             />
           </div>
         </div>
-        <div className="snapshot-reconciliation-grid">
-          {snapshotReconciliationItems.map((item) => (
-            <div
-              className={`snapshot-reconciliation-card ${item.status}`}
-              key={item.id}
-            >
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </div>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="snapshot-reconciliation-grid"
+          items={snapshotReconciliationItems}
+        />
       </section>
       <section className="surface">
         <div className="panel-heading">
@@ -10657,20 +10656,11 @@ function ResearchManagementScreen({
             />
           </div>
         </div>
-        <div className="research-priority-grid">
-          {researchPriorityItems.map((item) => (
-            <div className={`research-priority-card ${item.status}`} key={item.id}>
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </div>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="research-priority-grid"
+          items={researchPriorityItems}
+          onNavigate={onNavigate}
+        />
         <div className="research-priority-footer">
           <span>
             {nextResearchPriorityItem
@@ -11637,23 +11627,10 @@ function StrategyBuilderScreen({
               tone={singleBuilderIsReady ? "good" : "warn"}
             />
           </div>
-          <div className="builder-readiness-grid">
-            {singleReadinessItems.map((item) => (
-              <div
-                className={`builder-readiness-card ${item.status}`}
-                key={item.id}
-              >
-                <div>
-                  <strong>{item.label}</strong>
-                  <p>{item.description}</p>
-                </div>
-                <StatusChip
-                  label={item.statusLabel}
-                  tone={getReadinessTone(item.status)}
-                />
-              </div>
-            ))}
-          </div>
+          <CompactReadinessGrid
+            className="builder-readiness-grid"
+            items={singleReadinessItems}
+          />
         </div>
         <div className="action-row">
           <button onClick={submitSingleBuilder} type="button">
@@ -11747,23 +11724,10 @@ function StrategyBuilderScreen({
               tone={twoBuilderIsReady ? "good" : "warn"}
             />
           </div>
-          <div className="builder-readiness-grid">
-            {twoReadinessItems.map((item) => (
-              <div
-                className={`builder-readiness-card ${item.status}`}
-                key={item.id}
-              >
-                <div>
-                  <strong>{item.label}</strong>
-                  <p>{item.description}</p>
-                </div>
-                <StatusChip
-                  label={item.statusLabel}
-                  tone={getReadinessTone(item.status)}
-                />
-              </div>
-            ))}
-          </div>
+          <CompactReadinessGrid
+            className="builder-readiness-grid"
+            items={twoReadinessItems}
+          />
         </div>
         <div className="action-row">
           <button onClick={submitTwoBuilder} type="button">
@@ -11909,23 +11873,11 @@ function StrategyDetailScreen({
             />
           </div>
         </div>
-        <div className="strategy-detail-readiness-grid">
-          {detailReadinessItems.map((item) => (
-            <div
-              className={`strategy-detail-readiness-card ${item.status}`}
-              key={item.id}
-            >
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </div>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="strategy-detail-readiness-grid"
+          items={detailReadinessItems}
+          onNavigate={onNavigate}
+        />
         <div className="strategy-detail-readiness-footer">
           <span>
             {nextDetailReadinessItem
@@ -12134,23 +12086,10 @@ function DecisionWorkspaceScreen({
                 />
               </div>
             </div>
-            <div className="decision-readiness-grid">
-              {previewReadinessItems.map((item) => (
-                <div
-                  className={`decision-readiness-card ${item.status}`}
-                  key={item.id}
-                >
-                  <div>
-                    <strong>{item.label}</strong>
-                    <p>{item.description}</p>
-                  </div>
-                  <StatusChip
-                    label={item.statusLabel}
-                    tone={getReadinessTone(item.status)}
-                  />
-                </div>
-              ))}
-            </div>
+            <CompactReadinessGrid
+              className="decision-readiness-grid"
+              items={previewReadinessItems}
+            />
           </section>
 
           <section className="surface">
@@ -12367,23 +12306,11 @@ function DecisionDetailScreen({
             />
           </div>
         </div>
-        <div className="decision-detail-action-grid">
-          {decisionActionItems.map((item) => (
-            <div
-              className={`decision-detail-action-card ${item.status}`}
-              key={item.id}
-            >
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </div>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="decision-detail-action-grid"
+          items={decisionActionItems}
+          onNavigate={onNavigate}
+        />
         <div className="decision-detail-action-footer">
           <span>
             {nextDecisionActionItem
@@ -12589,23 +12516,11 @@ function ConfidenceCenterScreen({
             />
           </div>
         </div>
-        <div className="confidence-interpretation-grid">
-          {confidenceInterpretationItems.map((item) => (
-            <div
-              className={`confidence-interpretation-card ${item.status}`}
-              key={item.id}
-            >
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </div>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="confidence-interpretation-grid"
+          items={confidenceInterpretationItems}
+          onNavigate={onNavigate}
+        />
         <div className="confidence-interpretation-footer">
           <span>
             {nextConfidenceItem
@@ -12914,23 +12829,11 @@ function BacktestDetailScreen({
             />
           </div>
         </div>
-        <div className="backtest-result-health-grid">
-          {backtestHealthItems.map((item) => (
-            <div
-              className={`backtest-result-health-card ${item.status}`}
-              key={item.id}
-            >
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </div>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="backtest-result-health-grid"
+          items={backtestHealthItems}
+          onNavigate={onNavigate}
+        />
         <div className="backtest-result-health-footer">
           <span>
             {nextBacktestHealthItem
@@ -13240,25 +13143,11 @@ function OrderPreviewScreen({
             />
           </div>
         </div>
-        <div className="order-preview-action-grid">
-          {previewActionItems.map((item) => (
-            <button
-              className={`order-preview-action-card ${item.status}`}
-              key={item.id}
-              onClick={() => onNavigate(item.targetScreen)}
-              type="button"
-            >
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </button>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="order-preview-action-grid"
+          items={previewActionItems}
+          onNavigate={onNavigate}
+        />
         <div className="order-preview-action-footer">
           <span>
             {nextPreviewItem
@@ -13634,25 +13523,11 @@ function PaperOrdersScreen({
             />
           </div>
         </div>
-        <div className="paper-order-triage-grid">
-          {orderTriageItems.map((item) => (
-            <button
-              className={`paper-order-triage-card ${item.status}`}
-              key={item.id}
-              onClick={() => onNavigate(item.targetScreen)}
-              type="button"
-            >
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </button>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="paper-order-triage-grid"
+          items={orderTriageItems}
+          onNavigate={onNavigate}
+        />
         <div className="paper-order-triage-footer">
           <span>
             {nextOrderTriageItem
@@ -13930,25 +13805,11 @@ function OperationsAttentionQueue({
         </div>
       </div>
 
-      <div className="operations-attention-grid">
-        {items.map((item) => (
-          <button
-            className={`operations-attention-card ${item.status}`}
-            key={item.id}
-            onClick={() => onNavigate(item.targetScreen)}
-            type="button"
-          >
-            <div>
-              <strong>{item.label}</strong>
-              <p>{item.description}</p>
-            </div>
-            <StatusChip
-              label={item.statusLabel}
-              tone={getReadinessTone(item.status)}
-            />
-          </button>
-        ))}
-      </div>
+      <CompactReadinessGrid
+        className="operations-attention-grid"
+        items={items}
+        onNavigate={onNavigate}
+      />
 
       <div className="operations-attention-actions">
         <span>
@@ -14568,20 +14429,10 @@ function RiskGuardrailsScreen({
             tone={blockedRiskChecks.length > 0 ? "warn" : "good"}
           />
         </div>
-        <div className="risk-guardrail-grid">
-          {riskGuardrailItems.map((item) => (
-            <div className={`risk-guardrail-card ${item.status}`} key={item.id}>
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </div>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="risk-guardrail-grid"
+          items={riskGuardrailItems}
+        />
       </section>
 
       <section className="surface">
@@ -14815,20 +14666,10 @@ function ProviderRequestsScreen({
             tone={requestCount > 0 ? "good" : "neutral"}
           />
         </div>
-        <div className="provider-evidence-grid">
-          {providerEvidenceItems.map((item) => (
-            <div className={`provider-evidence-card ${item.status}`} key={item.id}>
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </div>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="provider-evidence-grid"
+          items={providerEvidenceItems}
+        />
         <div className="table">
           <div className="table-row table-head">
             <span>Family</span>
@@ -14999,20 +14840,10 @@ function SettingsRetentionScreen({
             tone={rawDebugPayloadsEnabled ? "warn" : "good"}
           />
         </div>
-        <div className="retention-impact-grid">
-          {retentionImpactItems.map((item) => (
-            <div className={`retention-impact-card ${item.status}`} key={item.id}>
-              <div>
-                <strong>{item.label}</strong>
-                <p>{item.description}</p>
-              </div>
-              <StatusChip
-                label={item.statusLabel}
-                tone={getReadinessTone(item.status)}
-              />
-            </div>
-          ))}
-        </div>
+        <CompactReadinessGrid
+          className="retention-impact-grid"
+          items={retentionImpactItems}
+        />
       </section>
 
       <div className="two-column">
