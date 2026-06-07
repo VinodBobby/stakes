@@ -12008,8 +12008,103 @@ function RiskGuardrailsScreen({
     return <EmptyState label="No platform account selected." />;
   }
 
+  const visibleRiskChecks =
+    riskChecks.length > 0
+      ? riskChecks
+      : [
+          {
+            id: "risk-definition-cash",
+            gate: "cash",
+            status: "blocked",
+            objectType: "order_preview",
+            objectId: "preview",
+            reasonCodes: ["INSUFFICIENT_CASH_AFTER_BUFFER"],
+            evaluatedAt: "",
+            platformAccountId: account.id,
+          } satisfies RiskCheck,
+        ];
+  const blockedRiskChecks = visibleRiskChecks.filter(
+    (riskCheck) => riskCheck.status !== "passed",
+  );
+  const riskGuardrailItems: Array<{
+    id: string;
+    label: string;
+    description: string;
+    status: WorkflowReadinessItem["status"];
+    statusLabel: string;
+  }> = [
+    {
+      id: "platform",
+      label: "Platform constraints",
+      description: "Margin, shorts, options, and live-money execution are excluded.",
+      status: "complete",
+      statusLabel: "enforced",
+    },
+    {
+      id: "allocation",
+      label: "Allocation limits",
+      description: `Max strategy ${riskPolicy ? formatPercent(riskPolicy.maxStrategyAllocationPct) : account.riskLimits.maxStrategyAllocation}; max position ${riskPolicy ? formatPercent(riskPolicy.maxSinglePositionPct) : account.riskLimits.maxSinglePosition}.`,
+      status: "complete",
+      statusLabel: "configured",
+    },
+    {
+      id: "cash",
+      label: "Cash buffer",
+      description: `Minimum cash buffer is ${riskPolicy ? formatPercent(riskPolicy.cashBufferPct) : account.riskLimits.minCashBuffer}.`,
+      status: "complete",
+      statusLabel: "required",
+    },
+    {
+      id: "risk-checks",
+      label: "Recent checks",
+      description:
+        blockedRiskChecks.length > 0
+          ? `${blockedRiskChecks.length} risk check${blockedRiskChecks.length === 1 ? "" : "s"} are blocking preview or execution.`
+          : "All visible risk checks passed.",
+      status: blockedRiskChecks.length > 0 ? "blocked" : "complete",
+      statusLabel:
+        blockedRiskChecks.length > 0
+          ? `${blockedRiskChecks.length} blocked`
+          : "clear",
+    },
+  ];
+
   return (
     <div className="stack">
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Guardrail Readiness</h3>
+            <p className="body-copy">
+              Confirm platform constraints, account limits, cash policy, and
+              latest risk checks before preview approval.
+            </p>
+          </div>
+          <StatusChip
+            label={
+              blockedRiskChecks.length > 0
+                ? `${blockedRiskChecks.length} blockers`
+                : "ready"
+            }
+            tone={blockedRiskChecks.length > 0 ? "warn" : "good"}
+          />
+        </div>
+        <div className="risk-guardrail-grid">
+          {riskGuardrailItems.map((item) => (
+            <div className={`risk-guardrail-card ${item.status}`} key={item.id}>
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </div>
+          ))}
+        </div>
+      </section>
+
       <section className="surface">
         <h3>Platform Constraints</h3>
         <div className="data-list wide">
@@ -12073,21 +12168,7 @@ function RiskGuardrailsScreen({
             <span>Object</span>
             <span>Reason code</span>
           </div>
-          {(riskChecks.length > 0
-            ? riskChecks
-            : [
-                {
-                  id: "risk-definition-cash",
-                  gate: "cash",
-                  status: "blocked",
-                  objectType: "order_preview",
-                  objectId: "preview",
-                  reasonCodes: ["INSUFFICIENT_CASH_AFTER_BUFFER"],
-                  evaluatedAt: "",
-                  platformAccountId: account.id,
-                } satisfies RiskCheck,
-              ]
-          ).map((riskCheck) => (
+          {visibleRiskChecks.map((riskCheck) => (
             <div className="table-row" key={riskCheck.id}>
               <span>{riskCheck.gate}</span>
               <span>
