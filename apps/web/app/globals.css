@@ -1998,8 +1998,74 @@ code {
   opacity: 0.68;
 }
 
-.broker-route-validation-message {
+.broker-action-feedback {
+  align-items: start;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: 5px;
+  display: grid;
+  gap: 8px 10px;
+  grid-template-columns: auto 1fr auto;
   margin: 0;
+  padding: 11px 13px;
+}
+
+.broker-action-feedback .status-chip-dot {
+  height: 8px;
+  margin-top: 5px;
+  width: 8px;
+}
+
+.broker-action-feedback p {
+  font-size: 13px;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.broker-action-feedback.tone-good {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+
+.broker-action-feedback.tone-good .status-chip-dot {
+  background: var(--success);
+}
+
+.broker-action-feedback.tone-warn {
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: var(--warning);
+}
+
+.broker-action-feedback.tone-warn .status-chip-dot {
+  background: var(--amber);
+}
+
+.broker-action-feedback.tone-danger {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.broker-action-feedback.tone-danger .status-chip-dot {
+  background: var(--danger);
+}
+
+.broker-action-feedback-close {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
+  opacity: 0.75;
+  padding: 0;
+  text-decoration: underline;
+}
+
+.broker-action-feedback-close:hover {
+  opacity: 1;
 }
 
 .linked-balance-split {

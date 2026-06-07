@@ -1328,8 +1328,56 @@ function brokerHasCapability(
   return setup?.capabilities.includes(capability) ?? false;
 }
 
+const credentialStatusLabels: Record<string, string> = {
+  // Readiness
+  stored: "Stored",
+  validated: "Validated",
+  invalid: "Needs attention",
+  revoked: "Revoked",
+  // Validation
+  failed: "Failed",
+  unavailable: "Not available",
+  pending_validation: "Awaiting validation",
+  // Operational (sync / execution)
+  ready: "Ready",
+  disabled: "Turned off",
+  // Account kind
+  live_read_only: "Live (read-only)",
+  live_trading: "Live trading",
+  paper_trading: "Paper trading",
+  paper: "Paper",
+};
+
 function formatCredentialStatus(status: string) {
-  return status.replace(/_/g, " ");
+  return (
+    credentialStatusLabels[status] ??
+    status
+      .replace(/_/g, " ")
+      .replace(/^\w/, (character) => character.toUpperCase())
+  );
+}
+
+// Turn a backend validation failure into a likely cause + next step.
+function describeValidationFailure(
+  validation: BrokerCredentialValidation,
+): string {
+  const category = (validation.errorCategory ?? "").toLowerCase();
+  if (category.includes("auth") || validation.providerStatusCode === 401) {
+    return "The provider rejected the credentials. The API key or secret is likely expired or revoked — rotate it on the provider and add a fresh route.";
+  }
+  if (category.includes("permission") || validation.providerStatusCode === 403) {
+    return "The credentials are missing the required permission. Enable account/trading access for this key on the provider, then validate again.";
+  }
+  if (category.includes("account") || category.includes("not_found")) {
+    return "The account could not be found. Double-check the account number matches one of the provider accounts for these credentials.";
+  }
+  if (category.includes("rate") || validation.providerStatusCode === 429) {
+    return "The provider is rate limiting requests. Wait a moment, then retry validation.";
+  }
+  if (validation.providerStatus) {
+    return `The provider reported: ${validation.providerStatus}. Re-check the secret material, then retry validation.`;
+  }
+  return "Validation did not succeed. Re-check the secret material and account details, then retry.";
 }
 
 function getReadinessStatusTone(
@@ -4536,36 +4584,54 @@ function BrokerConnectionPanel({
   syncingBrokerCredentialIds: Set<string>;
 }) {
   const [isAddOverlayOpen, setIsAddOverlayOpen] = useState(false);
-  const [validationMessage, setValidationMessage] = useState("");
+  const [actionFeedback, setActionFeedback] = useState<{
+    tone: "good" | "warn" | "danger";
+    message: string;
+  } | null>(null);
   const linkedRouteCount = connectedAccounts.length + brokerCredentials.length;
 
   async function validateCredential(credential: BrokerCredential) {
-    setValidationMessage("");
+    setActionFeedback(null);
     try {
       const validation = await onValidateBrokerCredential(credential);
-      setValidationMessage(
-        validation.outcome === "validated"
-          ? `${getBrokerCredentialAccountLabel(credential)} validated.`
-          : `${getBrokerCredentialAccountLabel(credential)} validation failed.`,
-      );
+      if (validation.outcome === "validated") {
+        setActionFeedback({
+          tone: "good",
+          message: `${getBrokerCredentialAccountLabel(credential)} validated. Balance sync is now unlocked for this route.`,
+        });
+      } else {
+        setActionFeedback({
+          tone: "danger",
+          message: `${getBrokerCredentialAccountLabel(credential)} could not be validated. ${describeValidationFailure(validation)}`,
+        });
+      }
     } catch (error) {
-      setValidationMessage(
-        error instanceof Error ? error.message : "Unable to validate route.",
-      );
+      setActionFeedback({
+        tone: "danger",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Unable to validate route. Check your connection and retry.",
+      });
     }
   }
 
   async function syncCredential(credential: BrokerCredential) {
-    setValidationMessage("");
+    setActionFeedback(null);
     try {
       await onSyncBrokerCredential(credential);
-      setValidationMessage(
-        `${getBrokerCredentialAccountLabel(credential)} balances synced.`,
-      );
+      setActionFeedback({
+        tone: "good",
+        message: `${getBrokerCredentialAccountLabel(credential)} balances synced. The latest values now appear under Synced accounts.`,
+      });
     } catch (error) {
-      setValidationMessage(
-        error instanceof Error ? error.message : "Unable to sync route.",
-      );
+      setActionFeedback({
+        tone: "danger",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Unable to sync route. Validate the route first, then retry.",
+      });
     }
   }
 
@@ -4764,10 +4830,22 @@ function BrokerConnectionPanel({
               </div>
             </div>
           )}
-          {validationMessage && (
-            <p className="body-copy broker-route-validation-message">
-              {validationMessage}
-            </p>
+          {actionFeedback && (
+            <div
+              className={`broker-action-feedback tone-${actionFeedback.tone}`}
+              role={actionFeedback.tone === "danger" ? "alert" : "status"}
+            >
+              <span aria-hidden="true" className="status-chip-dot" />
+              <p>{actionFeedback.message}</p>
+              <button
+                aria-label="Dismiss message"
+                className="broker-action-feedback-close"
+                onClick={() => setActionFeedback(null)}
+                type="button"
+              >
+                Dismiss
+              </button>
+            </div>
           )}
         </>
       )}
@@ -5144,8 +5222,8 @@ function AccountBalanceOverview({
                   </div>
                 </div>
                 <div className="balance-card-meta">
-                  <span>{account.kind.replace(/_/g, " ")}</span>
-                  <span>{account.syncStatus.replace(/_/g, " ")}</span>
+                  <span>{formatCredentialStatus(account.kind)}</span>
+                  <span>{formatCredentialStatus(account.syncStatus)}</span>
                 </div>
               </section>
             ))}
@@ -5208,20 +5286,24 @@ function AccountBalanceOverview({
                     </div>
                   </div>
                   <div className="balance-card-meta">
-                    <span>{credential.environment}</span>
+                    <span>{formatCredentialStatus(credential.environment)}</span>
                     <span>
-                      {credential.isDefault ? "default route" : "secondary route"}
+                      {credential.isDefault ? "Default route" : "Secondary route"}
                     </span>
-                    <span>sync {formatCredentialStatus(credential.syncStatus)}</span>
                     <span>
-                      execution{" "}
+                      Sync: {formatCredentialStatus(credential.syncStatus)}
+                    </span>
+                    <span>
+                      Execution:{" "}
                       {formatCredentialStatus(credential.executionStatus)}
                     </span>
                   </div>
                   <p className="balance-card-note">
-                    {canSync
-                      ? "Balances appear after the server syncs this stored route."
-                      : "This provider route is stored, but balance sync is not enabled."}
+                    {credential.provider === "robinhood"
+                      ? "Robinhood Crypto routing is stored, but automated crypto balance sync is not available yet."
+                      : canSync
+                        ? "Validate and sync this route to pull live balances here."
+                        : "This provider route is stored, but balance sync is not enabled yet."}
                   </p>
                 </section>
               );
