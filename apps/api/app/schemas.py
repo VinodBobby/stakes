@@ -68,7 +68,7 @@ class UserProfileResponse(BaseModel):
 class ConnectedAccountResponse(BaseModel):
     id: str
     platform_account_id: str
-    provider: Literal["Alpaca", "Manual CSV"]
+    provider: Literal["Alpaca", "Manual CSV", "Charles Schwab", "Robinhood Crypto"]
     nickname: str
     kind: Literal["paper", "live_read_only", "live_executable"]
     equity: float
@@ -77,7 +77,7 @@ class ConnectedAccountResponse(BaseModel):
     freshness: Literal["fresh", "stale", "incomplete", "missing"]
     reconciliation_status: Literal["reconciled", "unreconciled"]
     sync_status: Literal["synced", "needs_sync"]
-    request_metadata: list[AlpacaRequestMetadataResponse]
+    request_metadata: list[ProviderRequestMetadataResponse]
 
 
 class CreateAlpacaBrokerCredentialRequest(BaseModel):
@@ -109,6 +109,29 @@ class CreateSchwabBrokerCredentialRequest(BaseModel):
     redirect_uri: str = Field(min_length=1, max_length=300)
     account_hash: str = Field(min_length=1, max_length=160)
     is_default: bool = True
+
+
+class SchwabBrokerAccountSelectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_hash: str = Field(min_length=1, max_length=160)
+    nickname: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class CreateSchwabBrokerCredentialsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: Literal["live"] = "live"
+    nickname: str = Field(default="Charles Schwab", min_length=1, max_length=80)
+    app_key: SecretStr = Field(min_length=1)
+    app_secret: SecretStr = Field(min_length=1)
+    refresh_token: SecretStr = Field(min_length=1)
+    redirect_uri: str = Field(min_length=1, max_length=300)
+    accounts: list[SchwabBrokerAccountSelectionRequest] = Field(
+        min_length=1,
+        max_length=25,
+    )
+    default_account_hash: str | None = Field(default=None, min_length=1, max_length=160)
 
 
 class CreateRobinhoodBrokerCredentialRequest(BaseModel):
@@ -177,7 +200,7 @@ class BrokerCredentialValidationResponse(BaseModel):
     provider_status: str | None
     provider_status_code: int | None
     error_category: str | None
-    request_metadata: AlpacaRequestMetadataResponse
+    request_metadata: ProviderRequestMetadataResponse
     created_at: str
 
 
@@ -207,7 +230,7 @@ class BrokerFallbackPolicyResponse(BaseModel):
 
 class BrokerCredentialResolutionResponse(BaseModel):
     platform_account_id: str
-    provider: Literal["alpaca"]
+    provider: Literal["alpaca", "schwab", "robinhood"]
     environment: Literal["paper", "live"]
     credential_source: Literal["user_supplied", "env_paper_fallback", "none"]
     broker_credential_id: str | None
@@ -220,6 +243,15 @@ class BrokerCredentialResolutionResponse(BaseModel):
     credential_audit_event_id: str | None
     local_audit_event_id: str | None
     raw_credentials_exposed: Literal[False]
+
+
+class BrokerCredentialResolutionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["alpaca", "schwab", "robinhood"] = "alpaca"
+    environment: Literal["paper", "live"] = "paper"
+    connected_broker_account_id: str | None = Field(default=None, min_length=1)
+    provider_account_id: str | None = Field(default=None, min_length=1, max_length=160)
 
 
 class ConnectedAccountPositionResponse(BaseModel):
@@ -241,20 +273,25 @@ class PortfolioHoldingResponse(BaseModel):
     data_status: Literal["fresh", "stale", "incomplete", "missing"]
 
 
-class AlpacaRequestMetadataResponse(BaseModel):
-    provider: Literal["ALPACA"]
-    provider_environment: Literal["paper", "real"]
+class ProviderRequestMetadataResponse(BaseModel):
+    provider: Literal["ALPACA", "SCHWAB", "ROBINHOOD"]
+    provider_environment: Literal["paper", "live", "real"]
     request_id: str
     endpoint: str
     requested_at: str
     raw_payload_stored: Literal[False]
 
 
+class AlpacaRequestMetadataResponse(ProviderRequestMetadataResponse):
+    provider: Literal["ALPACA"]
+    provider_environment: Literal["paper", "real"]
+
+
 class PortfolioSnapshotResponse(BaseModel):
     id: str
     platform_account_id: str
     connected_financial_account_id: str
-    provider: Literal["Alpaca", "Manual CSV"]
+    provider: Literal["Alpaca", "Manual CSV", "Charles Schwab", "Robinhood Crypto"]
     provider_environment: Literal["paper", "live_read_only", "manual"]
     currency: str
     total_equity: float
@@ -265,8 +302,13 @@ class PortfolioSnapshotResponse(BaseModel):
     freshness_status: Literal["fresh", "stale", "incomplete", "missing"]
     reconciliation_status: Literal["reconciled", "unreconciled"]
     as_of: str
-    source: Literal["alpaca_account_sync", "manual_import"]
-    request_metadata: list[AlpacaRequestMetadataResponse]
+    source: Literal[
+        "alpaca_account_sync",
+        "schwab_account_sync",
+        "robinhood_account_sync",
+        "manual_import",
+    ]
+    request_metadata: list[ProviderRequestMetadataResponse]
     warnings: list[str]
 
 
@@ -708,7 +750,7 @@ class AuditEventResponse(BaseModel):
     object_id: str
     outcome: Literal["succeeded", "blocked", "failed"]
     reason_codes: list[str]
-    request_metadata: AlpacaRequestMetadataResponse | None
+    request_metadata: ProviderRequestMetadataResponse | None
     idempotency_key: str
     occurred_at: str
 
@@ -758,7 +800,7 @@ class PaperOrderResponse(BaseModel):
     risk_check_status: Literal["passed"]
     gate_summary: list[OrderPreviewGateResponse]
     approval: PaperOrderApprovalResponse
-    provider_request_metadata: list[AlpacaRequestMetadataResponse]
+    provider_request_metadata: list[ProviderRequestMetadataResponse]
     submitted_at: str
     reconciled_at: str | None
 
@@ -880,8 +922,8 @@ class RiskCheckResponse(BaseModel):
 class ProviderRequestResponse(BaseModel):
     id: str
     platform_account_id: str
-    provider: Literal["ALPACA"]
-    provider_environment: Literal["paper", "real"]
+    provider: Literal["ALPACA", "SCHWAB", "ROBINHOOD"]
+    provider_environment: Literal["paper", "live", "real"]
     endpoint_family: str
     request_type: str
     symbols: list[str]

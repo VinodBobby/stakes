@@ -69,6 +69,7 @@ from app.schemas import (
     BacktestEquityCurvePointResponse,
     BacktestResultResponse,
     BacktestTradeResponse,
+    BrokerCredentialResolutionRequest,
     BrokerCredentialResolutionResponse,
     BrokerCredentialResponse,
     BrokerCredentialValidationResponse,
@@ -82,6 +83,7 @@ from app.schemas import (
     CreateEvaluationScorecardRequest,
     CreateRobinhoodBrokerCredentialRequest,
     CreateSchwabBrokerCredentialRequest,
+    CreateSchwabBrokerCredentialsRequest,
     CreateStrategyRequest,
     DeploymentResponse,
     EvaluationScorecardResponse,
@@ -116,6 +118,7 @@ from app.supabase_broker_credentials import (
     create_alpaca_broker_credential,
     create_robinhood_broker_credential,
     create_schwab_broker_credential,
+    create_schwab_broker_credentials,
     list_broker_credentials,
     validate_alpaca_broker_credential,
 )
@@ -275,6 +278,20 @@ def connect_schwab_account(
 
 
 @app.post(
+    "/accounts/{platform_account_id}/connected-accounts/schwab/connect-batch",
+    response_model=list[BrokerCredentialResponse],
+    status_code=201,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def connect_schwab_accounts(
+    platform_account_id: str,
+    request: CreateSchwabBrokerCredentialsRequest,
+) -> list[BrokerCredentialResponse]:
+    profile = current_user_profile()
+    return create_schwab_broker_credentials(profile, platform_account_id, request)
+
+
+@app.post(
     "/accounts/{platform_account_id}/connected-accounts/robinhood/connect",
     response_model=BrokerCredentialResponse,
     status_code=201,
@@ -328,9 +345,10 @@ def patch_broker_fallback_policy(
 )
 def broker_credential_resolution(
     platform_account_id: str,
+    request: BrokerCredentialResolutionRequest | None = None,
 ) -> BrokerCredentialResolutionResponse:
     profile = current_user_profile()
-    return resolve_broker_credential_source(profile, platform_account_id)
+    return resolve_broker_credential_source(profile, platform_account_id, request)
 
 
 @app.get(

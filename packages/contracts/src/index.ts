@@ -31,13 +31,21 @@ export const PortfolioHoldingSchema = z.object({
 });
 export type PortfolioHolding = z.infer<typeof PortfolioHoldingSchema>;
 
-export const AlpacaRequestMetadataSchema = z.object({
-  provider: z.literal("ALPACA"),
-  providerEnvironment: z.enum(["paper", "real"]),
+export const ProviderRequestMetadataSchema = z.object({
+  provider: z.enum(["ALPACA", "SCHWAB", "ROBINHOOD"]),
+  providerEnvironment: z.enum(["paper", "live", "real"]),
   requestId: z.string().min(1),
   endpoint: z.string().min(1),
   requestedAt: z.string().datetime(),
   rawPayloadStored: z.literal(false),
+});
+export type ProviderRequestMetadata = z.infer<
+  typeof ProviderRequestMetadataSchema
+>;
+
+export const AlpacaRequestMetadataSchema = ProviderRequestMetadataSchema.extend({
+  provider: z.literal("ALPACA"),
+  providerEnvironment: z.enum(["paper", "real"]),
 });
 export type AlpacaRequestMetadata = z.infer<
   typeof AlpacaRequestMetadataSchema
@@ -47,7 +55,12 @@ export const PortfolioSnapshotSchema = z.object({
   id: z.string().min(1),
   platformAccountId: z.string().min(1),
   connectedFinancialAccountId: z.string().min(1),
-  provider: z.enum(["Alpaca", "Manual CSV"]),
+  provider: z.enum([
+    "Alpaca",
+    "Manual CSV",
+    "Charles Schwab",
+    "Robinhood Crypto",
+  ]),
   providerEnvironment: z.enum(["paper", "live_read_only", "manual"]),
   currency: z.string().length(3),
   totalEquity: z.number().nonnegative(),
@@ -58,8 +71,13 @@ export const PortfolioSnapshotSchema = z.object({
   freshnessStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
   reconciliationStatus: z.enum(["reconciled", "unreconciled"]),
   asOf: z.string().datetime(),
-  source: z.enum(["alpaca_account_sync", "manual_import"]),
-  requestMetadata: z.array(AlpacaRequestMetadataSchema),
+  source: z.enum([
+    "alpaca_account_sync",
+    "schwab_account_sync",
+    "robinhood_account_sync",
+    "manual_import",
+  ]),
+  requestMetadata: z.array(ProviderRequestMetadataSchema),
   warnings: z.array(z.string()),
 });
 export type PortfolioSnapshot = z.infer<typeof PortfolioSnapshotSchema>;
@@ -195,6 +213,28 @@ export type CreateSchwabBrokerCredentialRequest = z.infer<
   typeof CreateSchwabBrokerCredentialRequestSchema
 >;
 
+export const SchwabBrokerAccountSelectionRequestSchema = z.object({
+  accountHash: z.string().min(1).max(160),
+  nickname: z.string().min(1).max(80).nullable().optional(),
+});
+export type SchwabBrokerAccountSelectionRequest = z.infer<
+  typeof SchwabBrokerAccountSelectionRequestSchema
+>;
+
+export const CreateSchwabBrokerCredentialsRequestSchema = z.object({
+  environment: z.literal("live").default("live"),
+  nickname: z.string().min(1).max(80).default("Charles Schwab"),
+  appKey: z.string().min(1),
+  appSecret: z.string().min(1),
+  refreshToken: z.string().min(1),
+  redirectUri: z.string().min(1).max(300),
+  accounts: z.array(SchwabBrokerAccountSelectionRequestSchema).min(1).max(25),
+  defaultAccountHash: z.string().min(1).max(160).nullable().optional(),
+});
+export type CreateSchwabBrokerCredentialsRequest = z.infer<
+  typeof CreateSchwabBrokerCredentialsRequestSchema
+>;
+
 export const CreateRobinhoodBrokerCredentialRequestSchema = z.object({
   environment: z.literal("live").default("live"),
   nickname: z.string().min(1).max(80).default("Robinhood Crypto"),
@@ -263,7 +303,7 @@ export const BrokerCredentialValidationSchema = z.object({
   providerStatus: z.string().nullable(),
   providerStatusCode: z.number().int().nullable(),
   errorCategory: z.string().nullable(),
-  requestMetadata: AlpacaRequestMetadataSchema,
+  requestMetadata: ProviderRequestMetadataSchema,
   createdAt: z.string().datetime(),
 });
 export type BrokerCredentialValidation = z.infer<
@@ -298,7 +338,7 @@ export type BrokerFallbackPolicy = z.infer<typeof BrokerFallbackPolicySchema>;
 
 export const BrokerCredentialResolutionSchema = z.object({
   platformAccountId: z.string().min(1),
-  provider: z.literal("alpaca"),
+  provider: BrokerProviderSchema,
   environment: BrokerEnvironmentSchema,
   credentialSource: z.enum(["user_supplied", "env_paper_fallback", "none"]),
   brokerCredentialId: z.string().uuid().nullable(),
@@ -314,6 +354,16 @@ export const BrokerCredentialResolutionSchema = z.object({
 });
 export type BrokerCredentialResolution = z.infer<
   typeof BrokerCredentialResolutionSchema
+>;
+
+export const BrokerCredentialResolutionRequestSchema = z.object({
+  provider: BrokerProviderSchema.default("alpaca"),
+  environment: BrokerEnvironmentSchema.default("paper"),
+  connectedBrokerAccountId: z.string().min(1).nullable().optional(),
+  providerAccountId: z.string().min(1).max(160).nullable().optional(),
+});
+export type BrokerCredentialResolutionRequest = z.infer<
+  typeof BrokerCredentialResolutionRequestSchema
 >;
 
 export const StrategyRuleSchema = z.object({
@@ -906,7 +956,7 @@ export const PaperOrderSchema = z.object({
   riskCheckStatus: z.literal("passed"),
   gateSummary: z.array(OrderPreviewGateSchema),
   approval: PaperOrderApprovalSchema,
-  providerRequestMetadata: z.array(AlpacaRequestMetadataSchema),
+  providerRequestMetadata: z.array(ProviderRequestMetadataSchema),
   submittedAt: z.string().datetime(),
   reconciledAt: z.string().datetime().nullable(),
 });
@@ -950,7 +1000,7 @@ export const AuditEventSchema = z.object({
   objectId: z.string().min(1),
   outcome: z.enum(["succeeded", "blocked", "failed"]),
   reasonCodes: z.array(z.string()),
-  requestMetadata: AlpacaRequestMetadataSchema.nullable(),
+  requestMetadata: ProviderRequestMetadataSchema.nullable(),
   idempotencyKey: z.string().min(1),
   occurredAt: z.string().datetime(),
 });

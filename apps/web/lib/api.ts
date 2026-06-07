@@ -6,9 +6,11 @@ import type {
   BrokerCredential,
   BrokerIntegrationSetup,
   BrokerCredentialResolution,
+  BrokerCredentialResolutionRequest,
   BrokerCredentialValidation,
   BrokerFallbackPolicy,
   CreateAlpacaBrokerCredentialRequest,
+  CreateSchwabBrokerCredentialsRequest,
   CreateRobinhoodBrokerCredentialRequest,
   CreateSchwabBrokerCredentialRequest,
   CreateAutomationDeploymentRequest,
@@ -175,8 +177,8 @@ export type RiskCheck = {
 export type ProviderRequest = {
   id: string;
   platformAccountId: string;
-  provider: "ALPACA";
-  providerEnvironment: "paper" | "real";
+  provider: "ALPACA" | "SCHWAB" | "ROBINHOOD";
+  providerEnvironment: "paper" | "live" | "real";
   endpointFamily: string;
   requestType: string;
   symbols: string[];
@@ -385,10 +387,14 @@ export const stakesApi = {
       `/accounts/${accountId}/broker-fallback-policy`,
       { method: "PATCH", token, body },
     ),
-  resolveBrokerCredential: (accountId: string, token?: string | null) =>
+  resolveBrokerCredential: (
+    accountId: string,
+    body?: BrokerCredentialResolutionRequest,
+    token?: string | null,
+  ) =>
     apiFetch<BrokerCredentialResolution>(
       `/accounts/${accountId}/broker-credential-resolution`,
-      { method: "POST", token },
+      { method: "POST", token, body },
     ),
   validateAlpacaBrokerCredential: (
     accountId: string,
@@ -415,6 +421,15 @@ export const stakesApi = {
   ) =>
     apiFetch<BrokerCredential>(
       `/accounts/${accountId}/connected-accounts/schwab/connect`,
+      { method: "POST", token, body },
+    ),
+  connectSchwabBrokerCredentials: (
+    accountId: string,
+    body: CreateSchwabBrokerCredentialsRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<BrokerCredential[]>(
+      `/accounts/${accountId}/connected-accounts/schwab/connect-batch`,
       { method: "POST", token, body },
     ),
   connectRobinhoodBrokerCredential: (

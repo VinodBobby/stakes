@@ -8,7 +8,6 @@ import {
   type ReactNode,
 } from "react";
 import type {
-  AlpacaRequestMetadata,
   AuditEvent as ApiAuditEvent,
   BacktestResult,
   BrokerCredential,
@@ -18,6 +17,7 @@ import type {
   JobStatus,
   PaperOrder,
   PortfolioSnapshot,
+  ProviderRequestMetadata,
   PortfolioHolding,
   ProfileType,
   SingleStockDecision,
@@ -142,7 +142,7 @@ type ConnectedAccount = {
   freshness: "fresh" | "stale";
   reconciliationStatus: "reconciled" | "unreconciled";
   syncStatus: "synced" | "needs_sync";
-  requestMetadata: AlpacaRequestMetadata[];
+  requestMetadata: ProviderRequestMetadata[];
   positions: Position[];
 };
 
@@ -436,7 +436,7 @@ const profiles: Record<ProfileType, UserProfile> = {
 
 const createPortfolioRequestMetadata = (
   connectedFinancialAccountId: string,
-): AlpacaRequestMetadata[] => [
+): ProviderRequestMetadata[] => [
   {
     provider: "ALPACA",
     providerEnvironment: "paper",

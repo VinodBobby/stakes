@@ -8,7 +8,11 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from app.config import settings
-from app.schemas import AlpacaRequestMetadataResponse, AuditEventResponse
+from app.schemas import (
+    AlpacaRequestMetadataResponse,
+    AuditEventResponse,
+    ProviderRequestMetadataResponse,
+)
 
 AuditAction = Literal[
     "strategy.created",
@@ -180,7 +184,7 @@ def _build_audit_event(
     actor_id: str = "stakes-api",
     outcome: AuditOutcome = "succeeded",
     reason_codes: list[str] | None = None,
-    request_metadata: AlpacaRequestMetadataResponse | None = None,
+    request_metadata: ProviderRequestMetadataResponse | None = None,
     occurred_at: str | None = None,
 ) -> AuditEventResponse:
     event_reason_codes = reason_codes or []
@@ -221,7 +225,7 @@ def record_audit_event(
     actor_id: str = "stakes-api",
     outcome: AuditOutcome = "succeeded",
     reason_codes: list[str] | None = None,
-    request_metadata: AlpacaRequestMetadataResponse | None = None,
+    request_metadata: ProviderRequestMetadataResponse | None = None,
     occurred_at: str | None = None,
     store: AuditEventRepository | None = None,
 ) -> AuditEventResponse:

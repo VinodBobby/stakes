@@ -4,7 +4,11 @@ from unittest.mock import patch
 
 import httpx
 from app.config import settings
-from app.schemas import UpdateBrokerFallbackPolicyRequest, UserProfileResponse
+from app.schemas import (
+    BrokerCredentialResolutionRequest,
+    UpdateBrokerFallbackPolicyRequest,
+    UserProfileResponse,
+)
 from app.supabase_fallback_policies import (
     get_broker_fallback_policy,
     resolve_broker_credential_source,
@@ -175,6 +179,105 @@ class SupabaseFallbackPolicyTests(unittest.TestCase):
         )
         self.assertIsNone(resolution.credential_audit_event_id)
         self.assertEqual(PolicyClientStub.posts, [])
+
+    def test_resolver_prefers_selected_schwab_credential_without_fallback(self) -> None:
+        settings.supabase_url = "https://project-ref.supabase.co"
+        settings.supabase_service_role_key = "sb_service_role_test"
+
+        class PolicyClientStub:
+            broker_params: dict[str, str] | None = None
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "PolicyClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(self, path: str, params: dict[str, str]) -> httpx.Response:
+                self.__class__.broker_params = params
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "id": "22222222-2222-2222-2222-222222222222",
+                            "connected_broker_account_id": (
+                                "33333333-3333-3333-3333-333333333333"
+                            ),
+                            "provider_account_id": "hash-ira",
+                        }
+                    ],
+                    request=httpx.Request("GET", f"https://project-ref.supabase.co{path}"),
+                )
+
+        with patch("app.supabase_fallback_policies.httpx.Client", PolicyClientStub):
+            resolution = resolve_broker_credential_source(
+                PROFILE,
+                ACCOUNT_ID,
+                BrokerCredentialResolutionRequest(
+                    provider="schwab",
+                    environment="live",
+                    provider_account_id="hash-ira",
+                ),
+            )
+
+        self.assertEqual(resolution.provider, "schwab")
+        self.assertEqual(resolution.environment, "live")
+        self.assertEqual(resolution.credential_source, "user_supplied")
+        self.assertFalse(resolution.fallback_allowed)
+        self.assertFalse(resolution.fallback_available)
+        self.assertEqual(
+            PolicyClientStub.broker_params,
+            {
+                "supabase_user_id": f"eq.{PROFILE.user_id}",
+                "platform_account_id": f"eq.{ACCOUNT_ID}",
+                "provider": "eq.schwab",
+                "environment": "eq.live",
+                "status": "eq.active",
+                "select": "id,connected_broker_account_id,provider_account_id",
+                "limit": "1",
+                "provider_account_id": "eq.hash-ira",
+            },
+        )
+
+    def test_resolver_does_not_fallback_for_missing_schwab_credential(self) -> None:
+        settings.supabase_url = "https://project-ref.supabase.co"
+        settings.supabase_service_role_key = "sb_service_role_test"
+
+        class PolicyClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "PolicyClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(self, path: str, params: dict[str, str]) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json=[],
+                    request=httpx.Request("GET", f"https://project-ref.supabase.co{path}"),
+                )
+
+        with patch("app.supabase_fallback_policies.httpx.Client", PolicyClientStub):
+            resolution = resolve_broker_credential_source(
+                PROFILE,
+                ACCOUNT_ID,
+                BrokerCredentialResolutionRequest(
+                    provider="schwab",
+                    environment="live",
+                ),
+            )
+
+        self.assertEqual(resolution.provider, "schwab")
+        self.assertEqual(resolution.credential_source, "none")
+        self.assertEqual(resolution.reason_codes, ["USER_CREDENTIAL_REQUIRED"])
+        self.assertFalse(resolution.fallback_allowed)
+        self.assertIsNone(resolution.fallback_policy_id)
 
     def test_resolver_uses_and_audits_allowed_env_paper_fallback(self) -> None:
         settings.supabase_url = "https://project-ref.supabase.co"

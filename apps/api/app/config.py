@@ -51,6 +51,24 @@ class Settings:
         self.supabase_profile_timeout_seconds = float(
             os.getenv("SUPABASE_PROFILE_TIMEOUT_SECONDS", "5")
         )
+        self.broker_oauth_state_secret = os.getenv(
+            "STAKES_BROKER_OAUTH_STATE_SECRET",
+            self.local_auth_token if self.auth_mode == "local" else "",
+        )
+        self.schwab_oauth_authorize_url = os.getenv(
+            "SCHWAB_OAUTH_AUTHORIZE_URL",
+            "https://api.schwabapi.com/v1/oauth/authorize",
+        )
+        self.schwab_oauth_token_url = os.getenv(
+            "SCHWAB_OAUTH_TOKEN_URL",
+            "https://api.schwabapi.com/v1/oauth/token",
+        )
+        self.schwab_api_timeout_seconds = float(
+            os.getenv("SCHWAB_API_TIMEOUT_SECONDS", "10")
+        )
+        self.schwab_oauth_state_ttl_seconds = int(
+            os.getenv("SCHWAB_OAUTH_STATE_TTL_SECONDS", "600")
+        )
         self.lean_workspace_root = os.getenv(
             "LEAN_WORKSPACE_ROOT",
             DEFAULT_LEAN_WORKSPACE_ROOT,

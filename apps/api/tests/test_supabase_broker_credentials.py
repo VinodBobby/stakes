@@ -9,6 +9,7 @@ from app.schemas import (
     CreateAlpacaBrokerCredentialRequest,
     CreateRobinhoodBrokerCredentialRequest,
     CreateSchwabBrokerCredentialRequest,
+    CreateSchwabBrokerCredentialsRequest,
     UserProfileResponse,
     ValidateAlpacaBrokerCredentialRequest,
 )
@@ -16,6 +17,7 @@ from app.supabase_broker_credentials import (
     create_alpaca_broker_credential,
     create_robinhood_broker_credential,
     create_schwab_broker_credential,
+    create_schwab_broker_credentials,
     list_broker_credentials,
     validate_alpaca_broker_credential,
 )
@@ -345,6 +347,87 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         self.assertEqual(payload["p_provider_account_id"], "hash-abc")
         self.assertNotIn("schwab-app-secret", response.model_dump_json())
         self.assertNotIn("schwab-refresh-token", response.model_dump_json())
+
+    def test_create_schwab_batch_stores_each_selected_account(self) -> None:
+        class CredentialClientStub:
+            posts: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+                params: dict[str, str] | None = None,
+                headers: dict[str, str] | None = None,
+            ) -> httpx.Response:
+                self.__class__.posts.append({"path": path, "json": json})
+                return httpx.Response(
+                    200,
+                    json=_credential_row(
+                        provider="schwab",
+                        environment="live",
+                        provider_account_id=str(json["p_provider_account_id"]),
+                    ),
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
+        ):
+            response = create_schwab_broker_credentials(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                CreateSchwabBrokerCredentialsRequest(
+                    nickname="Charles Schwab",
+                    app_key="schwab-app-key-7890",
+                    app_secret="schwab-app-secret",
+                    refresh_token="schwab-refresh-token",
+                    redirect_uri="https://stakes.example.com/oauth/schwab",
+                    accounts=[
+                        {
+                            "account_hash": "hash-taxable",
+                            "nickname": "Schwab taxable",
+                        },
+                        {"account_hash": "hash-ira"},
+                    ],
+                    default_account_hash="hash-ira",
+                ),
+            )
+
+        self.assertEqual(
+            [credential.provider_account_id for credential in response],
+            ["hash-taxable", "hash-ira"],
+        )
+        self.assertEqual(len(CredentialClientStub.posts), 2)
+        self.assertEqual(
+            [
+                post["json"]["p_provider_account_id"]
+                for post in CredentialClientStub.posts
+            ],
+            ["hash-taxable", "hash-ira"],
+        )
+        self.assertEqual(
+            [post["json"]["p_is_default"] for post in CredentialClientStub.posts],
+            [False, True],
+        )
+        self.assertEqual(
+            [post["json"]["p_nickname"] for post in CredentialClientStub.posts],
+            ["Schwab taxable", "Charles Schwab"],
+        )
+        self.assertNotIn("schwab-app-secret", str(response))
+        self.assertNotIn("schwab-refresh-token", str(response))
 
     def test_create_robinhood_stores_crypto_details_through_generic_rpc(self) -> None:
         class CredentialClientStub:

@@ -11,6 +11,7 @@ from app.alpaca import load_alpaca_settings
 from app.audit_events import record_audit_event
 from app.config import settings
 from app.schemas import (
+    BrokerCredentialResolutionRequest,
     BrokerCredentialResolutionResponse,
     BrokerFallbackPolicyResponse,
     UpdateBrokerFallbackPolicyRequest,
@@ -21,7 +22,7 @@ POLICY_COLUMNS = (
     "id,platform_account_id,provider,environment,fallback_source,"
     "fallback_allowed,status,reason,last_used_at,updated_at"
 )
-ACTIVE_CREDENTIAL_COLUMNS = "id,connected_broker_account_id"
+ACTIVE_CREDENTIAL_COLUMNS = "id,connected_broker_account_id,provider_account_id"
 
 
 def get_broker_fallback_policy(
@@ -88,18 +89,62 @@ def update_broker_fallback_policy(
 def resolve_broker_credential_source(
     profile: UserProfileResponse,
     platform_account_id: str,
-    environment: Literal["paper", "live"] = "paper",
+    request: BrokerCredentialResolutionRequest | None = None,
 ) -> BrokerCredentialResolutionResponse:
+    resolution_request = request or BrokerCredentialResolutionRequest()
+    provider = resolution_request.provider
+    environment = resolution_request.environment
     active_credential = _active_user_credential(
         profile,
         platform_account_id,
+        provider,
         environment,
+        connected_broker_account_id=resolution_request.connected_broker_account_id,
+        provider_account_id=resolution_request.provider_account_id,
     )
+    if provider != "alpaca":
+        if active_credential is not None:
+            return BrokerCredentialResolutionResponse(
+                platform_account_id=platform_account_id,
+                provider=provider,
+                environment=environment,
+                credential_source="user_supplied",
+                broker_credential_id=active_credential["id"],
+                connected_broker_account_id=(
+                    active_credential["connected_broker_account_id"]
+                ),
+                fallback_policy_id=None,
+                fallback_allowed=False,
+                fallback_available=False,
+                display_label=_provider_display_label(provider, environment),
+                reason_codes=[],
+                credential_audit_event_id=None,
+                local_audit_event_id=None,
+                raw_credentials_exposed=False,
+            )
+
+        return BrokerCredentialResolutionResponse(
+            platform_account_id=platform_account_id,
+            provider=provider,
+            environment=environment,
+            credential_source="none",
+            broker_credential_id=None,
+            connected_broker_account_id=None,
+            fallback_policy_id=None,
+            fallback_allowed=False,
+            fallback_available=False,
+            display_label=_missing_provider_display_label(provider, environment),
+            reason_codes=["USER_CREDENTIAL_REQUIRED"],
+            credential_audit_event_id=None,
+            local_audit_event_id=None,
+            raw_credentials_exposed=False,
+        )
+
     policy = get_broker_fallback_policy(profile, platform_account_id, environment)
     if active_credential is not None:
         return BrokerCredentialResolutionResponse(
             platform_account_id=platform_account_id,
-            provider="alpaca",
+            provider=provider,
             environment=environment,
             credential_source="user_supplied",
             broker_credential_id=active_credential["id"],
@@ -138,7 +183,7 @@ def resolve_broker_credential_source(
 
     return BrokerCredentialResolutionResponse(
         platform_account_id=platform_account_id,
-        provider="alpaca",
+        provider=provider,
         environment=environment,
         credential_source=credential_source,
         broker_credential_id=None,
@@ -157,27 +202,56 @@ def resolve_broker_credential_source(
 def _active_user_credential(
     profile: UserProfileResponse,
     platform_account_id: str,
+    provider: str,
     environment: str,
+    *,
+    connected_broker_account_id: str | None = None,
+    provider_account_id: str | None = None,
 ) -> dict[str, str] | None:
     if not _store_configured():
         return None
+    params = {
+        "supabase_user_id": f"eq.{profile.user_id}",
+        "platform_account_id": f"eq.{platform_account_id}",
+        "provider": f"eq.{provider}",
+        "environment": f"eq.{environment}",
+        "status": "eq.active",
+        "select": ACTIVE_CREDENTIAL_COLUMNS,
+        "limit": "1",
+    }
+    if connected_broker_account_id is None and provider_account_id is None:
+        params["is_default"] = "eq.true"
+    if connected_broker_account_id is not None:
+        params["connected_broker_account_id"] = f"eq.{connected_broker_account_id}"
+    if provider_account_id is not None:
+        params["provider_account_id"] = f"eq.{provider_account_id}"
+
     with _client() as client:
         response = client.get(
             "/rest/v1/broker_credentials",
-            params={
-                "supabase_user_id": f"eq.{profile.user_id}",
-                "platform_account_id": f"eq.{platform_account_id}",
-                "provider": "eq.alpaca",
-                "environment": f"eq.{environment}",
-                "status": "eq.active",
-                "is_default": "eq.true",
-                "select": ACTIVE_CREDENTIAL_COLUMNS,
-                "limit": "1",
-            },
+            params=params,
         )
     _raise_policy_store_error(response)
     rows = response.json()
     return rows[0] if rows else None
+
+
+def _provider_display_label(provider: str, environment: str) -> str:
+    labels = {
+        "alpaca": "Alpaca",
+        "schwab": "Charles Schwab",
+        "robinhood": "Robinhood",
+    }
+    return f"User-supplied {labels.get(provider, provider)} {environment} credentials"
+
+
+def _missing_provider_display_label(provider: str, environment: str) -> str:
+    labels = {
+        "alpaca": "Alpaca",
+        "schwab": "Charles Schwab",
+        "robinhood": "Robinhood",
+    }
+    return f"No {labels.get(provider, provider)} {environment} credential available"
 
 
 def _record_fallback_use(

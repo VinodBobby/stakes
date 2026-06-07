@@ -19,6 +19,8 @@ from app.schemas import (
     CreateAlpacaBrokerCredentialRequest,
     CreateRobinhoodBrokerCredentialRequest,
     CreateSchwabBrokerCredentialRequest,
+    CreateSchwabBrokerCredentialsRequest,
+    ProviderRequestMetadataResponse,
     UserProfileResponse,
     ValidateAlpacaBrokerCredentialRequest,
 )
@@ -137,27 +139,93 @@ def create_schwab_broker_credential(
     platform_account_id: str,
     request: CreateSchwabBrokerCredentialRequest,
 ) -> BrokerCredentialResponse:
+    return _create_schwab_pending_broker_credential(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        environment=request.environment,
+        nickname=request.nickname,
+        app_key=request.app_key.get_secret_value(),
+        app_secret=request.app_secret.get_secret_value(),
+        refresh_token=request.refresh_token.get_secret_value(),
+        redirect_uri=request.redirect_uri,
+        account_hash=request.account_hash,
+        is_default=request.is_default,
+    )
+
+
+def create_schwab_broker_credentials(
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    request: CreateSchwabBrokerCredentialsRequest,
+) -> list[BrokerCredentialResponse]:
+    account_hashes = [account.account_hash for account in request.accounts]
+    if len(set(account_hashes)) != len(account_hashes):
+        raise HTTPException(
+            status_code=422,
+            detail="DUPLICATE_SCHWAB_ACCOUNT_HASH",
+        )
+
+    default_account_hash = request.default_account_hash or account_hashes[0]
+    if default_account_hash not in set(account_hashes):
+        raise HTTPException(
+            status_code=422,
+            detail="DEFAULT_SCHWAB_ACCOUNT_NOT_SELECTED",
+        )
+
+    app_key = request.app_key.get_secret_value()
+    app_secret = request.app_secret.get_secret_value()
+    refresh_token = request.refresh_token.get_secret_value()
+    return [
+        _create_schwab_pending_broker_credential(
+            profile=profile,
+            platform_account_id=platform_account_id,
+            environment=request.environment,
+            nickname=account.nickname or request.nickname,
+            app_key=app_key,
+            app_secret=app_secret,
+            refresh_token=refresh_token,
+            redirect_uri=request.redirect_uri,
+            account_hash=account.account_hash,
+            is_default=account.account_hash == default_account_hash,
+        )
+        for account in request.accounts
+    ]
+
+
+def _create_schwab_pending_broker_credential(
+    *,
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    environment: str,
+    nickname: str,
+    app_key: str,
+    app_secret: str,
+    refresh_token: str,
+    redirect_uri: str,
+    account_hash: str,
+    is_default: bool,
+) -> BrokerCredentialResponse:
     return _create_pending_broker_credential(
         profile=profile,
         platform_account_id=platform_account_id,
         provider="schwab",
-        environment=request.environment,
-        nickname=request.nickname,
-        primary_key=request.app_key.get_secret_value(),
+        environment=environment,
+        nickname=nickname,
+        primary_key=app_key,
         secondary_secret=json.dumps(
             {
-                "app_secret": request.app_secret.get_secret_value(),
-                "refresh_token": request.refresh_token.get_secret_value(),
+                "app_secret": app_secret,
+                "refresh_token": refresh_token,
             },
             sort_keys=True,
         ),
-        provider_account_id=request.account_hash,
+        provider_account_id=account_hash,
         display_metadata={
-            "redirect_uri": request.redirect_uri,
-            "account_hash": request.account_hash,
+            "redirect_uri": redirect_uri,
+            "account_hash": account_hash,
             "credential_kind": "oauth_refresh_token",
         },
-        is_default=request.is_default,
+        is_default=is_default,
     )
 
 
@@ -343,7 +411,7 @@ def _validation_from_row(row: dict[str, Any]) -> BrokerCredentialValidationRespo
         provider_status=row.get("provider_status"),
         provider_status_code=row.get("provider_status_code"),
         error_category=row.get("error_category"),
-        request_metadata=AlpacaRequestMetadataResponse(**row["request_metadata"]),
+        request_metadata=ProviderRequestMetadataResponse(**row["request_metadata"]),
         created_at=row["created_at"],
     )
 
