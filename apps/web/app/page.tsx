@@ -12039,15 +12039,126 @@ function ProviderRequestsScreen({
               }) satisfies ProviderRequest,
           ),
         );
+  const requestCount = allRequests.length;
+  const requestHashCount = allRequests.filter(
+    (request) => Boolean(request.requestHash),
+  ).length;
+  const responseHashCount = allRequests.filter(
+    (request) => Boolean(request.responseHash),
+  ).length;
+  const missingDataRequests = allRequests.filter(
+    (request) => request.missingDataFlags.length > 0,
+  );
+  const providerErrorRequests = allRequests.filter(
+    (request) => Boolean(request.error),
+  );
+  const rawPayloadRequests = allRequests.filter(
+    (request) => request.rawPayloadStored,
+  );
+  const selectedRequest = allRequests[0];
+  const providerEvidenceItems: Array<{
+    id: string;
+    label: string;
+    description: string;
+    status: WorkflowReadinessItem["status"];
+    statusLabel: string;
+  }> = [
+    {
+      id: "request-hash",
+      label: "Request hashes",
+      description:
+        requestCount > 0
+          ? `${requestHashCount} of ${requestCount} requests include reproducibility hashes.`
+          : "No provider request metadata is available yet.",
+      status:
+        requestCount > 0 && requestHashCount === requestCount
+          ? "complete"
+          : "pending",
+      statusLabel: requestCount > 0 ? `${requestHashCount}/${requestCount}` : "none",
+    },
+    {
+      id: "response-hash",
+      label: "Response hashes",
+      description:
+        responseHashCount > 0
+          ? `${responseHashCount} responses include retained response hashes.`
+          : "Response hashes are not retained for the visible requests.",
+      status:
+        requestCount > 0 && responseHashCount === requestCount
+          ? "complete"
+          : "pending",
+      statusLabel:
+        requestCount > 0 ? `${responseHashCount}/${requestCount}` : "none",
+    },
+    {
+      id: "missing-data",
+      label: "Missing data",
+      description:
+        missingDataRequests.length > 0
+          ? `${missingDataRequests.length} request${missingDataRequests.length === 1 ? "" : "s"} returned missing data flags.`
+          : "No missing data flags are present in visible request metadata.",
+      status: missingDataRequests.length > 0 ? "blocked" : "complete",
+      statusLabel:
+        missingDataRequests.length > 0
+          ? `${missingDataRequests.length} flagged`
+          : "clear",
+    },
+    {
+      id: "provider-errors",
+      label: "Provider errors",
+      description:
+        providerErrorRequests.length > 0
+          ? `${providerErrorRequests.length} request${providerErrorRequests.length === 1 ? "" : "s"} returned provider errors.`
+          : "No provider errors are visible in request metadata.",
+      status: providerErrorRequests.length > 0 ? "blocked" : "complete",
+      statusLabel:
+        providerErrorRequests.length > 0
+          ? `${providerErrorRequests.length} errors`
+          : "clear",
+    },
+    {
+      id: "raw-payload",
+      label: "Raw payloads",
+      description:
+        rawPayloadRequests.length > 0
+          ? `${rawPayloadRequests.length} raw payload${rawPayloadRequests.length === 1 ? "" : "s"} are stored temporarily.`
+          : "Only metadata is retained for visible provider requests.",
+      status: rawPayloadRequests.length > 0 ? "pending" : "complete",
+      statusLabel:
+        rawPayloadRequests.length > 0 ? "review retention" : "metadata only",
+    },
+  ];
 
   return (
     <div className="stack">
       <section className="surface">
-        <h3>Alpaca Request Metadata</h3>
-        <p className="body-copy">
-          Provider request metadata is visible without exposing raw credentials
-          or raw provider payloads.
-        </p>
+        <div className="panel-heading">
+          <div>
+            <h3>Provider Request Evidence</h3>
+            <p className="body-copy">
+              Provider request metadata is visible without exposing raw
+              credentials or raw provider payloads.
+            </p>
+          </div>
+          <StatusChip
+            label={`${requestCount} request${requestCount === 1 ? "" : "s"}`}
+            tone={requestCount > 0 ? "good" : "neutral"}
+          />
+        </div>
+        <div className="provider-evidence-grid">
+          {providerEvidenceItems.map((item) => (
+            <div className={`provider-evidence-card ${item.status}`} key={item.id}>
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </div>
+          ))}
+        </div>
         <div className="table">
           <div className="table-row table-head">
             <span>Family</span>
@@ -12071,6 +12182,9 @@ function ProviderRequestsScreen({
             </div>
           ))}
         </div>
+        {requestCount === 0 && (
+          <EmptyState label="No provider request metadata is available yet." />
+        )}
       </section>
 
       <section className="surface">
@@ -12078,23 +12192,51 @@ function ProviderRequestsScreen({
         <dl className="definition-list">
           <div>
             <dt>Provider</dt>
-            <dd>ALPACA</dd>
+            <dd>{selectedRequest?.provider ?? "n/a"}</dd>
           </div>
           <div>
             <dt>Environment</dt>
-            <dd>{allRequests[0]?.providerEnvironment ?? "paper"}</dd>
+            <dd>{selectedRequest?.providerEnvironment ?? "n/a"}</dd>
           </div>
           <div>
             <dt>Latest request</dt>
-            <dd>{allRequests[0]?.providerRequestId ?? "No request metadata"}</dd>
+            <dd>{selectedRequest?.providerRequestId ?? "No request metadata"}</dd>
           </div>
           <div>
             <dt>Symbols</dt>
-            <dd>{allRequests[0]?.symbols.join(", ") || "n/a"}</dd>
+            <dd>{selectedRequest?.symbols.join(", ") || "n/a"}</dd>
+          </div>
+          <div>
+            <dt>Request hash</dt>
+            <dd>{selectedRequest?.requestHash ?? "n/a"}</dd>
+          </div>
+          <div>
+            <dt>Response hash</dt>
+            <dd>{selectedRequest?.responseHash ?? "not retained"}</dd>
+          </div>
+          <div>
+            <dt>Missing data flags</dt>
+            <dd>
+              {selectedRequest?.missingDataFlags.length
+                ? selectedRequest.missingDataFlags.join(", ")
+                : "none"}
+            </dd>
+          </div>
+          <div>
+            <dt>Provider error</dt>
+            <dd>{selectedRequest?.error ?? "none"}</dd>
+          </div>
+          <div>
+            <dt>Expires at</dt>
+            <dd>{selectedRequest?.expiresAt ?? "n/a"}</dd>
           </div>
           <div>
             <dt>Raw payload storage</dt>
-            <dd>Disabled by default</dd>
+            <dd>
+              {selectedRequest?.rawPayloadStored
+                ? "Temporarily stored"
+                : "Metadata only"}
+            </dd>
           </div>
         </dl>
         <p className="body-copy">

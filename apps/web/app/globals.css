@@ -1331,6 +1331,44 @@ code {
   line-height: 1.4;
 }
 
+.provider-evidence-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.provider-evidence-card {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 10px;
+  grid-template-rows: 1fr auto;
+  min-height: 142px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.provider-evidence-card.complete {
+  border-color: var(--success-border);
+}
+
+.provider-evidence-card.blocked {
+  border-color: var(--warning-border);
+}
+
+.provider-evidence-card strong {
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.provider-evidence-card p {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+  margin: 5px 0 0;
+}
+
 .settings-grid {
   display: grid;
   gap: 14px;
@@ -2791,6 +2829,7 @@ code {
   .approval-checklist-grid,
   .order-lifecycle-grid,
   .operations-attention-grid,
+  .provider-evidence-grid,
   .linked-balance-grid,
   .research-hero,
   .research-builder-grid,
@@ -2820,7 +2859,8 @@ code {
   .execution-preflight-grid,
   .approval-checklist-grid,
   .order-lifecycle-grid,
-  .operations-attention-grid {
+  .operations-attention-grid,
+  .provider-evidence-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -2863,6 +2903,7 @@ code {
   .approval-checklist-grid,
   .order-lifecycle-grid,
   .operations-attention-grid,
+  .provider-evidence-grid,
   .linked-balance-grid,
   .form-grid,
   .data-list,
