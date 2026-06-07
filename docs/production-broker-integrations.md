@@ -5,6 +5,17 @@ Supabase Vault through API-owned RPC calls. The browser only receives credential
 metadata such as provider, environment, account identifier, status, and last four
 characters.
 
+`GET /broker-integrations` is the capability source of truth for the browser.
+Provider actions must be shown or hidden from the returned `capabilities` list,
+not inferred from provider names or whether credentials have been stored. Today:
+
+- Alpaca advertises credential storage, credential validation, paper portfolio
+  sync, paper order preview, paper order submit, and paper trading.
+- Schwab advertises credential storage, OAuth account discovery, portfolio sync,
+  and market data. Live trading remains disabled at the product layer.
+- Robinhood Crypto advertises credential storage only until signed validation,
+  crypto holdings, and crypto execution adapters are implemented.
+
 ## Charles Schwab
 
 Official docs: <https://developer.schwab.com/products/trader-api--individual/details/documentation/Retail%20Trader%20API%20Production>

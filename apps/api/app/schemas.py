@@ -225,12 +225,28 @@ class BrokerCredentialFieldResponse(BaseModel):
     help_text: str
 
 
+BrokerCapability = Literal[
+    "credential_storage",
+    "credential_validation",
+    "account_discovery",
+    "portfolio_sync",
+    "market_data",
+    "order_preview",
+    "order_submit",
+    "order_modify",
+    "order_cancel",
+    "paper_trading",
+    "live_trading",
+]
+
+
 class BrokerIntegrationSetupResponse(BaseModel):
     provider: Literal["alpaca", "schwab", "robinhood"]
     label: str
     trading_scope: str
     supported_environments: list[Literal["paper", "live"]]
     supported_asset_classes: list[str]
+    capabilities: list[BrokerCapability]
     official_docs_url: str
     required_fields: list[BrokerCredentialFieldResponse]
     setup_steps: list[str]

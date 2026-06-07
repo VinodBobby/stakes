@@ -14,6 +14,14 @@ def list_broker_integration_setups() -> list[BrokerIntegrationSetupResponse]:
             trading_scope="Paper and live US equities through Alpaca Trading API.",
             supported_environments=["paper", "live"],
             supported_asset_classes=["us_equity"],
+            capabilities=[
+                "credential_storage",
+                "credential_validation",
+                "portfolio_sync",
+                "order_preview",
+                "order_submit",
+                "paper_trading",
+            ],
             official_docs_url="https://docs.alpaca.markets/docs/trading-api",
             required_fields=[
                 BrokerCredentialFieldResponse(
@@ -50,6 +58,12 @@ def list_broker_integration_setups() -> list[BrokerIntegrationSetupResponse]:
             ),
             supported_environments=["live"],
             supported_asset_classes=["us_equity", "option"],
+            capabilities=[
+                "credential_storage",
+                "account_discovery",
+                "portfolio_sync",
+                "market_data",
+            ],
             official_docs_url=(
                 "https://developer.schwab.com/products/"
                 "trader-api--individual/details/documentation/"
@@ -129,6 +143,9 @@ def list_broker_integration_setups() -> list[BrokerIntegrationSetupResponse]:
             ),
             supported_environments=["live"],
             supported_asset_classes=["crypto"],
+            capabilities=[
+                "credential_storage",
+            ],
             official_docs_url="https://docs.robinhood.com/crypto/trading/",
             required_fields=[
                 BrokerCredentialFieldResponse(

@@ -10,6 +10,7 @@ import {
 import type {
   AuditEvent as ApiAuditEvent,
   BacktestResult,
+  BrokerCapability,
   BrokerCredential,
   BrokerIntegrationSetup,
   BrokerProvider,
@@ -1271,6 +1272,62 @@ const brokerAccountModelCopy: Record<BrokerProvider, string> = {
   robinhood: "One API key can read crypto accounts; orders use account number.",
 };
 
+const brokerCapabilityLabels: Record<BrokerCapability, string> = {
+  credential_storage: "Credential storage",
+  credential_validation: "Credential validation",
+  account_discovery: "Account discovery",
+  portfolio_sync: "Portfolio sync",
+  market_data: "Market data",
+  order_preview: "Order preview",
+  order_submit: "Order submit",
+  order_modify: "Order modify",
+  order_cancel: "Order cancel",
+  paper_trading: "Paper trading",
+  live_trading: "Live trading",
+};
+
+const brokerCapabilitySummary: BrokerCapability[] = [
+  "credential_storage",
+  "credential_validation",
+  "account_discovery",
+  "portfolio_sync",
+  "paper_trading",
+  "live_trading",
+];
+
+function brokerHasCapability(
+  setup: BrokerIntegrationSetup | undefined,
+  capability: BrokerCapability,
+) {
+  return setup?.capabilities.includes(capability) ?? false;
+}
+
+function getBrokerSetup(
+  brokerIntegrationSetups: BrokerIntegrationSetup[],
+  provider: BrokerProvider,
+) {
+  return brokerIntegrationSetups.find((setup) => setup.provider === provider);
+}
+
+function brokerCredentialCanSync(
+  setup: BrokerIntegrationSetup | undefined,
+  credential: BrokerCredential,
+) {
+  if (!brokerHasCapability(setup, "portfolio_sync")) {
+    return false;
+  }
+  return credential.provider !== "alpaca" || credential.environment === "paper";
+}
+
+function brokerCredentialCanTrade(
+  setup: BrokerIntegrationSetup | undefined,
+  credential: BrokerCredential,
+) {
+  return credential.environment === "live"
+    ? brokerHasCapability(setup, "live_trading")
+    : brokerHasCapability(setup, "paper_trading");
+}
+
 const defaultBrokerIntegrationSetups: BrokerIntegrationSetup[] = [
   {
     provider: "alpaca",
@@ -1278,6 +1335,14 @@ const defaultBrokerIntegrationSetups: BrokerIntegrationSetup[] = [
     tradingScope: "Paper and live US equities through Alpaca Trading API.",
     supportedEnvironments: ["paper", "live"],
     supportedAssetClasses: ["us_equity"],
+    capabilities: [
+      "credential_storage",
+      "credential_validation",
+      "portfolio_sync",
+      "order_preview",
+      "order_submit",
+      "paper_trading",
+    ],
     officialDocsUrl: "https://docs.alpaca.markets/docs/trading-api",
     requiredFields: [
       {
@@ -1308,6 +1373,12 @@ const defaultBrokerIntegrationSetups: BrokerIntegrationSetup[] = [
     tradingScope: "Live brokerage trading through Schwab Trader API Individual.",
     supportedEnvironments: ["live"],
     supportedAssetClasses: ["us_equity", "option"],
+    capabilities: [
+      "credential_storage",
+      "account_discovery",
+      "portfolio_sync",
+      "market_data",
+    ],
     officialDocsUrl:
       "https://developer.schwab.com/products/trader-api--individual/details/documentation/Retail%20Trader%20API%20Production",
     requiredFields: [
@@ -1355,6 +1426,7 @@ const defaultBrokerIntegrationSetups: BrokerIntegrationSetup[] = [
     tradingScope: "Live crypto trading through Robinhood Crypto Trading API.",
     supportedEnvironments: ["live"],
     supportedAssetClasses: ["crypto"],
+    capabilities: ["credential_storage"],
     officialDocsUrl: "https://docs.robinhood.com/crypto/trading/",
     requiredFields: [
       {
@@ -4018,6 +4090,7 @@ function BrokerConnectionPanel({
         <>
           <AccountBalanceOverview
             brokerCredentials={brokerCredentials}
+            brokerIntegrationSetups={brokerIntegrationSetups}
             connectedAccounts={connectedAccounts}
           />
           {brokerCredentials.length > 0 && (
@@ -4027,24 +4100,43 @@ function BrokerConnectionPanel({
                 <span>Environment</span>
                 <span>Account</span>
                 <span>Status</span>
+                <span>Capabilities</span>
                 <span>Default</span>
                 <span>Created</span>
               </div>
-              {brokerCredentials.map((credential) => (
-                <div className="table-row" key={credential.id}>
-                  <span>{getBrokerProviderLabel(credential.provider)}</span>
-                  <span>{credential.environment}</span>
-                  <span>{getBrokerCredentialAccountLabel(credential)}</span>
-                  <span>
-                    <StatusChip
-                      label={credential.status}
-                      tone={credential.status === "active" ? "good" : "warn"}
-                    />
-                  </span>
-                  <span>{credential.isDefault ? "default" : "secondary"}</span>
-                  <span>{formatDate(credential.createdAt)}</span>
-                </div>
-              ))}
+              {brokerCredentials.map((credential) => {
+                const setup = getBrokerSetup(
+                  brokerIntegrationSetups,
+                  credential.provider,
+                );
+                const canSync = brokerCredentialCanSync(setup, credential);
+                const canTrade = brokerCredentialCanTrade(setup, credential);
+                return (
+                  <div className="table-row" key={credential.id}>
+                    <span>{getBrokerProviderLabel(credential.provider)}</span>
+                    <span>{credential.environment}</span>
+                    <span>{getBrokerCredentialAccountLabel(credential)}</span>
+                    <span>
+                      <StatusChip
+                        label={credential.status}
+                        tone={credential.status === "active" ? "good" : "warn"}
+                      />
+                    </span>
+                    <span className="status-stack">
+                      <StatusChip
+                        label={canSync ? "Sync" : "No sync"}
+                        tone={canSync ? "good" : "warn"}
+                      />
+                      <StatusChip
+                        label={canTrade ? "Trading" : "No trading"}
+                        tone={canTrade ? "good" : "warn"}
+                      />
+                    </span>
+                    <span>{credential.isDefault ? "default" : "secondary"}</span>
+                    <span>{formatDate(credential.createdAt)}</span>
+                  </div>
+                );
+              })}
             </div>
           )}
         </>
@@ -4140,6 +4232,18 @@ function BrokerAccountOverlay({
                 <span>{setup.supportedEnvironments.join(" / ")}</span>
                 <strong>{setup.label}</strong>
                 <small>{setup.tradingScope}</small>
+                <div className="broker-capability-row">
+                  {brokerCapabilitySummary
+                    .filter((capability) => setup.capabilities.includes(capability))
+                    .slice(0, 3)
+                    .map((capability) => (
+                      <StatusChip
+                        key={capability}
+                        label={brokerCapabilityLabels[capability]}
+                        tone="good"
+                      />
+                    ))}
+                </div>
                 <em>
                   {
                     brokerCredentials.filter(
@@ -4189,6 +4293,18 @@ function BrokerAccountOverlay({
                     <div>
                       <dt>Asset classes</dt>
                       <dd>{selectedSetup.supportedAssetClasses.join(", ")}</dd>
+                    </div>
+                    <div>
+                      <dt>Capabilities</dt>
+                      <dd className="status-stack">
+                        {selectedSetup.capabilities.map((capability) => (
+                          <StatusChip
+                            key={capability}
+                            label={brokerCapabilityLabels[capability]}
+                            tone="good"
+                          />
+                        ))}
+                      </dd>
                     </div>
                     <div>
                       <dt>Official docs</dt>
@@ -4242,9 +4358,9 @@ function BrokerAccountOverlay({
               <div>
                 <span>Balance sync</span>
                 <strong>
-                  {selectedCredentials.length > 0
-                    ? "Use selected route"
-                    : "After credentials"}
+                  {brokerHasCapability(selectedSetup, "portfolio_sync")
+                    ? "Supported"
+                    : "Not enabled"}
                 </strong>
               </div>
             </div>
@@ -4281,9 +4397,11 @@ function BrokerAccountOverlay({
 
 function AccountBalanceOverview({
   brokerCredentials,
+  brokerIntegrationSetups,
   connectedAccounts,
 }: {
   brokerCredentials: BrokerCredential[];
+  brokerIntegrationSetups: BrokerIntegrationSetup[];
   connectedAccounts: ConnectedAccount[];
 }) {
   const syncedEquity = connectedAccounts.reduce(
@@ -4366,45 +4484,56 @@ function AccountBalanceOverview({
             </div>
           </section>
         ))}
-        {brokerCredentials.map((credential) => (
-          <section
-            className="linked-balance-card pending"
-            key={credential.id}
-          >
-            <div className="balance-card-header">
-              <div>
-                <span>{getBrokerProviderLabel(credential.provider)}</span>
-                <strong>{getBrokerCredentialAccountLabel(credential)}</strong>
+        {brokerCredentials.map((credential) => {
+          const setup = getBrokerSetup(
+            brokerIntegrationSetups,
+            credential.provider,
+          );
+          const canSync = brokerCredentialCanSync(setup, credential);
+          return (
+            <section
+              className="linked-balance-card pending"
+              key={credential.id}
+            >
+              <div className="balance-card-header">
+                <div>
+                  <span>{getBrokerProviderLabel(credential.provider)}</span>
+                  <strong>{getBrokerCredentialAccountLabel(credential)}</strong>
+                </div>
+                <StatusChip
+                  label={credential.status.replace(/_/g, " ")}
+                  tone={getCredentialStatusTone(credential)}
+                />
               </div>
-              <StatusChip
-                label={credential.status.replace(/_/g, " ")}
-                tone={getCredentialStatusTone(credential)}
-              />
-            </div>
-            <div className="balance-card-values">
-              <div>
-                <span>Equity</span>
-                <strong>Pending sync</strong>
+              <div className="balance-card-values">
+                <div>
+                  <span>Equity</span>
+                  <strong>{canSync ? "Pending sync" : "Sync unavailable"}</strong>
+                </div>
+                <div>
+                  <span>Cash</span>
+                  <strong>{canSync ? "Pending sync" : "Sync unavailable"}</strong>
+                </div>
+                <div>
+                  <span>Buying power</span>
+                  <strong>{canSync ? "Pending sync" : "Sync unavailable"}</strong>
+                </div>
               </div>
-              <div>
-                <span>Cash</span>
-                <strong>Pending sync</strong>
+              <div className="balance-card-meta">
+                <span>{credential.environment}</span>
+                <span>
+                  {credential.isDefault ? "default route" : "secondary route"}
+                </span>
+                <span>{canSync ? "sync supported" : "sync not enabled"}</span>
               </div>
-              <div>
-                <span>Buying power</span>
-                <strong>Pending sync</strong>
-              </div>
-            </div>
-            <div className="balance-card-meta">
-              <span>{credential.environment}</span>
-              <span>{credential.isDefault ? "default route" : "secondary route"}</span>
-            </div>
-            <p className="balance-card-note">
-              Balances appear after the server uses this stored route for the
-              provider account sync.
-            </p>
-          </section>
-        ))}
+              <p className="balance-card-note">
+                {canSync
+                  ? "Balances appear after the server syncs this stored route."
+                  : "This provider route is stored, but balance sync is not enabled."}
+              </p>
+            </section>
+          );
+        })}
         {linkedRouteCount === 0 && (
           <div className="linked-balance-empty">
             Add a broker route to start balance sync.

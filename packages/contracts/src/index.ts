@@ -337,12 +337,28 @@ export type BrokerCredentialField = z.infer<
   typeof BrokerCredentialFieldSchema
 >;
 
+export const BrokerCapabilitySchema = z.enum([
+  "credential_storage",
+  "credential_validation",
+  "account_discovery",
+  "portfolio_sync",
+  "market_data",
+  "order_preview",
+  "order_submit",
+  "order_modify",
+  "order_cancel",
+  "paper_trading",
+  "live_trading",
+]);
+export type BrokerCapability = z.infer<typeof BrokerCapabilitySchema>;
+
 export const BrokerIntegrationSetupSchema = z.object({
   provider: BrokerProviderSchema,
   label: z.string().min(1),
   tradingScope: z.string().min(1),
   supportedEnvironments: z.array(BrokerEnvironmentSchema),
   supportedAssetClasses: z.array(z.string().min(1)),
+  capabilities: z.array(BrokerCapabilitySchema),
   officialDocsUrl: z.string().url(),
   requiredFields: z.array(BrokerCredentialFieldSchema),
   setupSteps: z.array(z.string().min(1)),

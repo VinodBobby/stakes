@@ -7,7 +7,18 @@ def test_broker_integration_setups_include_production_providers() -> None:
     assert set(setups) == {"alpaca", "schwab", "robinhood"}
     assert setups["schwab"].supported_environments == ["live"]
     assert "accountHash" in {field.key for field in setups["schwab"].required_fields}
+    assert {
+        "credential_storage",
+        "account_discovery",
+        "portfolio_sync",
+        "market_data",
+    }.issubset(set(setups["schwab"].capabilities))
+    assert "live_trading" not in setups["schwab"].capabilities
     assert setups["robinhood"].supported_asset_classes == ["crypto"]
+    assert setups["robinhood"].capabilities == ["credential_storage"]
+    assert "portfolio_sync" not in setups["robinhood"].capabilities
+    assert "order_submit" not in setups["robinhood"].capabilities
+    assert "paper_trading" in setups["alpaca"].capabilities
     assert any(
         "crypto trading only" in limitation
         for limitation in setups["robinhood"].limitations
