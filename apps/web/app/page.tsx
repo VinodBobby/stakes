@@ -3840,6 +3840,7 @@ export default function Home() {
                   connectedAccount={accountConnectedAccounts[0]}
                   onCreateSingleStockStrategy={createSingleStockStrategy}
                   onCreateTwoStockStrategy={createTwoStockStrategy}
+                  onNavigate={setActiveScreenId}
                   strategies={accountStrategies}
                 />
               )}
@@ -7444,11 +7445,13 @@ function StrategyRegistryScreen({
   connectedAccount,
   onCreateSingleStockStrategy,
   onCreateTwoStockStrategy,
+  onNavigate,
   strategies,
 }: {
   connectedAccount?: ConnectedAccount;
   onCreateSingleStockStrategy: (input: SingleStockBuilderInput) => void;
   onCreateTwoStockStrategy: (input: TwoStockBuilderInput) => void;
+  onNavigate: (screen: ScreenId) => void;
   strategies: Strategy[];
 }) {
   const [singleBuilder, setSingleBuilder] = useState({
@@ -7480,6 +7483,130 @@ function StrategyRegistryScreen({
   const selectedDecision = selectedStrategy
     ? buildSingleStockDecisionSummary(selectedStrategy, connectedAccount)
     : undefined;
+  const strategyCount = strategies.length;
+  const unvalidatedStrategyCount = strategies.filter(
+    (strategy) => getStrategyValidationStatus(strategy) !== "validated",
+  ).length;
+  const missingBacktestCount = strategies.filter(
+    (strategy) => strategy.backtests === 0,
+  ).length;
+  const deployedStrategyCount = strategies.filter(
+    (strategy) => strategy.deployments > 0,
+  ).length;
+  const highConfidenceCount = strategies.filter(
+    (strategy) => strategy.latestConfidence.score >= 70,
+  ).length;
+  const registryPriorityItems: WorkflowReadinessItem[] = [
+    {
+      id: "inventory",
+      label: "Version inventory",
+      description:
+        strategyCount > 0
+          ? `${strategyCount} strategy version${strategyCount === 1 ? "" : "s"} available for review.`
+          : "Create a strategy version before research can be compared.",
+      status: strategyCount > 0 ? "complete" : "blocked",
+      statusLabel: strategyCount > 0 ? `${strategyCount} versions` : "empty",
+      targetScreen: "strategy-builder",
+      actionLabel: "Create strategy",
+    },
+    {
+      id: "validation",
+      label: "Asset validation",
+      description:
+        strategyCount === 0
+          ? "Create a strategy version before validation can run."
+          : unvalidatedStrategyCount === 0
+            ? "All listed versions have validated tradable assets."
+            : `${unvalidatedStrategyCount} version${unvalidatedStrategyCount === 1 ? "" : "s"} need asset validation.`,
+      status:
+        strategyCount === 0
+          ? "blocked"
+          : unvalidatedStrategyCount === 0
+            ? "complete"
+            : "blocked",
+      statusLabel:
+        strategyCount === 0
+          ? "missing"
+          : unvalidatedStrategyCount === 0
+            ? "validated"
+            : `${unvalidatedStrategyCount} blocked`,
+      targetScreen: "strategy-detail",
+      actionLabel: "Review strategy",
+    },
+    {
+      id: "confidence",
+      label: "Confidence coverage",
+      description:
+        strategyCount === 0
+          ? "Create a strategy version before confidence can be assessed."
+          : highConfidenceCount === strategyCount
+            ? "Every version has a high confidence signal for ranking."
+            : `${highConfidenceCount}/${strategyCount} versions meet the high confidence threshold.`,
+      status:
+        strategyCount === 0
+          ? "blocked"
+          : highConfidenceCount === strategyCount
+            ? "complete"
+            : "pending",
+      statusLabel:
+        strategyCount === 0
+          ? "missing"
+          : `${highConfidenceCount}/${strategyCount} high`,
+      targetScreen: "confidence-center",
+      actionLabel: "Open confidence",
+    },
+    {
+      id: "backtests",
+      label: "Backtest evidence",
+      description:
+        strategyCount === 0
+          ? "Create a strategy version before backtest evidence can run."
+          : missingBacktestCount === 0
+            ? "Every version has deterministic backtest evidence."
+            : `${missingBacktestCount} version${missingBacktestCount === 1 ? "" : "s"} still need backtest evidence.`,
+      status:
+        strategyCount === 0
+          ? "blocked"
+          : missingBacktestCount === 0
+            ? "complete"
+            : "pending",
+      statusLabel:
+        strategyCount === 0
+          ? "missing"
+          : `${strategyCount - missingBacktestCount}/${strategyCount} covered`,
+      targetScreen: "backtest-lab",
+      actionLabel: "Open backtests",
+    },
+    {
+      id: "deployments",
+      label: "Paper deployment",
+      description:
+        deployedStrategyCount > 0
+          ? `${deployedStrategyCount} version${deployedStrategyCount === 1 ? "" : "s"} have paper deployment coverage.`
+          : "No listed versions have paper deployment coverage yet.",
+      status:
+        strategyCount === 0
+          ? "blocked"
+          : deployedStrategyCount > 0
+            ? "complete"
+            : "pending",
+      statusLabel:
+        deployedStrategyCount > 0
+          ? `${deployedStrategyCount} deployed`
+          : "not deployed",
+      targetScreen: "paper-deployments",
+      actionLabel: "Open deployments",
+    },
+  ];
+  const registryReadyCount = registryPriorityItems.filter(
+    (item) => item.status === "complete",
+  ).length;
+  const registryBlockerCount = registryPriorityItems.filter(
+    (item) => item.status === "blocked",
+  ).length;
+  const nextRegistryPriorityItem = registryPriorityItems.find(
+    (item) => item.status !== "complete",
+  );
 
   function updateSingleBuilder(key: keyof typeof singleBuilder, value: string) {
     setSingleBuilder((current) => ({ ...current, [key]: value }));
@@ -7591,6 +7718,61 @@ function StrategyRegistryScreen({
 
   return (
     <div className="stack">
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Strategy Registry Priorities</h3>
+            <p className="body-copy">
+              Identify which versions need validation, confidence, backtest, or
+              deployment work before promotion.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={`${registryReadyCount}/${registryPriorityItems.length} ready`}
+              tone={
+                registryReadyCount === registryPriorityItems.length
+                  ? "good"
+                  : "neutral"
+              }
+            />
+            <StatusChip
+              label={`${registryBlockerCount} blockers`}
+              tone={registryBlockerCount > 0 ? "warn" : "good"}
+            />
+          </div>
+        </div>
+        <div className="registry-priority-grid">
+          {registryPriorityItems.map((item) => (
+            <div className={`registry-priority-card ${item.status}`} key={item.id}>
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </div>
+          ))}
+        </div>
+        <div className="registry-priority-footer">
+          <span>
+            {nextRegistryPriorityItem
+              ? `Next: ${nextRegistryPriorityItem.label} - ${nextRegistryPriorityItem.statusLabel}`
+              : "All registry priorities are ready for review."}
+          </span>
+          {nextRegistryPriorityItem && (
+            <button
+              onClick={() => onNavigate(nextRegistryPriorityItem.targetScreen)}
+              type="button"
+            >
+              {nextRegistryPriorityItem.actionLabel}
+            </button>
+          )}
+        </div>
+      </section>
+
       <section className="surface">
         <h3>Single-Stock Strategy Builder</h3>
         <div className="form-grid strategy-builder-grid">

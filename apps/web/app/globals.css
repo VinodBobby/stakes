@@ -1034,6 +1034,61 @@ code {
   line-height: 1.4;
 }
 
+.registry-priority-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-top: 12px;
+}
+
+.registry-priority-card {
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 10px;
+  grid-template-rows: 1fr auto;
+  min-height: 132px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.registry-priority-card.complete {
+  border-color: var(--success-border);
+}
+
+.registry-priority-card.blocked,
+.registry-priority-card.pending {
+  border-color: var(--warning-border);
+}
+
+.registry-priority-card strong {
+  font-size: 14px;
+  line-height: 1.25;
+}
+
+.registry-priority-card p {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+  margin: 5px 0 0;
+}
+
+.registry-priority-footer {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+  margin-top: 12px;
+}
+
+.registry-priority-footer span {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
 .inline-field {
   display: grid;
   gap: 6px;
@@ -3159,6 +3214,7 @@ code {
   .linked-balance-grid,
   .research-hero,
   .research-priority-grid,
+  .registry-priority-grid,
   .research-builder-grid,
   .builder-readiness-grid,
   .decision-readiness-grid,
@@ -3195,6 +3251,7 @@ code {
   .risk-guardrail-grid,
   .snapshot-reconciliation-grid,
   .research-priority-grid,
+  .registry-priority-grid,
   .builder-readiness-grid,
   .decision-readiness-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3253,6 +3310,7 @@ code {
   .guardrail-list,
   .research-hero,
   .research-priority-grid,
+  .registry-priority-grid,
   .research-builder-grid,
   .builder-readiness-grid,
   .decision-readiness-grid,
