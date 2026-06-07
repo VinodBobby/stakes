@@ -9632,6 +9632,139 @@ function ResearchManagementScreen({
     comparisons[0]?.backtest ??
     backtests[0];
 
+  if (!selectedStrategy) {
+    return (
+      <div className="stack">
+        <section className="surface">
+          <h3>Research Workspace</h3>
+          <p className="body-copy">
+            No strategies are loaded for {account?.name ?? "this account"}.
+          </p>
+        </section>
+      </div>
+    );
+  }
+
+  const activeResearchJobs = jobs.filter(
+    (job) => job.status === "queued" || job.status === "running",
+  );
+  const failedResearchJobs = jobs.filter(
+    (job) => job.status === "failed" || job.status === "cancelled",
+  );
+  const selectedValidationStatus = getStrategyValidationStatus(selectedStrategy);
+  const researchPriorityItems: Array<{
+    id: string;
+    label: string;
+    description: string;
+    status: WorkflowReadinessItem["status"];
+    statusLabel: string;
+    actionLabel: string;
+    targetScreen?: ScreenId;
+    targetView?: typeof activeResearchView;
+  }> = [
+    {
+      id: "strategy",
+      label: "Strategy validation",
+      description:
+        selectedValidationStatus === "validated"
+          ? `${selectedStrategy.name} has passed asset validation.`
+          : `${selectedStrategy.name} still needs asset validation before promotion.`,
+      status: selectedValidationStatus === "validated" ? "complete" : "blocked",
+      statusLabel: selectedValidationStatus,
+      actionLabel:
+        selectedValidationStatus === "validated"
+          ? "Review strategy"
+          : "Open builder",
+      targetScreen:
+        selectedValidationStatus === "validated"
+          ? "strategy-detail"
+          : "strategy-builder",
+    },
+    {
+      id: "decision",
+      label: "Decision readiness",
+      description: selectedDecision
+        ? selectedDecision.orderIntentAllowed
+          ? `${selectedDecision.action} decision can move toward preview.`
+          : selectedDecision.riskCheckStatus === "blocked"
+            ? selectedDecision.riskReasonCodes.join(", ")
+            : `${selectedDecision.action} decision has no order intent yet.`
+        : "Select a single-stock strategy and connected account to compute a decision.",
+      status: selectedDecision?.orderIntentAllowed
+        ? "complete"
+        : selectedDecision?.riskCheckStatus === "blocked"
+          ? "blocked"
+          : "pending",
+      statusLabel: selectedDecision?.orderIntentAllowed
+        ? "eligible"
+        : selectedDecision?.riskCheckStatus ?? "not ready",
+      actionLabel: "Open decisions",
+      targetScreen: "decision-workspace",
+    },
+    {
+      id: "backtest",
+      label: "Backtest evidence",
+      description: selectedBacktest
+        ? selectedBacktest.status === "completed"
+          ? `${selectedBacktest.strategyName} has completed evidence for comparison.`
+          : `${selectedBacktest.strategyName} is ${selectedBacktest.status}.`
+        : "Run a deterministic backtest before ranking strategy candidates.",
+      status: selectedBacktest
+        ? selectedBacktest.status === "completed"
+          ? "complete"
+          : "pending"
+        : "blocked",
+      statusLabel: selectedBacktest?.status ?? "missing",
+      actionLabel: selectedBacktest ? "Open analysis" : "Open jobs",
+      targetView: selectedBacktest ? "analyze" : "jobs",
+    },
+    {
+      id: "jobs",
+      label: "Worker progress",
+      description:
+        failedResearchJobs.length > 0
+          ? `${failedResearchJobs.length} failed job${failedResearchJobs.length === 1 ? "" : "s"} need review.`
+          : activeResearchJobs.length > 0
+            ? `${activeResearchJobs.length} research job${activeResearchJobs.length === 1 ? "" : "s"} still running.`
+            : "No failed or active research jobs are blocking review.",
+      status:
+        failedResearchJobs.length > 0
+          ? "blocked"
+          : activeResearchJobs.length > 0
+            ? "pending"
+            : "complete",
+      statusLabel:
+        failedResearchJobs.length > 0
+          ? `${failedResearchJobs.length} failed`
+          : activeResearchJobs.length > 0
+            ? `${activeResearchJobs.length} active`
+            : "clear",
+      actionLabel: "Open jobs",
+      targetView: "jobs",
+    },
+  ];
+  const researchPriorityReadyCount = researchPriorityItems.filter(
+    (item) => item.status === "complete",
+  ).length;
+  const researchPriorityBlockerCount = researchPriorityItems.filter(
+    (item) => item.status === "blocked",
+  ).length;
+  const nextResearchPriorityItem =
+    researchPriorityItems.find((item) => item.status === "blocked") ??
+    researchPriorityItems.find((item) => item.status === "pending");
+
+  function openResearchPriorityItem(
+    item: (typeof researchPriorityItems)[number],
+  ) {
+    if (item.targetView) {
+      setActiveResearchView(item.targetView);
+      return;
+    }
+    if (item.targetScreen) {
+      onNavigate(item.targetScreen);
+    }
+  }
+
   function updateSingleBuilder(
     key: keyof typeof singleBuilder,
     value: string,
@@ -9733,19 +9866,6 @@ function ResearchManagementScreen({
     });
   }
 
-  if (strategies.length === 0) {
-    return (
-      <div className="stack">
-        <section className="surface">
-          <h3>Research Workspace</h3>
-          <p className="body-copy">
-            No strategies are loaded for {account?.name ?? "this account"}.
-          </p>
-        </section>
-      </div>
-    );
-  }
-
   return (
     <div className="stack">
       <div className="summary-grid research-summary">
@@ -9757,6 +9877,61 @@ function ResearchManagementScreen({
           value={`${completedBacktests}/${backtests.length || 0}`}
         />
       </div>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Research Priorities</h3>
+            <p className="body-copy">
+              Triage the selected strategy through validation, decision,
+              backtest, and worker gates before promotion.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={`${researchPriorityReadyCount}/${researchPriorityItems.length} ready`}
+              tone={
+                researchPriorityReadyCount === researchPriorityItems.length
+                  ? "good"
+                  : "neutral"
+              }
+            />
+            <StatusChip
+              label={`${researchPriorityBlockerCount} blockers`}
+              tone={researchPriorityBlockerCount > 0 ? "warn" : "good"}
+            />
+          </div>
+        </div>
+        <div className="research-priority-grid">
+          {researchPriorityItems.map((item) => (
+            <div className={`research-priority-card ${item.status}`} key={item.id}>
+              <div>
+                <strong>{item.label}</strong>
+                <p>{item.description}</p>
+              </div>
+              <StatusChip
+                label={item.statusLabel}
+                tone={getReadinessTone(item.status)}
+              />
+            </div>
+          ))}
+        </div>
+        <div className="research-priority-footer">
+          <span>
+            {nextResearchPriorityItem
+              ? `Next: ${nextResearchPriorityItem.label} - ${nextResearchPriorityItem.statusLabel}`
+              : "All research priorities are clear for the selected strategy."}
+          </span>
+          {nextResearchPriorityItem && (
+            <button
+              onClick={() => openResearchPriorityItem(nextResearchPriorityItem)}
+              type="button"
+            >
+              {nextResearchPriorityItem.actionLabel}
+            </button>
+          )}
+        </div>
+      </section>
 
       <section className="research-hero" aria-label="Research overview">
         <div className="research-hero-copy">
