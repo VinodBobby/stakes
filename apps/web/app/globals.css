@@ -1275,28 +1275,57 @@ code {
 }
 
 .status-chip {
+  align-items: center;
   background: var(--panel-soft);
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--muted);
   display: inline-flex;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 650;
+  gap: 6px;
+  letter-spacing: 0.01em;
   line-height: 1;
-  padding: 5px 8px;
+  padding: 5px 10px;
   white-space: nowrap;
 }
 
+.status-chip-dot {
+  border-radius: 999px;
+  flex-shrink: 0;
+  height: 6px;
+  width: 6px;
+  background: var(--muted);
+}
+
 .status-chip.good {
-  background: #eaf8ef;
-  border-color: #b5dfc4;
+  background: var(--success-bg);
+  border-color: var(--success-border);
   color: var(--success);
 }
 
+.status-chip.good .status-chip-dot {
+  background: var(--success);
+}
+
 .status-chip.warn {
-  background: #fff6de;
-  border-color: #e8c675;
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
   color: var(--amber);
+}
+
+.status-chip.warn .status-chip-dot {
+  background: var(--amber);
+}
+
+.status-chip.danger {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.status-chip.danger .status-chip-dot {
+  background: var(--danger);
 }
 
 .status-chip.muted {
@@ -1712,17 +1741,30 @@ code {
 .form-status {
   background: var(--panel-soft);
   border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-strong);
   border-radius: 4px;
-  color: var(--muted);
+  color: var(--foreground);
   font-size: 13px;
-  line-height: 1.4;
-  padding: 10px;
+  line-height: 1.45;
+  padding: 10px 12px;
 }
 
 .oauth-link {
   color: var(--foreground);
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+
+.inline-warning {
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  border-radius: 4px;
+  color: var(--warning);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  margin: 0;
+  padding: 9px 11px;
 }
 
 .schwab-account-selection {
@@ -1899,9 +1941,50 @@ code {
   padding: 12px;
 }
 
-.broker-credentials-table .table-row {
-  grid-template-columns: 1fr 0.65fr 1.05fr 0.85fr 1.05fr 0.65fr 0.75fr 0.8fr;
-  min-width: 1020px;
+.broker-credentials-table .table-row,
+.broker-credentials-table .table-row:has(span:nth-child(9)) {
+  grid-template-columns: 1fr 0.6fr 1fr 1.05fr 1.05fr 0.55fr 0.95fr 0.95fr 1.2fr;
+  min-width: 1180px;
+}
+
+.broker-saved-routes {
+  display: grid;
+  gap: 12px;
+}
+
+.broker-subsection-title {
+  font-size: 14px;
+  margin: 0;
+}
+
+.broker-route-actions {
+  display: grid;
+  gap: 6px;
+}
+
+.broker-action-with-help {
+  display: grid;
+  gap: 4px;
+}
+
+.broker-action-help {
+  color: var(--muted);
+  display: block;
+  font-size: 11px;
+  line-height: 1.4;
+  padding-left: 10px;
+  position: relative;
+}
+
+.broker-action-help::before {
+  background: var(--warning-border);
+  border-radius: 999px;
+  bottom: 1px;
+  content: "";
+  left: 0;
+  position: absolute;
+  top: 1px;
+  width: 2px;
 }
 
 .broker-route-action-button {
@@ -1915,8 +1998,204 @@ code {
   opacity: 0.68;
 }
 
-.broker-route-validation-message {
+.broker-action-feedback {
+  align-items: start;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: 5px;
+  display: grid;
+  gap: 8px 10px;
+  grid-template-columns: auto 1fr auto;
   margin: 0;
+  padding: 11px 13px;
+}
+
+.broker-action-feedback .status-chip-dot {
+  height: 8px;
+  margin-top: 5px;
+  width: 8px;
+}
+
+.broker-action-feedback p {
+  font-size: 13px;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.broker-action-feedback.tone-good {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+
+.broker-action-feedback.tone-good .status-chip-dot {
+  background: var(--success);
+}
+
+.broker-action-feedback.tone-warn {
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: var(--warning);
+}
+
+.broker-action-feedback.tone-warn .status-chip-dot {
+  background: var(--amber);
+}
+
+.broker-action-feedback.tone-danger {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.broker-action-feedback.tone-danger .status-chip-dot {
+  background: var(--danger);
+}
+
+.broker-action-feedback-close {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
+  opacity: 0.75;
+  padding: 0;
+  text-decoration: underline;
+}
+
+.broker-action-feedback-close:hover {
+  opacity: 1;
+}
+
+.linked-balance-split {
+  display: grid;
+  gap: 16px;
+}
+
+.linked-balance-group {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+}
+
+.linked-balance-group-head {
+  align-items: start;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.linked-balance-group-head div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.linked-balance-card.synced {
+  border-left: 3px solid var(--accent, var(--border));
+}
+
+.onboarding-form {
+  gap: 18px;
+}
+
+.onboarding-stepper {
+  align-items: stretch;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.onboarding-step {
+  align-items: center;
+  color: var(--muted);
+  display: flex;
+  flex: 1 1 0;
+  gap: 10px;
+  min-width: 150px;
+  padding: 4px 0;
+  position: relative;
+}
+
+.onboarding-step:not(:last-child)::after {
+  background: var(--border);
+  content: "";
+  flex: 1;
+  height: 1px;
+  margin: 0 12px;
+}
+
+.onboarding-step.is-complete:not(:last-child)::after {
+  background: var(--success-border);
+}
+
+.onboarding-step.is-active {
+  color: var(--foreground);
+}
+
+.onboarding-step.is-complete {
+  color: var(--foreground);
+}
+
+.onboarding-step-index {
+  align-items: center;
+  background: var(--panel);
+  border: 1.5px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  display: inline-flex;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 700;
+  height: 26px;
+  justify-content: center;
+  width: 26px;
+}
+
+.onboarding-step.is-active .onboarding-step-index {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: var(--panel);
+}
+
+.onboarding-step.is-complete .onboarding-step-index {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+
+.onboarding-step-label {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.onboarding-step-panel {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: grid;
+  gap: 16px;
+  padding: 16px;
+}
+
+.onboarding-step-intro {
+  display: grid;
+  gap: 6px;
+}
+
+.onboarding-step-intro strong {
+  font-size: 14px;
+}
+
+.onboarding-step-actions {
+  border-top: 1px solid var(--panel-soft);
+  justify-content: space-between;
+  padding-top: 14px;
 }
 
 .allocation-list {
