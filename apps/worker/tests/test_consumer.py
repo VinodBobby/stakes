@@ -6,6 +6,7 @@ from app.consumer import RedisQueueConsumer
 from app.job_store import MemoryWorkerJobStore, WorkerJobRecord
 from app.jobs import WorkerJobEnvelope
 from app.kill_switch import KillSwitchActiveError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 
 class RedisQueueConsumerTests(unittest.TestCase):
@@ -51,6 +52,18 @@ class RedisQueueConsumerTests(unittest.TestCase):
             queues=["stakes:backtest"],
             handlers={},
             poll_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertFalse(consumer.poll_once())
+
+    def test_poll_once_returns_false_when_redis_poll_times_out(self) -> None:
+        client = FakeRedisClient([], timeout_on_blpop=True)
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={},
+            poll_timeout_seconds=10,
             logger=test_logger(),
         )
 
@@ -316,18 +329,22 @@ class FakeRedisClient:
         items: list[tuple[bytes | str, bytes | str]],
         *,
         blocked_locks: set[str] | None = None,
+        timeout_on_blpop: bool = False,
     ) -> None:
         self.items = list(items)
         self.dead_letters: list[tuple[str, str]] = []
         self.locks: dict[str, str] = {}
         self.blocked_locks = blocked_locks or set()
         self.deleted_locks: list[str] = []
+        self.timeout_on_blpop = timeout_on_blpop
 
     def blpop(
         self,
         keys: list[str],
         timeout: float = 0,
     ) -> tuple[bytes | str, bytes | str] | None:
+        if self.timeout_on_blpop:
+            raise RedisTimeoutError("Timeout reading from socket")
         if not self.items:
             return None
         return self.items.pop(0)

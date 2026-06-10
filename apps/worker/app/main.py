@@ -29,7 +29,7 @@ def main() -> None:
     client = redis.Redis.from_url(
         settings.redis_url,
         socket_connect_timeout=2,
-        socket_timeout=5,
+        socket_timeout=_redis_socket_timeout_seconds(),
     )
     consumer = RedisQueueConsumer(
         client=client,
@@ -73,6 +73,10 @@ def main() -> None:
 
         if settings.worker_idle_sleep_seconds > 0:
             time.sleep(settings.worker_idle_sleep_seconds)
+
+
+def _redis_socket_timeout_seconds() -> float:
+    return max(5.0, settings.worker_poll_timeout_seconds + 2.0)
 
 
 if __name__ == "__main__":

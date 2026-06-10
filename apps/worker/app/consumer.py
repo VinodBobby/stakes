@@ -7,6 +7,8 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
 
+from redis.exceptions import TimeoutError as RedisTimeoutError
+
 from app.job_store import WorkerJobStore
 from app.jobs import (
     JobName,
@@ -70,7 +72,15 @@ class RedisQueueConsumer:
         self.logger = logger or logging.getLogger(__name__)
 
     def poll_once(self) -> bool:
-        item = self.client.blpop(self.queues, timeout=self.poll_timeout_seconds)
+        try:
+            item = self.client.blpop(self.queues, timeout=self.poll_timeout_seconds)
+        except RedisTimeoutError:
+            self.logger.warning(
+                "redis queue poll timed out queues=%s poll_timeout_seconds=%s",
+                ",".join(self.queues),
+                self.poll_timeout_seconds,
+            )
+            return False
         if item is None:
             return False
 
