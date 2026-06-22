@@ -21,6 +21,7 @@ import type {
   PortfolioSnapshot,
   PredictionMarketCapability,
   CreatePredictionMarketSimulatedOrderPreviewRequest,
+  PredictionMarketCredentialReadinessResponse,
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
   PredictionMarketOrderbookResponse,
@@ -2567,6 +2568,10 @@ export default function Home() {
   );
   const [predictionMarketSearchState, setPredictionMarketSearchState] =
     useState<PredictionMarketSearchResponse | null>(null);
+  const [
+    predictionMarketCredentialReadinessState,
+    setPredictionMarketCredentialReadinessState,
+  ] = useState<PredictionMarketCredentialReadinessResponse | null>(null);
   const [predictionMarketDetailState, setPredictionMarketDetailState] =
     useState<PredictionMarketDetailResponse | null>(null);
   const [predictionMarketOrderbookState, setPredictionMarketOrderbookState] =
@@ -2634,6 +2639,9 @@ export default function Home() {
       const predictionMarketSearchRequest = stakesApi
         .predictionMarketSearch(accountId, { limit: 8 }, token)
         .catch(() => null);
+      const predictionMarketCredentialReadinessRequest = stakesApi
+        .predictionMarketCredentialReadiness(accountId, token)
+        .catch(() => null);
       const predictionMarketSimulationRequest = stakesApi
         .predictionMarketSimulatedOrderPreviews(accountId, token)
         .catch(() => null);
@@ -2653,6 +2661,7 @@ export default function Home() {
         brokerIntegrationRows,
         predictionMarketIntegrationRows,
         predictionMarketSearchRows,
+        predictionMarketCredentialReadinessRows,
         predictionMarketSimulationRows,
         predictionMarketWatchlistRows,
         brokerCredentialRows,
@@ -2679,6 +2688,7 @@ export default function Home() {
         brokerIntegrationsRequest,
         predictionMarketIntegrationsRequest,
         predictionMarketSearchRequest,
+        predictionMarketCredentialReadinessRequest,
         predictionMarketSimulationRequest,
         predictionMarketWatchlistRequest,
         brokerCredentialsRequest,
@@ -2708,6 +2718,9 @@ export default function Home() {
       setBrokerIntegrationSetups(brokerIntegrationRows);
       setPredictionMarketIntegrationSetups(predictionMarketIntegrationRows);
       setPredictionMarketSearchState(predictionMarketSearchRows);
+      setPredictionMarketCredentialReadinessState(
+        predictionMarketCredentialReadinessRows,
+      );
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketSimulationState(predictionMarketSimulationRows);
@@ -2742,6 +2755,7 @@ export default function Home() {
       setAccountConnectedAccountsState([]);
       setPredictionMarketIntegrationSetups(defaultPredictionMarketIntegrationSetups);
       setPredictionMarketSearchState(null);
+      setPredictionMarketCredentialReadinessState(null);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketSimulationState(null);
@@ -4150,6 +4164,7 @@ export default function Home() {
               {activeScreenId === "prediction-markets" && (
                 <PredictionMarketsScreen
                   account={activeAccount}
+                  credentialReadiness={predictionMarketCredentialReadinessState}
                   detailResponse={predictionMarketDetailState}
                   integrationSetups={predictionMarketIntegrationSetups}
                   onAddToWatchlist={addPredictionMarketWatchlistItem}
@@ -10568,8 +10583,24 @@ function getPredictionMarketDataStatusTone(
   return "neutral";
 }
 
+function getPredictionMarketCredentialTone(
+  status: PredictionMarketCredentialReadinessResponse["credentialStatus"],
+): "neutral" | "good" | "warn" | "danger" {
+  if (status === "ready") {
+    return "good";
+  }
+  if (status === "invalid" || status === "disabled") {
+    return "danger";
+  }
+  if (status === "pending_validation") {
+    return "warn";
+  }
+  return "neutral";
+}
+
 function PredictionMarketsScreen({
   account,
+  credentialReadiness,
   detailResponse,
   integrationSetups,
   onAddToWatchlist,
@@ -10585,6 +10616,7 @@ function PredictionMarketsScreen({
   watchlistResponse,
 }: {
   account?: PlatformAccountView;
+  credentialReadiness: PredictionMarketCredentialReadinessResponse | null;
   detailResponse: PredictionMarketDetailResponse | null;
   integrationSetups: PredictionMarketIntegrationSetup[];
   onAddToWatchlist: (marketId: string) => Promise<void>;
@@ -10892,6 +10924,93 @@ function PredictionMarketsScreen({
             value={`${polymarketSetup.capabilities.length}`}
           />
         </div>
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Credential Readiness</h3>
+            <p className="body-copy">
+              Polymarket credential setup is metadata-only in this slice. Secret
+              storage and validation must stay backend-owned before execution
+              can be enabled.
+            </p>
+          </div>
+          <div className="status-stack">
+            {credentialReadiness && (
+              <>
+                <StatusChip
+                  label={formatCredentialStatus(
+                    credentialReadiness.credentialStatus,
+                  )}
+                  tone={getPredictionMarketCredentialTone(
+                    credentialReadiness.credentialStatus,
+                  )}
+                />
+                <StatusChip
+                  label={
+                    credentialReadiness.executionEnabled
+                      ? "Execution enabled"
+                      : "Execution blocked"
+                  }
+                  tone={
+                    credentialReadiness.executionEnabled ? "good" : "danger"
+                  }
+                />
+              </>
+            )}
+          </div>
+        </div>
+        {!credentialReadiness ? (
+          <EmptyState label="Credential readiness metadata is not available for this account." />
+        ) : (
+          <div className="stack">
+            <div className="metric-grid">
+              <Metric
+                label="Environment"
+                value={credentialReadiness.environment}
+              />
+              <Metric
+                label="Validation"
+                value={formatCredentialStatus(
+                  credentialReadiness.validationStatus,
+                )}
+              />
+              <Metric
+                label="Wallet"
+                value={credentialReadiness.walletAddress ?? "Not stored"}
+              />
+              <Metric
+                label="Funder"
+                value={credentialReadiness.funderAddress ?? "Not stored"}
+              />
+            </div>
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Requirement</span>
+                <span>Storage</span>
+                <span>Status</span>
+              </div>
+              {credentialReadiness.requiredSecrets.map((secret) => (
+                <div className="table-row" key={secret.id}>
+                  <span>{secret.label}</span>
+                  <span>{secret.storage.replace(/_/g, " ")}</span>
+                  <span>
+                    <StatusChip
+                      label={secret.status}
+                      tone={secret.status === "stored" ? "good" : "warn"}
+                    />
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="data-list wide">
+              {credentialReadiness.blockedReasons.map((reason) => (
+                <span key={reason}>{reason}</span>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="surface">

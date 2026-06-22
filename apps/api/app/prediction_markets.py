@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.schemas import (
     CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
+    PredictionMarketCredentialReadinessResponse,
     PredictionMarketDetailResponse,
     PredictionMarketOrderbookLevelResponse,
     PredictionMarketOrderbookResponse,
@@ -11,6 +12,7 @@ from app.schemas import (
     PredictionMarketPriceHistoryPointResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSearchResultResponse,
+    PredictionMarketSecretRequirementResponse,
     PredictionMarketSimulatedOrderPreviewResponse,
     PredictionMarketSimulatedOrderPreviewsResponse,
     PredictionMarketStatus,
@@ -214,6 +216,49 @@ def get_prediction_market_orderbook(
         outcomes=[
             _build_outcome_orderbook(market, outcome)
             for outcome in market.outcomes
+        ],
+    )
+
+
+def get_prediction_market_credential_readiness(
+    platform_account_id: str,
+) -> PredictionMarketCredentialReadinessResponse:
+    return PredictionMarketCredentialReadinessResponse(
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        environment="live",
+        credential_status="not_configured",
+        validation_status="unavailable",
+        wallet_address=None,
+        funder_address=None,
+        last_validated_at=None,
+        execution_enabled=False,
+        source="metadata_only",
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        required_secrets=[
+            PredictionMarketSecretRequirementResponse(
+                id="wallet_signer",
+                label="Wallet or approved signer material",
+                storage="backend_vault_required",
+                status="required",
+            ),
+            PredictionMarketSecretRequirementResponse(
+                id="clob_l2_credentials",
+                label="CLOB L2 API key, secret, and passphrase",
+                storage="backend_vault_required",
+                status="required",
+            ),
+            PredictionMarketSecretRequirementResponse(
+                id="builder_relayer_credentials",
+                label="Builder or relayer credentials",
+                storage="backend_vault_required",
+                status="required",
+            ),
+        ],
+        blocked_reasons=[
+            "Vault-backed Polymarket credential storage is not implemented.",
+            "Wallet custody model has not been approved.",
+            "Real Polymarket execution is disabled by default.",
         ],
     )
 

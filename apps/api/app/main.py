@@ -75,6 +75,7 @@ from app.prediction_market_integrations import (
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
     create_prediction_market_simulated_order_preview,
+    get_prediction_market_credential_readiness,
     get_prediction_market_detail,
     get_prediction_market_orderbook,
     list_prediction_market_simulated_order_previews,
@@ -125,6 +126,7 @@ from app.schemas import (
     PaperOrderResponse,
     PlatformAccountResponse,
     PortfolioSnapshotResponse,
+    PredictionMarketCredentialReadinessResponse,
     PredictionMarketDetailResponse,
     PredictionMarketIntegrationSetupResponse,
     PredictionMarketOrderbookResponse,
@@ -423,6 +425,17 @@ def prediction_market_orderbook(
     if orderbook is None:
         raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
     return orderbook
+
+
+@app.get(
+    "/accounts/{platform_account_id}/prediction-markets/credential-readiness",
+    response_model=PredictionMarketCredentialReadinessResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def prediction_market_credential_readiness(
+    platform_account_id: str,
+) -> PredictionMarketCredentialReadinessResponse:
+    return get_prediction_market_credential_readiness(platform_account_id)
 
 
 @app.get(

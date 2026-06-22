@@ -684,6 +684,56 @@ export type CreatePredictionMarketSimulatedOrderPreviewRequest = z.infer<
   typeof CreatePredictionMarketSimulatedOrderPreviewRequestSchema
 >;
 
+export const PredictionMarketCredentialReadinessStatusSchema = z.enum([
+  "not_configured",
+  "pending_validation",
+  "ready",
+  "invalid",
+  "disabled",
+]);
+export type PredictionMarketCredentialReadinessStatus = z.infer<
+  typeof PredictionMarketCredentialReadinessStatusSchema
+>;
+
+export const PredictionMarketCredentialValidationStatusSchema = z.enum([
+  "unavailable",
+  "not_validated",
+  "valid",
+  "invalid",
+]);
+export type PredictionMarketCredentialValidationStatus = z.infer<
+  typeof PredictionMarketCredentialValidationStatusSchema
+>;
+
+export const PredictionMarketSecretRequirementSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  storage: z.literal("backend_vault_required"),
+  status: z.enum(["required", "stored", "not_supported"]),
+});
+export type PredictionMarketSecretRequirement = z.infer<
+  typeof PredictionMarketSecretRequirementSchema
+>;
+
+export const PredictionMarketCredentialReadinessResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  environment: z.literal("live"),
+  credentialStatus: PredictionMarketCredentialReadinessStatusSchema,
+  validationStatus: PredictionMarketCredentialValidationStatusSchema,
+  walletAddress: z.string().nullable(),
+  funderAddress: z.string().nullable(),
+  lastValidatedAt: z.string().datetime().nullable(),
+  executionEnabled: z.literal(false),
+  source: z.literal("metadata_only"),
+  generatedAt: z.string().datetime(),
+  requiredSecrets: z.array(PredictionMarketSecretRequirementSchema),
+  blockedReasons: z.array(z.string().min(1)),
+});
+export type PredictionMarketCredentialReadinessResponse = z.infer<
+  typeof PredictionMarketCredentialReadinessResponseSchema
+>;
+
 export const PredictionMarketResearchConfidenceSchema = z.enum([
   "low",
   "medium",

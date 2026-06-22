@@ -330,6 +330,19 @@ PredictionMarketDataStatus = Literal["fresh", "stale", "incomplete", "missing"]
 PredictionMarketResearchConfidence = Literal["low", "medium", "high"]
 PredictionMarketSimulatedOrderSide = Literal["buy"]
 PredictionMarketSimulatedOrderType = Literal["limit"]
+PredictionMarketCredentialReadinessStatus = Literal[
+    "not_configured",
+    "pending_validation",
+    "ready",
+    "invalid",
+    "disabled",
+]
+PredictionMarketCredentialValidationStatus = Literal[
+    "unavailable",
+    "not_validated",
+    "valid",
+    "invalid",
+]
 
 
 class PredictionMarketOutcomeResponse(BaseModel):
@@ -464,6 +477,29 @@ class CreatePredictionMarketSimulatedOrderPreviewRequest(BaseModel):
     order_type: PredictionMarketSimulatedOrderType
     size: float = Field(gt=0)
     limit_price: float = Field(ge=0, le=1)
+
+
+class PredictionMarketSecretRequirementResponse(BaseModel):
+    id: str
+    label: str
+    storage: Literal["backend_vault_required"]
+    status: Literal["required", "stored", "not_supported"]
+
+
+class PredictionMarketCredentialReadinessResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    environment: Literal["live"]
+    credential_status: PredictionMarketCredentialReadinessStatus
+    validation_status: PredictionMarketCredentialValidationStatus
+    wallet_address: str | None
+    funder_address: str | None
+    last_validated_at: str | None
+    execution_enabled: Literal[False]
+    source: Literal["metadata_only"]
+    generated_at: str
+    required_secrets: list[PredictionMarketSecretRequirementResponse]
+    blocked_reasons: list[str]
 
 
 class PredictionMarketWatchlistItemResponse(BaseModel):

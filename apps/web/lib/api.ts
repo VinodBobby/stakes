@@ -30,6 +30,7 @@ import type {
   PaperOrder,
   PaperOrderPreview,
   PortfolioSnapshot,
+  PredictionMarketCredentialReadinessResponse,
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
   PredictionMarketOrderbookResponse,
@@ -458,6 +459,14 @@ export const stakesApi = {
       `/accounts/${accountId}/prediction-markets/markets/${encodeURIComponent(
         marketId,
       )}/orderbook`,
+      { token },
+    ),
+  predictionMarketCredentialReadiness: (
+    accountId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketCredentialReadinessResponse>(
+      `/accounts/${accountId}/prediction-markets/credential-readiness`,
       { token },
     ),
   predictionMarketSimulatedOrderPreviews: (

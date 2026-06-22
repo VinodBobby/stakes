@@ -3,6 +3,7 @@ import unittest
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
     create_prediction_market_simulated_order_preview,
+    get_prediction_market_credential_readiness,
     get_prediction_market_detail,
     get_prediction_market_orderbook,
     list_prediction_market_simulated_order_previews,
@@ -118,6 +119,32 @@ class PredictionMarketSearchTests(unittest.TestCase):
         )
 
         self.assertIsNone(response)
+
+    def test_prediction_market_credential_readiness_is_metadata_only(self) -> None:
+        response = get_prediction_market_credential_readiness(
+            platform_account_id="platform-account-id",
+        )
+
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.environment, "live")
+        self.assertEqual(response.credential_status, "not_configured")
+        self.assertEqual(response.validation_status, "unavailable")
+        self.assertIsNone(response.wallet_address)
+        self.assertIsNone(response.funder_address)
+        self.assertFalse(response.execution_enabled)
+        self.assertEqual(response.source, "metadata_only")
+        self.assertGreaterEqual(len(response.required_secrets), 3)
+        self.assertTrue(
+            all(
+                secret.storage == "backend_vault_required"
+                for secret in response.required_secrets
+            )
+        )
+        self.assertIn(
+            "Real Polymarket execution is disabled by default.",
+            response.blocked_reasons,
+        )
 
     def test_prediction_market_simulated_order_preview_is_saved(self) -> None:
         account_id = "simulated-preview-account-a"
