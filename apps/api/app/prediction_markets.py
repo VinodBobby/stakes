@@ -14,7 +14,10 @@ from app.schemas import (
     PredictionMarketOutcomeOrderbookResponse,
     PredictionMarketOutcomeResponse,
     PredictionMarketPriceHistoryPointResponse,
+    PredictionMarketRealOrderFiltersResponse,
     PredictionMarketRealOrderPreviewGateResponse,
+    PredictionMarketRealOrdersResponse,
+    PredictionMarketRealOrderStatus,
     PredictionMarketRealOrderSubmitGateResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSearchResultResponse,
@@ -409,6 +412,25 @@ def create_prediction_market_real_order_submit_gate(
             "Real Polymarket order submission is not implemented.",
         ],
         created_at=SAMPLE_MARKET_SYNCED_AT,
+    )
+
+
+def list_prediction_market_real_orders(
+    platform_account_id: str,
+    market_id: str | None = None,
+    status: PredictionMarketRealOrderStatus | None = None,
+) -> PredictionMarketRealOrdersResponse:
+    return PredictionMarketRealOrdersResponse(
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        source="static_policy_gate",
+        raw_payload_stored=False,
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        filters=PredictionMarketRealOrderFiltersResponse(
+            market_id=market_id,
+            status=status,
+        ),
+        orders=[],
     )
 
 

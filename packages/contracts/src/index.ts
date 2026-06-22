@@ -764,6 +764,73 @@ export type CreatePredictionMarketRealOrderSubmitRequest = z.infer<
   typeof CreatePredictionMarketRealOrderSubmitRequestSchema
 >;
 
+export const PredictionMarketRealOrderStatusSchema = z.enum([
+  "pending",
+  "open",
+  "partially_filled",
+  "filled",
+  "canceled",
+  "rejected",
+  "failed",
+  "settlement_pending",
+]);
+export type PredictionMarketRealOrderStatus = z.infer<
+  typeof PredictionMarketRealOrderStatusSchema
+>;
+
+export const PredictionMarketOrderReconciliationStatusSchema = z.enum([
+  "not_started",
+  "pending",
+  "reconciled",
+  "unavailable",
+]);
+export type PredictionMarketOrderReconciliationStatus = z.infer<
+  typeof PredictionMarketOrderReconciliationStatusSchema
+>;
+
+export const PredictionMarketRealOrderSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  marketId: z.string().min(1),
+  marketQuestion: z.string().min(1),
+  outcomeTokenId: z.string().min(1),
+  outcomeLabel: z.string().min(1),
+  side: PredictionMarketSimulatedOrderSideSchema,
+  orderType: PredictionMarketSimulatedOrderTypeSchema,
+  size: z.number().positive(),
+  limitPrice: z.number().min(0).max(1),
+  filledSize: z.number().nonnegative(),
+  averageFillPrice: z.number().min(0).max(1).nullable(),
+  status: PredictionMarketRealOrderStatusSchema,
+  providerOrderId: z.string().nullable(),
+  providerStatus: z.string().nullable(),
+  submittedAt: z.string().datetime().nullable(),
+  updatedAt: z.string().datetime(),
+  cancelSupported: z.literal(false),
+  reconciliationStatus: PredictionMarketOrderReconciliationStatusSchema,
+  rawPayloadStored: z.literal(false),
+});
+export type PredictionMarketRealOrder = z.infer<
+  typeof PredictionMarketRealOrderSchema
+>;
+
+export const PredictionMarketRealOrdersResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  source: z.literal("static_policy_gate"),
+  rawPayloadStored: z.literal(false),
+  generatedAt: z.string().datetime(),
+  filters: z.object({
+    marketId: z.string().nullable(),
+    status: PredictionMarketRealOrderStatusSchema.nullable(),
+  }),
+  orders: z.array(PredictionMarketRealOrderSchema),
+});
+export type PredictionMarketRealOrdersResponse = z.infer<
+  typeof PredictionMarketRealOrdersResponseSchema
+>;
+
 export const PredictionMarketCredentialReadinessStatusSchema = z.enum([
   "not_configured",
   "pending_validation",

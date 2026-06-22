@@ -29,7 +29,9 @@ import type {
   PredictionMarketIntegrationSetup,
   PredictionMarketOrderbookResponse,
   PredictionMarketRealOrderPreviewGateResponse,
+  PredictionMarketRealOrderStatus,
   PredictionMarketRealOrderSubmitGateResponse,
+  PredictionMarketRealOrdersResponse,
   PredictionMarketResearchConfidence,
   PredictionMarketSearchResponse,
   PredictionMarketSearchResult,
@@ -2585,6 +2587,8 @@ export default function Home() {
     useState<PredictionMarketDetailResponse | null>(null);
   const [predictionMarketOrderbookState, setPredictionMarketOrderbookState] =
     useState<PredictionMarketOrderbookResponse | null>(null);
+  const [predictionMarketRealOrdersState, setPredictionMarketRealOrdersState] =
+    useState<PredictionMarketRealOrdersResponse | null>(null);
   const [predictionMarketSimulationState, setPredictionMarketSimulationState] =
     useState<PredictionMarketSimulatedOrderPreviewsResponse | null>(null);
   const [predictionMarketWatchlistState, setPredictionMarketWatchlistState] =
@@ -2654,6 +2658,9 @@ export default function Home() {
       const predictionMarketComplianceGateRequest = stakesApi
         .predictionMarketComplianceGate(accountId, token)
         .catch(() => null);
+      const predictionMarketRealOrdersRequest = stakesApi
+        .predictionMarketRealOrders(accountId, {}, token)
+        .catch(() => null);
       const predictionMarketSimulationRequest = stakesApi
         .predictionMarketSimulatedOrderPreviews(accountId, token)
         .catch(() => null);
@@ -2675,6 +2682,7 @@ export default function Home() {
         predictionMarketSearchRows,
         predictionMarketCredentialReadinessRows,
         predictionMarketComplianceGateRows,
+        predictionMarketRealOrderRows,
         predictionMarketSimulationRows,
         predictionMarketWatchlistRows,
         brokerCredentialRows,
@@ -2703,6 +2711,7 @@ export default function Home() {
         predictionMarketSearchRequest,
         predictionMarketCredentialReadinessRequest,
         predictionMarketComplianceGateRequest,
+        predictionMarketRealOrdersRequest,
         predictionMarketSimulationRequest,
         predictionMarketWatchlistRequest,
         brokerCredentialsRequest,
@@ -2738,6 +2747,7 @@ export default function Home() {
       setPredictionMarketComplianceGateState(predictionMarketComplianceGateRows);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
+      setPredictionMarketRealOrdersState(predictionMarketRealOrderRows);
       setPredictionMarketSimulationState(predictionMarketSimulationRows);
       setPredictionMarketWatchlistState(predictionMarketWatchlistRows);
       setAccountBrokerCredentialsState(brokerCredentialRows);
@@ -2774,6 +2784,7 @@ export default function Home() {
       setPredictionMarketComplianceGateState(null);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
+      setPredictionMarketRealOrdersState(null);
       setPredictionMarketSimulationState(null);
       setPredictionMarketWatchlistState(null);
       setAccountBrokerCredentialsState([]);
@@ -4222,6 +4233,7 @@ export default function Home() {
                   onSaveWatchlistResearch={updatePredictionMarketWatchlistItem}
                   onSearch={searchPredictionMarkets}
                   orderbookResponse={predictionMarketOrderbookState}
+                  realOrdersResponse={predictionMarketRealOrdersState}
                   searchResponse={predictionMarketSearchState}
                   simulationResponse={predictionMarketSimulationState}
                   watchlistResponse={predictionMarketWatchlistState}
@@ -10666,6 +10678,26 @@ function getPredictionMarketGateTone(
   return "neutral";
 }
 
+function getPredictionMarketRealOrderTone(
+  status: PredictionMarketRealOrderStatus,
+): "neutral" | "good" | "warn" | "danger" {
+  if (status === "filled" || status === "canceled") {
+    return "good";
+  }
+  if (status === "rejected" || status === "failed") {
+    return "danger";
+  }
+  if (
+    status === "pending" ||
+    status === "open" ||
+    status === "partially_filled" ||
+    status === "settlement_pending"
+  ) {
+    return "warn";
+  }
+  return "neutral";
+}
+
 function PredictionMarketsScreen({
   account,
   complianceGate,
@@ -10682,6 +10714,7 @@ function PredictionMarketsScreen({
   onSaveWatchlistResearch,
   onSearch,
   orderbookResponse,
+  realOrdersResponse,
   searchResponse,
   simulationResponse,
   watchlistResponse,
@@ -10713,6 +10746,7 @@ function PredictionMarketsScreen({
     status: PredictionMarketStatus | null,
   ) => Promise<void>;
   orderbookResponse: PredictionMarketOrderbookResponse | null;
+  realOrdersResponse: PredictionMarketRealOrdersResponse | null;
   searchResponse: PredictionMarketSearchResponse | null;
   simulationResponse: PredictionMarketSimulatedOrderPreviewsResponse | null;
   watchlistResponse: PredictionMarketWatchlistResponse | null;
@@ -10758,6 +10792,7 @@ function PredictionMarketsScreen({
     integrationSetups.find((setup) => setup.provider === "polymarket") ??
     defaultPredictionMarketIntegrationSetups[0];
   const markets = searchResponse?.markets ?? [];
+  const realOrders = realOrdersResponse?.orders ?? [];
   const simulationPreviews = simulationResponse?.previews ?? [];
   const watchlistItems = watchlistResponse?.items ?? [];
   const watchlistedMarketIds = useMemo(
@@ -11511,6 +11546,68 @@ function PredictionMarketsScreen({
                     <StatusChip label="warnings" tone="warn" />
                   )}
                 </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Real Orders</h3>
+            <p className="body-copy">
+              Inspect real Polymarket order records separately from simulated
+              previews. Cancel and reconcile actions stay hidden until live
+              submission and reconciliation are implemented.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={realOrdersResponse?.source ?? "static_policy_gate"}
+              tone="neutral"
+            />
+            <StatusChip label={`${realOrders.length} orders`} tone="neutral" />
+          </div>
+        </div>
+        {!realOrdersResponse ? (
+          <EmptyState label="Real Polymarket order metadata is not available for this account." />
+        ) : realOrders.length === 0 ? (
+          <EmptyState label="No real Polymarket orders exist because live submission is still blocked." />
+        ) : (
+          <div className="table compact">
+            <div className="table-row table-head">
+              <span>Order</span>
+              <span>Requested</span>
+              <span>Filled</span>
+              <span>Provider</span>
+              <span>Status</span>
+              <span>Reconcile</span>
+            </div>
+            {realOrders.map((order) => (
+              <div className="table-row" key={order.id}>
+                <span>
+                  <strong>{order.outcomeLabel}</strong>
+                  <span>{order.marketQuestion}</span>
+                </span>
+                <span>
+                  {order.side} {order.size} @{" "}
+                  {formatPredictionMarketPrice(order.limitPrice)}
+                </span>
+                <span>
+                  {order.filledSize}
+                  <span>
+                    Avg {formatPredictionMarketPrice(order.averageFillPrice)}
+                  </span>
+                </span>
+                <span>{order.providerOrderId ?? "Not assigned"}</span>
+                <span>
+                  <StatusChip
+                    label={order.status}
+                    tone={getPredictionMarketRealOrderTone(order.status)}
+                  />
+                </span>
+                <span>{formatCredentialStatus(order.reconciliationStatus)}</span>
               </div>
             ))}
           </div>

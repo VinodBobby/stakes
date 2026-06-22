@@ -332,6 +332,22 @@ PredictionMarketSimulatedOrderSide = Literal["buy"]
 PredictionMarketSimulatedOrderType = Literal["limit"]
 PredictionMarketRealOrderPreviewStatus = Literal["blocked"]
 PredictionMarketRealOrderSubmitStatus = Literal["blocked"]
+PredictionMarketRealOrderStatus = Literal[
+    "pending",
+    "open",
+    "partially_filled",
+    "filled",
+    "canceled",
+    "rejected",
+    "failed",
+    "settlement_pending",
+]
+PredictionMarketOrderReconciliationStatus = Literal[
+    "not_started",
+    "pending",
+    "reconciled",
+    "unavailable",
+]
 PredictionMarketCredentialReadinessStatus = Literal[
     "not_configured",
     "pending_validation",
@@ -557,6 +573,45 @@ class CreatePredictionMarketRealOrderSubmitRequest(BaseModel):
 
     preview_id: str = Field(min_length=1)
     idempotency_key: str = Field(min_length=1)
+
+
+class PredictionMarketRealOrderResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    market_id: str
+    market_question: str
+    outcome_token_id: str
+    outcome_label: str
+    side: PredictionMarketSimulatedOrderSide
+    order_type: PredictionMarketSimulatedOrderType
+    size: float
+    limit_price: float
+    filled_size: float
+    average_fill_price: float | None
+    status: PredictionMarketRealOrderStatus
+    provider_order_id: str | None
+    provider_status: str | None
+    submitted_at: str | None
+    updated_at: str
+    cancel_supported: Literal[False]
+    reconciliation_status: PredictionMarketOrderReconciliationStatus
+    raw_payload_stored: Literal[False]
+
+
+class PredictionMarketRealOrderFiltersResponse(BaseModel):
+    market_id: str | None
+    status: PredictionMarketRealOrderStatus | None
+
+
+class PredictionMarketRealOrdersResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    source: Literal["static_policy_gate"]
+    raw_payload_stored: Literal[False]
+    generated_at: str
+    filters: PredictionMarketRealOrderFiltersResponse
+    orders: list[PredictionMarketRealOrderResponse]
 
 
 class PredictionMarketSecretRequirementResponse(BaseModel):
