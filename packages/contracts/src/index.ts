@@ -633,6 +633,32 @@ export type PredictionMarketOrderbookResponse = z.infer<
   typeof PredictionMarketOrderbookResponseSchema
 >;
 
+export const PredictionMarketOrderbookSyncGateStatusSchema =
+  z.enum(["blocked"]);
+export type PredictionMarketOrderbookSyncGateStatus = z.infer<
+  typeof PredictionMarketOrderbookSyncGateStatusSchema
+>;
+
+export const PredictionMarketOrderbookSyncGateResponseSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  marketId: z.string().min(1),
+  marketQuestion: z.string().min(1),
+  syncStatus: PredictionMarketOrderbookSyncGateStatusSchema,
+  syncAccepted: z.literal(false),
+  workerJobQueued: z.literal(false),
+  providerRequestAttempted: z.literal(false),
+  rawPayloadStored: z.literal(false),
+  source: z.literal("static_policy_gate"),
+  generatedAt: z.string().datetime(),
+  blockedReasonCodes: z.array(z.string().min(1)),
+  blockedReasons: z.array(z.string().min(1)),
+});
+export type PredictionMarketOrderbookSyncGateResponse = z.infer<
+  typeof PredictionMarketOrderbookSyncGateResponseSchema
+>;
+
 export const PredictionMarketSimulatedOrderSideSchema = z.enum(["buy"]);
 export type PredictionMarketSimulatedOrderSide = z.infer<
   typeof PredictionMarketSimulatedOrderSideSchema

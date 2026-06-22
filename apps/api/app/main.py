@@ -74,6 +74,7 @@ from app.prediction_market_integrations import (
 )
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
+    create_prediction_market_orderbook_sync_gate,
     create_prediction_market_position_sync_gate,
     create_prediction_market_real_order_cancel_gate,
     create_prediction_market_real_order_preview_gate,
@@ -149,6 +150,7 @@ from app.schemas import (
     PredictionMarketIntegrationSetupResponse,
     PredictionMarketOperationsReadinessResponse,
     PredictionMarketOrderbookResponse,
+    PredictionMarketOrderbookSyncGateResponse,
     PredictionMarketPositionsResponse,
     PredictionMarketPositionStatus,
     PredictionMarketPositionSyncGateResponse,
@@ -460,6 +462,24 @@ def prediction_market_orderbook(
     if orderbook is None:
         raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
     return orderbook
+
+
+@app.post(
+    "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/orderbook/sync",
+    response_model=PredictionMarketOrderbookSyncGateResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def create_prediction_market_orderbook_sync_gate_route(
+    platform_account_id: str,
+    market_id: str,
+) -> PredictionMarketOrderbookSyncGateResponse:
+    gate = create_prediction_market_orderbook_sync_gate(
+        platform_account_id=platform_account_id,
+        market_id=market_id,
+    )
+    if gate is None:
+        raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
+    return gate
 
 
 @app.get(

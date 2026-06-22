@@ -337,6 +337,7 @@ PredictionMarketResolutionStatus = Literal[
     "unknown",
 ]
 PredictionMarketResearchConfidence = Literal["low", "medium", "high"]
+PredictionMarketOrderbookSyncGateStatus = Literal["blocked"]
 PredictionMarketSimulatedOrderSide = Literal["buy"]
 PredictionMarketSimulatedOrderType = Literal["limit"]
 PredictionMarketRealOrderPreviewStatus = Literal["blocked"]
@@ -519,6 +520,23 @@ class PredictionMarketOrderbookResponse(BaseModel):
     raw_payload_stored: Literal[False]
     generated_at: str
     outcomes: list[PredictionMarketOutcomeOrderbookResponse]
+
+
+class PredictionMarketOrderbookSyncGateResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    market_id: str
+    market_question: str
+    sync_status: PredictionMarketOrderbookSyncGateStatus
+    sync_accepted: Literal[False]
+    worker_job_queued: Literal[False]
+    provider_request_attempted: Literal[False]
+    raw_payload_stored: Literal[False]
+    source: Literal["static_policy_gate"]
+    generated_at: str
+    blocked_reason_codes: list[str]
+    blocked_reasons: list[str]
 
 
 class PredictionMarketSimulatedOrderPreviewResponse(BaseModel):

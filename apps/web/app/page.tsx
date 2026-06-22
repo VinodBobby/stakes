@@ -30,6 +30,7 @@ import type {
   PredictionMarketIntegrationSetup,
   PredictionMarketOperationsReadinessResponse,
   PredictionMarketOrderbookResponse,
+  PredictionMarketOrderbookSyncGateResponse,
   PredictionMarketPositionsResponse,
   PredictionMarketPositionSyncGateResponse,
   PredictionMarketPositionStatus,
@@ -3524,6 +3525,15 @@ export default function Home() {
     setPredictionMarketOrderbookState(response);
   }
 
+  async function createPredictionMarketOrderbookSyncGate(marketId: string) {
+    if (!activeAccount) return null;
+    return stakesApi.createPredictionMarketOrderbookSyncGate(
+      activeAccount.id,
+      marketId,
+      sessionToken,
+    );
+  }
+
   async function createPredictionMarketSimulatedOrderPreview(
     body: CreatePredictionMarketSimulatedOrderPreviewRequest,
   ) {
@@ -4358,6 +4368,9 @@ export default function Home() {
                     createPredictionMarketSimulatedOrderPreview
                   }
                   onCreateRiskEvaluation={createPredictionMarketRiskEvaluation}
+                  onCreateOrderbookSyncGate={
+                    createPredictionMarketOrderbookSyncGate
+                  }
                   onLoadDetail={loadPredictionMarketDetail}
                   onLoadOrderbook={loadPredictionMarketOrderbook}
                   onRemoveFromWatchlist={removePredictionMarketWatchlistItem}
@@ -10902,6 +10915,7 @@ function PredictionMarketsScreen({
   onCreateRealOrderPreviewGate,
   onCreateRealOrderSubmitGate,
   onCreateRiskEvaluation,
+  onCreateOrderbookSyncGate,
   onCreateSimulatedOrderPreview,
   onLoadDetail,
   onLoadOrderbook,
@@ -10946,6 +10960,9 @@ function PredictionMarketsScreen({
   onCreateRiskEvaluation: (
     body: CreatePredictionMarketRiskEvaluationRequest,
   ) => Promise<PredictionMarketRiskEvaluationResponse | null>;
+  onCreateOrderbookSyncGate: (
+    marketId: string,
+  ) => Promise<PredictionMarketOrderbookSyncGateResponse | null>;
   onCreateSimulatedOrderPreview: (
     body: CreatePredictionMarketSimulatedOrderPreviewRequest,
   ) => Promise<void>;
@@ -10998,6 +11015,8 @@ function PredictionMarketsScreen({
     useState(false);
   const [isCheckingRealReconciliationGate, setIsCheckingRealReconciliationGate] =
     useState(false);
+  const [isCheckingOrderbookSyncGate, setIsCheckingOrderbookSyncGate] =
+    useState(false);
   const [isCheckingPositionSyncGate, setIsCheckingPositionSyncGate] =
     useState(false);
   const [isCheckingResolutionSyncGate, setIsCheckingResolutionSyncGate] =
@@ -11009,6 +11028,9 @@ function PredictionMarketsScreen({
   const [searchError, setSearchError] = useState("");
   const [detailError, setDetailError] = useState("");
   const [orderbookError, setOrderbookError] = useState("");
+  const [orderbookSyncGateError, setOrderbookSyncGateError] = useState("");
+  const [orderbookSyncGateResult, setOrderbookSyncGateResult] =
+    useState<PredictionMarketOrderbookSyncGateResponse | null>(null);
   const [simulationError, setSimulationError] = useState("");
   const [riskEvaluationError, setRiskEvaluationError] = useState("");
   const [riskEvaluationResult, setRiskEvaluationResult] =
@@ -11153,6 +11175,25 @@ function PredictionMarketsScreen({
       );
     } finally {
       setLoadingOrderbookMarketId("");
+    }
+  }
+
+  async function checkOrderbookSyncGate() {
+    if (!selectedMarket) return;
+
+    setIsCheckingOrderbookSyncGate(true);
+    setOrderbookSyncGateError("");
+    try {
+      const result = await onCreateOrderbookSyncGate(selectedMarket.marketId);
+      setOrderbookSyncGateResult(result);
+    } catch (error) {
+      setOrderbookSyncGateError(
+        error instanceof Error
+          ? error.message
+          : "Unable to check prediction market orderbook sync gate.",
+      );
+    } finally {
+      setIsCheckingOrderbookSyncGate(false);
     }
   }
 
@@ -13293,11 +13334,71 @@ function PredictionMarketsScreen({
                     ? "Refreshing"
                     : "Refresh orderbook"}
                 </button>
+                <button
+                  className="secondary-action"
+                  disabled={isCheckingOrderbookSyncGate}
+                  onClick={() => void checkOrderbookSyncGate()}
+                  type="button"
+                >
+                  {isCheckingOrderbookSyncGate
+                    ? "Checking sync"
+                    : "Check sync gate"}
+                </button>
               </div>
             </div>
             {orderbookError && (
               <div className="form-status">
                 Orderbook failed: {orderbookError}
+              </div>
+            )}
+            {orderbookSyncGateError && (
+              <div className="form-status">
+                Orderbook sync gate failed: {orderbookSyncGateError}
+              </div>
+            )}
+            {orderbookSyncGateResult && (
+              <div className="stack">
+                <div className="table compact">
+                  <div className="table-row table-head">
+                    <span>Orderbook sync gate</span>
+                    <span>Status</span>
+                    <span>Provider call</span>
+                    <span>Worker job</span>
+                    <span>Accepted</span>
+                  </div>
+                  <div className="table-row">
+                    <span>
+                      <strong>{orderbookSyncGateResult.marketId}</strong>
+                      <span>{orderbookSyncGateResult.source}</span>
+                    </span>
+                    <span>
+                      <StatusChip
+                        label={orderbookSyncGateResult.syncStatus}
+                        tone="danger"
+                      />
+                    </span>
+                    <span>
+                      {orderbookSyncGateResult.providerRequestAttempted
+                        ? "Attempted"
+                        : "Not attempted"}
+                    </span>
+                    <span>
+                      {orderbookSyncGateResult.workerJobQueued
+                        ? "Queued"
+                        : "Not queued"}
+                    </span>
+                    <span>
+                      {orderbookSyncGateResult.syncAccepted
+                        ? "Accepted"
+                        : "Blocked"}
+                    </span>
+                  </div>
+                </div>
+                <div className="data-list wide">
+                  {orderbookSyncGateResult.blockedReasonCodes.map((code) => (
+                    <span key={code}>{code}</span>
+                  ))}
+                </div>
               </div>
             )}
             {!selectedOrderbook ? (

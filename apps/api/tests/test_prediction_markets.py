@@ -4,6 +4,7 @@ from unittest.mock import patch
 from app.main import app
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
+    create_prediction_market_orderbook_sync_gate,
     create_prediction_market_position_sync_gate,
     create_prediction_market_real_order_cancel_gate,
     create_prediction_market_real_order_preview_gate,
@@ -167,6 +168,46 @@ class PredictionMarketSearchTests(unittest.TestCase):
         )
 
         self.assertIsNone(response)
+
+    def test_prediction_market_orderbook_sync_gate_is_blocked(self) -> None:
+        response = create_prediction_market_orderbook_sync_gate(
+            platform_account_id="platform-account-id",
+            market_id="mkt-fed-cut-september-2026",
+        )
+
+        self.assertIsNotNone(response)
+        if response is None:
+            return
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.market_id, "mkt-fed-cut-september-2026")
+        self.assertEqual(response.sync_status, "blocked")
+        self.assertFalse(response.sync_accepted)
+        self.assertFalse(response.worker_job_queued)
+        self.assertFalse(response.provider_request_attempted)
+        self.assertFalse(response.raw_payload_stored)
+        self.assertEqual(response.source, "static_policy_gate")
+        self.assertIn(
+            "ORDERBOOK_SYNC_WORKER_NOT_IMPLEMENTED",
+            response.blocked_reason_codes,
+        )
+
+    def test_prediction_market_orderbook_sync_gate_route_is_blocked(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.post(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+            "prediction-markets/markets/mkt-fed-cut-september-2026/orderbook/sync",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["market_id"], "mkt-fed-cut-september-2026")
+        self.assertEqual(body["sync_status"], "blocked")
+        self.assertFalse(body["sync_accepted"])
+        self.assertFalse(body["worker_job_queued"])
+        self.assertFalse(body["provider_request_attempted"])
+        self.assertFalse(body["raw_payload_stored"])
 
     def test_prediction_market_credential_readiness_is_metadata_only(self) -> None:
         response = get_prediction_market_credential_readiness(

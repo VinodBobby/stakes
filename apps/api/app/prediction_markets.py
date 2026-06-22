@@ -19,6 +19,7 @@ from app.schemas import (
     PredictionMarketOperationsRequiredFor,
     PredictionMarketOrderbookLevelResponse,
     PredictionMarketOrderbookResponse,
+    PredictionMarketOrderbookSyncGateResponse,
     PredictionMarketOutcomeOrderbookResponse,
     PredictionMarketOutcomeResponse,
     PredictionMarketPositionFiltersResponse,
@@ -266,6 +267,42 @@ def get_prediction_market_orderbook(
         outcomes=[
             _build_outcome_orderbook(market, outcome)
             for outcome in market.outcomes
+        ],
+    )
+
+
+def create_prediction_market_orderbook_sync_gate(
+    platform_account_id: str,
+    market_id: str,
+) -> PredictionMarketOrderbookSyncGateResponse | None:
+    market = _find_market(market_id)
+    if market is None:
+        return None
+    return PredictionMarketOrderbookSyncGateResponse(
+        id=f"orderbook-sync-blocked-{platform_account_id[:8]}-{market.market_id}",
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        market_id=market.market_id,
+        market_question=market.market_question,
+        sync_status="blocked",
+        sync_accepted=False,
+        worker_job_queued=False,
+        provider_request_attempted=False,
+        raw_payload_stored=False,
+        source="static_policy_gate",
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        blocked_reason_codes=[
+            "ORDERBOOK_SYNC_WORKER_NOT_IMPLEMENTED",
+            "ORDERBOOK_CACHE_PERSISTENCE_NOT_IMPLEMENTED",
+            "PROVIDER_REQUEST_RECORDING_NOT_IMPLEMENTED",
+        ],
+        blocked_reasons=[
+            "Selective Polymarket orderbook sync worker support is not implemented.",
+            "Orderbook snapshot cache persistence is not implemented.",
+            (
+                "Provider request metadata recording is not implemented for "
+                "orderbook sync."
+            ),
         ],
     )
 
