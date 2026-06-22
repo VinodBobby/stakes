@@ -291,6 +291,40 @@ BrokerCapability = Literal[
 ]
 
 
+PredictionMarketCapability = Literal[
+    "market_discovery",
+    "market_data",
+    "orderbook_read",
+    "watchlist",
+    "simulated_trading",
+    "credential_storage",
+    "credential_validation",
+    "geoblock_check",
+    "order_preview",
+    "order_submit",
+    "order_cancel",
+    "position_sync",
+    "resolution_sync",
+    "redeem",
+]
+
+
+class PredictionMarketIntegrationSetupResponse(BaseModel):
+    provider: Literal["polymarket"]
+    label: str
+    venue_type: Literal["prediction_market"]
+    trading_scope: str
+    supported_environments: list[Literal["public", "live"]]
+    supported_collateral_currencies: list[str]
+    supported_asset_classes: list[str]
+    capabilities: list[PredictionMarketCapability]
+    execution_status: Literal["read_only", "disabled", "enabled"]
+    official_docs_url: str
+    required_fields: list[BrokerCredentialFieldResponse]
+    setup_steps: list[str]
+    limitations: list[str]
+
+
 class BrokerIntegrationSetupResponse(BaseModel):
     provider: Literal["alpaca", "schwab", "robinhood"]
     label: str

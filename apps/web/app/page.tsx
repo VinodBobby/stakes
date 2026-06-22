@@ -19,6 +19,8 @@ import type {
   JobStatus,
   PaperOrder,
   PortfolioSnapshot,
+  PredictionMarketCapability,
+  PredictionMarketIntegrationSetup,
   ProviderRequestMetadata,
   PortfolioHolding,
   ProfileType,
@@ -72,6 +74,7 @@ type ScreenId =
   | "connected-accounts"
   | "portfolio-snapshots"
   | "research-management"
+  | "prediction-markets"
   | "execution-management"
   | "operations-management"
   | "ai-foundry"
@@ -453,6 +456,11 @@ const screenTemplates: ScreenTemplate[] = [
   {
     id: "research-management",
     label: "Research Management",
+    group: "Research",
+  },
+  {
+    id: "prediction-markets",
+    label: "Prediction Markets",
     group: "Research",
   },
   {
@@ -1858,6 +1866,60 @@ const defaultBrokerIntegrationSetups: BrokerIntegrationSetup[] = [
   },
 ];
 
+const predictionMarketCapabilityLabels: Record<
+  PredictionMarketCapability,
+  string
+> = {
+  market_discovery: "Market discovery",
+  market_data: "Market data",
+  orderbook_read: "Order book read",
+  watchlist: "Watchlist",
+  simulated_trading: "Simulated trading",
+  credential_storage: "Credential storage",
+  credential_validation: "Credential validation",
+  geoblock_check: "Geoblock check",
+  order_preview: "Order preview",
+  order_submit: "Order submit",
+  order_cancel: "Order cancel",
+  position_sync: "Position sync",
+  resolution_sync: "Resolution sync",
+  redeem: "Redeem",
+};
+
+const defaultPredictionMarketIntegrationSetups: PredictionMarketIntegrationSetup[] =
+  [
+    {
+      provider: "polymarket",
+      label: "Polymarket",
+      venueType: "prediction_market",
+      tradingScope:
+        "Read-only prediction market intelligence for events, outcome tokens, order books, and future controlled execution workflows.",
+      supportedEnvironments: ["public", "live"],
+      supportedCollateralCurrencies: ["pUSD", "USDC"],
+      supportedAssetClasses: ["prediction_market"],
+      capabilities: [
+        "market_discovery",
+        "market_data",
+        "orderbook_read",
+        "geoblock_check",
+      ],
+      executionStatus: "read_only",
+      officialDocsUrl: "https://docs.polymarket.com/",
+      requiredFields: [],
+      setupSteps: [
+        "Browse public market data without credentials.",
+        "Keep any future CLOB API credentials and signer material server-side only.",
+        "Complete compliance, geoblock, custody, audit, and kill-switch gates before enabling order placement.",
+      ],
+      limitations: [
+        "Real order placement is disabled in Stakes.",
+        "Credential storage is not enabled for Polymarket yet.",
+        "Prediction market positions are separate from the current stock/cash portfolio model.",
+        "Polymarket geographic restrictions must be checked before any future trading workflow.",
+      ],
+    },
+  ];
+
 function getBrokerProviderLabel(provider: BrokerProvider) {
   return brokerProviderLabels[provider] ?? provider;
 }
@@ -2487,6 +2549,12 @@ export default function Home() {
   const [brokerIntegrationSetups, setBrokerIntegrationSetups] = useState<
     BrokerIntegrationSetup[]
   >(defaultBrokerIntegrationSetups);
+  const [
+    predictionMarketIntegrationSetups,
+    setPredictionMarketIntegrationSetups,
+  ] = useState<PredictionMarketIntegrationSetup[]>(
+    defaultPredictionMarketIntegrationSetups,
+  );
   const [accountPortfolioSnapshotsState, setAccountPortfolioSnapshotsState] =
     useState<PortfolioSnapshot[]>([]);
   const [accountBacktestsState, setAccountBacktestsState] = useState<Backtest[]>(
@@ -2540,6 +2608,9 @@ export default function Home() {
       const brokerIntegrationsRequest = stakesApi
         .brokerIntegrations(token)
         .catch(() => defaultBrokerIntegrationSetups);
+      const predictionMarketIntegrationsRequest = stakesApi
+        .predictionMarketIntegrations(token)
+        .catch(() => defaultPredictionMarketIntegrationSetups);
       const brokerCredentialsRequest = stakesApi
         .brokerCredentials(accountId, token)
         .catch(() => [] as BrokerCredential[]);
@@ -2551,6 +2622,7 @@ export default function Home() {
         users,
         connectedAccountRows,
         brokerIntegrationRows,
+        predictionMarketIntegrationRows,
         brokerCredentialRows,
         currentPortfolio,
         portfolioSnapshotRows,
@@ -2573,6 +2645,7 @@ export default function Home() {
         stakesApi.platformAccountUsers(accountId, token),
         stakesApi.connectedAccounts(accountId, token),
         brokerIntegrationsRequest,
+        predictionMarketIntegrationsRequest,
         brokerCredentialsRequest,
         stakesApi.currentPortfolio(accountId, token),
         stakesApi.portfolioSnapshots(accountId, token),
@@ -2598,6 +2671,7 @@ export default function Home() {
         connectedAccountsFromApi(connectedAccountRows, currentPortfolio),
       );
       setBrokerIntegrationSetups(brokerIntegrationRows);
+      setPredictionMarketIntegrationSetups(predictionMarketIntegrationRows);
       setAccountBrokerCredentialsState(brokerCredentialRows);
       setAccountPortfolioSnapshotsState(portfolioSnapshotRows);
       setStrategies(strategyRows as Strategy[]);
@@ -2626,6 +2700,7 @@ export default function Home() {
       setActiveAccountState(null);
       setAccountUsers([]);
       setAccountConnectedAccountsState([]);
+      setPredictionMarketIntegrationSetups(defaultPredictionMarketIntegrationSetups);
       setAccountBrokerCredentialsState([]);
       setAccountPortfolioSnapshotsState([]);
       setStrategies([]);
@@ -3946,6 +4021,11 @@ export default function Home() {
                   progressLastUpdatedAt={progressLastUpdatedAt}
                   progressPollError={progressPollError}
                   strategies={accountStrategies}
+                />
+              )}
+              {activeScreenId === "prediction-markets" && (
+                <PredictionMarketsScreen
+                  integrationSetups={predictionMarketIntegrationSetups}
                 />
               )}
               {activeScreenId === "strategy-registry" && (
@@ -10303,6 +10383,135 @@ function PortfolioSnapshotsScreen({
             )),
           )}
         </div>
+      </section>
+    </div>
+  );
+}
+
+function PredictionMarketsScreen({
+  integrationSetups,
+}: {
+  integrationSetups: PredictionMarketIntegrationSetup[];
+}) {
+  const polymarketSetup =
+    integrationSetups.find((setup) => setup.provider === "polymarket") ??
+    defaultPredictionMarketIntegrationSetups[0];
+  const executionTone =
+    polymarketSetup.executionStatus === "enabled"
+      ? "good"
+      : polymarketSetup.executionStatus === "read_only"
+        ? "warn"
+        : "danger";
+
+  return (
+    <div className="stack">
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Prediction Markets</h3>
+            <p className="body-copy">
+              Polymarket is available as a separate venue for read-only market
+              intelligence. Execution stays disabled until custody, compliance,
+              geoblock, audit, and kill-switch gates are implemented.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={formatCredentialStatus(polymarketSetup.executionStatus)}
+              tone={executionTone}
+            />
+            <StatusChip label={polymarketSetup.label} tone="neutral" />
+          </div>
+        </div>
+        <div className="metric-grid">
+          <Metric
+            label="Venue type"
+            value={polymarketSetup.venueType.replace(/_/g, " ")}
+          />
+          <Metric
+            label="Environments"
+            value={polymarketSetup.supportedEnvironments.join(" / ")}
+          />
+          <Metric
+            label="Collateral"
+            value={polymarketSetup.supportedCollateralCurrencies.join(" / ")}
+          />
+          <Metric
+            label="Capabilities"
+            value={`${polymarketSetup.capabilities.length}`}
+          />
+        </div>
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Polymarket Capability Map</h3>
+            <p className="body-copy">
+              These are provider capabilities exposed by the backend registry.
+              Order submission and credential storage are intentionally absent
+              in this first slice.
+            </p>
+          </div>
+          <a
+            className="secondary-action"
+            href={polymarketSetup.officialDocsUrl}
+            rel="noreferrer"
+            target="_blank"
+          >
+            Open docs
+          </a>
+        </div>
+        {polymarketSetup.capabilities.length === 0 ? (
+          <EmptyState label="No prediction market capabilities are registered yet." />
+        ) : (
+          <div className="table compact">
+            <div className="table-row table-head">
+              <span>Capability</span>
+              <span>Status</span>
+            </div>
+            {polymarketSetup.capabilities.map((capability) => (
+              <div className="table-row" key={capability}>
+                <span>{predictionMarketCapabilityLabels[capability]}</span>
+                <span>
+                  <StatusChip label="Read-only" tone="good" />
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Activation Guardrails</h3>
+            <p className="body-copy">
+              Real Polymarket order workflows remain out of scope until these
+              constraints are resolved.
+            </p>
+          </div>
+          <StatusChip label="Execution blocked" tone="danger" />
+        </div>
+        <div className="table compact">
+          <div className="table-row table-head">
+            <span>Step</span>
+            <span>Requirement</span>
+          </div>
+          {polymarketSetup.setupSteps.map((step, index) => (
+            <div className="table-row" key={step}>
+              <span>{index + 1}</span>
+              <span>{step}</span>
+            </div>
+          ))}
+        </div>
+        {polymarketSetup.limitations.length > 0 && (
+          <div className="status-stack">
+            {polymarketSetup.limitations.map((limitation) => (
+              <StatusChip key={limitation} label={limitation} tone="warn" />
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

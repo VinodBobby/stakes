@@ -28,6 +28,7 @@ import type {
   PaperOrder,
   PaperOrderPreview,
   PortfolioSnapshot,
+  PredictionMarketIntegrationSetup,
   SingleStockDecision,
   StrategyComparisonItem,
   StrategyVersion,
@@ -396,6 +397,11 @@ export const stakesApi = {
     ),
   brokerIntegrations: (token?: string | null) =>
     apiFetch<BrokerIntegrationSetup[]>("/broker-integrations", { token }),
+  predictionMarketIntegrations: (token?: string | null) =>
+    apiFetch<PredictionMarketIntegrationSetup[]>(
+      "/prediction-market-integrations",
+      { token },
+    ),
   brokerCredentials: (accountId: string, token?: string | null) =>
     apiFetch<BrokerCredential[]>(
       `/accounts/${accountId}/broker-credentials`,

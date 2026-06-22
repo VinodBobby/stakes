@@ -69,6 +69,9 @@ from app.portfolio import (
     refresh_broker_credential_portfolio,
     sample_current_portfolio,
 )
+from app.prediction_market_integrations import (
+    list_prediction_market_integration_setups,
+)
 from app.rbac import Role, require_account_access, require_account_role
 from app.robinhood_crypto import discover_robinhood_crypto_accounts
 from app.schemas import (
@@ -109,6 +112,7 @@ from app.schemas import (
     PaperOrderResponse,
     PlatformAccountResponse,
     PortfolioSnapshotResponse,
+    PredictionMarketIntegrationSetupResponse,
     ProviderRequestResponse,
     ReadinessResponse,
     RetentionPolicyResponse,
@@ -332,6 +336,16 @@ def connected_accounts(
 )
 def broker_integrations() -> list[BrokerIntegrationSetupResponse]:
     return list_broker_integration_setups()
+
+
+@app.get(
+    "/prediction-market-integrations",
+    response_model=list[PredictionMarketIntegrationSetupResponse],
+)
+def prediction_market_integrations() -> (
+    list[PredictionMarketIntegrationSetupResponse]
+):
+    return list_prediction_market_integration_setups()
 
 
 @app.post(

@@ -438,6 +438,59 @@ export const BrokerCapabilitySchema = z.enum([
 ]);
 export type BrokerCapability = z.infer<typeof BrokerCapabilitySchema>;
 
+export const PredictionMarketVenueProviderSchema = z.enum(["polymarket"]);
+export type PredictionMarketVenueProvider = z.infer<
+  typeof PredictionMarketVenueProviderSchema
+>;
+
+export const PredictionMarketCapabilitySchema = z.enum([
+  "market_discovery",
+  "market_data",
+  "orderbook_read",
+  "watchlist",
+  "simulated_trading",
+  "credential_storage",
+  "credential_validation",
+  "geoblock_check",
+  "order_preview",
+  "order_submit",
+  "order_cancel",
+  "position_sync",
+  "resolution_sync",
+  "redeem",
+]);
+export type PredictionMarketCapability = z.infer<
+  typeof PredictionMarketCapabilitySchema
+>;
+
+export const PredictionMarketExecutionStatusSchema = z.enum([
+  "read_only",
+  "disabled",
+  "enabled",
+]);
+export type PredictionMarketExecutionStatus = z.infer<
+  typeof PredictionMarketExecutionStatusSchema
+>;
+
+export const PredictionMarketIntegrationSetupSchema = z.object({
+  provider: PredictionMarketVenueProviderSchema,
+  label: z.string().min(1),
+  venueType: z.literal("prediction_market"),
+  tradingScope: z.string().min(1),
+  supportedEnvironments: z.array(z.enum(["public", "live"])),
+  supportedCollateralCurrencies: z.array(z.string().min(1)),
+  supportedAssetClasses: z.array(z.string().min(1)),
+  capabilities: z.array(PredictionMarketCapabilitySchema),
+  executionStatus: PredictionMarketExecutionStatusSchema,
+  officialDocsUrl: z.string().url(),
+  requiredFields: z.array(BrokerCredentialFieldSchema),
+  setupSteps: z.array(z.string().min(1)),
+  limitations: z.array(z.string().min(1)),
+});
+export type PredictionMarketIntegrationSetup = z.infer<
+  typeof PredictionMarketIntegrationSetupSchema
+>;
+
 export const BrokerIntegrationSetupSchema = z.object({
   provider: BrokerProviderSchema,
   label: z.string().min(1),
