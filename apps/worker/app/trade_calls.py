@@ -7,6 +7,29 @@ from app.jobs import WorkerJobEnvelope
 
 TRADE_CALL_JOB_KIND = "verified_trade_call"
 SUPPORTED_US_SYMBOL_PATTERN = re.compile(r"^[A-Z]{1,5}$")
+RETRYABLE_VERIFIER_FIELDS = frozenset(
+    {
+        "data_freshness",
+        "market_data",
+        "provider_request",
+        "source_traceability",
+    }
+)
+
+
+class VerifiedTradeCallPayloadError(ValueError):
+    """Non-retryable verified trade-call payload validation failure."""
+
+
+class RetryableTradeCallVerificationError(RuntimeError):
+    """Retryable verifier failure caused by transient source fields."""
+
+    def __init__(self, fields: list[str]) -> None:
+        self.fields = fields
+        super().__init__(
+            "Retryable verified trade call verifier fields failed: "
+            f"{', '.join(fields)}"
+        )
 
 
 def is_verified_trade_call_job(envelope: WorkerJobEnvelope) -> bool:
@@ -20,9 +43,13 @@ def build_verified_trade_call_job_result(
     envelope: WorkerJobEnvelope,
 ) -> dict[str, Any]:
     if envelope.job_name != "strategy_validation":
-        raise ValueError("Verified trade call jobs must use strategy_validation")
+        raise VerifiedTradeCallPayloadError(
+            "Verified trade call jobs must use strategy_validation"
+        )
     if envelope.payload.get("kind") != TRADE_CALL_JOB_KIND:
-        raise ValueError("Worker job payload is not a verified trade call")
+        raise VerifiedTradeCallPayloadError(
+            "Worker job payload is not a verified trade call"
+        )
 
     ticker = _required_symbol(envelope.payload.get("ticker"))
     run_id = _required_str(envelope.payload, "run_id")
@@ -38,6 +65,9 @@ def build_verified_trade_call_job_result(
     require_human_approval = bool(
         envelope.payload.get("require_human_approval", True)
     )
+    retryable_verifier_fields = _retryable_verifier_fields(envelope.payload)
+    if retryable_verifier_fields:
+        raise RetryableTradeCallVerificationError(retryable_verifier_fields)
 
     return {
         "kind": TRADE_CALL_JOB_KIND,
@@ -64,42 +94,80 @@ def build_verified_trade_call_job_result(
 def _required_str(payload: dict[str, Any], key: str) -> str:
     value = payload.get(key)
     if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"Verified trade call payload is missing {key}")
+        raise VerifiedTradeCallPayloadError(
+            f"Verified trade call payload is missing {key}"
+        )
     return value.strip()
 
 
 def _required_symbol(value: object) -> str:
     if not isinstance(value, str):
-        raise ValueError("Verified trade call payload is missing ticker")
+        raise VerifiedTradeCallPayloadError(
+            "Verified trade call payload is missing ticker"
+        )
     ticker = value.strip().upper()
     if not SUPPORTED_US_SYMBOL_PATTERN.fullmatch(ticker):
-        raise ValueError("Verified trade call ticker must be a US equity or ETF")
+        raise VerifiedTradeCallPayloadError(
+            "Verified trade call ticker must be a US equity or ETF"
+        )
     return ticker
 
 
 def _literal(payload: dict[str, Any], key: str, allowed: set[str]) -> str:
     value = _required_str(payload, key)
     if value not in allowed:
-        raise ValueError(f"Verified trade call payload has unsupported {key}")
+        raise VerifiedTradeCallPayloadError(
+            f"Verified trade call payload has unsupported {key}"
+        )
     return value
 
 
 def _positive_float(payload: dict[str, Any], key: str) -> float:
     value = payload.get(key)
     if not isinstance(value, int | float) or value <= 0:
-        raise ValueError(f"Verified trade call payload has invalid {key}")
+        raise VerifiedTradeCallPayloadError(
+            f"Verified trade call payload has invalid {key}"
+        )
     return float(value)
 
 
 def _non_negative_float(payload: dict[str, Any], key: str) -> float:
     value = payload.get(key)
     if not isinstance(value, int | float) or value < 0:
-        raise ValueError(f"Verified trade call payload has invalid {key}")
+        raise VerifiedTradeCallPayloadError(
+            f"Verified trade call payload has invalid {key}"
+        )
     return float(value)
 
 
 def _non_negative_int(payload: dict[str, Any], key: str) -> int:
     value = payload.get(key)
     if not isinstance(value, int) or value < 0:
-        raise ValueError(f"Verified trade call payload has invalid {key}")
+        raise VerifiedTradeCallPayloadError(
+            f"Verified trade call payload has invalid {key}"
+        )
     return value
+
+
+def _retryable_verifier_fields(payload: dict[str, Any]) -> list[str]:
+    value = payload.get("retryable_verifier_fields", [])
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise VerifiedTradeCallPayloadError(
+            "Verified trade call retryable verifier fields must be a list"
+        )
+
+    fields: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise VerifiedTradeCallPayloadError(
+                "Verified trade call retryable verifier field must be a string"
+            )
+        field = item.strip()
+        if field not in RETRYABLE_VERIFIER_FIELDS:
+            raise VerifiedTradeCallPayloadError(
+                "Verified trade call retryable verifier field is unsupported"
+            )
+        fields.append(field)
+    return fields

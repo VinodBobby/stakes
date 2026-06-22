@@ -230,6 +230,7 @@ class VerifiedTradeCallJob:
     max_spread_pct: float = 0.5
     minimum_liquidity: int = 1_000_000
     require_human_approval: bool = True
+    retryable_verifier_fields: tuple[str, ...] = ()
 
     def request_key(self) -> str:
         return (
@@ -238,7 +239,7 @@ class VerifiedTradeCallJob:
         )
 
     def payload(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "kind": "verified_trade_call",
             "run_id": self.run_id,
             "ticker": self.ticker.upper(),
@@ -250,3 +251,8 @@ class VerifiedTradeCallJob:
             "minimum_liquidity": self.minimum_liquidity,
             "require_human_approval": self.require_human_approval,
         }
+        if self.retryable_verifier_fields:
+            payload["retryable_verifier_fields"] = list(
+                self.retryable_verifier_fields
+            )
+        return payload

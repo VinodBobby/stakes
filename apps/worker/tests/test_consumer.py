@@ -383,7 +383,114 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(store.records["request-key"].status, "failed")
         self.assertEqual(len(client.dead_letters), 1)
         dead_letter = json.loads(client.dead_letters[0][1])
-        self.assertEqual(dead_letter["error_type"], "ValueError")
+        self.assertEqual(dead_letter["error_type"], "VerifiedTradeCallPayloadError")
+
+    def test_invalid_verified_trade_call_job_is_not_retried(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:strategy_validation",
+                    json.dumps(
+                        {
+                            "id": "job-1",
+                            "job_name": "strategy_validation",
+                            "request_key": "request-key",
+                            "platform_account_id": "platform-account-id",
+                            "requested_by_user_id": "user-id",
+                            "trace_id": "trace-id",
+                            "payload": {
+                                "kind": "verified_trade_call",
+                                "run_id": "tc-platform-account-id-bad-20260621",
+                                "ticker": "BAD!",
+                                "timeframe": "swing",
+                                "strategy_type": "long_only",
+                                "minimum_rr": 2,
+                                "risk_per_trade_pct": 0.5,
+                                "max_spread_pct": 0.5,
+                                "minimum_liquidity": 1_000_000,
+                                "require_human_approval": True,
+                            },
+                        }
+                    ),
+                )
+            ]
+        )
+        store = MemoryWorkerJobStore()
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:strategy_validation"],
+            handlers=default_job_handlers(test_logger()),
+            poll_timeout_seconds=1,
+            max_attempts=3,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(store.records["request-key"].status, "failed")
+        self.assertEqual(store.records["request-key"].attempts, 1)
+        self.assertEqual(client.items, [])
+        self.assertEqual(len(client.dead_letters), 1)
+
+    def test_retryable_verified_trade_call_verifier_failure_requeues(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:strategy_validation",
+                    json.dumps(
+                        {
+                            "id": "job-1",
+                            "job_name": "strategy_validation",
+                            "request_key": "request-key",
+                            "platform_account_id": "platform-account-id",
+                            "requested_by_user_id": "user-id",
+                            "trace_id": "trace-id",
+                            "payload": {
+                                "kind": "verified_trade_call",
+                                "run_id": "tc-platform-account-id-nvda-20260621",
+                                "ticker": "NVDA",
+                                "timeframe": "swing",
+                                "strategy_type": "long_only",
+                                "minimum_rr": 2,
+                                "risk_per_trade_pct": 0.5,
+                                "max_spread_pct": 0.5,
+                                "minimum_liquidity": 1_000_000,
+                                "require_human_approval": True,
+                                "retryable_verifier_fields": ["market_data"],
+                            },
+                        }
+                    ),
+                )
+            ]
+        )
+        store = MemoryWorkerJobStore()
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:strategy_validation"],
+            handlers=default_job_handlers(test_logger()),
+            poll_timeout_seconds=1,
+            max_attempts=2,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(store.records["request-key"].status, "queued")
+        self.assertEqual(store.records["request-key"].attempts, 1)
+        self.assertEqual(len(client.items), 1)
+        self.assertEqual(json.loads(client.items[0][1])["attempts"], 1)
+        self.assertEqual(client.dead_letters, [])
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(store.records["request-key"].status, "failed")
+        self.assertEqual(store.records["request-key"].attempts, 2)
+        self.assertEqual(len(client.dead_letters), 1)
+        dead_letter = json.loads(client.dead_letters[0][1])
+        self.assertEqual(
+            dead_letter["error_type"],
+            "RetryableTradeCallVerificationError",
+        )
 
     def test_locked_job_is_skipped(self) -> None:
         handled: list[str] = []

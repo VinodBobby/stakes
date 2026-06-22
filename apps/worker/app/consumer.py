@@ -18,6 +18,7 @@ from app.jobs import (
 )
 from app.kill_switch import KillSwitchActiveError, KillSwitchGuard
 from app.trade_calls import (
+    VerifiedTradeCallPayloadError,
     build_verified_trade_call_job_result,
     is_verified_trade_call_job,
 )
@@ -236,6 +237,7 @@ class RedisQueueConsumer:
         attempts = envelope.attempts + 1
         final = (
             isinstance(error, KillSwitchActiveError)
+            or isinstance(error, VerifiedTradeCallPayloadError)
             or attempts >= self.max_attempts
         )
         if self.job_store is not None:

@@ -229,6 +229,7 @@ class JobContextTests(unittest.TestCase):
             run_id="tc-platform-account-id-nvda-20260621",
             ticker="nvda",
             minimum_rr=2.5,
+            retryable_verifier_fields=("market_data",),
         )
 
         self.assertEqual(job.context.queue_name(), "stakes:strategy_validation")
@@ -250,5 +251,6 @@ class JobContextTests(unittest.TestCase):
                 "max_spread_pct": 0.5,
                 "minimum_liquidity": 1_000_000,
                 "require_human_approval": True,
+                "retryable_verifier_fields": ["market_data"],
             },
         )
