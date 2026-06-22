@@ -21,6 +21,7 @@ import type {
   PortfolioSnapshot,
   PredictionMarketCapability,
   CreatePredictionMarketSimulatedOrderPreviewRequest,
+  PredictionMarketComplianceGateResponse,
   PredictionMarketCredentialReadinessResponse,
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
@@ -2572,6 +2573,10 @@ export default function Home() {
     predictionMarketCredentialReadinessState,
     setPredictionMarketCredentialReadinessState,
   ] = useState<PredictionMarketCredentialReadinessResponse | null>(null);
+  const [
+    predictionMarketComplianceGateState,
+    setPredictionMarketComplianceGateState,
+  ] = useState<PredictionMarketComplianceGateResponse | null>(null);
   const [predictionMarketDetailState, setPredictionMarketDetailState] =
     useState<PredictionMarketDetailResponse | null>(null);
   const [predictionMarketOrderbookState, setPredictionMarketOrderbookState] =
@@ -2642,6 +2647,9 @@ export default function Home() {
       const predictionMarketCredentialReadinessRequest = stakesApi
         .predictionMarketCredentialReadiness(accountId, token)
         .catch(() => null);
+      const predictionMarketComplianceGateRequest = stakesApi
+        .predictionMarketComplianceGate(accountId, token)
+        .catch(() => null);
       const predictionMarketSimulationRequest = stakesApi
         .predictionMarketSimulatedOrderPreviews(accountId, token)
         .catch(() => null);
@@ -2662,6 +2670,7 @@ export default function Home() {
         predictionMarketIntegrationRows,
         predictionMarketSearchRows,
         predictionMarketCredentialReadinessRows,
+        predictionMarketComplianceGateRows,
         predictionMarketSimulationRows,
         predictionMarketWatchlistRows,
         brokerCredentialRows,
@@ -2689,6 +2698,7 @@ export default function Home() {
         predictionMarketIntegrationsRequest,
         predictionMarketSearchRequest,
         predictionMarketCredentialReadinessRequest,
+        predictionMarketComplianceGateRequest,
         predictionMarketSimulationRequest,
         predictionMarketWatchlistRequest,
         brokerCredentialsRequest,
@@ -2721,6 +2731,7 @@ export default function Home() {
       setPredictionMarketCredentialReadinessState(
         predictionMarketCredentialReadinessRows,
       );
+      setPredictionMarketComplianceGateState(predictionMarketComplianceGateRows);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketSimulationState(predictionMarketSimulationRows);
@@ -2756,6 +2767,7 @@ export default function Home() {
       setPredictionMarketIntegrationSetups(defaultPredictionMarketIntegrationSetups);
       setPredictionMarketSearchState(null);
       setPredictionMarketCredentialReadinessState(null);
+      setPredictionMarketComplianceGateState(null);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketSimulationState(null);
@@ -4164,6 +4176,7 @@ export default function Home() {
               {activeScreenId === "prediction-markets" && (
                 <PredictionMarketsScreen
                   account={activeAccount}
+                  complianceGate={predictionMarketComplianceGateState}
                   credentialReadiness={predictionMarketCredentialReadinessState}
                   detailResponse={predictionMarketDetailState}
                   integrationSetups={predictionMarketIntegrationSetups}
@@ -10598,8 +10611,32 @@ function getPredictionMarketCredentialTone(
   return "neutral";
 }
 
+function getPredictionMarketGateTone(
+  status:
+    | PredictionMarketComplianceGateResponse["geoblockStatus"]
+    | PredictionMarketComplianceGateResponse["complianceStatus"]
+    | PredictionMarketComplianceGateResponse["checks"][number]["status"],
+): "neutral" | "good" | "warn" | "danger" {
+  if (status === "allowed" || status === "approved" || status === "passed") {
+    return "good";
+  }
+  if (status === "blocked" || status === "failed") {
+    return "danger";
+  }
+  if (
+    status === "unknown" ||
+    status === "not_checked" ||
+    status === "not_reviewed" ||
+    status === "not_implemented"
+  ) {
+    return "warn";
+  }
+  return "neutral";
+}
+
 function PredictionMarketsScreen({
   account,
+  complianceGate,
   credentialReadiness,
   detailResponse,
   integrationSetups,
@@ -10616,6 +10653,7 @@ function PredictionMarketsScreen({
   watchlistResponse,
 }: {
   account?: PlatformAccountView;
+  complianceGate: PredictionMarketComplianceGateResponse | null;
   credentialReadiness: PredictionMarketCredentialReadinessResponse | null;
   detailResponse: PredictionMarketDetailResponse | null;
   integrationSetups: PredictionMarketIntegrationSetup[];
@@ -11006,6 +11044,92 @@ function PredictionMarketsScreen({
             </div>
             <div className="data-list wide">
               {credentialReadiness.blockedReasons.map((reason) => (
+                <span key={reason}>{reason}</span>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Compliance Gate</h3>
+            <p className="body-copy">
+              Real Polymarket order placement remains blocked until geoblock,
+              compliance, account execution, and real-preview checks pass
+              server-side near order time.
+            </p>
+          </div>
+          <div className="status-stack">
+            {complianceGate && (
+              <>
+                <StatusChip
+                  label={`Geoblock ${formatCredentialStatus(
+                    complianceGate.geoblockStatus,
+                  )}`}
+                  tone={getPredictionMarketGateTone(
+                    complianceGate.geoblockStatus,
+                  )}
+                />
+                <StatusChip
+                  label={
+                    complianceGate.executionEnabled
+                      ? "Execution enabled"
+                      : "Execution blocked"
+                  }
+                  tone={complianceGate.executionEnabled ? "good" : "danger"}
+                />
+              </>
+            )}
+          </div>
+        </div>
+        {!complianceGate ? (
+          <EmptyState label="Compliance gate metadata is not available for this account." />
+        ) : (
+          <div className="stack">
+            <div className="metric-grid">
+              <Metric label="Environment" value={complianceGate.environment} />
+              <Metric
+                label="Compliance"
+                value={formatCredentialStatus(
+                  complianceGate.complianceStatus,
+                )}
+              />
+              <Metric
+                label="Last check"
+                value={complianceGate.checkedAt ?? "Not checked"}
+              />
+              <Metric
+                label="Refresh"
+                value={
+                  complianceGate.requiresRefreshBeforeOrder
+                    ? "Required before order"
+                    : "Not required"
+                }
+              />
+            </div>
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Gate</span>
+                <span>Status</span>
+                <span>Required</span>
+              </div>
+              {complianceGate.checks.map((check) => (
+                <div className="table-row" key={check.id}>
+                  <span>{check.label}</span>
+                  <span>
+                    <StatusChip
+                      label={formatCredentialStatus(check.status)}
+                      tone={getPredictionMarketGateTone(check.status)}
+                    />
+                  </span>
+                  <span>{check.requiredBeforeExecution ? "Yes" : "No"}</span>
+                </div>
+              ))}
+            </div>
+            <div className="data-list wide">
+              {complianceGate.blockedReasons.map((reason) => (
                 <span key={reason}>{reason}</span>
               ))}
             </div>

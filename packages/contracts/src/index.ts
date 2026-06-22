@@ -734,6 +734,65 @@ export type PredictionMarketCredentialReadinessResponse = z.infer<
   typeof PredictionMarketCredentialReadinessResponseSchema
 >;
 
+export const PredictionMarketGeoblockStatusSchema = z.enum([
+  "not_checked",
+  "allowed",
+  "blocked",
+  "unknown",
+  "failed",
+]);
+export type PredictionMarketGeoblockStatus = z.infer<
+  typeof PredictionMarketGeoblockStatusSchema
+>;
+
+export const PredictionMarketComplianceStatusSchema = z.enum([
+  "not_reviewed",
+  "approved",
+  "blocked",
+]);
+export type PredictionMarketComplianceStatus = z.infer<
+  typeof PredictionMarketComplianceStatusSchema
+>;
+
+export const PredictionMarketComplianceCheckStatusSchema = z.enum([
+  "not_checked",
+  "passed",
+  "blocked",
+  "not_implemented",
+]);
+export type PredictionMarketComplianceCheckStatus = z.infer<
+  typeof PredictionMarketComplianceCheckStatusSchema
+>;
+
+export const PredictionMarketComplianceCheckSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  status: PredictionMarketComplianceCheckStatusSchema,
+  requiredBeforeExecution: z.boolean(),
+});
+export type PredictionMarketComplianceCheck = z.infer<
+  typeof PredictionMarketComplianceCheckSchema
+>;
+
+export const PredictionMarketComplianceGateResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  environment: z.literal("live"),
+  geoblockStatus: PredictionMarketGeoblockStatusSchema,
+  complianceStatus: PredictionMarketComplianceStatusSchema,
+  accountExecutionStatus: z.literal("disabled"),
+  executionEnabled: z.literal(false),
+  requiresRefreshBeforeOrder: z.literal(true),
+  source: z.literal("static_policy_gate"),
+  checkedAt: z.string().datetime().nullable(),
+  generatedAt: z.string().datetime(),
+  checks: z.array(PredictionMarketComplianceCheckSchema),
+  blockedReasons: z.array(z.string().min(1)),
+});
+export type PredictionMarketComplianceGateResponse = z.infer<
+  typeof PredictionMarketComplianceGateResponseSchema
+>;
+
 export const PredictionMarketResearchConfidenceSchema = z.enum([
   "low",
   "medium",

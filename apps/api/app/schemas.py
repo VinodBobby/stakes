@@ -343,6 +343,24 @@ PredictionMarketCredentialValidationStatus = Literal[
     "valid",
     "invalid",
 ]
+PredictionMarketGeoblockStatus = Literal[
+    "not_checked",
+    "allowed",
+    "blocked",
+    "unknown",
+    "failed",
+]
+PredictionMarketComplianceStatus = Literal[
+    "not_reviewed",
+    "approved",
+    "blocked",
+]
+PredictionMarketComplianceCheckStatus = Literal[
+    "not_checked",
+    "passed",
+    "blocked",
+    "not_implemented",
+]
 
 
 class PredictionMarketOutcomeResponse(BaseModel):
@@ -499,6 +517,29 @@ class PredictionMarketCredentialReadinessResponse(BaseModel):
     source: Literal["metadata_only"]
     generated_at: str
     required_secrets: list[PredictionMarketSecretRequirementResponse]
+    blocked_reasons: list[str]
+
+
+class PredictionMarketComplianceCheckResponse(BaseModel):
+    id: str
+    label: str
+    status: PredictionMarketComplianceCheckStatus
+    required_before_execution: bool
+
+
+class PredictionMarketComplianceGateResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    environment: Literal["live"]
+    geoblock_status: PredictionMarketGeoblockStatus
+    compliance_status: PredictionMarketComplianceStatus
+    account_execution_status: Literal["disabled"]
+    execution_enabled: Literal[False]
+    requires_refresh_before_order: Literal[True]
+    source: Literal["static_policy_gate"]
+    checked_at: str | None
+    generated_at: str
+    checks: list[PredictionMarketComplianceCheckResponse]
     blocked_reasons: list[str]
 
 

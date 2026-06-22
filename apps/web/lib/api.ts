@@ -30,6 +30,7 @@ import type {
   PaperOrder,
   PaperOrderPreview,
   PortfolioSnapshot,
+  PredictionMarketComplianceGateResponse,
   PredictionMarketCredentialReadinessResponse,
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
@@ -467,6 +468,14 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketCredentialReadinessResponse>(
       `/accounts/${accountId}/prediction-markets/credential-readiness`,
+      { token },
+    ),
+  predictionMarketComplianceGate: (
+    accountId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketComplianceGateResponse>(
+      `/accounts/${accountId}/prediction-markets/compliance-gate`,
       { token },
     ),
   predictionMarketSimulatedOrderPreviews: (

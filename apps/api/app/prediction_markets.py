@@ -3,6 +3,8 @@ from __future__ import annotations
 from app.schemas import (
     CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
+    PredictionMarketComplianceCheckResponse,
+    PredictionMarketComplianceGateResponse,
     PredictionMarketCredentialReadinessResponse,
     PredictionMarketDetailResponse,
     PredictionMarketOrderbookLevelResponse,
@@ -259,6 +261,56 @@ def get_prediction_market_credential_readiness(
             "Vault-backed Polymarket credential storage is not implemented.",
             "Wallet custody model has not been approved.",
             "Real Polymarket execution is disabled by default.",
+        ],
+    )
+
+
+def get_prediction_market_compliance_gate(
+    platform_account_id: str,
+) -> PredictionMarketComplianceGateResponse:
+    return PredictionMarketComplianceGateResponse(
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        environment="live",
+        geoblock_status="not_checked",
+        compliance_status="not_reviewed",
+        account_execution_status="disabled",
+        execution_enabled=False,
+        requires_refresh_before_order=True,
+        source="static_policy_gate",
+        checked_at=None,
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        checks=[
+            PredictionMarketComplianceCheckResponse(
+                id="geoblock_check",
+                label="Live provider geoblock check",
+                status="not_implemented",
+                required_before_execution=True,
+            ),
+            PredictionMarketComplianceCheckResponse(
+                id="compliance_review",
+                label="Compliance approval for real order placement",
+                status="blocked",
+                required_before_execution=True,
+            ),
+            PredictionMarketComplianceCheckResponse(
+                id="account_execution_toggle",
+                label="Platform account Polymarket execution setting",
+                status="blocked",
+                required_before_execution=True,
+            ),
+            PredictionMarketComplianceCheckResponse(
+                id="real_order_preview",
+                label="Real Polymarket order preview gate",
+                status="not_implemented",
+                required_before_execution=True,
+            ),
+        ],
+        blocked_reasons=[
+            "Live Polymarket geoblock checks are not implemented.",
+            "Compliance review has not approved real Polymarket order placement.",
+            "Platform account Polymarket execution is disabled.",
+            "Real Polymarket order previews are not implemented.",
         ],
     )
 

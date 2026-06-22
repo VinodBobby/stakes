@@ -3,6 +3,7 @@ import unittest
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
     create_prediction_market_simulated_order_preview,
+    get_prediction_market_compliance_gate,
     get_prediction_market_credential_readiness,
     get_prediction_market_detail,
     get_prediction_market_orderbook,
@@ -143,6 +144,30 @@ class PredictionMarketSearchTests(unittest.TestCase):
         )
         self.assertIn(
             "Real Polymarket execution is disabled by default.",
+            response.blocked_reasons,
+        )
+
+    def test_prediction_market_compliance_gate_blocks_real_execution(self) -> None:
+        response = get_prediction_market_compliance_gate(
+            platform_account_id="platform-account-id",
+        )
+
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.environment, "live")
+        self.assertEqual(response.geoblock_status, "not_checked")
+        self.assertEqual(response.compliance_status, "not_reviewed")
+        self.assertEqual(response.account_execution_status, "disabled")
+        self.assertFalse(response.execution_enabled)
+        self.assertTrue(response.requires_refresh_before_order)
+        self.assertEqual(response.source, "static_policy_gate")
+        self.assertIsNone(response.checked_at)
+        self.assertGreaterEqual(len(response.checks), 4)
+        self.assertTrue(
+            all(check.required_before_execution for check in response.checks)
+        )
+        self.assertIn(
+            "Live Polymarket geoblock checks are not implemented.",
             response.blocked_reasons,
         )
 

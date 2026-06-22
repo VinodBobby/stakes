@@ -75,6 +75,7 @@ from app.prediction_market_integrations import (
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
     create_prediction_market_simulated_order_preview,
+    get_prediction_market_compliance_gate,
     get_prediction_market_credential_readiness,
     get_prediction_market_detail,
     get_prediction_market_orderbook,
@@ -126,6 +127,7 @@ from app.schemas import (
     PaperOrderResponse,
     PlatformAccountResponse,
     PortfolioSnapshotResponse,
+    PredictionMarketComplianceGateResponse,
     PredictionMarketCredentialReadinessResponse,
     PredictionMarketDetailResponse,
     PredictionMarketIntegrationSetupResponse,
@@ -436,6 +438,17 @@ def prediction_market_credential_readiness(
     platform_account_id: str,
 ) -> PredictionMarketCredentialReadinessResponse:
     return get_prediction_market_credential_readiness(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/prediction-markets/compliance-gate",
+    response_model=PredictionMarketComplianceGateResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def prediction_market_compliance_gate(
+    platform_account_id: str,
+) -> PredictionMarketComplianceGateResponse:
+    return get_prediction_market_compliance_gate(platform_account_id)
 
 
 @app.get(
