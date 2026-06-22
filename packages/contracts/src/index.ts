@@ -1035,6 +1035,41 @@ export type PredictionMarketComplianceGateResponse = z.infer<
   typeof PredictionMarketComplianceGateResponseSchema
 >;
 
+export const PredictionMarketRedemptionStatusSchema = z.enum(["blocked"]);
+export type PredictionMarketRedemptionStatus = z.infer<
+  typeof PredictionMarketRedemptionStatusSchema
+>;
+
+export const PredictionMarketRedemptionCheckSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  status: PredictionMarketComplianceCheckStatusSchema,
+  requiredBeforeRedemption: z.boolean(),
+});
+export type PredictionMarketRedemptionCheck = z.infer<
+  typeof PredictionMarketRedemptionCheckSchema
+>;
+
+export const PredictionMarketRedemptionGateResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  environment: z.literal("live"),
+  redemptionStatus: PredictionMarketRedemptionStatusSchema,
+  redeemEnabled: z.literal(false),
+  requiresRefreshBeforeRedeem: z.literal(true),
+  providerRequestAttempted: z.literal(false),
+  rawPayloadStored: z.literal(false),
+  source: z.literal("static_policy_gate"),
+  checkedAt: z.string().datetime().nullable(),
+  generatedAt: z.string().datetime(),
+  checks: z.array(PredictionMarketRedemptionCheckSchema),
+  blockedReasonCodes: z.array(z.string().min(1)),
+  blockedReasons: z.array(z.string().min(1)),
+});
+export type PredictionMarketRedemptionGateResponse = z.infer<
+  typeof PredictionMarketRedemptionGateResponseSchema
+>;
+
 export const PredictionMarketResearchConfidenceSchema = z.enum([
   "low",
   "medium",

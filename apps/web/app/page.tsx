@@ -34,6 +34,7 @@ import type {
   PredictionMarketRealOrderStatus,
   PredictionMarketRealOrderSubmitGateResponse,
   PredictionMarketRealOrdersResponse,
+  PredictionMarketRedemptionGateResponse,
   PredictionMarketResearchConfidence,
   PredictionMarketSearchResponse,
   PredictionMarketSearchResult,
@@ -2588,6 +2589,10 @@ export default function Home() {
     predictionMarketComplianceGateState,
     setPredictionMarketComplianceGateState,
   ] = useState<PredictionMarketComplianceGateResponse | null>(null);
+  const [
+    predictionMarketRedemptionGateState,
+    setPredictionMarketRedemptionGateState,
+  ] = useState<PredictionMarketRedemptionGateResponse | null>(null);
   const [predictionMarketDetailState, setPredictionMarketDetailState] =
     useState<PredictionMarketDetailResponse | null>(null);
   const [predictionMarketOrderbookState, setPredictionMarketOrderbookState] =
@@ -2665,6 +2670,9 @@ export default function Home() {
       const predictionMarketComplianceGateRequest = stakesApi
         .predictionMarketComplianceGate(accountId, token)
         .catch(() => null);
+      const predictionMarketRedemptionGateRequest = stakesApi
+        .predictionMarketRedemptionGate(accountId, token)
+        .catch(() => null);
       const predictionMarketRealOrdersRequest = stakesApi
         .predictionMarketRealOrders(accountId, {}, token)
         .catch(() => null);
@@ -2692,6 +2700,7 @@ export default function Home() {
         predictionMarketSearchRows,
         predictionMarketCredentialReadinessRows,
         predictionMarketComplianceGateRows,
+        predictionMarketRedemptionGateRows,
         predictionMarketRealOrderRows,
         predictionMarketPositionRows,
         predictionMarketSimulationRows,
@@ -2722,6 +2731,7 @@ export default function Home() {
         predictionMarketSearchRequest,
         predictionMarketCredentialReadinessRequest,
         predictionMarketComplianceGateRequest,
+        predictionMarketRedemptionGateRequest,
         predictionMarketRealOrdersRequest,
         predictionMarketPositionsRequest,
         predictionMarketSimulationRequest,
@@ -2757,6 +2767,7 @@ export default function Home() {
         predictionMarketCredentialReadinessRows,
       );
       setPredictionMarketComplianceGateState(predictionMarketComplianceGateRows);
+      setPredictionMarketRedemptionGateState(predictionMarketRedemptionGateRows);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketRealOrdersState(predictionMarketRealOrderRows);
@@ -2795,6 +2806,7 @@ export default function Home() {
       setPredictionMarketSearchState(null);
       setPredictionMarketCredentialReadinessState(null);
       setPredictionMarketComplianceGateState(null);
+      setPredictionMarketRedemptionGateState(null);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketRealOrdersState(null);
@@ -4249,6 +4261,7 @@ export default function Home() {
                   orderbookResponse={predictionMarketOrderbookState}
                   positionsResponse={predictionMarketPositionsState}
                   realOrdersResponse={predictionMarketRealOrdersState}
+                  redemptionGate={predictionMarketRedemptionGateState}
                   searchResponse={predictionMarketSearchState}
                   simulationResponse={predictionMarketSimulationState}
                   watchlistResponse={predictionMarketWatchlistState}
@@ -10758,6 +10771,7 @@ function PredictionMarketsScreen({
   orderbookResponse,
   positionsResponse,
   realOrdersResponse,
+  redemptionGate,
   searchResponse,
   simulationResponse,
   watchlistResponse,
@@ -10791,6 +10805,7 @@ function PredictionMarketsScreen({
   orderbookResponse: PredictionMarketOrderbookResponse | null;
   positionsResponse: PredictionMarketPositionsResponse | null;
   realOrdersResponse: PredictionMarketRealOrdersResponse | null;
+  redemptionGate: PredictionMarketRedemptionGateResponse | null;
   searchResponse: PredictionMarketSearchResponse | null;
   simulationResponse: PredictionMarketSimulatedOrderPreviewsResponse | null;
   watchlistResponse: PredictionMarketWatchlistResponse | null;
@@ -11339,6 +11354,90 @@ function PredictionMarketsScreen({
             </div>
             <div className="data-list wide">
               {complianceGate.blockedReasons.map((reason) => (
+                <span key={reason}>{reason}</span>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Redemption Gate</h3>
+            <p className="body-copy">
+              Redemption is treated as a separate wallet action. The UI stays
+              read-only until credentials, geoblock, compliance, and adapter
+              readiness pass server-side.
+            </p>
+          </div>
+          <div className="status-stack">
+            {redemptionGate && (
+              <>
+                <StatusChip
+                  label={formatCredentialStatus(
+                    redemptionGate.redemptionStatus,
+                  )}
+                  tone="danger"
+                />
+                <StatusChip label="Redeem blocked" tone="danger" />
+              </>
+            )}
+          </div>
+        </div>
+        {!redemptionGate ? (
+          <EmptyState label="Redemption gate metadata is not available for this account." />
+        ) : (
+          <div className="stack">
+            <div className="metric-grid">
+              <Metric label="Environment" value={redemptionGate.environment} />
+              <Metric
+                label="Last check"
+                value={redemptionGate.checkedAt ?? "Not checked"}
+              />
+              <Metric
+                label="Refresh"
+                value={
+                  redemptionGate.requiresRefreshBeforeRedeem
+                    ? "Required before redeem"
+                    : "Not required"
+                }
+              />
+              <Metric
+                label="Provider request"
+                value={
+                  redemptionGate.providerRequestAttempted
+                    ? "Attempted"
+                    : "Not attempted"
+                }
+              />
+            </div>
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Gate</span>
+                <span>Status</span>
+                <span>Required</span>
+              </div>
+              {redemptionGate.checks.map((check) => (
+                <div className="table-row" key={check.id}>
+                  <span>{check.label}</span>
+                  <span>
+                    <StatusChip
+                      label={formatCredentialStatus(check.status)}
+                      tone={getPredictionMarketGateTone(check.status)}
+                    />
+                  </span>
+                  <span>{check.requiredBeforeRedemption ? "Yes" : "No"}</span>
+                </div>
+              ))}
+            </div>
+            <div className="data-list wide">
+              {redemptionGate.blockedReasonCodes.map((code) => (
+                <span key={code}>{code}</span>
+              ))}
+            </div>
+            <div className="data-list wide">
+              {redemptionGate.blockedReasons.map((reason) => (
                 <span key={reason}>{reason}</span>
               ))}
             </div>

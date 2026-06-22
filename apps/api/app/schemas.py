@@ -339,6 +339,7 @@ PredictionMarketSimulatedOrderSide = Literal["buy"]
 PredictionMarketSimulatedOrderType = Literal["limit"]
 PredictionMarketRealOrderPreviewStatus = Literal["blocked"]
 PredictionMarketRealOrderSubmitStatus = Literal["blocked"]
+PredictionMarketRedemptionStatus = Literal["blocked"]
 PredictionMarketRealOrderStatus = Literal[
     "pending",
     "open",
@@ -732,6 +733,30 @@ class PredictionMarketComplianceGateResponse(BaseModel):
     checked_at: str | None
     generated_at: str
     checks: list[PredictionMarketComplianceCheckResponse]
+    blocked_reasons: list[str]
+
+
+class PredictionMarketRedemptionCheckResponse(BaseModel):
+    id: str
+    label: str
+    status: PredictionMarketComplianceCheckStatus
+    required_before_redemption: bool
+
+
+class PredictionMarketRedemptionGateResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    environment: Literal["live"]
+    redemption_status: PredictionMarketRedemptionStatus
+    redeem_enabled: Literal[False]
+    requires_refresh_before_redeem: Literal[True]
+    provider_request_attempted: Literal[False]
+    raw_payload_stored: Literal[False]
+    source: Literal["static_policy_gate"]
+    checked_at: str | None
+    generated_at: str
+    checks: list[PredictionMarketRedemptionCheckResponse]
+    blocked_reason_codes: list[str]
     blocked_reasons: list[str]
 
 

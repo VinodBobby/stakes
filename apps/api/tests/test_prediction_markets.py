@@ -10,6 +10,7 @@ from app.prediction_markets import (
     get_prediction_market_credential_readiness,
     get_prediction_market_detail,
     get_prediction_market_orderbook,
+    get_prediction_market_redemption_gate,
     list_prediction_market_positions,
     list_prediction_market_real_orders,
     list_prediction_market_simulated_order_previews,
@@ -206,6 +207,42 @@ class PredictionMarketSearchTests(unittest.TestCase):
             "Live Polymarket geoblock checks are not implemented.",
             response.blocked_reasons,
         )
+
+    def test_prediction_market_redemption_gate_blocks_wallet_actions(self) -> None:
+        response = get_prediction_market_redemption_gate(
+            platform_account_id="platform-account-id",
+        )
+
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.environment, "live")
+        self.assertEqual(response.redemption_status, "blocked")
+        self.assertFalse(response.redeem_enabled)
+        self.assertTrue(response.requires_refresh_before_redeem)
+        self.assertFalse(response.provider_request_attempted)
+        self.assertFalse(response.raw_payload_stored)
+        self.assertEqual(response.source, "static_policy_gate")
+        self.assertIsNone(response.checked_at)
+        self.assertGreaterEqual(len(response.checks), 4)
+        self.assertIn(
+            "REDEMPTION_ADAPTER_NOT_IMPLEMENTED",
+            response.blocked_reason_codes,
+        )
+
+    def test_prediction_market_redemption_gate_route_is_blocked(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+            "prediction-markets/redemption-gate",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["redemption_status"], "blocked")
+        self.assertFalse(body["redeem_enabled"])
+        self.assertFalse(body["provider_request_attempted"])
+        self.assertFalse(body["raw_payload_stored"])
 
     def test_prediction_market_real_order_preview_gate_is_blocked(self) -> None:
         response = create_prediction_market_real_order_preview_gate(

@@ -22,6 +22,8 @@ from app.schemas import (
     PredictionMarketRealOrdersResponse,
     PredictionMarketRealOrderStatus,
     PredictionMarketRealOrderSubmitGateResponse,
+    PredictionMarketRedemptionCheckResponse,
+    PredictionMarketRedemptionGateResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSearchResultResponse,
     PredictionMarketSecretRequirementResponse,
@@ -337,6 +339,62 @@ def get_prediction_market_compliance_gate(
             "Compliance review has not approved real Polymarket order placement.",
             "Platform account Polymarket execution is disabled.",
             "Real Polymarket order previews are not implemented.",
+        ],
+    )
+
+
+def get_prediction_market_redemption_gate(
+    platform_account_id: str,
+) -> PredictionMarketRedemptionGateResponse:
+    return PredictionMarketRedemptionGateResponse(
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        environment="live",
+        redemption_status="blocked",
+        redeem_enabled=False,
+        requires_refresh_before_redeem=True,
+        provider_request_attempted=False,
+        raw_payload_stored=False,
+        source="static_policy_gate",
+        checked_at=None,
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        checks=[
+            PredictionMarketRedemptionCheckResponse(
+                id="credential_readiness",
+                label="Polymarket wallet credential readiness",
+                status="blocked",
+                required_before_redemption=True,
+            ),
+            PredictionMarketRedemptionCheckResponse(
+                id="geoblock_check",
+                label="Live provider geoblock check",
+                status="not_implemented",
+                required_before_redemption=True,
+            ),
+            PredictionMarketRedemptionCheckResponse(
+                id="compliance_review",
+                label="Compliance approval for wallet redemption",
+                status="blocked",
+                required_before_redemption=True,
+            ),
+            PredictionMarketRedemptionCheckResponse(
+                id="redemption_adapter",
+                label="CTF redemption adapter readiness",
+                status="not_implemented",
+                required_before_redemption=True,
+            ),
+        ],
+        blocked_reason_codes=[
+            "CREDENTIALS_NOT_READY",
+            "GEOBLOCK_NOT_CHECKED",
+            "COMPLIANCE_NOT_APPROVED",
+            "REDEMPTION_ADAPTER_NOT_IMPLEMENTED",
+        ],
+        blocked_reasons=[
+            "Polymarket wallet credentials are not ready for redemption.",
+            "A live geoblock check has not run near redemption time.",
+            "Compliance has not approved Polymarket wallet redemption.",
+            "CTF redemption adapter support is not implemented.",
         ],
     )
 
