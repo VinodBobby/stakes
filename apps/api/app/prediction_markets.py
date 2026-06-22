@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.schemas import (
+    CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
     PredictionMarketDetailResponse,
     PredictionMarketOrderbookLevelResponse,
@@ -10,6 +11,8 @@ from app.schemas import (
     PredictionMarketPriceHistoryPointResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSearchResultResponse,
+    PredictionMarketSimulatedOrderPreviewResponse,
+    PredictionMarketSimulatedOrderPreviewsResponse,
     PredictionMarketStatus,
     PredictionMarketWatchlistItemResponse,
     PredictionMarketWatchlistResponse,
@@ -17,6 +20,7 @@ from app.schemas import (
 )
 
 SAMPLE_MARKET_SYNCED_AT = "2026-06-22T12:00:00Z"
+SAMPLE_PREVIEW_EXPIRES_AT = "2026-06-22T12:05:00Z"
 
 
 _SAMPLE_MARKETS: list[PredictionMarketSearchResultResponse] = [
@@ -149,6 +153,10 @@ _SAMPLE_MARKETS: list[PredictionMarketSearchResultResponse] = [
 ]
 
 _WATCHLISTS: dict[str, dict[str, PredictionMarketWatchlistItemResponse]] = {}
+_SIMULATED_ORDER_PREVIEWS: dict[
+    str,
+    list[PredictionMarketSimulatedOrderPreviewResponse],
+] = {}
 
 
 def search_prediction_markets(
@@ -208,6 +216,40 @@ def get_prediction_market_orderbook(
             for outcome in market.outcomes
         ],
     )
+
+
+def list_prediction_market_simulated_order_previews(
+    platform_account_id: str,
+) -> PredictionMarketSimulatedOrderPreviewsResponse:
+    return _simulated_order_previews_response(platform_account_id)
+
+
+def create_prediction_market_simulated_order_preview(
+    platform_account_id: str,
+    request: CreatePredictionMarketSimulatedOrderPreviewRequest,
+) -> PredictionMarketSimulatedOrderPreviewsResponse | None:
+    market = _find_market(request.market_id)
+    if market is None:
+        return None
+    outcome = _find_outcome(market, request.outcome_token_id)
+    if outcome is None:
+        return None
+
+    orderbook = _build_outcome_orderbook(market, outcome)
+    account_previews = _SIMULATED_ORDER_PREVIEWS.setdefault(
+        platform_account_id,
+        [],
+    )
+    preview = _build_simulated_order_preview(
+        platform_account_id=platform_account_id,
+        preview_number=len(account_previews) + 1,
+        market=market,
+        outcome=outcome,
+        orderbook=orderbook,
+        request=request,
+    )
+    account_previews.insert(0, preview)
+    return _simulated_order_previews_response(platform_account_id)
 
 
 def list_prediction_market_watchlist(
@@ -310,6 +352,16 @@ def _find_market(market_id: str) -> PredictionMarketSearchResultResponse | None:
     return None
 
 
+def _find_outcome(
+    market: PredictionMarketSearchResultResponse,
+    outcome_token_id: str,
+) -> PredictionMarketOutcomeResponse | None:
+    for outcome in market.outcomes:
+        if outcome.outcome_token_id == outcome_token_id:
+            return outcome
+    return None
+
+
 def _build_outcome_orderbook(
     market: PredictionMarketSearchResultResponse,
     outcome: PredictionMarketOutcomeResponse,
@@ -394,6 +446,118 @@ def _price_history(
             volume_usd=round(volume_usd * 0.05, 2),
         ),
     ]
+
+
+def _build_simulated_order_preview(
+    *,
+    platform_account_id: str,
+    preview_number: int,
+    market: PredictionMarketSearchResultResponse,
+    outcome: PredictionMarketOutcomeResponse,
+    orderbook: PredictionMarketOutcomeOrderbookResponse,
+    request: CreatePredictionMarketSimulatedOrderPreviewRequest,
+) -> PredictionMarketSimulatedOrderPreviewResponse:
+    fillable_levels = [
+        level for level in orderbook.asks if level.price <= request.limit_price
+    ]
+    liquidity_available = round(sum(level.size for level in fillable_levels), 4)
+    remaining_to_fill = request.size
+    estimated_cost = 0.0
+    estimated_filled_size = 0.0
+    for level in fillable_levels:
+        if remaining_to_fill <= 0:
+            break
+        filled_size = min(remaining_to_fill, level.size)
+        estimated_filled_size += filled_size
+        estimated_cost += filled_size * level.price
+        remaining_to_fill -= filled_size
+
+    estimated_fill_price = (
+        round(estimated_cost / estimated_filled_size, 4)
+        if estimated_filled_size > 0
+        else None
+    )
+    max_loss = round(request.limit_price * request.size, 2)
+    max_payout = round(request.size, 2)
+    warnings = _simulated_order_warnings(
+        market=market,
+        orderbook=orderbook,
+        requested_size=request.size,
+        estimated_filled_size=estimated_filled_size,
+    )
+    return PredictionMarketSimulatedOrderPreviewResponse(
+        id=f"sim-{platform_account_id}-{preview_number}",
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        market_id=market.market_id,
+        market_question=market.market_question,
+        outcome_token_id=outcome.outcome_token_id,
+        outcome_label=outcome.label,
+        side=request.side,
+        order_type=request.order_type,
+        size=request.size,
+        limit_price=request.limit_price,
+        implied_probability=request.limit_price,
+        estimated_fill_price=estimated_fill_price,
+        estimated_filled_size=round(estimated_filled_size, 4),
+        remaining_size=round(max(0.0, request.size - estimated_filled_size), 4),
+        estimated_cost_usd=round(estimated_cost, 2),
+        max_loss_usd=max_loss,
+        max_payout_usd=max_payout,
+        scenario_if_win_usd=round(max_payout - max_loss, 2),
+        scenario_if_lose_usd=round(-max_loss, 2),
+        liquidity_available=liquidity_available,
+        slippage=_simulated_order_slippage(
+            estimated_fill_price,
+            orderbook.midpoint,
+        ),
+        data_status=orderbook.data_status,
+        source="static_orderbook_sample",
+        simulation_only=True,
+        warnings=warnings,
+        created_at=SAMPLE_MARKET_SYNCED_AT,
+        expires_at=SAMPLE_PREVIEW_EXPIRES_AT,
+    )
+
+
+def _simulated_order_slippage(
+    estimated_fill_price: float | None,
+    midpoint: float | None,
+) -> float | None:
+    if estimated_fill_price is None or midpoint is None:
+        return None
+    return round(estimated_fill_price - midpoint, 4)
+
+
+def _simulated_order_warnings(
+    *,
+    market: PredictionMarketSearchResultResponse,
+    orderbook: PredictionMarketOutcomeOrderbookResponse,
+    requested_size: float,
+    estimated_filled_size: float,
+) -> list[str]:
+    warnings: list[str] = []
+    if market.status != "open":
+        warnings.append("Market is not open; simulated fill size is zero.")
+    if orderbook.data_status != "fresh":
+        warnings.append("Orderbook data is not fresh.")
+    if estimated_filled_size < requested_size:
+        warnings.append("Static sample depth cannot fill the full requested size.")
+    if estimated_filled_size == 0:
+        warnings.append("Limit price is not marketable against sample asks.")
+    return warnings
+
+
+def _simulated_order_previews_response(
+    platform_account_id: str,
+) -> PredictionMarketSimulatedOrderPreviewsResponse:
+    return PredictionMarketSimulatedOrderPreviewsResponse(
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        source="memory",
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        previews=_SIMULATED_ORDER_PREVIEWS.get(platform_account_id, []),
+    )
 
 
 def _watchlist_response(

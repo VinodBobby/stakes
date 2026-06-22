@@ -20,12 +20,14 @@ import type {
   PaperOrder,
   PortfolioSnapshot,
   PredictionMarketCapability,
+  CreatePredictionMarketSimulatedOrderPreviewRequest,
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
   PredictionMarketOrderbookResponse,
   PredictionMarketResearchConfidence,
   PredictionMarketSearchResponse,
   PredictionMarketSearchResult,
+  PredictionMarketSimulatedOrderPreviewsResponse,
   PredictionMarketStatus,
   PredictionMarketWatchlistResponse,
   ProviderRequestMetadata,
@@ -2569,6 +2571,8 @@ export default function Home() {
     useState<PredictionMarketDetailResponse | null>(null);
   const [predictionMarketOrderbookState, setPredictionMarketOrderbookState] =
     useState<PredictionMarketOrderbookResponse | null>(null);
+  const [predictionMarketSimulationState, setPredictionMarketSimulationState] =
+    useState<PredictionMarketSimulatedOrderPreviewsResponse | null>(null);
   const [predictionMarketWatchlistState, setPredictionMarketWatchlistState] =
     useState<PredictionMarketWatchlistResponse | null>(null);
   const [accountPortfolioSnapshotsState, setAccountPortfolioSnapshotsState] =
@@ -2630,6 +2634,9 @@ export default function Home() {
       const predictionMarketSearchRequest = stakesApi
         .predictionMarketSearch(accountId, { limit: 8 }, token)
         .catch(() => null);
+      const predictionMarketSimulationRequest = stakesApi
+        .predictionMarketSimulatedOrderPreviews(accountId, token)
+        .catch(() => null);
       const predictionMarketWatchlistRequest = stakesApi
         .predictionMarketWatchlist(accountId, token)
         .catch(() => null);
@@ -2646,6 +2653,7 @@ export default function Home() {
         brokerIntegrationRows,
         predictionMarketIntegrationRows,
         predictionMarketSearchRows,
+        predictionMarketSimulationRows,
         predictionMarketWatchlistRows,
         brokerCredentialRows,
         currentPortfolio,
@@ -2671,6 +2679,7 @@ export default function Home() {
         brokerIntegrationsRequest,
         predictionMarketIntegrationsRequest,
         predictionMarketSearchRequest,
+        predictionMarketSimulationRequest,
         predictionMarketWatchlistRequest,
         brokerCredentialsRequest,
         stakesApi.currentPortfolio(accountId, token),
@@ -2701,6 +2710,7 @@ export default function Home() {
       setPredictionMarketSearchState(predictionMarketSearchRows);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
+      setPredictionMarketSimulationState(predictionMarketSimulationRows);
       setPredictionMarketWatchlistState(predictionMarketWatchlistRows);
       setAccountBrokerCredentialsState(brokerCredentialRows);
       setAccountPortfolioSnapshotsState(portfolioSnapshotRows);
@@ -2734,6 +2744,7 @@ export default function Home() {
       setPredictionMarketSearchState(null);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
+      setPredictionMarketSimulationState(null);
       setPredictionMarketWatchlistState(null);
       setAccountBrokerCredentialsState([]);
       setAccountPortfolioSnapshotsState([]);
@@ -3396,6 +3407,18 @@ export default function Home() {
       sessionToken,
     );
     setPredictionMarketOrderbookState(response);
+  }
+
+  async function createPredictionMarketSimulatedOrderPreview(
+    body: CreatePredictionMarketSimulatedOrderPreviewRequest,
+  ) {
+    if (!activeAccount) return;
+    const response = await stakesApi.createPredictionMarketSimulatedOrderPreview(
+      activeAccount.id,
+      body,
+      sessionToken,
+    );
+    setPredictionMarketSimulationState(response);
   }
 
   async function addPredictionMarketWatchlistItem(marketId: string) {
@@ -4130,6 +4153,9 @@ export default function Home() {
                   detailResponse={predictionMarketDetailState}
                   integrationSetups={predictionMarketIntegrationSetups}
                   onAddToWatchlist={addPredictionMarketWatchlistItem}
+                  onCreateSimulatedOrderPreview={
+                    createPredictionMarketSimulatedOrderPreview
+                  }
                   onLoadDetail={loadPredictionMarketDetail}
                   onLoadOrderbook={loadPredictionMarketOrderbook}
                   onRemoveFromWatchlist={removePredictionMarketWatchlistItem}
@@ -4137,6 +4163,7 @@ export default function Home() {
                   onSearch={searchPredictionMarkets}
                   orderbookResponse={predictionMarketOrderbookState}
                   searchResponse={predictionMarketSearchState}
+                  simulationResponse={predictionMarketSimulationState}
                   watchlistResponse={predictionMarketWatchlistState}
                 />
               )}
@@ -10546,6 +10573,7 @@ function PredictionMarketsScreen({
   detailResponse,
   integrationSetups,
   onAddToWatchlist,
+  onCreateSimulatedOrderPreview,
   onLoadDetail,
   onLoadOrderbook,
   onRemoveFromWatchlist,
@@ -10553,12 +10581,16 @@ function PredictionMarketsScreen({
   onSearch,
   orderbookResponse,
   searchResponse,
+  simulationResponse,
   watchlistResponse,
 }: {
   account?: PlatformAccountView;
   detailResponse: PredictionMarketDetailResponse | null;
   integrationSetups: PredictionMarketIntegrationSetup[];
   onAddToWatchlist: (marketId: string) => Promise<void>;
+  onCreateSimulatedOrderPreview: (
+    body: CreatePredictionMarketSimulatedOrderPreviewRequest,
+  ) => Promise<void>;
   onLoadDetail: (marketId: string) => Promise<void>;
   onLoadOrderbook: (marketId: string) => Promise<void>;
   onRemoveFromWatchlist: (marketId: string) => Promise<void>;
@@ -10572,6 +10604,7 @@ function PredictionMarketsScreen({
   ) => Promise<void>;
   orderbookResponse: PredictionMarketOrderbookResponse | null;
   searchResponse: PredictionMarketSearchResponse | null;
+  simulationResponse: PredictionMarketSimulatedOrderPreviewsResponse | null;
   watchlistResponse: PredictionMarketWatchlistResponse | null;
 }) {
   const [query, setQuery] = useState(searchResponse?.query ?? "");
@@ -10586,7 +10619,12 @@ function PredictionMarketsScreen({
   const [researchConfidence, setResearchConfidence] = useState<
     PredictionMarketResearchConfidence | ""
   >("");
+  const [simulationMarketId, setSimulationMarketId] = useState("");
+  const [simulationOutcomeTokenId, setSimulationOutcomeTokenId] = useState("");
+  const [simulationSize, setSimulationSize] = useState("100");
+  const [simulationLimitPrice, setSimulationLimitPrice] = useState("45");
   const [isSearching, setIsSearching] = useState(false);
+  const [isCreatingSimulation, setIsCreatingSimulation] = useState(false);
   const [isSavingResearch, setIsSavingResearch] = useState(false);
   const [loadingMarketId, setLoadingMarketId] = useState("");
   const [loadingOrderbookMarketId, setLoadingOrderbookMarketId] = useState("");
@@ -10594,11 +10632,13 @@ function PredictionMarketsScreen({
   const [searchError, setSearchError] = useState("");
   const [detailError, setDetailError] = useState("");
   const [orderbookError, setOrderbookError] = useState("");
+  const [simulationError, setSimulationError] = useState("");
   const [watchlistError, setWatchlistError] = useState("");
   const polymarketSetup =
     integrationSetups.find((setup) => setup.provider === "polymarket") ??
     defaultPredictionMarketIntegrationSetups[0];
   const markets = searchResponse?.markets ?? [];
+  const simulationPreviews = simulationResponse?.previews ?? [];
   const watchlistItems = watchlistResponse?.items ?? [];
   const watchlistedMarketIds = useMemo(
     () => new Set(watchlistItems.map((item) => item.marketId)),
@@ -10609,6 +10649,18 @@ function PredictionMarketsScreen({
     watchlistItems[0] ??
     null;
   const selectedMarket = detailResponse?.market ?? markets[0] ?? null;
+  const simulationMarketValue =
+    simulationMarketId || selectedMarket?.marketId || markets[0]?.marketId || "";
+  const selectedSimulationMarket =
+    markets.find((market) => market.marketId === simulationMarketValue) ??
+    selectedMarket;
+  const simulationOutcomeValue =
+    simulationOutcomeTokenId &&
+    selectedSimulationMarket?.outcomes.some(
+      (outcome) => outcome.outcomeTokenId === simulationOutcomeTokenId,
+    )
+      ? simulationOutcomeTokenId
+      : selectedSimulationMarket?.outcomes[0]?.outcomeTokenId ?? "";
   const selectedOrderbook =
     selectedMarket && orderbookResponse?.marketId === selectedMarket.marketId
       ? orderbookResponse
@@ -10752,6 +10804,55 @@ function PredictionMarketsScreen({
     }
   }
 
+  function updateSimulationMarket(marketId: string) {
+    setSimulationMarketId(marketId);
+    const nextMarket =
+      markets.find((market) => market.marketId === marketId) ??
+      (selectedMarket?.marketId === marketId ? selectedMarket : null);
+    setSimulationOutcomeTokenId(nextMarket?.outcomes[0]?.outcomeTokenId ?? "");
+  }
+
+  async function submitSimulation(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedSimulationMarket || !simulationOutcomeValue) return;
+
+    const size = Number(simulationSize);
+    const limitPricePercent = Number(simulationLimitPrice);
+    if (!Number.isFinite(size) || size <= 0) {
+      setSimulationError("Size must be greater than zero.");
+      return;
+    }
+    if (
+      !Number.isFinite(limitPricePercent) ||
+      limitPricePercent < 0 ||
+      limitPricePercent > 100
+    ) {
+      setSimulationError("Limit price must be between 0 and 100.");
+      return;
+    }
+
+    setIsCreatingSimulation(true);
+    setSimulationError("");
+    try {
+      await onCreateSimulatedOrderPreview({
+        marketId: selectedSimulationMarket.marketId,
+        outcomeTokenId: simulationOutcomeValue,
+        side: "buy",
+        orderType: "limit",
+        size,
+        limitPrice: Number((limitPricePercent / 100).toFixed(4)),
+      });
+    } catch (error) {
+      setSimulationError(
+        error instanceof Error
+          ? error.message
+          : "Unable to create simulated prediction market preview.",
+      );
+    } finally {
+      setIsCreatingSimulation(false);
+    }
+  }
+
   return (
     <div className="stack">
       <section className="surface">
@@ -10791,6 +10892,158 @@ function PredictionMarketsScreen({
             value={`${polymarketSetup.capabilities.length}`}
           />
         </div>
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Simulated Trading</h3>
+            <p className="body-copy">
+              Create simulation-only limit previews from the static orderbook.
+              These records are not real Polymarket orders.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip label="Simulation only" tone="good" />
+            <StatusChip
+              label={`${simulationPreviews.length} saved`}
+              tone="neutral"
+            />
+          </div>
+        </div>
+        <form className="credential-form" onSubmit={submitSimulation}>
+          <label>
+            Market
+            <select
+              disabled={markets.length === 0}
+              onChange={(event) => updateSimulationMarket(event.target.value)}
+              value={simulationMarketValue}
+            >
+              {markets.map((market) => (
+                <option key={market.marketId} value={market.marketId}>
+                  {market.marketQuestion}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Outcome
+            <select
+              disabled={!selectedSimulationMarket}
+              onChange={(event) =>
+                setSimulationOutcomeTokenId(event.target.value)
+              }
+              value={simulationOutcomeValue}
+            >
+              {(selectedSimulationMarket?.outcomes ?? []).map((outcome) => (
+                <option
+                  key={outcome.outcomeTokenId}
+                  value={outcome.outcomeTokenId}
+                >
+                  {outcome.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Side
+            <select disabled value="buy">
+              <option value="buy">Buy</option>
+            </select>
+          </label>
+          <label>
+            Order type
+            <select disabled value="limit">
+              <option value="limit">Limit</option>
+            </select>
+          </label>
+          <label>
+            Size
+            <input
+              min="1"
+              onChange={(event) => setSimulationSize(event.target.value)}
+              step="1"
+              type="number"
+              value={simulationSize}
+            />
+          </label>
+          <label>
+            Limit price (%)
+            <input
+              max="100"
+              min="0"
+              onChange={(event) => setSimulationLimitPrice(event.target.value)}
+              step="1"
+              type="number"
+              value={simulationLimitPrice}
+            />
+          </label>
+          <div className="action-row">
+            <button
+              disabled={
+                isCreatingSimulation ||
+                !selectedSimulationMarket ||
+                !simulationOutcomeValue
+              }
+              type="submit"
+            >
+              {isCreatingSimulation ? "Simulating..." : "Create preview"}
+            </button>
+          </div>
+        </form>
+        {simulationError && (
+          <div className="form-status">Simulation failed: {simulationError}</div>
+        )}
+        {simulationPreviews.length === 0 ? (
+          <EmptyState label="No simulated prediction market previews have been saved yet." />
+        ) : (
+          <div className="table compact">
+            <div className="table-row table-head">
+              <span>Preview</span>
+              <span>Order</span>
+              <span>Fill</span>
+              <span>Risk</span>
+              <span>Scenarios</span>
+              <span>Status</span>
+            </div>
+            {simulationPreviews.map((preview) => (
+              <div className="table-row" key={preview.id}>
+                <span>
+                  <strong>{preview.outcomeLabel}</strong>
+                  <span>{preview.marketQuestion}</span>
+                </span>
+                <span>
+                  {preview.side} {preview.size} @{" "}
+                  {formatPredictionMarketPrice(preview.limitPrice)}
+                </span>
+                <span>
+                  {preview.estimatedFilledSize} filled
+                  <span>
+                    Avg{" "}
+                    {formatPredictionMarketPrice(preview.estimatedFillPrice)}
+                  </span>
+                </span>
+                <span>
+                  Cost {formatCurrency(preview.estimatedCostUsd)}
+                  <span>Max loss {formatCurrency(preview.maxLossUsd)}</span>
+                </span>
+                <span>
+                  Win {formatCurrency(preview.scenarioIfWinUsd)}
+                  <span>Lose {formatCurrency(preview.scenarioIfLoseUsd)}</span>
+                </span>
+                <span className="status-stack">
+                  <StatusChip
+                    label={preview.simulationOnly ? "simulation" : "live"}
+                    tone={preview.simulationOnly ? "good" : "danger"}
+                  />
+                  {preview.warnings.length > 0 && (
+                    <StatusChip label="warnings" tone="warn" />
+                  )}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="surface">

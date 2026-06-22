@@ -616,6 +616,74 @@ export type PredictionMarketOrderbookResponse = z.infer<
   typeof PredictionMarketOrderbookResponseSchema
 >;
 
+export const PredictionMarketSimulatedOrderSideSchema = z.enum(["buy"]);
+export type PredictionMarketSimulatedOrderSide = z.infer<
+  typeof PredictionMarketSimulatedOrderSideSchema
+>;
+
+export const PredictionMarketSimulatedOrderTypeSchema = z.enum(["limit"]);
+export type PredictionMarketSimulatedOrderType = z.infer<
+  typeof PredictionMarketSimulatedOrderTypeSchema
+>;
+
+export const PredictionMarketSimulatedOrderPreviewSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  marketId: z.string().min(1),
+  marketQuestion: z.string().min(1),
+  outcomeTokenId: z.string().min(1),
+  outcomeLabel: z.string().min(1),
+  side: PredictionMarketSimulatedOrderSideSchema,
+  orderType: PredictionMarketSimulatedOrderTypeSchema,
+  size: z.number().positive(),
+  limitPrice: z.number().min(0).max(1),
+  impliedProbability: z.number().min(0).max(1),
+  estimatedFillPrice: z.number().min(0).max(1).nullable(),
+  estimatedFilledSize: z.number().nonnegative(),
+  remainingSize: z.number().nonnegative(),
+  estimatedCostUsd: z.number().nonnegative(),
+  maxLossUsd: z.number().nonnegative(),
+  maxPayoutUsd: z.number().nonnegative(),
+  scenarioIfWinUsd: z.number(),
+  scenarioIfLoseUsd: z.number(),
+  liquidityAvailable: z.number().nonnegative(),
+  slippage: z.number().nullable(),
+  dataStatus: PredictionMarketDataStatusSchema,
+  source: z.literal("static_orderbook_sample"),
+  simulationOnly: z.literal(true),
+  warnings: z.array(z.string().min(1)),
+  createdAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+});
+export type PredictionMarketSimulatedOrderPreview = z.infer<
+  typeof PredictionMarketSimulatedOrderPreviewSchema
+>;
+
+export const PredictionMarketSimulatedOrderPreviewsResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  source: z.literal("memory"),
+  generatedAt: z.string().datetime(),
+  previews: z.array(PredictionMarketSimulatedOrderPreviewSchema),
+});
+export type PredictionMarketSimulatedOrderPreviewsResponse = z.infer<
+  typeof PredictionMarketSimulatedOrderPreviewsResponseSchema
+>;
+
+export const CreatePredictionMarketSimulatedOrderPreviewRequestSchema =
+  z.object({
+    marketId: z.string().min(1),
+    outcomeTokenId: z.string().min(1),
+    side: PredictionMarketSimulatedOrderSideSchema,
+    orderType: PredictionMarketSimulatedOrderTypeSchema,
+    size: z.number().positive(),
+    limitPrice: z.number().min(0).max(1),
+  });
+export type CreatePredictionMarketSimulatedOrderPreviewRequest = z.infer<
+  typeof CreatePredictionMarketSimulatedOrderPreviewRequestSchema
+>;
+
 export const PredictionMarketResearchConfidenceSchema = z.enum([
   "low",
   "medium",

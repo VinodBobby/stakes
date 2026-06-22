@@ -2,14 +2,17 @@ import unittest
 
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
+    create_prediction_market_simulated_order_preview,
     get_prediction_market_detail,
     get_prediction_market_orderbook,
+    list_prediction_market_simulated_order_previews,
     list_prediction_market_watchlist,
     remove_prediction_market_watchlist_item,
     search_prediction_markets,
     update_prediction_market_watchlist_item,
 )
 from app.schemas import (
+    CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
     UpdatePredictionMarketWatchlistItemRequest,
 )
@@ -112,6 +115,80 @@ class PredictionMarketSearchTests(unittest.TestCase):
         response = get_prediction_market_orderbook(
             platform_account_id="platform-account-id",
             market_id="missing-market-id",
+        )
+
+        self.assertIsNone(response)
+
+    def test_prediction_market_simulated_order_preview_is_saved(self) -> None:
+        account_id = "simulated-preview-account-a"
+        response = create_prediction_market_simulated_order_preview(
+            platform_account_id=account_id,
+            request=CreatePredictionMarketSimulatedOrderPreviewRequest(
+                market_id="mkt-fed-cut-september-2026",
+                outcome_token_id="yes-fed-cut-september-2026",
+                side="buy",
+                order_type="limit",
+                size=100.0,
+                limit_price=0.45,
+            ),
+        )
+
+        self.assertIsNotNone(response)
+        if response is None:
+            return
+        self.assertEqual(response.platform_account_id, account_id)
+        self.assertEqual(response.source, "memory")
+        self.assertEqual(len(response.previews), 1)
+        preview = response.previews[0]
+        self.assertTrue(preview.simulation_only)
+        self.assertEqual(preview.market_id, "mkt-fed-cut-september-2026")
+        self.assertEqual(preview.outcome_token_id, "yes-fed-cut-september-2026")
+        self.assertEqual(preview.estimated_filled_size, 100.0)
+        self.assertGreater(preview.estimated_cost_usd, 0)
+        self.assertEqual(preview.max_loss_usd, 45.0)
+        self.assertEqual(preview.max_payout_usd, 100.0)
+
+        listed = list_prediction_market_simulated_order_previews(account_id)
+        self.assertEqual([preview.id for preview in listed.previews], [preview.id])
+
+    def test_prediction_market_simulated_order_preview_marks_unfilled_limit(
+        self,
+    ) -> None:
+        response = create_prediction_market_simulated_order_preview(
+            platform_account_id="simulated-preview-account-b",
+            request=CreatePredictionMarketSimulatedOrderPreviewRequest(
+                market_id="mkt-fed-cut-september-2026",
+                outcome_token_id="yes-fed-cut-september-2026",
+                side="buy",
+                order_type="limit",
+                size=100.0,
+                limit_price=0.1,
+            ),
+        )
+
+        self.assertIsNotNone(response)
+        if response is None:
+            return
+        preview = response.previews[0]
+        self.assertEqual(preview.estimated_filled_size, 0.0)
+        self.assertIn(
+            "Limit price is not marketable against sample asks.",
+            preview.warnings,
+        )
+
+    def test_prediction_market_simulated_order_preview_returns_none_for_unknown_outcome(
+        self,
+    ) -> None:
+        response = create_prediction_market_simulated_order_preview(
+            platform_account_id="simulated-preview-account-c",
+            request=CreatePredictionMarketSimulatedOrderPreviewRequest(
+                market_id="mkt-fed-cut-september-2026",
+                outcome_token_id="missing-outcome",
+                side="buy",
+                order_type="limit",
+                size=100.0,
+                limit_price=0.45,
+            ),
         )
 
         self.assertIsNone(response)

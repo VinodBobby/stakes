@@ -74,8 +74,10 @@ from app.prediction_market_integrations import (
 )
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
+    create_prediction_market_simulated_order_preview,
     get_prediction_market_detail,
     get_prediction_market_orderbook,
+    list_prediction_market_simulated_order_previews,
     list_prediction_market_watchlist,
     remove_prediction_market_watchlist_item,
     search_prediction_markets,
@@ -105,6 +107,7 @@ from app.schemas import (
     CreateBacktestRequest,
     CreateDeploymentRequest,
     CreateEvaluationScorecardRequest,
+    CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
     CreateRobinhoodBrokerCredentialRequest,
     CreateRobinhoodBrokerCredentialsRequest,
@@ -126,6 +129,7 @@ from app.schemas import (
     PredictionMarketIntegrationSetupResponse,
     PredictionMarketOrderbookResponse,
     PredictionMarketSearchResponse,
+    PredictionMarketSimulatedOrderPreviewsResponse,
     PredictionMarketWatchlistResponse,
     ProviderRequestResponse,
     ReadinessResponse,
@@ -419,6 +423,35 @@ def prediction_market_orderbook(
     if orderbook is None:
         raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
     return orderbook
+
+
+@app.get(
+    "/accounts/{platform_account_id}/prediction-markets/simulated-order-previews",
+    response_model=PredictionMarketSimulatedOrderPreviewsResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def prediction_market_simulated_order_previews(
+    platform_account_id: str,
+) -> PredictionMarketSimulatedOrderPreviewsResponse:
+    return list_prediction_market_simulated_order_previews(platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/prediction-markets/simulated-order-previews",
+    response_model=PredictionMarketSimulatedOrderPreviewsResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def create_prediction_market_simulated_order_preview_route(
+    platform_account_id: str,
+    request: CreatePredictionMarketSimulatedOrderPreviewRequest,
+) -> PredictionMarketSimulatedOrderPreviewsResponse:
+    previews = create_prediction_market_simulated_order_preview(
+        platform_account_id=platform_account_id,
+        request=request,
+    )
+    if previews is None:
+        raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
+    return previews
 
 
 @app.get(

@@ -10,6 +10,7 @@ import type {
   BrokerCredentialValidation,
   BrokerFallbackPolicy,
   CreateAlpacaBrokerCredentialRequest,
+  CreatePredictionMarketSimulatedOrderPreviewRequest,
   CreatePredictionMarketWatchlistItemRequest,
   CreateSchwabBrokerCredentialsRequest,
   CreateRobinhoodBrokerCredentialRequest,
@@ -33,6 +34,7 @@ import type {
   PredictionMarketIntegrationSetup,
   PredictionMarketOrderbookResponse,
   PredictionMarketSearchResponse,
+  PredictionMarketSimulatedOrderPreviewsResponse,
   PredictionMarketStatus,
   PredictionMarketWatchlistResponse,
   SingleStockDecision,
@@ -457,6 +459,23 @@ export const stakesApi = {
         marketId,
       )}/orderbook`,
       { token },
+    ),
+  predictionMarketSimulatedOrderPreviews: (
+    accountId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketSimulatedOrderPreviewsResponse>(
+      `/accounts/${accountId}/prediction-markets/simulated-order-previews`,
+      { token },
+    ),
+  createPredictionMarketSimulatedOrderPreview: (
+    accountId: string,
+    body: CreatePredictionMarketSimulatedOrderPreviewRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketSimulatedOrderPreviewsResponse>(
+      `/accounts/${accountId}/prediction-markets/simulated-order-previews`,
+      { method: "POST", token, body },
     ),
   predictionMarketWatchlist: (accountId: string, token?: string | null) =>
     apiFetch<PredictionMarketWatchlistResponse>(

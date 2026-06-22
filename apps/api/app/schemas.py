@@ -328,6 +328,8 @@ class PredictionMarketIntegrationSetupResponse(BaseModel):
 PredictionMarketStatus = Literal["open", "closed", "resolved"]
 PredictionMarketDataStatus = Literal["fresh", "stale", "incomplete", "missing"]
 PredictionMarketResearchConfidence = Literal["low", "medium", "high"]
+PredictionMarketSimulatedOrderSide = Literal["buy"]
+PredictionMarketSimulatedOrderType = Literal["limit"]
 
 
 class PredictionMarketOutcomeResponse(BaseModel):
@@ -412,6 +414,56 @@ class PredictionMarketOrderbookResponse(BaseModel):
     raw_payload_stored: Literal[False]
     generated_at: str
     outcomes: list[PredictionMarketOutcomeOrderbookResponse]
+
+
+class PredictionMarketSimulatedOrderPreviewResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    market_id: str
+    market_question: str
+    outcome_token_id: str
+    outcome_label: str
+    side: PredictionMarketSimulatedOrderSide
+    order_type: PredictionMarketSimulatedOrderType
+    size: float
+    limit_price: float
+    implied_probability: float
+    estimated_fill_price: float | None
+    estimated_filled_size: float
+    remaining_size: float
+    estimated_cost_usd: float
+    max_loss_usd: float
+    max_payout_usd: float
+    scenario_if_win_usd: float
+    scenario_if_lose_usd: float
+    liquidity_available: float
+    slippage: float | None
+    data_status: PredictionMarketDataStatus
+    source: Literal["static_orderbook_sample"]
+    simulation_only: Literal[True]
+    warnings: list[str]
+    created_at: str
+    expires_at: str
+
+
+class PredictionMarketSimulatedOrderPreviewsResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    source: Literal["memory"]
+    generated_at: str
+    previews: list[PredictionMarketSimulatedOrderPreviewResponse]
+
+
+class CreatePredictionMarketSimulatedOrderPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    market_id: str = Field(min_length=1)
+    outcome_token_id: str = Field(min_length=1)
+    side: PredictionMarketSimulatedOrderSide
+    order_type: PredictionMarketSimulatedOrderType
+    size: float = Field(gt=0)
+    limit_price: float = Field(ge=0, le=1)
 
 
 class PredictionMarketWatchlistItemResponse(BaseModel):
