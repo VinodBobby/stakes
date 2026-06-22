@@ -75,6 +75,7 @@ from app.prediction_market_integrations import (
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
     create_prediction_market_real_order_preview_gate,
+    create_prediction_market_real_order_submit_gate,
     create_prediction_market_simulated_order_preview,
     get_prediction_market_compliance_gate,
     get_prediction_market_credential_readiness,
@@ -111,6 +112,7 @@ from app.schemas import (
     CreateDeploymentRequest,
     CreateEvaluationScorecardRequest,
     CreatePredictionMarketRealOrderPreviewRequest,
+    CreatePredictionMarketRealOrderSubmitRequest,
     CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
     CreateRobinhoodBrokerCredentialRequest,
@@ -135,6 +137,7 @@ from app.schemas import (
     PredictionMarketIntegrationSetupResponse,
     PredictionMarketOrderbookResponse,
     PredictionMarketRealOrderPreviewGateResponse,
+    PredictionMarketRealOrderSubmitGateResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSimulatedOrderPreviewsResponse,
     PredictionMarketWatchlistResponse,
@@ -470,6 +473,21 @@ def create_prediction_market_real_order_preview_gate_route(
     if preview is None:
         raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
     return preview
+
+
+@app.post(
+    "/accounts/{platform_account_id}/prediction-markets/real-orders",
+    response_model=PredictionMarketRealOrderSubmitGateResponse,
+    dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+)
+def create_prediction_market_real_order_submit_gate_route(
+    platform_account_id: str,
+    request: CreatePredictionMarketRealOrderSubmitRequest,
+) -> PredictionMarketRealOrderSubmitGateResponse:
+    return create_prediction_market_real_order_submit_gate(
+        platform_account_id=platform_account_id,
+        request=request,
+    )
 
 
 @app.get(

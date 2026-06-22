@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from app.schemas import (
     CreatePredictionMarketRealOrderPreviewRequest,
+    CreatePredictionMarketRealOrderSubmitRequest,
     CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
     PredictionMarketComplianceCheckResponse,
@@ -14,6 +15,7 @@ from app.schemas import (
     PredictionMarketOutcomeResponse,
     PredictionMarketPriceHistoryPointResponse,
     PredictionMarketRealOrderPreviewGateResponse,
+    PredictionMarketRealOrderSubmitGateResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSearchResultResponse,
     PredictionMarketSecretRequirementResponse,
@@ -364,6 +366,47 @@ def create_prediction_market_real_order_preview_gate(
             "Compliance has not approved real Polymarket order placement.",
             "Platform account Polymarket execution is disabled.",
             "Real Polymarket order preview generation is not implemented.",
+        ],
+        created_at=SAMPLE_MARKET_SYNCED_AT,
+    )
+
+
+def create_prediction_market_real_order_submit_gate(
+    platform_account_id: str,
+    request: CreatePredictionMarketRealOrderSubmitRequest,
+) -> PredictionMarketRealOrderSubmitGateResponse:
+    return PredictionMarketRealOrderSubmitGateResponse(
+        id=(
+            f"real-submit-blocked-{platform_account_id[:8]}-"
+            f"{request.idempotency_key}"
+        ),
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        preview_id=request.preview_id,
+        idempotency_key=request.idempotency_key,
+        status="blocked",
+        submit_accepted=False,
+        provider_request_attempted=False,
+        provider_order_id=None,
+        raw_payload_stored=False,
+        source="static_policy_gate",
+        blocked_reason_codes=[
+            "PREVIEW_NOT_APPROVED",
+            "PREVIEW_NOT_EXECUTABLE",
+            "CREDENTIALS_NOT_READY",
+            "GEOBLOCK_NOT_CHECKED",
+            "COMPLIANCE_NOT_APPROVED",
+            "ACCOUNT_EXECUTION_DISABLED",
+            "REAL_SUBMIT_NOT_IMPLEMENTED",
+        ],
+        blocked_reasons=[
+            "The real Polymarket preview has not been approved.",
+            "The preview is blocked and cannot be submitted.",
+            "Polymarket credentials are not ready for live order submission.",
+            "A live geoblock check has not run near order time.",
+            "Compliance has not approved real Polymarket order placement.",
+            "Platform account Polymarket execution is disabled.",
+            "Real Polymarket order submission is not implemented.",
         ],
         created_at=SAMPLE_MARKET_SYNCED_AT,
     )

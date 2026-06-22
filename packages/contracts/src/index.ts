@@ -730,6 +730,40 @@ export type CreatePredictionMarketRealOrderPreviewRequest = z.infer<
   typeof CreatePredictionMarketRealOrderPreviewRequestSchema
 >;
 
+export const PredictionMarketRealOrderSubmitStatusSchema =
+  z.enum(["blocked"]);
+export type PredictionMarketRealOrderSubmitStatus = z.infer<
+  typeof PredictionMarketRealOrderSubmitStatusSchema
+>;
+
+export const PredictionMarketRealOrderSubmitGateResponseSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  previewId: z.string().min(1),
+  idempotencyKey: z.string().min(1),
+  status: PredictionMarketRealOrderSubmitStatusSchema,
+  submitAccepted: z.literal(false),
+  providerRequestAttempted: z.literal(false),
+  providerOrderId: z.null(),
+  rawPayloadStored: z.literal(false),
+  source: z.literal("static_policy_gate"),
+  blockedReasonCodes: z.array(z.string().min(1)),
+  blockedReasons: z.array(z.string().min(1)),
+  createdAt: z.string().datetime(),
+});
+export type PredictionMarketRealOrderSubmitGateResponse = z.infer<
+  typeof PredictionMarketRealOrderSubmitGateResponseSchema
+>;
+
+export const CreatePredictionMarketRealOrderSubmitRequestSchema = z.object({
+  previewId: z.string().min(1),
+  idempotencyKey: z.string().min(1),
+});
+export type CreatePredictionMarketRealOrderSubmitRequest = z.infer<
+  typeof CreatePredictionMarketRealOrderSubmitRequestSchema
+>;
+
 export const PredictionMarketCredentialReadinessStatusSchema = z.enum([
   "not_configured",
   "pending_validation",

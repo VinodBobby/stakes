@@ -11,6 +11,7 @@ import type {
   BrokerFallbackPolicy,
   CreateAlpacaBrokerCredentialRequest,
   CreatePredictionMarketRealOrderPreviewRequest,
+  CreatePredictionMarketRealOrderSubmitRequest,
   CreatePredictionMarketSimulatedOrderPreviewRequest,
   CreatePredictionMarketWatchlistItemRequest,
   CreateSchwabBrokerCredentialsRequest,
@@ -37,6 +38,7 @@ import type {
   PredictionMarketIntegrationSetup,
   PredictionMarketOrderbookResponse,
   PredictionMarketRealOrderPreviewGateResponse,
+  PredictionMarketRealOrderSubmitGateResponse,
   PredictionMarketSearchResponse,
   PredictionMarketSimulatedOrderPreviewsResponse,
   PredictionMarketStatus,
@@ -487,6 +489,15 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketRealOrderPreviewGateResponse>(
       `/accounts/${accountId}/prediction-markets/real-order-previews`,
+      { method: "POST", token, body },
+    ),
+  createPredictionMarketRealOrderSubmitGate: (
+    accountId: string,
+    body: CreatePredictionMarketRealOrderSubmitRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketRealOrderSubmitGateResponse>(
+      `/accounts/${accountId}/prediction-markets/real-orders`,
       { method: "POST", token, body },
     ),
   predictionMarketSimulatedOrderPreviews: (

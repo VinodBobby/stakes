@@ -21,6 +21,7 @@ import type {
   PortfolioSnapshot,
   PredictionMarketCapability,
   CreatePredictionMarketRealOrderPreviewRequest,
+  CreatePredictionMarketRealOrderSubmitRequest,
   CreatePredictionMarketSimulatedOrderPreviewRequest,
   PredictionMarketComplianceGateResponse,
   PredictionMarketCredentialReadinessResponse,
@@ -28,6 +29,7 @@ import type {
   PredictionMarketIntegrationSetup,
   PredictionMarketOrderbookResponse,
   PredictionMarketRealOrderPreviewGateResponse,
+  PredictionMarketRealOrderSubmitGateResponse,
   PredictionMarketResearchConfidence,
   PredictionMarketSearchResponse,
   PredictionMarketSearchResult,
@@ -3460,6 +3462,17 @@ export default function Home() {
     );
   }
 
+  async function createPredictionMarketRealOrderSubmitGate(
+    body: CreatePredictionMarketRealOrderSubmitRequest,
+  ) {
+    if (!activeAccount) return null;
+    return stakesApi.createPredictionMarketRealOrderSubmitGate(
+      activeAccount.id,
+      body,
+      sessionToken,
+    );
+  }
+
   async function addPredictionMarketWatchlistItem(marketId: string) {
     if (!activeAccount) return;
     const response = await stakesApi.addPredictionMarketWatchlistItem(
@@ -4196,6 +4209,9 @@ export default function Home() {
                   onAddToWatchlist={addPredictionMarketWatchlistItem}
                   onCreateRealOrderPreviewGate={
                     createPredictionMarketRealOrderPreviewGate
+                  }
+                  onCreateRealOrderSubmitGate={
+                    createPredictionMarketRealOrderSubmitGate
                   }
                   onCreateSimulatedOrderPreview={
                     createPredictionMarketSimulatedOrderPreview
@@ -10658,6 +10674,7 @@ function PredictionMarketsScreen({
   integrationSetups,
   onAddToWatchlist,
   onCreateRealOrderPreviewGate,
+  onCreateRealOrderSubmitGate,
   onCreateSimulatedOrderPreview,
   onLoadDetail,
   onLoadOrderbook,
@@ -10678,6 +10695,9 @@ function PredictionMarketsScreen({
   onCreateRealOrderPreviewGate: (
     body: CreatePredictionMarketRealOrderPreviewRequest,
   ) => Promise<PredictionMarketRealOrderPreviewGateResponse | null>;
+  onCreateRealOrderSubmitGate: (
+    body: CreatePredictionMarketRealOrderSubmitRequest,
+  ) => Promise<PredictionMarketRealOrderSubmitGateResponse | null>;
   onCreateSimulatedOrderPreview: (
     body: CreatePredictionMarketSimulatedOrderPreviewRequest,
   ) => Promise<void>;
@@ -10717,6 +10737,8 @@ function PredictionMarketsScreen({
   const [isCreatingSimulation, setIsCreatingSimulation] = useState(false);
   const [isCheckingRealPreviewGate, setIsCheckingRealPreviewGate] =
     useState(false);
+  const [isCheckingRealSubmitGate, setIsCheckingRealSubmitGate] =
+    useState(false);
   const [isSavingResearch, setIsSavingResearch] = useState(false);
   const [loadingMarketId, setLoadingMarketId] = useState("");
   const [loadingOrderbookMarketId, setLoadingOrderbookMarketId] = useState("");
@@ -10728,6 +10750,9 @@ function PredictionMarketsScreen({
   const [realPreviewGateError, setRealPreviewGateError] = useState("");
   const [realPreviewGateResult, setRealPreviewGateResult] =
     useState<PredictionMarketRealOrderPreviewGateResponse | null>(null);
+  const [realSubmitGateError, setRealSubmitGateError] = useState("");
+  const [realSubmitGateResult, setRealSubmitGateResult] =
+    useState<PredictionMarketRealOrderSubmitGateResponse | null>(null);
   const [watchlistError, setWatchlistError] = useState("");
   const polymarketSetup =
     integrationSetups.find((setup) => setup.provider === "polymarket") ??
@@ -10907,6 +10932,8 @@ function PredictionMarketsScreen({
     setSimulationOutcomeTokenId(nextMarket?.outcomes[0]?.outcomeTokenId ?? "");
     setRealPreviewGateResult(null);
     setRealPreviewGateError("");
+    setRealSubmitGateResult(null);
+    setRealSubmitGateError("");
   }
 
   async function submitSimulation(event: FormEvent<HTMLFormElement>) {
@@ -10980,6 +11007,8 @@ function PredictionMarketsScreen({
         limitPrice: Number((limitPricePercent / 100).toFixed(4)),
       });
       setRealPreviewGateResult(result);
+      setRealSubmitGateResult(null);
+      setRealSubmitGateError("");
     } catch (error) {
       setRealPreviewGateError(
         error instanceof Error
@@ -10988,6 +11017,28 @@ function PredictionMarketsScreen({
       );
     } finally {
       setIsCheckingRealPreviewGate(false);
+    }
+  }
+
+  async function checkRealSubmitGate() {
+    if (!realPreviewGateResult) return;
+
+    setIsCheckingRealSubmitGate(true);
+    setRealSubmitGateError("");
+    try {
+      const result = await onCreateRealOrderSubmitGate({
+        previewId: realPreviewGateResult.id,
+        idempotencyKey: `submit-${realPreviewGateResult.id}`,
+      });
+      setRealSubmitGateResult(result);
+    } catch (error) {
+      setRealSubmitGateError(
+        error instanceof Error
+          ? error.message
+          : "Unable to check real prediction market submit gate.",
+      );
+    } finally {
+      setIsCheckingRealSubmitGate(false);
     }
   }
 
@@ -11353,6 +11404,62 @@ function PredictionMarketsScreen({
             </div>
             <div className="data-list wide">
               {realPreviewGateResult.blockedReasonCodes.map((code) => (
+                <span key={code}>{code}</span>
+              ))}
+            </div>
+            <div className="action-row">
+              <button
+                disabled={
+                  isCheckingRealSubmitGate ||
+                  !realPreviewGateResult
+                }
+                onClick={checkRealSubmitGate}
+                type="button"
+              >
+                {isCheckingRealSubmitGate
+                  ? "Checking submit..."
+                  : "Check submit gate"}
+              </button>
+            </div>
+          </div>
+        )}
+        {realSubmitGateError && (
+          <div className="form-status">
+            Real submit gate failed: {realSubmitGateError}
+          </div>
+        )}
+        {realSubmitGateResult && (
+          <div className="table compact">
+            <div className="table-row table-head">
+              <span>Real submit gate</span>
+              <span>Status</span>
+              <span>Provider order</span>
+              <span>Provider call</span>
+              <span>Accepted</span>
+            </div>
+            <div className="table-row">
+              <span>
+                <strong>{realSubmitGateResult.previewId}</strong>
+                <span>{realSubmitGateResult.idempotencyKey}</span>
+              </span>
+              <span>
+                <StatusChip
+                  label={realSubmitGateResult.status}
+                  tone="danger"
+                />
+              </span>
+              <span>{realSubmitGateResult.providerOrderId ?? "None"}</span>
+              <span>
+                {realSubmitGateResult.providerRequestAttempted
+                  ? "Attempted"
+                  : "Not attempted"}
+              </span>
+              <span>
+                {realSubmitGateResult.submitAccepted ? "Accepted" : "Blocked"}
+              </span>
+            </div>
+            <div className="data-list wide">
+              {realSubmitGateResult.blockedReasonCodes.map((code) => (
                 <span key={code}>{code}</span>
               ))}
             </div>

@@ -4,6 +4,7 @@ from app.main import app
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
     create_prediction_market_real_order_preview_gate,
+    create_prediction_market_real_order_submit_gate,
     create_prediction_market_simulated_order_preview,
     get_prediction_market_compliance_gate,
     get_prediction_market_credential_readiness,
@@ -17,6 +18,7 @@ from app.prediction_markets import (
 )
 from app.schemas import (
     CreatePredictionMarketRealOrderPreviewRequest,
+    CreatePredictionMarketRealOrderSubmitRequest,
     CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
     UpdatePredictionMarketWatchlistItemRequest,
@@ -247,6 +249,51 @@ class PredictionMarketSearchTests(unittest.TestCase):
         body = response.json()
         self.assertEqual(body["status"], "blocked")
         self.assertFalse(body["submit_enabled"])
+        self.assertFalse(body["provider_request_attempted"])
+        self.assertFalse(body["raw_payload_stored"])
+
+    def test_prediction_market_real_order_submit_gate_is_blocked(self) -> None:
+        response = create_prediction_market_real_order_submit_gate(
+            platform_account_id="platform-account-id",
+            request=CreatePredictionMarketRealOrderSubmitRequest(
+                preview_id="real-preview-blocked-platform-mkt-fed",
+                idempotency_key="idem-real-submit-1",
+            ),
+        )
+
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.preview_id, "real-preview-blocked-platform-mkt-fed")
+        self.assertEqual(response.idempotency_key, "idem-real-submit-1")
+        self.assertEqual(response.status, "blocked")
+        self.assertFalse(response.submit_accepted)
+        self.assertFalse(response.provider_request_attempted)
+        self.assertIsNone(response.provider_order_id)
+        self.assertFalse(response.raw_payload_stored)
+        self.assertEqual(response.source, "static_policy_gate")
+        self.assertIn(
+            "REAL_SUBMIT_NOT_IMPLEMENTED",
+            response.blocked_reason_codes,
+        )
+
+    def test_prediction_market_real_order_submit_gate_route_is_blocked(
+        self,
+    ) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.post(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+            "prediction-markets/real-orders",
+            json={
+                "preview_id": "real-preview-blocked-platform-mkt-fed",
+                "idempotency_key": "idem-real-submit-1",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["status"], "blocked")
+        self.assertFalse(body["submit_accepted"])
         self.assertFalse(body["provider_request_attempted"])
         self.assertFalse(body["raw_payload_stored"])
 
