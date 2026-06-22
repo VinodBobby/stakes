@@ -75,6 +75,7 @@ from app.prediction_market_integrations import (
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
     create_prediction_market_position_sync_gate,
+    create_prediction_market_real_order_cancel_gate,
     create_prediction_market_real_order_preview_gate,
     create_prediction_market_real_order_submit_gate,
     create_prediction_market_resolution_sync_gate,
@@ -150,6 +151,7 @@ from app.schemas import (
     PredictionMarketPositionsResponse,
     PredictionMarketPositionStatus,
     PredictionMarketPositionSyncGateResponse,
+    PredictionMarketRealOrderCancelGateResponse,
     PredictionMarketRealOrderPreviewGateResponse,
     PredictionMarketRealOrdersResponse,
     PredictionMarketRealOrderStatus,
@@ -583,6 +585,21 @@ def create_prediction_market_real_order_submit_gate_route(
     return create_prediction_market_real_order_submit_gate(
         platform_account_id=platform_account_id,
         request=request,
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/prediction-markets/real-orders/{order_id}/cancel",
+    response_model=PredictionMarketRealOrderCancelGateResponse,
+    dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+)
+def create_prediction_market_real_order_cancel_gate_route(
+    platform_account_id: str,
+    order_id: str,
+) -> PredictionMarketRealOrderCancelGateResponse:
+    return create_prediction_market_real_order_cancel_gate(
+        platform_account_id=platform_account_id,
+        order_id=order_id,
     )
 
 

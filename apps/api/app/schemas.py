@@ -341,6 +341,7 @@ PredictionMarketSimulatedOrderSide = Literal["buy"]
 PredictionMarketSimulatedOrderType = Literal["limit"]
 PredictionMarketRealOrderPreviewStatus = Literal["blocked"]
 PredictionMarketRealOrderSubmitStatus = Literal["blocked"]
+PredictionMarketRealOrderCancelStatus = Literal["blocked"]
 PredictionMarketRedemptionStatus = Literal["blocked"]
 PredictionMarketResolutionSyncGateStatus = Literal["blocked"]
 PredictionMarketRiskPolicyStatus = Literal["static_default"]
@@ -627,6 +628,22 @@ class CreatePredictionMarketRealOrderSubmitRequest(BaseModel):
 
     preview_id: str = Field(min_length=1)
     idempotency_key: str = Field(min_length=1)
+
+
+class PredictionMarketRealOrderCancelGateResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    order_id: str
+    status: PredictionMarketRealOrderCancelStatus
+    cancel_accepted: Literal[False]
+    provider_request_attempted: Literal[False]
+    provider_order_id: None
+    raw_payload_stored: Literal[False]
+    source: Literal["static_policy_gate"]
+    blocked_reason_codes: list[str]
+    blocked_reasons: list[str]
+    created_at: str
 
 
 class PredictionMarketRealOrderResponse(BaseModel):

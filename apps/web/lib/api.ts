@@ -42,6 +42,7 @@ import type {
   PredictionMarketPositionsResponse,
   PredictionMarketPositionSyncGateResponse,
   PredictionMarketPositionStatus,
+  PredictionMarketRealOrderCancelGateResponse,
   PredictionMarketRealOrderPreviewGateResponse,
   PredictionMarketRealOrderStatus,
   PredictionMarketRealOrderSubmitGateResponse,
@@ -560,6 +561,17 @@ export const stakesApi = {
     apiFetch<PredictionMarketRealOrderSubmitGateResponse>(
       `/accounts/${accountId}/prediction-markets/real-orders`,
       { method: "POST", token, body },
+    ),
+  createPredictionMarketRealOrderCancelGate: (
+    accountId: string,
+    orderId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketRealOrderCancelGateResponse>(
+      `/accounts/${accountId}/prediction-markets/real-orders/${encodeURIComponent(
+        orderId,
+      )}/cancel`,
+      { method: "POST", token },
     ),
   predictionMarketRealOrders: (
     accountId: string,

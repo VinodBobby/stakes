@@ -33,6 +33,7 @@ import type {
   PredictionMarketPositionsResponse,
   PredictionMarketPositionSyncGateResponse,
   PredictionMarketPositionStatus,
+  PredictionMarketRealOrderCancelGateResponse,
   PredictionMarketRealOrderPreviewGateResponse,
   PredictionMarketRealOrderStatus,
   PredictionMarketRealOrderSubmitGateResponse,
@@ -3583,6 +3584,15 @@ export default function Home() {
     );
   }
 
+  async function createPredictionMarketRealOrderCancelGate(orderId: string) {
+    if (!activeAccount) return null;
+    return stakesApi.createPredictionMarketRealOrderCancelGate(
+      activeAccount.id,
+      orderId,
+      sessionToken,
+    );
+  }
+
   async function addPredictionMarketWatchlistItem(marketId: string) {
     if (!activeAccount) return;
     const response = await stakesApi.addPredictionMarketWatchlistItem(
@@ -4322,6 +4332,9 @@ export default function Home() {
                   }
                   onCreateRealOrderSubmitGate={
                     createPredictionMarketRealOrderSubmitGate
+                  }
+                  onCreateRealOrderCancelGate={
+                    createPredictionMarketRealOrderCancelGate
                   }
                   onCreatePositionSyncGate={
                     createPredictionMarketPositionSyncGate
@@ -10872,6 +10885,7 @@ function PredictionMarketsScreen({
   onAddToWatchlist,
   onCreatePositionSyncGate,
   onCreateResolutionSyncGate,
+  onCreateRealOrderCancelGate,
   onCreateRealOrderPreviewGate,
   onCreateRealOrderSubmitGate,
   onCreateRiskEvaluation,
@@ -10904,6 +10918,9 @@ function PredictionMarketsScreen({
   onCreateResolutionSyncGate: () => Promise<
     PredictionMarketResolutionSyncGateResponse | null
   >;
+  onCreateRealOrderCancelGate: (
+    orderId: string,
+  ) => Promise<PredictionMarketRealOrderCancelGateResponse | null>;
   onCreateRealOrderPreviewGate: (
     body: CreatePredictionMarketRealOrderPreviewRequest,
   ) => Promise<PredictionMarketRealOrderPreviewGateResponse | null>;
@@ -10961,6 +10978,8 @@ function PredictionMarketsScreen({
     useState(false);
   const [isCheckingRealSubmitGate, setIsCheckingRealSubmitGate] =
     useState(false);
+  const [isCheckingRealCancelGate, setIsCheckingRealCancelGate] =
+    useState(false);
   const [isCheckingPositionSyncGate, setIsCheckingPositionSyncGate] =
     useState(false);
   const [isCheckingResolutionSyncGate, setIsCheckingResolutionSyncGate] =
@@ -10982,6 +11001,9 @@ function PredictionMarketsScreen({
   const [realSubmitGateError, setRealSubmitGateError] = useState("");
   const [realSubmitGateResult, setRealSubmitGateResult] =
     useState<PredictionMarketRealOrderSubmitGateResponse | null>(null);
+  const [realCancelGateError, setRealCancelGateError] = useState("");
+  const [realCancelGateResult, setRealCancelGateResult] =
+    useState<PredictionMarketRealOrderCancelGateResponse | null>(null);
   const [positionSyncGateError, setPositionSyncGateError] = useState("");
   const [positionSyncGateResult, setPositionSyncGateResult] =
     useState<PredictionMarketPositionSyncGateResponse | null>(null);
@@ -11331,6 +11353,25 @@ function PredictionMarketsScreen({
       );
     } finally {
       setIsCheckingRealSubmitGate(false);
+    }
+  }
+
+  async function checkRealCancelGate() {
+    const orderId = realOrders[0]?.id ?? "real-order-not-created";
+
+    setIsCheckingRealCancelGate(true);
+    setRealCancelGateError("");
+    try {
+      const result = await onCreateRealOrderCancelGate(orderId);
+      setRealCancelGateResult(result);
+    } catch (error) {
+      setRealCancelGateError(
+        error instanceof Error
+          ? error.message
+          : "Unable to check real prediction market cancel gate.",
+      );
+    } finally {
+      setIsCheckingRealCancelGate(false);
     }
   }
 
@@ -12682,6 +12723,66 @@ function PredictionMarketsScreen({
                 <span>{formatCredentialStatus(order.reconciliationStatus)}</span>
               </div>
             ))}
+          </div>
+        )}
+        <div className="action-row">
+          <button
+            disabled={isCheckingRealCancelGate}
+            onClick={checkRealCancelGate}
+            type="button"
+          >
+            {isCheckingRealCancelGate
+              ? "Checking cancel..."
+              : "Check cancel gate"}
+          </button>
+        </div>
+        {realCancelGateError && (
+          <div className="form-status">
+            Real order cancel gate failed: {realCancelGateError}
+          </div>
+        )}
+        {realCancelGateResult && (
+          <div className="stack">
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Cancel gate</span>
+                <span>Status</span>
+                <span>Provider call</span>
+                <span>Accepted</span>
+              </div>
+              <div className="table-row">
+                <span>
+                  <strong>{realCancelGateResult.orderId}</strong>
+                  <span>{realCancelGateResult.source}</span>
+                </span>
+                <span>
+                  <StatusChip
+                    label={realCancelGateResult.status}
+                    tone="danger"
+                  />
+                </span>
+                <span>
+                  {realCancelGateResult.providerRequestAttempted
+                    ? "Attempted"
+                    : "Not attempted"}
+                </span>
+                <span>
+                  {realCancelGateResult.cancelAccepted
+                    ? "Accepted"
+                    : "Blocked"}
+                </span>
+              </div>
+            </div>
+            <div className="data-list wide">
+              {realCancelGateResult.blockedReasonCodes.map((code) => (
+                <span key={code}>{code}</span>
+              ))}
+            </div>
+            <div className="data-list wide">
+              {realCancelGateResult.blockedReasons.map((reason) => (
+                <span key={reason}>{reason}</span>
+              ))}
+            </div>
           </div>
         )}
       </section>

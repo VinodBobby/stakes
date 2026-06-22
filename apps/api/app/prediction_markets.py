@@ -27,6 +27,7 @@ from app.schemas import (
     PredictionMarketPositionSyncGateCheckResponse,
     PredictionMarketPositionSyncGateResponse,
     PredictionMarketPriceHistoryPointResponse,
+    PredictionMarketRealOrderCancelGateResponse,
     PredictionMarketRealOrderFiltersResponse,
     PredictionMarketRealOrderPreviewGateResponse,
     PredictionMarketRealOrdersResponse,
@@ -869,6 +870,37 @@ def create_prediction_market_real_order_submit_gate(
             "Compliance has not approved real Polymarket order placement.",
             "Platform account Polymarket execution is disabled.",
             "Real Polymarket order submission is not implemented.",
+        ],
+        created_at=SAMPLE_MARKET_SYNCED_AT,
+    )
+
+
+def create_prediction_market_real_order_cancel_gate(
+    platform_account_id: str,
+    order_id: str,
+) -> PredictionMarketRealOrderCancelGateResponse:
+    return PredictionMarketRealOrderCancelGateResponse(
+        id=f"real-cancel-blocked-{platform_account_id[:8]}-{order_id}",
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        order_id=order_id,
+        status="blocked",
+        cancel_accepted=False,
+        provider_request_attempted=False,
+        provider_order_id=None,
+        raw_payload_stored=False,
+        source="static_policy_gate",
+        blocked_reason_codes=[
+            "REAL_ORDER_NOT_RECONCILED",
+            "CREDENTIALS_NOT_READY",
+            "GEOBLOCK_NOT_CHECKED",
+            "ORDER_CANCEL_NOT_IMPLEMENTED",
+        ],
+        blocked_reasons=[
+            "No reconciled real Polymarket order is available to cancel.",
+            "Polymarket credentials are not ready for order cancellation.",
+            "A live geoblock check has not run near cancel time.",
+            "Real Polymarket order cancellation is not implemented.",
         ],
         created_at=SAMPLE_MARKET_SYNCED_AT,
     )
