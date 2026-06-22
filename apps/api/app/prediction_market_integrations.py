@@ -23,6 +23,7 @@ def list_prediction_market_integration_setups() -> (
                 "market_data",
                 "orderbook_read",
                 "strategy_ideas",
+                "operations_readiness",
                 "geoblock_check",
             ],
             execution_status="read_only",

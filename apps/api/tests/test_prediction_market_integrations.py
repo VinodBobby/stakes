@@ -29,6 +29,7 @@ class PredictionMarketIntegrationTests(unittest.TestCase):
                 "market_data",
                 "orderbook_read",
                 "strategy_ideas",
+                "operations_readiness",
                 "geoblock_check",
             }.issubset(set(polymarket.capabilities))
         )

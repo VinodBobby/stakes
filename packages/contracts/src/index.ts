@@ -450,6 +450,7 @@ export const PredictionMarketCapabilitySchema = z.enum([
   "watchlist",
   "simulated_trading",
   "strategy_ideas",
+  "operations_readiness",
   "credential_storage",
   "credential_validation",
   "geoblock_check",
@@ -1228,6 +1229,63 @@ export const PredictionMarketStrategyIdeasResponseSchema = z.object({
 });
 export type PredictionMarketStrategyIdeasResponse = z.infer<
   typeof PredictionMarketStrategyIdeasResponseSchema
+>;
+
+export const PredictionMarketOperationsReadinessStatusSchema = z.enum([
+  "ready",
+  "degraded",
+  "blocked",
+]);
+export type PredictionMarketOperationsReadinessStatus = z.infer<
+  typeof PredictionMarketOperationsReadinessStatusSchema
+>;
+
+export const PredictionMarketOperationsCheckStatusSchema = z.enum([
+  "ok",
+  "warn",
+  "blocked",
+]);
+export type PredictionMarketOperationsCheckStatus = z.infer<
+  typeof PredictionMarketOperationsCheckStatusSchema
+>;
+
+export const PredictionMarketOperationsRequiredForSchema = z.enum([
+  "read_only",
+  "simulation",
+  "real_execution",
+  "worker_sync",
+]);
+export type PredictionMarketOperationsRequiredFor = z.infer<
+  typeof PredictionMarketOperationsRequiredForSchema
+>;
+
+export const PredictionMarketOperationsReadinessCheckSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  status: PredictionMarketOperationsCheckStatusSchema,
+  requiredFor: PredictionMarketOperationsRequiredForSchema,
+  message: z.string().min(1),
+  configuredEnv: z.array(z.string().min(1)),
+  missingEnv: z.array(z.string().min(1)),
+  reasonCodes: z.array(z.string().min(1)),
+});
+export type PredictionMarketOperationsReadinessCheck = z.infer<
+  typeof PredictionMarketOperationsReadinessCheckSchema
+>;
+
+export const PredictionMarketOperationsReadinessResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  status: PredictionMarketOperationsReadinessStatusSchema,
+  source: z.literal("runtime_env_metadata"),
+  generatedAt: z.string().datetime(),
+  providerRequestAttempted: z.literal(false),
+  rawPayloadStored: z.literal(false),
+  checks: z.array(PredictionMarketOperationsReadinessCheckSchema),
+  warnings: z.array(z.string().min(1)),
+});
+export type PredictionMarketOperationsReadinessResponse = z.infer<
+  typeof PredictionMarketOperationsReadinessResponseSchema
 >;
 
 export const PredictionMarketResearchConfidenceSchema = z.enum([

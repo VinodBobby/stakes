@@ -81,6 +81,7 @@ from app.prediction_markets import (
     get_prediction_market_compliance_gate,
     get_prediction_market_credential_readiness,
     get_prediction_market_detail,
+    get_prediction_market_operations_readiness,
     get_prediction_market_orderbook,
     get_prediction_market_redemption_gate,
     get_prediction_market_risk_policy,
@@ -142,6 +143,7 @@ from app.schemas import (
     PredictionMarketCredentialReadinessResponse,
     PredictionMarketDetailResponse,
     PredictionMarketIntegrationSetupResponse,
+    PredictionMarketOperationsReadinessResponse,
     PredictionMarketOrderbookResponse,
     PredictionMarketPositionsResponse,
     PredictionMarketPositionStatus,
@@ -523,6 +525,17 @@ def prediction_market_strategy_ideas(
     platform_account_id: str,
 ) -> PredictionMarketStrategyIdeasResponse:
     return list_prediction_market_strategy_ideas(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/prediction-markets/operations-readiness",
+    response_model=PredictionMarketOperationsReadinessResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def prediction_market_operations_readiness(
+    platform_account_id: str,
+) -> PredictionMarketOperationsReadinessResponse:
+    return get_prediction_market_operations_readiness(platform_account_id)
 
 
 @app.post(

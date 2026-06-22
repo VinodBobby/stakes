@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 from app.schemas import (
     CreatePredictionMarketRealOrderPreviewRequest,
     CreatePredictionMarketRealOrderSubmitRequest,
@@ -10,6 +12,11 @@ from app.schemas import (
     PredictionMarketComplianceGateResponse,
     PredictionMarketCredentialReadinessResponse,
     PredictionMarketDetailResponse,
+    PredictionMarketOperationsCheckStatus,
+    PredictionMarketOperationsReadinessCheckResponse,
+    PredictionMarketOperationsReadinessResponse,
+    PredictionMarketOperationsReadinessStatus,
+    PredictionMarketOperationsRequiredFor,
     PredictionMarketOrderbookLevelResponse,
     PredictionMarketOrderbookResponse,
     PredictionMarketOutcomeOrderbookResponse,
@@ -628,6 +635,91 @@ def list_prediction_market_strategy_ideas(
     )
 
 
+def get_prediction_market_operations_readiness(
+    platform_account_id: str,
+) -> PredictionMarketOperationsReadinessResponse:
+    checks = [
+        _operations_env_check(
+            check_id="public_market_data_url",
+            label="Public market data URL",
+            required_for="read_only",
+            env_names=["POLYMARKET_GAMMA_API_URL"],
+            missing_status="warn",
+            reason_code="POLYMARKET_PUBLIC_DATA_URL_MISSING",
+            configured_message="Public market data URL is configured.",
+            missing_message=(
+                "Static sample market data remains active until the public "
+                "market data URL is configured."
+            ),
+        ),
+        _operations_env_check(
+            check_id="clob_api_url",
+            label="CLOB API URL",
+            required_for="real_execution",
+            env_names=["POLYMARKET_CLOB_API_URL"],
+            missing_status="blocked",
+            reason_code="POLYMARKET_CLOB_API_URL_MISSING",
+            configured_message="CLOB API URL is configured.",
+            missing_message="Real order workflows require a backend CLOB API URL.",
+        ),
+        _operations_env_check(
+            check_id="geoblock_api_url",
+            label="Geoblock API URL",
+            required_for="real_execution",
+            env_names=["POLYMARKET_GEOBLOCK_API_URL"],
+            missing_status="blocked",
+            reason_code="POLYMARKET_GEOBLOCK_API_URL_MISSING",
+            configured_message="Geoblock API URL is configured.",
+            missing_message=(
+                "Real order workflows require a backend geoblock check URL."
+            ),
+        ),
+        _operations_env_check(
+            check_id="worker_sync_toggle",
+            label="Worker sync toggle",
+            required_for="worker_sync",
+            env_names=["POLYMARKET_SYNC_ENABLED"],
+            missing_status="warn",
+            reason_code="POLYMARKET_SYNC_NOT_CONFIGURED",
+            configured_message="Worker sync toggle is configured.",
+            missing_message=(
+                "Selective Polymarket worker sync is not configured yet."
+            ),
+        ),
+        PredictionMarketOperationsReadinessCheckResponse(
+            id="metadata_retention",
+            label="Metadata retention",
+            status="ok",
+            required_for="read_only",
+            message=(
+                "Prediction-market operations expose metadata only; raw "
+                "provider payload storage is disabled."
+            ),
+            configured_env=[],
+            missing_env=[],
+            reason_codes=[],
+        ),
+    ]
+    status = _operations_readiness_status(checks)
+    return PredictionMarketOperationsReadinessResponse(
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        status=status,
+        source="runtime_env_metadata",
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        provider_request_attempted=False,
+        raw_payload_stored=False,
+        checks=checks,
+        warnings=[
+            (
+                "Readiness uses environment-name presence only and does not "
+                "validate provider connectivity."
+            ),
+            "Real Polymarket execution remains disabled by separate gates.",
+        ],
+    )
+
+
 def create_prediction_market_real_order_preview_gate(
     platform_account_id: str,
     request: CreatePredictionMarketRealOrderPreviewRequest,
@@ -868,6 +960,44 @@ def remove_prediction_market_watchlist_item(
     if account_watchlist is not None:
         account_watchlist.pop(market_id, None)
     return _watchlist_response(platform_account_id)
+
+
+def _operations_env_check(
+    *,
+    check_id: str,
+    label: str,
+    required_for: PredictionMarketOperationsRequiredFor,
+    env_names: list[str],
+    missing_status: PredictionMarketOperationsCheckStatus,
+    reason_code: str,
+    configured_message: str,
+    missing_message: str,
+) -> PredictionMarketOperationsReadinessCheckResponse:
+    configured_env = [name for name in env_names if os.getenv(name)]
+    missing_env = [name for name in env_names if name not in configured_env]
+    status: PredictionMarketOperationsCheckStatus = (
+        "ok" if not missing_env else missing_status
+    )
+    return PredictionMarketOperationsReadinessCheckResponse(
+        id=check_id,
+        label=label,
+        status=status,
+        required_for=required_for,
+        message=configured_message if status == "ok" else missing_message,
+        configured_env=configured_env,
+        missing_env=missing_env,
+        reason_codes=[] if status == "ok" else [reason_code],
+    )
+
+
+def _operations_readiness_status(
+    checks: list[PredictionMarketOperationsReadinessCheckResponse],
+) -> PredictionMarketOperationsReadinessStatus:
+    if any(check.status == "blocked" for check in checks):
+        return "blocked"
+    if any(check.status == "warn" for check in checks):
+        return "degraded"
+    return "ready"
 
 
 def _build_prediction_market_strategy_idea(

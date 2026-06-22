@@ -298,6 +298,7 @@ PredictionMarketCapability = Literal[
     "watchlist",
     "simulated_trading",
     "strategy_ideas",
+    "operations_readiness",
     "credential_storage",
     "credential_validation",
     "geoblock_check",
@@ -345,6 +346,18 @@ PredictionMarketRiskPolicyStatus = Literal["static_default"]
 PredictionMarketRiskEvaluationStatus = Literal["passed", "blocked"]
 PredictionMarketStrategyStatus = Literal["draft"]
 PredictionMarketStrategySignalStatus = Literal["eligible", "watch", "blocked"]
+PredictionMarketOperationsReadinessStatus = Literal[
+    "ready",
+    "degraded",
+    "blocked",
+]
+PredictionMarketOperationsCheckStatus = Literal["ok", "warn", "blocked"]
+PredictionMarketOperationsRequiredFor = Literal[
+    "read_only",
+    "simulation",
+    "real_execution",
+    "worker_sync",
+]
 PredictionMarketRealOrderStatus = Literal[
     "pending",
     "open",
@@ -875,6 +888,29 @@ class PredictionMarketStrategyIdeasResponse(BaseModel):
     source: Literal["static_strategy_sample"]
     generated_at: str
     strategies: list[PredictionMarketStrategyIdeaResponse]
+
+
+class PredictionMarketOperationsReadinessCheckResponse(BaseModel):
+    id: str
+    label: str
+    status: PredictionMarketOperationsCheckStatus
+    required_for: PredictionMarketOperationsRequiredFor
+    message: str
+    configured_env: list[str]
+    missing_env: list[str]
+    reason_codes: list[str]
+
+
+class PredictionMarketOperationsReadinessResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    status: PredictionMarketOperationsReadinessStatus
+    source: Literal["runtime_env_metadata"]
+    generated_at: str
+    provider_request_attempted: Literal[False]
+    raw_payload_stored: Literal[False]
+    checks: list[PredictionMarketOperationsReadinessCheckResponse]
+    warnings: list[str]
 
 
 class PredictionMarketWatchlistItemResponse(BaseModel):

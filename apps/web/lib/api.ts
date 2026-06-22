@@ -37,6 +37,7 @@ import type {
   PredictionMarketCredentialReadinessResponse,
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
+  PredictionMarketOperationsReadinessResponse,
   PredictionMarketOrderbookResponse,
   PredictionMarketPositionsResponse,
   PredictionMarketPositionStatus,
@@ -513,6 +514,14 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketStrategyIdeasResponse>(
       `/accounts/${accountId}/prediction-markets/strategy-ideas`,
+      { token },
+    ),
+  predictionMarketOperationsReadiness: (
+    accountId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketOperationsReadinessResponse>(
+      `/accounts/${accountId}/prediction-markets/operations-readiness`,
       { token },
     ),
   createPredictionMarketRiskEvaluation: (

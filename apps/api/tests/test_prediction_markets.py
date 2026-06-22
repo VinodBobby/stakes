@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from app.main import app
 from app.prediction_markets import (
@@ -10,6 +11,7 @@ from app.prediction_markets import (
     get_prediction_market_compliance_gate,
     get_prediction_market_credential_readiness,
     get_prediction_market_detail,
+    get_prediction_market_operations_readiness,
     get_prediction_market_orderbook,
     get_prediction_market_redemption_gate,
     get_prediction_market_risk_policy,
@@ -428,6 +430,78 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(body["source"], "static_strategy_sample")
         self.assertEqual(body["strategies"][0]["venue"], "polymarket")
         self.assertFalse(body["strategies"][0]["real_execution_enabled"])
+
+    def test_prediction_market_operations_readiness_reports_missing_env_names(
+        self,
+    ) -> None:
+        with patch.dict(
+            "os.environ",
+            {
+                "POLYMARKET_GAMMA_API_URL": "",
+                "POLYMARKET_CLOB_API_URL": "",
+                "POLYMARKET_GEOBLOCK_API_URL": "",
+                "POLYMARKET_SYNC_ENABLED": "",
+            },
+        ):
+            response = get_prediction_market_operations_readiness(
+                platform_account_id="platform-account-id",
+            )
+
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.status, "blocked")
+        self.assertEqual(response.source, "runtime_env_metadata")
+        self.assertFalse(response.provider_request_attempted)
+        self.assertFalse(response.raw_payload_stored)
+        checks = {check.id: check for check in response.checks}
+        self.assertEqual(
+            checks["public_market_data_url"].missing_env,
+            ["POLYMARKET_GAMMA_API_URL"],
+        )
+        self.assertEqual(checks["clob_api_url"].status, "blocked")
+        self.assertIn(
+            "POLYMARKET_CLOB_API_URL_MISSING",
+            checks["clob_api_url"].reason_codes,
+        )
+        self.assertEqual(checks["metadata_retention"].status, "ok")
+
+    def test_prediction_market_operations_readiness_can_be_ready_when_configured(
+        self,
+    ) -> None:
+        with patch.dict(
+            "os.environ",
+            {
+                "POLYMARKET_GAMMA_API_URL": "https://gamma.example.test",
+                "POLYMARKET_CLOB_API_URL": "https://clob.example.test",
+                "POLYMARKET_GEOBLOCK_API_URL": "https://geo.example.test",
+                "POLYMARKET_SYNC_ENABLED": "true",
+            },
+        ):
+            response = get_prediction_market_operations_readiness(
+                platform_account_id="platform-account-id",
+            )
+
+        self.assertEqual(response.status, "ready")
+        self.assertTrue(all(check.status == "ok" for check in response.checks))
+        self.assertTrue(all(check.missing_env == [] for check in response.checks))
+
+    def test_prediction_market_operations_readiness_route_returns_metadata(
+        self,
+    ) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+            "prediction-markets/operations-readiness",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["provider"], "polymarket")
+        self.assertEqual(body["source"], "runtime_env_metadata")
+        self.assertFalse(body["provider_request_attempted"])
+        self.assertFalse(body["raw_payload_stored"])
+        self.assertGreaterEqual(len(body["checks"]), 4)
 
     def test_prediction_market_real_order_preview_gate_is_blocked(self) -> None:
         response = create_prediction_market_real_order_preview_gate(

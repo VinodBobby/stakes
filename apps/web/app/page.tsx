@@ -28,6 +28,7 @@ import type {
   PredictionMarketCredentialReadinessResponse,
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
+  PredictionMarketOperationsReadinessResponse,
   PredictionMarketOrderbookResponse,
   PredictionMarketPositionsResponse,
   PredictionMarketPositionStatus,
@@ -1904,6 +1905,7 @@ const predictionMarketCapabilityLabels: Record<
   watchlist: "Watchlist",
   simulated_trading: "Simulated trading",
   strategy_ideas: "Strategy ideas",
+  operations_readiness: "Operations readiness",
   credential_storage: "Credential storage",
   credential_validation: "Credential validation",
   geoblock_check: "Geoblock check",
@@ -1931,6 +1933,7 @@ const defaultPredictionMarketIntegrationSetups: PredictionMarketIntegrationSetup
         "market_data",
         "orderbook_read",
         "strategy_ideas",
+        "operations_readiness",
         "geoblock_check",
       ],
       executionStatus: "read_only",
@@ -2607,6 +2610,10 @@ export default function Home() {
     predictionMarketStrategyIdeasState,
     setPredictionMarketStrategyIdeasState,
   ] = useState<PredictionMarketStrategyIdeasResponse | null>(null);
+  const [
+    predictionMarketOperationsReadinessState,
+    setPredictionMarketOperationsReadinessState,
+  ] = useState<PredictionMarketOperationsReadinessResponse | null>(null);
   const [predictionMarketDetailState, setPredictionMarketDetailState] =
     useState<PredictionMarketDetailResponse | null>(null);
   const [predictionMarketOrderbookState, setPredictionMarketOrderbookState] =
@@ -2693,6 +2700,9 @@ export default function Home() {
       const predictionMarketStrategyIdeasRequest = stakesApi
         .predictionMarketStrategyIdeas(accountId, token)
         .catch(() => null);
+      const predictionMarketOperationsReadinessRequest = stakesApi
+        .predictionMarketOperationsReadiness(accountId, token)
+        .catch(() => null);
       const predictionMarketRealOrdersRequest = stakesApi
         .predictionMarketRealOrders(accountId, {}, token)
         .catch(() => null);
@@ -2723,6 +2733,7 @@ export default function Home() {
         predictionMarketRedemptionGateRows,
         predictionMarketRiskPolicyRows,
         predictionMarketStrategyIdeaRows,
+        predictionMarketOperationsReadinessRows,
         predictionMarketRealOrderRows,
         predictionMarketPositionRows,
         predictionMarketSimulationRows,
@@ -2756,6 +2767,7 @@ export default function Home() {
         predictionMarketRedemptionGateRequest,
         predictionMarketRiskPolicyRequest,
         predictionMarketStrategyIdeasRequest,
+        predictionMarketOperationsReadinessRequest,
         predictionMarketRealOrdersRequest,
         predictionMarketPositionsRequest,
         predictionMarketSimulationRequest,
@@ -2794,6 +2806,9 @@ export default function Home() {
       setPredictionMarketRedemptionGateState(predictionMarketRedemptionGateRows);
       setPredictionMarketRiskPolicyState(predictionMarketRiskPolicyRows);
       setPredictionMarketStrategyIdeasState(predictionMarketStrategyIdeaRows);
+      setPredictionMarketOperationsReadinessState(
+        predictionMarketOperationsReadinessRows,
+      );
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketRealOrdersState(predictionMarketRealOrderRows);
@@ -2835,6 +2850,7 @@ export default function Home() {
       setPredictionMarketRedemptionGateState(null);
       setPredictionMarketRiskPolicyState(null);
       setPredictionMarketStrategyIdeasState(null);
+      setPredictionMarketOperationsReadinessState(null);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketRealOrdersState(null);
@@ -4298,6 +4314,7 @@ export default function Home() {
                   onRemoveFromWatchlist={removePredictionMarketWatchlistItem}
                   onSaveWatchlistResearch={updatePredictionMarketWatchlistItem}
                   onSearch={searchPredictionMarkets}
+                  operationsReadiness={predictionMarketOperationsReadinessState}
                   orderbookResponse={predictionMarketOrderbookState}
                   positionsResponse={predictionMarketPositionsState}
                   realOrdersResponse={predictionMarketRealOrdersState}
@@ -10807,6 +10824,21 @@ function getPredictionMarketStrategySignalTone(
   return "warn";
 }
 
+function getPredictionMarketOperationsTone(
+  status: "ready" | "degraded" | "blocked" | "ok" | "warn",
+): "neutral" | "good" | "warn" | "danger" {
+  if (status === "ready" || status === "ok") {
+    return "good";
+  }
+  if (status === "blocked") {
+    return "danger";
+  }
+  if (status === "degraded" || status === "warn") {
+    return "warn";
+  }
+  return "neutral";
+}
+
 function PredictionMarketsScreen({
   account,
   complianceGate,
@@ -10823,6 +10855,7 @@ function PredictionMarketsScreen({
   onRemoveFromWatchlist,
   onSaveWatchlistResearch,
   onSearch,
+  operationsReadiness,
   orderbookResponse,
   positionsResponse,
   realOrdersResponse,
@@ -10862,6 +10895,7 @@ function PredictionMarketsScreen({
     query: string,
     status: PredictionMarketStatus | null,
   ) => Promise<void>;
+  operationsReadiness: PredictionMarketOperationsReadinessResponse | null;
   orderbookResponse: PredictionMarketOrderbookResponse | null;
   positionsResponse: PredictionMarketPositionsResponse | null;
   realOrdersResponse: PredictionMarketRealOrdersResponse | null;
@@ -10921,6 +10955,7 @@ function PredictionMarketsScreen({
   const realOrders = realOrdersResponse?.orders ?? [];
   const simulationPreviews = simulationResponse?.previews ?? [];
   const strategyIdeas = strategyIdeasResponse?.strategies ?? [];
+  const operationsChecks = operationsReadiness?.checks ?? [];
   const watchlistItems = watchlistResponse?.items ?? [];
   const positionStatusOrder: PredictionMarketPositionStatus[] = [
     "open",
@@ -11465,6 +11500,107 @@ function PredictionMarketsScreen({
             <div className="data-list wide">
               {complianceGate.blockedReasons.map((reason) => (
                 <span key={reason}>{reason}</span>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Operations Readiness</h3>
+            <p className="body-copy">
+              Runtime readiness exposes Polymarket environment names only;
+              provider connectivity and execution remain gated server-side.
+            </p>
+          </div>
+          <div className="status-stack">
+            {operationsReadiness && (
+              <>
+                <StatusChip
+                  label={formatCredentialStatus(operationsReadiness.status)}
+                  tone={getPredictionMarketOperationsTone(
+                    operationsReadiness.status,
+                  )}
+                />
+                <StatusChip
+                  label={
+                    operationsReadiness.rawPayloadStored
+                      ? "Raw payload stored"
+                      : "Metadata only"
+                  }
+                  tone={operationsReadiness.rawPayloadStored ? "warn" : "good"}
+                />
+              </>
+            )}
+          </div>
+        </div>
+        {!operationsReadiness ? (
+          <EmptyState label="Polymarket operations readiness is not available for this account." />
+        ) : (
+          <div className="stack">
+            <div className="metric-grid">
+              <Metric label="Source" value={operationsReadiness.source} />
+              <Metric
+                label="Provider request"
+                value={
+                  operationsReadiness.providerRequestAttempted
+                    ? "Attempted"
+                    : "Not attempted"
+                }
+              />
+              <Metric
+                label="Configured env"
+                value={`${operationsChecks.reduce(
+                  (total, check) => total + check.configuredEnv.length,
+                  0,
+                )}`}
+              />
+              <Metric
+                label="Missing env"
+                value={`${operationsChecks.reduce(
+                  (total, check) => total + check.missingEnv.length,
+                  0,
+                )}`}
+              />
+            </div>
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Check</span>
+                <span>Status</span>
+                <span>Required for</span>
+                <span>Configured</span>
+                <span>Missing</span>
+              </div>
+              {operationsChecks.map((check) => (
+                <div className="table-row" key={check.id}>
+                  <span>
+                    <strong>{check.label}</strong>
+                    <span>{check.message}</span>
+                  </span>
+                  <span>
+                    <StatusChip
+                      label={check.status}
+                      tone={getPredictionMarketOperationsTone(check.status)}
+                    />
+                  </span>
+                  <span>{formatCredentialStatus(check.requiredFor)}</span>
+                  <span>{check.configuredEnv.join(", ") || "None"}</span>
+                  <span>{check.missingEnv.join(", ") || "None"}</span>
+                </div>
+              ))}
+            </div>
+            <div className="data-list wide">
+              {operationsChecks.flatMap((check) =>
+                check.reasonCodes.map((code) => (
+                  <span key={`${check.id}-${code}`}>{code}</span>
+                )),
+              )}
+            </div>
+            <div className="data-list wide">
+              {operationsReadiness.warnings.map((warning) => (
+                <span key={warning}>{warning}</span>
               ))}
             </div>
           </div>
