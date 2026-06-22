@@ -16,6 +16,7 @@ from app.prediction_markets import (
     list_prediction_market_positions,
     list_prediction_market_real_orders,
     list_prediction_market_simulated_order_previews,
+    list_prediction_market_strategy_ideas,
     list_prediction_market_watchlist,
     remove_prediction_market_watchlist_item,
     search_prediction_markets,
@@ -377,6 +378,56 @@ class PredictionMarketSearchTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 404)
+
+    def test_prediction_market_strategy_ideas_are_decision_support_only(
+        self,
+    ) -> None:
+        response = list_prediction_market_strategy_ideas(
+            platform_account_id="platform-account-id",
+        )
+
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.source, "static_strategy_sample")
+        self.assertGreaterEqual(len(response.strategies), 2)
+        strategy = response.strategies[0]
+        self.assertEqual(strategy.platform_account_id, "platform-account-id")
+        self.assertEqual(strategy.venue, "polymarket")
+        self.assertEqual(strategy.status, "draft")
+        self.assertTrue(strategy.simulated_preview_enabled)
+        self.assertFalse(strategy.real_execution_enabled)
+        self.assertIn("REAL_EXECUTION_DISABLED", strategy.reason_codes)
+        self.assertGreaterEqual(len(strategy.candidates), 1)
+        eligible_candidates = [
+            candidate
+            for candidate in strategy.candidates
+            if candidate.signal_status == "eligible"
+        ]
+        self.assertGreaterEqual(len(eligible_candidates), 1)
+        self.assertTrue(
+            all(
+                candidate.simulated_preview_eligible
+                and not candidate.real_execution_enabled
+                for candidate in eligible_candidates
+            )
+        )
+
+    def test_prediction_market_strategy_ideas_route_returns_static_artifacts(
+        self,
+    ) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+            "prediction-markets/strategy-ideas",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["provider"], "polymarket")
+        self.assertEqual(body["source"], "static_strategy_sample")
+        self.assertEqual(body["strategies"][0]["venue"], "polymarket")
+        self.assertFalse(body["strategies"][0]["real_execution_enabled"])
 
     def test_prediction_market_real_order_preview_gate_is_blocked(self) -> None:
         response = create_prediction_market_real_order_preview_gate(

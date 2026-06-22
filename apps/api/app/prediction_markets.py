@@ -34,6 +34,9 @@ from app.schemas import (
     PredictionMarketSimulatedOrderPreviewResponse,
     PredictionMarketSimulatedOrderPreviewsResponse,
     PredictionMarketStatus,
+    PredictionMarketStrategyCandidateResponse,
+    PredictionMarketStrategyIdeaResponse,
+    PredictionMarketStrategyIdeasResponse,
     PredictionMarketWatchlistItemResponse,
     PredictionMarketWatchlistResponse,
     UpdatePredictionMarketWatchlistItemRequest,
@@ -585,6 +588,46 @@ def evaluate_prediction_market_risk(
     )
 
 
+def list_prediction_market_strategy_ideas(
+    platform_account_id: str,
+) -> PredictionMarketStrategyIdeasResponse:
+    strategies = [
+        _build_prediction_market_strategy_idea(
+            platform_account_id=platform_account_id,
+            strategy_id="pm-strategy-macro-probability-band",
+            name="Macro probability band watch",
+            description=(
+                "Monitor liquid macro markets where the Yes outcome trades "
+                "inside a mid-probability band."
+            ),
+            categories=["Macro"],
+            min_liquidity_usd=50_000.0,
+            probability_min=0.35,
+            probability_max=0.55,
+        ),
+        _build_prediction_market_strategy_idea(
+            platform_account_id=platform_account_id,
+            strategy_id="pm-strategy-technology-policy-watch",
+            name="Technology policy watch",
+            description=(
+                "Track high-liquidity technology policy markets before "
+                "creating any simulation-only preview."
+            ),
+            categories=["Technology"],
+            min_liquidity_usd=50_000.0,
+            probability_min=0.25,
+            probability_max=0.50,
+        ),
+    ]
+    return PredictionMarketStrategyIdeasResponse(
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        source="static_strategy_sample",
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        strategies=strategies,
+    )
+
+
 def create_prediction_market_real_order_preview_gate(
     platform_account_id: str,
     request: CreatePredictionMarketRealOrderPreviewRequest,
@@ -825,6 +868,123 @@ def remove_prediction_market_watchlist_item(
     if account_watchlist is not None:
         account_watchlist.pop(market_id, None)
     return _watchlist_response(platform_account_id)
+
+
+def _build_prediction_market_strategy_idea(
+    *,
+    platform_account_id: str,
+    strategy_id: str,
+    name: str,
+    description: str,
+    categories: list[str],
+    min_liquidity_usd: float,
+    probability_min: float,
+    probability_max: float,
+) -> PredictionMarketStrategyIdeaResponse:
+    candidates = [
+        _build_prediction_market_strategy_candidate(
+            market=market,
+            min_liquidity_usd=min_liquidity_usd,
+            probability_min=probability_min,
+            probability_max=probability_max,
+        )
+        for market in _SAMPLE_MARKETS
+        if market.category in categories
+    ]
+    candidates.sort(
+        key=lambda candidate: (
+            candidate.signal_status != "eligible",
+            -candidate.liquidity_usd,
+        )
+    )
+    return PredictionMarketStrategyIdeaResponse(
+        id=f"{platform_account_id}:{strategy_id}",
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        venue="polymarket",
+        name=name,
+        description=description,
+        status="draft",
+        source="static_strategy_sample",
+        categories=categories,
+        min_liquidity_usd=min_liquidity_usd,
+        probability_min=probability_min,
+        probability_max=probability_max,
+        simulated_preview_enabled=True,
+        real_execution_enabled=False,
+        reason_codes=["DECISION_SUPPORT_ONLY", "REAL_EXECUTION_DISABLED"],
+        candidates=candidates,
+        warnings=[
+            "Prediction-market strategy ideas are decision-support artifacts.",
+            "Use the simulation preview flow before any real-order workflow.",
+            "Live Polymarket execution remains disabled.",
+        ],
+        created_at=SAMPLE_MARKET_SYNCED_AT,
+        updated_at=SAMPLE_MARKET_SYNCED_AT,
+    )
+
+
+def _build_prediction_market_strategy_candidate(
+    *,
+    market: PredictionMarketSearchResultResponse,
+    min_liquidity_usd: float,
+    probability_min: float,
+    probability_max: float,
+) -> PredictionMarketStrategyCandidateResponse:
+    outcome = _primary_yes_outcome(market)
+    reason_codes: list[str] = []
+    if market.status != "open":
+        reason_codes.append("MARKET_NOT_OPEN")
+    if market.liquidity_usd < min_liquidity_usd:
+        reason_codes.append("MIN_LIQUIDITY_NOT_MET")
+    if outcome.price is None:
+        reason_codes.append("PRICE_MISSING")
+    elif not probability_min <= outcome.price <= probability_max:
+        reason_codes.append("OUTSIDE_PROBABILITY_BAND")
+
+    blocked = any(
+        code in reason_codes
+        for code in ["MARKET_NOT_OPEN", "MIN_LIQUIDITY_NOT_MET", "PRICE_MISSING"]
+    )
+    signal_status = (
+        "blocked"
+        if blocked
+        else "watch"
+        if reason_codes
+        else "eligible"
+    )
+    suggested_limit_price = (
+        None
+        if outcome.price is None or blocked
+        else round(min(0.99, outcome.price + 0.03), 2)
+    )
+    return PredictionMarketStrategyCandidateResponse(
+        market_id=market.market_id,
+        market_question=market.market_question,
+        event_id=market.event_id,
+        category=market.category,
+        outcome_token_id=outcome.outcome_token_id,
+        outcome_label=outcome.label,
+        current_probability=outcome.price,
+        target_probability_min=probability_min,
+        target_probability_max=probability_max,
+        suggested_limit_price=suggested_limit_price,
+        liquidity_usd=market.liquidity_usd,
+        volume_usd=market.volume_usd,
+        signal_status=signal_status,
+        simulated_preview_eligible=signal_status == "eligible",
+        real_execution_enabled=False,
+        reason_codes=reason_codes,
+    )
+
+
+def _primary_yes_outcome(
+    market: PredictionMarketSearchResultResponse,
+) -> PredictionMarketOutcomeResponse:
+    for outcome in market.outcomes:
+        if outcome.label.lower() == "yes":
+            return outcome
+    return market.outcomes[0]
 
 
 def _filter_markets(

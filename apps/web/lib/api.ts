@@ -50,6 +50,7 @@ import type {
   PredictionMarketSearchResponse,
   PredictionMarketSimulatedOrderPreviewsResponse,
   PredictionMarketStatus,
+  PredictionMarketStrategyIdeasResponse,
   PredictionMarketWatchlistResponse,
   SingleStockDecision,
   StrategyComparisonItem,
@@ -504,6 +505,14 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketRiskPolicyResponse>(
       `/accounts/${accountId}/prediction-markets/risk-policy`,
+      { token },
+    ),
+  predictionMarketStrategyIdeas: (
+    accountId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketStrategyIdeasResponse>(
+      `/accounts/${accountId}/prediction-markets/strategy-ideas`,
       { token },
     ),
   createPredictionMarketRiskEvaluation: (

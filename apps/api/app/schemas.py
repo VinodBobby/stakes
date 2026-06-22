@@ -297,6 +297,7 @@ PredictionMarketCapability = Literal[
     "orderbook_read",
     "watchlist",
     "simulated_trading",
+    "strategy_ideas",
     "credential_storage",
     "credential_validation",
     "geoblock_check",
@@ -342,6 +343,8 @@ PredictionMarketRealOrderSubmitStatus = Literal["blocked"]
 PredictionMarketRedemptionStatus = Literal["blocked"]
 PredictionMarketRiskPolicyStatus = Literal["static_default"]
 PredictionMarketRiskEvaluationStatus = Literal["passed", "blocked"]
+PredictionMarketStrategyStatus = Literal["draft"]
+PredictionMarketStrategySignalStatus = Literal["eligible", "watch", "blocked"]
 PredictionMarketRealOrderStatus = Literal[
     "pending",
     "open",
@@ -823,6 +826,55 @@ class CreatePredictionMarketRiskEvaluationRequest(BaseModel):
     order_type: PredictionMarketSimulatedOrderType
     size: float = Field(gt=0)
     limit_price: float = Field(ge=0, le=1)
+
+
+class PredictionMarketStrategyCandidateResponse(BaseModel):
+    market_id: str
+    market_question: str
+    event_id: str
+    category: str
+    outcome_token_id: str
+    outcome_label: str
+    current_probability: float | None
+    target_probability_min: float
+    target_probability_max: float
+    suggested_limit_price: float | None
+    liquidity_usd: float
+    volume_usd: float
+    signal_status: PredictionMarketStrategySignalStatus
+    simulated_preview_eligible: bool
+    real_execution_enabled: Literal[False]
+    reason_codes: list[str]
+
+
+class PredictionMarketStrategyIdeaResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    venue: Literal["polymarket"]
+    name: str
+    description: str
+    status: PredictionMarketStrategyStatus
+    source: Literal["static_strategy_sample"]
+    categories: list[str]
+    min_liquidity_usd: float
+    probability_min: float
+    probability_max: float
+    simulated_preview_enabled: Literal[True]
+    real_execution_enabled: Literal[False]
+    reason_codes: list[str]
+    candidates: list[PredictionMarketStrategyCandidateResponse]
+    warnings: list[str]
+    created_at: str
+    updated_at: str
+
+
+class PredictionMarketStrategyIdeasResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    source: Literal["static_strategy_sample"]
+    generated_at: str
+    strategies: list[PredictionMarketStrategyIdeaResponse]
 
 
 class PredictionMarketWatchlistItemResponse(BaseModel):

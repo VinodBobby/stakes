@@ -43,6 +43,7 @@ import type {
   PredictionMarketSearchResult,
   PredictionMarketSimulatedOrderPreviewsResponse,
   PredictionMarketStatus,
+  PredictionMarketStrategyIdeasResponse,
   PredictionMarketWatchlistResponse,
   ProviderRequestMetadata,
   PortfolioHolding,
@@ -1902,6 +1903,7 @@ const predictionMarketCapabilityLabels: Record<
   orderbook_read: "Order book read",
   watchlist: "Watchlist",
   simulated_trading: "Simulated trading",
+  strategy_ideas: "Strategy ideas",
   credential_storage: "Credential storage",
   credential_validation: "Credential validation",
   geoblock_check: "Geoblock check",
@@ -1928,6 +1930,7 @@ const defaultPredictionMarketIntegrationSetups: PredictionMarketIntegrationSetup
         "market_discovery",
         "market_data",
         "orderbook_read",
+        "strategy_ideas",
         "geoblock_check",
       ],
       executionStatus: "read_only",
@@ -2600,6 +2603,10 @@ export default function Home() {
     predictionMarketRiskPolicyState,
     setPredictionMarketRiskPolicyState,
   ] = useState<PredictionMarketRiskPolicyResponse | null>(null);
+  const [
+    predictionMarketStrategyIdeasState,
+    setPredictionMarketStrategyIdeasState,
+  ] = useState<PredictionMarketStrategyIdeasResponse | null>(null);
   const [predictionMarketDetailState, setPredictionMarketDetailState] =
     useState<PredictionMarketDetailResponse | null>(null);
   const [predictionMarketOrderbookState, setPredictionMarketOrderbookState] =
@@ -2683,6 +2690,9 @@ export default function Home() {
       const predictionMarketRiskPolicyRequest = stakesApi
         .predictionMarketRiskPolicy(accountId, token)
         .catch(() => null);
+      const predictionMarketStrategyIdeasRequest = stakesApi
+        .predictionMarketStrategyIdeas(accountId, token)
+        .catch(() => null);
       const predictionMarketRealOrdersRequest = stakesApi
         .predictionMarketRealOrders(accountId, {}, token)
         .catch(() => null);
@@ -2712,6 +2722,7 @@ export default function Home() {
         predictionMarketComplianceGateRows,
         predictionMarketRedemptionGateRows,
         predictionMarketRiskPolicyRows,
+        predictionMarketStrategyIdeaRows,
         predictionMarketRealOrderRows,
         predictionMarketPositionRows,
         predictionMarketSimulationRows,
@@ -2744,6 +2755,7 @@ export default function Home() {
         predictionMarketComplianceGateRequest,
         predictionMarketRedemptionGateRequest,
         predictionMarketRiskPolicyRequest,
+        predictionMarketStrategyIdeasRequest,
         predictionMarketRealOrdersRequest,
         predictionMarketPositionsRequest,
         predictionMarketSimulationRequest,
@@ -2781,6 +2793,7 @@ export default function Home() {
       setPredictionMarketComplianceGateState(predictionMarketComplianceGateRows);
       setPredictionMarketRedemptionGateState(predictionMarketRedemptionGateRows);
       setPredictionMarketRiskPolicyState(predictionMarketRiskPolicyRows);
+      setPredictionMarketStrategyIdeasState(predictionMarketStrategyIdeaRows);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketRealOrdersState(predictionMarketRealOrderRows);
@@ -2821,6 +2834,7 @@ export default function Home() {
       setPredictionMarketComplianceGateState(null);
       setPredictionMarketRedemptionGateState(null);
       setPredictionMarketRiskPolicyState(null);
+      setPredictionMarketStrategyIdeasState(null);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketRealOrdersState(null);
@@ -4291,6 +4305,7 @@ export default function Home() {
                   riskPolicy={predictionMarketRiskPolicyState}
                   searchResponse={predictionMarketSearchState}
                   simulationResponse={predictionMarketSimulationState}
+                  strategyIdeasResponse={predictionMarketStrategyIdeasState}
                   watchlistResponse={predictionMarketWatchlistState}
                 />
               )}
@@ -10780,6 +10795,18 @@ function getPredictionMarketRealOrderTone(
   return "neutral";
 }
 
+function getPredictionMarketStrategySignalTone(
+  status: "eligible" | "watch" | "blocked",
+): "neutral" | "good" | "warn" | "danger" {
+  if (status === "eligible") {
+    return "good";
+  }
+  if (status === "blocked") {
+    return "danger";
+  }
+  return "warn";
+}
+
 function PredictionMarketsScreen({
   account,
   complianceGate,
@@ -10803,6 +10830,7 @@ function PredictionMarketsScreen({
   riskPolicy,
   searchResponse,
   simulationResponse,
+  strategyIdeasResponse,
   watchlistResponse,
 }: {
   account?: PlatformAccountView;
@@ -10841,6 +10869,7 @@ function PredictionMarketsScreen({
   riskPolicy: PredictionMarketRiskPolicyResponse | null;
   searchResponse: PredictionMarketSearchResponse | null;
   simulationResponse: PredictionMarketSimulatedOrderPreviewsResponse | null;
+  strategyIdeasResponse: PredictionMarketStrategyIdeasResponse | null;
   watchlistResponse: PredictionMarketWatchlistResponse | null;
 }) {
   const [query, setQuery] = useState(searchResponse?.query ?? "");
@@ -10891,6 +10920,7 @@ function PredictionMarketsScreen({
   const positions = positionsResponse?.positions ?? [];
   const realOrders = realOrdersResponse?.orders ?? [];
   const simulationPreviews = simulationResponse?.previews ?? [];
+  const strategyIdeas = strategyIdeasResponse?.strategies ?? [];
   const watchlistItems = watchlistResponse?.items ?? [];
   const positionStatusOrder: PredictionMarketPositionStatus[] = [
     "open",
@@ -11642,6 +11672,121 @@ function PredictionMarketsScreen({
                 <span key={warning}>{warning}</span>
               ))}
             </div>
+          </div>
+        )}
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Strategy Ideas</h3>
+            <p className="body-copy">
+              Prediction-market strategy artifacts stay separate from equity
+              strategies and only identify simulation-ready candidates.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={strategyIdeasResponse?.source ?? "static_strategy_sample"}
+              tone="neutral"
+            />
+            <StatusChip label={`${strategyIdeas.length} ideas`} tone="neutral" />
+          </div>
+        </div>
+        {!strategyIdeasResponse ? (
+          <EmptyState label="Prediction-market strategy ideas are not available for this account." />
+        ) : strategyIdeas.length === 0 ? (
+          <EmptyState label="No prediction-market strategy ideas are available." />
+        ) : (
+          <div className="stack">
+            {strategyIdeas.map((strategy) => (
+              <div className="table compact" key={strategy.id}>
+                <div className="table-row table-head">
+                  <span>{strategy.name}</span>
+                  <span>Filters</span>
+                  <span>Venue</span>
+                  <span>Simulation</span>
+                  <span>Execution</span>
+                </div>
+                <div className="table-row">
+                  <span>
+                    <strong>{strategy.status}</strong>
+                    <span>{strategy.description}</span>
+                  </span>
+                  <span>
+                    {strategy.categories.join(", ")}
+                    <span>
+                      {formatCurrency(strategy.minLiquidityUsd)} min liquidity
+                    </span>
+                  </span>
+                  <span>{strategy.venue}</span>
+                  <span>
+                    {strategy.simulatedPreviewEnabled ? "Enabled" : "Disabled"}
+                  </span>
+                  <span>
+                    {strategy.realExecutionEnabled ? "Enabled" : "Blocked"}
+                  </span>
+                </div>
+                <div className="table-row table-head">
+                  <span>Candidate</span>
+                  <span>Probability</span>
+                  <span>Liquidity</span>
+                  <span>Status</span>
+                  <span>Reasons</span>
+                </div>
+                {strategy.candidates.map((candidate) => (
+                  <div
+                    className="table-row"
+                    key={`${strategy.id}-${candidate.marketId}`}
+                  >
+                    <span>
+                      <strong>{candidate.outcomeLabel}</strong>
+                      <span>{candidate.marketQuestion}</span>
+                    </span>
+                    <span>
+                      {formatPredictionMarketProbability(
+                        candidate.currentProbability,
+                      )}
+                      <span>
+                        Target{" "}
+                        {formatPredictionMarketProbability(
+                          candidate.targetProbabilityMin,
+                        )}{" "}
+                        to{" "}
+                        {formatPredictionMarketProbability(
+                          candidate.targetProbabilityMax,
+                        )}
+                      </span>
+                    </span>
+                    <span>
+                      {formatCurrency(candidate.liquidityUsd)}
+                      <span>{formatCurrency(candidate.volumeUsd)} volume</span>
+                    </span>
+                    <span className="status-stack">
+                      <StatusChip
+                        label={candidate.signalStatus}
+                        tone={getPredictionMarketStrategySignalTone(
+                          candidate.signalStatus,
+                        )}
+                      />
+                      {candidate.simulatedPreviewEligible && (
+                        <StatusChip label="sim ready" tone="good" />
+                      )}
+                    </span>
+                    <span>
+                      {candidate.reasonCodes.length > 0
+                        ? candidate.reasonCodes.join(", ")
+                        : "None"}
+                    </span>
+                  </div>
+                ))}
+                <div className="data-list wide">
+                  {strategy.reasonCodes.map((code) => (
+                    <span key={code}>{code}</span>
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </section>

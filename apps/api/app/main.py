@@ -87,6 +87,7 @@ from app.prediction_markets import (
     list_prediction_market_positions,
     list_prediction_market_real_orders,
     list_prediction_market_simulated_order_previews,
+    list_prediction_market_strategy_ideas,
     list_prediction_market_watchlist,
     remove_prediction_market_watchlist_item,
     search_prediction_markets,
@@ -153,6 +154,7 @@ from app.schemas import (
     PredictionMarketRiskPolicyResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSimulatedOrderPreviewsResponse,
+    PredictionMarketStrategyIdeasResponse,
     PredictionMarketWatchlistResponse,
     ProviderRequestResponse,
     ReadinessResponse,
@@ -510,6 +512,17 @@ def create_prediction_market_risk_check(
     if result is None:
         raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
     return result
+
+
+@app.get(
+    "/accounts/{platform_account_id}/prediction-markets/strategy-ideas",
+    response_model=PredictionMarketStrategyIdeasResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def prediction_market_strategy_ideas(
+    platform_account_id: str,
+) -> PredictionMarketStrategyIdeasResponse:
+    return list_prediction_market_strategy_ideas(platform_account_id)
 
 
 @app.post(

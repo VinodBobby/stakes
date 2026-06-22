@@ -449,6 +449,7 @@ export const PredictionMarketCapabilitySchema = z.enum([
   "orderbook_read",
   "watchlist",
   "simulated_trading",
+  "strategy_ideas",
   "credential_storage",
   "credential_validation",
   "geoblock_check",
@@ -1155,6 +1156,78 @@ export const CreatePredictionMarketRiskEvaluationRequestSchema = z.object({
 });
 export type CreatePredictionMarketRiskEvaluationRequest = z.infer<
   typeof CreatePredictionMarketRiskEvaluationRequestSchema
+>;
+
+export const PredictionMarketStrategyStatusSchema = z.enum(["draft"]);
+export type PredictionMarketStrategyStatus = z.infer<
+  typeof PredictionMarketStrategyStatusSchema
+>;
+
+export const PredictionMarketStrategySignalStatusSchema = z.enum([
+  "eligible",
+  "watch",
+  "blocked",
+]);
+export type PredictionMarketStrategySignalStatus = z.infer<
+  typeof PredictionMarketStrategySignalStatusSchema
+>;
+
+export const PredictionMarketStrategyCandidateSchema = z.object({
+  marketId: z.string().min(1),
+  marketQuestion: z.string().min(1),
+  eventId: z.string().min(1),
+  category: z.string().min(1),
+  outcomeTokenId: z.string().min(1),
+  outcomeLabel: z.string().min(1),
+  currentProbability: z.number().min(0).max(1).nullable(),
+  targetProbabilityMin: z.number().min(0).max(1),
+  targetProbabilityMax: z.number().min(0).max(1),
+  suggestedLimitPrice: z.number().min(0).max(1).nullable(),
+  liquidityUsd: z.number().nonnegative(),
+  volumeUsd: z.number().nonnegative(),
+  signalStatus: PredictionMarketStrategySignalStatusSchema,
+  simulatedPreviewEligible: z.boolean(),
+  realExecutionEnabled: z.literal(false),
+  reasonCodes: z.array(z.string().min(1)),
+});
+export type PredictionMarketStrategyCandidate = z.infer<
+  typeof PredictionMarketStrategyCandidateSchema
+>;
+
+export const PredictionMarketStrategyIdeaSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  venue: z.literal("polymarket"),
+  name: z.string().min(1),
+  description: z.string().min(1),
+  status: PredictionMarketStrategyStatusSchema,
+  source: z.literal("static_strategy_sample"),
+  categories: z.array(z.string().min(1)),
+  minLiquidityUsd: z.number().nonnegative(),
+  probabilityMin: z.number().min(0).max(1),
+  probabilityMax: z.number().min(0).max(1),
+  simulatedPreviewEnabled: z.literal(true),
+  realExecutionEnabled: z.literal(false),
+  reasonCodes: z.array(z.string().min(1)),
+  candidates: z.array(PredictionMarketStrategyCandidateSchema),
+  warnings: z.array(z.string().min(1)),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type PredictionMarketStrategyIdea = z.infer<
+  typeof PredictionMarketStrategyIdeaSchema
+>;
+
+export const PredictionMarketStrategyIdeasResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  source: z.literal("static_strategy_sample"),
+  generatedAt: z.string().datetime(),
+  strategies: z.array(PredictionMarketStrategyIdeaSchema),
+});
+export type PredictionMarketStrategyIdeasResponse = z.infer<
+  typeof PredictionMarketStrategyIdeasResponseSchema
 >;
 
 export const PredictionMarketResearchConfidenceSchema = z.enum([
