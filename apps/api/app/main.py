@@ -72,7 +72,10 @@ from app.portfolio import (
 from app.prediction_market_integrations import (
     list_prediction_market_integration_setups,
 )
-from app.prediction_markets import search_prediction_markets
+from app.prediction_markets import (
+    get_prediction_market_detail,
+    search_prediction_markets,
+)
 from app.rbac import Role, require_account_access, require_account_role
 from app.robinhood_crypto import discover_robinhood_crypto_accounts
 from app.schemas import (
@@ -113,6 +116,7 @@ from app.schemas import (
     PaperOrderResponse,
     PlatformAccountResponse,
     PortfolioSnapshotResponse,
+    PredictionMarketDetailResponse,
     PredictionMarketIntegrationSetupResponse,
     PredictionMarketSearchResponse,
     ProviderRequestResponse,
@@ -370,6 +374,24 @@ def prediction_market_search(
         status=prediction_market_status,
         limit=limit,
     )
+
+
+@app.get(
+    "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}",
+    response_model=PredictionMarketDetailResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def prediction_market_detail(
+    platform_account_id: str,
+    market_id: str,
+) -> PredictionMarketDetailResponse:
+    detail = get_prediction_market_detail(
+        platform_account_id=platform_account_id,
+        market_id=market_id,
+    )
+    if detail is None:
+        raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
+    return detail
 
 
 @app.post(

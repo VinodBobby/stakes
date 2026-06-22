@@ -28,6 +28,7 @@ import type {
   PaperOrder,
   PaperOrderPreview,
   PortfolioSnapshot,
+  PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
   PredictionMarketSearchResponse,
   PredictionMarketStatus,
@@ -431,6 +432,17 @@ export const stakesApi = {
       { token },
     );
   },
+  predictionMarketDetail: (
+    accountId: string,
+    marketId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketDetailResponse>(
+      `/accounts/${accountId}/prediction-markets/markets/${encodeURIComponent(
+        marketId,
+      )}`,
+      { token },
+    ),
   brokerCredentials: (accountId: string, token?: string | null) =>
     apiFetch<BrokerCredential[]>(
       `/accounts/${accountId}/broker-credentials`,

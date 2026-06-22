@@ -367,6 +367,15 @@ class PredictionMarketSearchResponse(BaseModel):
     markets: list[PredictionMarketSearchResultResponse]
 
 
+class PredictionMarketDetailResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    source: Literal["static_sample"]
+    raw_payload_stored: Literal[False]
+    generated_at: str
+    market: PredictionMarketSearchResultResponse
+
+
 class BrokerIntegrationSetupResponse(BaseModel):
     provider: Literal["alpaca", "schwab", "robinhood"]
     label: str

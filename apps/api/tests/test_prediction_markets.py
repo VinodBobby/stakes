@@ -1,6 +1,9 @@
 import unittest
 
-from app.prediction_markets import search_prediction_markets
+from app.prediction_markets import (
+    get_prediction_market_detail,
+    search_prediction_markets,
+)
 
 
 class PredictionMarketSearchTests(unittest.TestCase):
@@ -48,3 +51,27 @@ class PredictionMarketSearchTests(unittest.TestCase):
 
         self.assertEqual(len(response.markets), 1)
         self.assertEqual(response.markets[0].status, "open")
+
+    def test_prediction_market_detail_returns_static_market(self) -> None:
+        response = get_prediction_market_detail(
+            platform_account_id="platform-account-id",
+            market_id="mkt-fed-cut-september-2026",
+        )
+
+        self.assertIsNotNone(response)
+        if response is None:
+            return
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.source, "static_sample")
+        self.assertFalse(response.raw_payload_stored)
+        self.assertEqual(response.market.market_id, "mkt-fed-cut-september-2026")
+        self.assertGreaterEqual(len(response.market.outcomes), 2)
+
+    def test_prediction_market_detail_returns_none_for_unknown_market(self) -> None:
+        response = get_prediction_market_detail(
+            platform_account_id="platform-account-id",
+            market_id="missing-market-id",
+        )
+
+        self.assertIsNone(response)

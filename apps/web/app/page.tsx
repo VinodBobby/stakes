@@ -20,6 +20,7 @@ import type {
   PaperOrder,
   PortfolioSnapshot,
   PredictionMarketCapability,
+  PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
   PredictionMarketSearchResponse,
   PredictionMarketSearchResult,
@@ -2560,6 +2561,8 @@ export default function Home() {
   );
   const [predictionMarketSearchState, setPredictionMarketSearchState] =
     useState<PredictionMarketSearchResponse | null>(null);
+  const [predictionMarketDetailState, setPredictionMarketDetailState] =
+    useState<PredictionMarketDetailResponse | null>(null);
   const [accountPortfolioSnapshotsState, setAccountPortfolioSnapshotsState] =
     useState<PortfolioSnapshot[]>([]);
   const [accountBacktestsState, setAccountBacktestsState] = useState<Backtest[]>(
@@ -2683,6 +2686,7 @@ export default function Home() {
       setBrokerIntegrationSetups(brokerIntegrationRows);
       setPredictionMarketIntegrationSetups(predictionMarketIntegrationRows);
       setPredictionMarketSearchState(predictionMarketSearchRows);
+      setPredictionMarketDetailState(null);
       setAccountBrokerCredentialsState(brokerCredentialRows);
       setAccountPortfolioSnapshotsState(portfolioSnapshotRows);
       setStrategies(strategyRows as Strategy[]);
@@ -2713,6 +2717,7 @@ export default function Home() {
       setAccountConnectedAccountsState([]);
       setPredictionMarketIntegrationSetups(defaultPredictionMarketIntegrationSetups);
       setPredictionMarketSearchState(null);
+      setPredictionMarketDetailState(null);
       setAccountBrokerCredentialsState([]);
       setAccountPortfolioSnapshotsState([]);
       setStrategies([]);
@@ -3354,6 +3359,16 @@ export default function Home() {
       sessionToken,
     );
     setPredictionMarketSearchState(response);
+  }
+
+  async function loadPredictionMarketDetail(marketId: string) {
+    if (!activeAccount) return;
+    const response = await stakesApi.predictionMarketDetail(
+      activeAccount.id,
+      marketId,
+      sessionToken,
+    );
+    setPredictionMarketDetailState(response);
   }
 
   async function createSingleStockStrategy(input: SingleStockBuilderInput) {
@@ -4051,7 +4066,9 @@ export default function Home() {
               {activeScreenId === "prediction-markets" && (
                 <PredictionMarketsScreen
                   account={activeAccount}
+                  detailResponse={predictionMarketDetailState}
                   integrationSetups={predictionMarketIntegrationSetups}
+                  onLoadDetail={loadPredictionMarketDetail}
                   onSearch={searchPredictionMarkets}
                   searchResponse={predictionMarketSearchState}
                 />
@@ -10437,12 +10454,16 @@ function getPredictionMarketStatusTone(
 
 function PredictionMarketsScreen({
   account,
+  detailResponse,
   integrationSetups,
+  onLoadDetail,
   onSearch,
   searchResponse,
 }: {
   account?: PlatformAccountView;
+  detailResponse: PredictionMarketDetailResponse | null;
   integrationSetups: PredictionMarketIntegrationSetup[];
+  onLoadDetail: (marketId: string) => Promise<void>;
   onSearch: (
     query: string,
     status: PredictionMarketStatus | null,
@@ -10454,11 +10475,14 @@ function PredictionMarketsScreen({
     PredictionMarketStatus | "all"
   >(searchResponse?.status ?? "all");
   const [isSearching, setIsSearching] = useState(false);
+  const [loadingMarketId, setLoadingMarketId] = useState("");
   const [searchError, setSearchError] = useState("");
+  const [detailError, setDetailError] = useState("");
   const polymarketSetup =
     integrationSetups.find((setup) => setup.provider === "polymarket") ??
     defaultPredictionMarketIntegrationSetups[0];
   const markets = searchResponse?.markets ?? [];
+  const selectedMarket = detailResponse?.market ?? markets[0] ?? null;
   const executionTone =
     polymarketSetup.executionStatus === "enabled"
       ? "good"
@@ -10480,6 +10504,22 @@ function PredictionMarketsScreen({
       );
     } finally {
       setIsSearching(false);
+    }
+  }
+
+  async function loadDetail(marketId: string) {
+    setLoadingMarketId(marketId);
+    setDetailError("");
+    try {
+      await onLoadDetail(marketId);
+    } catch (error) {
+      setDetailError(
+        error instanceof Error
+          ? error.message
+          : "Unable to load prediction market detail.",
+      );
+    } finally {
+      setLoadingMarketId("");
     }
   }
 
@@ -10593,6 +10633,7 @@ function PredictionMarketsScreen({
               <span>Outcomes</span>
               <span>Liquidity</span>
               <span>Status</span>
+              <span>Detail</span>
             </div>
             {markets.map((market) => (
               <div className="table-row" key={market.marketId}>
@@ -10619,8 +10660,80 @@ function PredictionMarketsScreen({
                   />
                   <StatusChip label={market.dataStatus} tone="neutral" />
                 </span>
+                <span>
+                  <button
+                    className="secondary-action"
+                    disabled={loadingMarketId === market.marketId}
+                    onClick={() => void loadDetail(market.marketId)}
+                    type="button"
+                  >
+                    {loadingMarketId === market.marketId
+                      ? "Loading"
+                      : "View detail"}
+                  </button>
+                </span>
               </div>
             ))}
+          </div>
+        )}
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Market Detail</h3>
+            <p className="body-copy">
+              Detail is served from the same static account-scoped adapter and
+              keeps raw provider payloads out of the browser.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={detailResponse?.source ?? "static_sample"}
+              tone="neutral"
+            />
+            <StatusChip label="Read-only" tone="good" />
+          </div>
+        </div>
+        {detailError && (
+          <div className="form-status">Detail failed: {detailError}</div>
+        )}
+        {!selectedMarket ? (
+          <EmptyState label="Select a market to inspect provider identifiers and outcomes." />
+        ) : (
+          <div className="stack">
+            <div className="metric-grid">
+              <Metric label="Market" value={selectedMarket.marketId} />
+              <Metric label="Condition" value={selectedMarket.conditionId} />
+              <Metric label="Close" value={selectedMarket.closeTime ?? "n/a"} />
+              <Metric
+                label="Volume"
+                value={formatCurrency(selectedMarket.volumeUsd)}
+              />
+            </div>
+            <div className="data-list wide">
+              <span>{selectedMarket.marketQuestion}</span>
+              <span>Event: {selectedMarket.eventTitle}</span>
+              <span>Slug: {selectedMarket.marketSlug}</span>
+              <span>
+                Resolution source: {selectedMarket.resolutionSource ?? "n/a"}
+              </span>
+              <span>Tags: {selectedMarket.tags.join(", ")}</span>
+            </div>
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Outcome</span>
+                <span>Token ID</span>
+                <span>Price</span>
+              </div>
+              {selectedMarket.outcomes.map((outcome) => (
+                <div className="table-row" key={outcome.outcomeTokenId}>
+                  <span>{outcome.label}</span>
+                  <span>{outcome.outcomeTokenId}</span>
+                  <span>{formatPredictionMarketPrice(outcome.price)}</span>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </section>

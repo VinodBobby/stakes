@@ -555,6 +555,18 @@ export type PredictionMarketSearchResponse = z.infer<
   typeof PredictionMarketSearchResponseSchema
 >;
 
+export const PredictionMarketDetailResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  source: z.literal("static_sample"),
+  rawPayloadStored: z.literal(false),
+  generatedAt: z.string().datetime(),
+  market: PredictionMarketSearchResultSchema,
+});
+export type PredictionMarketDetailResponse = z.infer<
+  typeof PredictionMarketDetailResponseSchema
+>;
+
 export const BrokerIntegrationSetupSchema = z.object({
   provider: BrokerProviderSchema,
   label: z.string().min(1),

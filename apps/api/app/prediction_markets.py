@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.schemas import (
+    PredictionMarketDetailResponse,
     PredictionMarketOutcomeResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSearchResultResponse,
@@ -158,6 +159,27 @@ def search_prediction_markets(
         raw_payload_stored=False,
         generated_at=SAMPLE_MARKET_SYNCED_AT,
         markets=markets[:bounded_limit],
+    )
+
+
+def get_prediction_market_detail(
+    platform_account_id: str,
+    market_id: str,
+) -> PredictionMarketDetailResponse | None:
+    market = None
+    for sample_market in _SAMPLE_MARKETS:
+        if sample_market.market_id == market_id:
+            market = sample_market
+            break
+    if market is None:
+        return None
+    return PredictionMarketDetailResponse(
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        source="static_sample",
+        raw_payload_stored=False,
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        market=market,
     )
 
 
