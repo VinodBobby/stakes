@@ -8,6 +8,7 @@ from app.jobs import (
     OrderPreviewJob,
     PaperOrderReconcileJob,
     PaperOrderSubmitJob,
+    VerifiedTradeCallJob,
     parse_worker_job,
     supported_queue_names,
 )
@@ -214,4 +215,40 @@ class JobContextTests(unittest.TestCase):
         self.assertEqual(
             job.request_key(),
             "platform-account-id:co-op-dec-strat-aapl-cash-v1:paper_order_reconcile",
+        )
+
+    def test_verified_trade_call_job_request_key_and_payload(self) -> None:
+        context = JobContext(
+            job_name="strategy_validation",
+            platform_account_id="platform-account-id",
+            requested_by_user_id="user-id",
+            trace_id="trace-id",
+        )
+        job = VerifiedTradeCallJob(
+            context=context,
+            run_id="tc-platform-account-id-nvda-20260621",
+            ticker="nvda",
+            minimum_rr=2.5,
+        )
+
+        self.assertEqual(job.context.queue_name(), "stakes:strategy_validation")
+        self.assertEqual(
+            job.request_key(),
+            "platform-account-id:tc-platform-account-id-nvda-20260621:"
+            "verified_trade_call",
+        )
+        self.assertEqual(
+            job.payload(),
+            {
+                "kind": "verified_trade_call",
+                "run_id": "tc-platform-account-id-nvda-20260621",
+                "ticker": "NVDA",
+                "timeframe": "swing",
+                "strategy_type": "long_only",
+                "minimum_rr": 2.5,
+                "risk_per_trade_pct": 0.5,
+                "max_spread_pct": 0.5,
+                "minimum_liquidity": 1_000_000,
+                "require_human_approval": True,
+            },
         )

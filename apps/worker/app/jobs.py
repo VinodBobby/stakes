@@ -216,3 +216,37 @@ class PaperOrderReconcileJob:
             f"{self.context.platform_account_id}:"
             f"{self.client_order_id}:paper_order_reconcile"
         )
+
+
+@dataclass(frozen=True)
+class VerifiedTradeCallJob:
+    context: JobContext
+    run_id: str
+    ticker: str
+    timeframe: Literal["swing"] = "swing"
+    strategy_type: Literal["long_only"] = "long_only"
+    minimum_rr: float = 2.0
+    risk_per_trade_pct: float = 0.5
+    max_spread_pct: float = 0.5
+    minimum_liquidity: int = 1_000_000
+    require_human_approval: bool = True
+
+    def request_key(self) -> str:
+        return (
+            f"{self.context.platform_account_id}:"
+            f"{self.run_id}:verified_trade_call"
+        )
+
+    def payload(self) -> dict[str, Any]:
+        return {
+            "kind": "verified_trade_call",
+            "run_id": self.run_id,
+            "ticker": self.ticker.upper(),
+            "timeframe": self.timeframe,
+            "strategy_type": self.strategy_type,
+            "minimum_rr": self.minimum_rr,
+            "risk_per_trade_pct": self.risk_per_trade_pct,
+            "max_spread_pct": self.max_spread_pct,
+            "minimum_liquidity": self.minimum_liquidity,
+            "require_human_approval": self.require_human_approval,
+        }

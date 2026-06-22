@@ -1,6 +1,10 @@
+import logging
+import time
+import uuid
+from collections.abc import Awaitable, Callable
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.audit_events import list_audit_events
@@ -94,6 +98,7 @@ from app.schemas import (
     CreateSchwabBrokerCredentialRequest,
     CreateSchwabBrokerCredentialsRequest,
     CreateStrategyRequest,
+    CreateTradeCallRequest,
     DeploymentResponse,
     EvaluationScorecardResponse,
     HealthResponse,
@@ -124,6 +129,7 @@ from app.schemas import (
     StrategyVersionResponse,
     SupportedStrategySymbolsResponse,
     SupportedStrategySymbolsUpdateRequest,
+    TradeCallResponse,
     UpdateBrokerFallbackPolicyRequest,
     UserProfileResponse,
     ValidateAlpacaAssetsRequest,
@@ -157,6 +163,15 @@ from app.supabase_fallback_policies import (
     resolve_broker_credential_source,
     update_broker_fallback_policy,
 )
+from app.trade_calls import (
+    create_trade_call,
+    get_trade_call,
+    list_trade_calls,
+)
+
+logging.basicConfig(level=logging.WARNING)
+logger = logging.getLogger(settings.app_name)
+logger.setLevel(logging.INFO)
 
 app = FastAPI(
     title="Stakes API",
@@ -190,6 +205,57 @@ ACCOUNT_TRADER_APPROVER_DEPENDENCIES = [
     Depends(require_account_role(Role.TRADER_APPROVER))
 ]
 ACCOUNT_AUDITOR_DEPENDENCIES = [Depends(require_account_role(Role.AUDITOR))]
+
+
+@app.middleware("http")
+async def log_api_request(
+    request: Request,
+    call_next: Callable[[Request], Awaitable[Response]],
+) -> Response:
+    request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+    started_at = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        logger.exception(
+            "api request failed method=%s path=%s request_id=%s duration_ms=%.2f",
+            request.method,
+            request.url.path,
+            request_id,
+            _duration_ms(started_at),
+        )
+        raise
+
+    response.headers["x-request-id"] = request_id
+    _log_completed_request(request, response, request_id, started_at)
+    return response
+
+
+def _log_completed_request(
+    request: Request,
+    response: Response,
+    request_id: str,
+    started_at: float,
+) -> None:
+    log = logger.info
+    if response.status_code >= 500:
+        log = logger.error
+    elif response.status_code >= 400:
+        log = logger.warning
+
+    log(
+        "api request completed method=%s path=%s status_code=%s "
+        "request_id=%s duration_ms=%.2f",
+        request.method,
+        request.url.path,
+        response.status_code,
+        request_id,
+        _duration_ms(started_at),
+    )
+
+
+def _duration_ms(started_at: float) -> float:
+    return (time.perf_counter() - started_at) * 1000
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -699,6 +765,40 @@ def create_backtest(
 )
 def backtests(platform_account_id: str) -> list[BacktestResultResponse]:
     return sample_backtest_results(platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/trade-calls",
+    response_model=TradeCallResponse,
+    status_code=201,
+    dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
+)
+def create_account_trade_call(
+    platform_account_id: str,
+    request: CreateTradeCallRequest,
+) -> TradeCallResponse:
+    return create_trade_call(platform_account_id, request)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/trade-calls",
+    response_model=list[TradeCallResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def account_trade_calls(platform_account_id: str) -> list[TradeCallResponse]:
+    return list_trade_calls(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/trade-calls/{run_id}",
+    response_model=TradeCallResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def account_trade_call(
+    platform_account_id: str,
+    run_id: str,
+) -> TradeCallResponse:
+    return get_trade_call(platform_account_id, run_id)
 
 
 @app.get(

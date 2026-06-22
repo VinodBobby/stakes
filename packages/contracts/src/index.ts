@@ -748,6 +748,154 @@ export const SingleStockDecisionSchema = z.object({
 });
 export type SingleStockDecision = z.infer<typeof SingleStockDecisionSchema>;
 
+export const CreateTradeCallRequestSchema = z.object({
+  ticker: z.string().min(1).max(10),
+  timeframe: z.literal("swing").default("swing"),
+  strategyType: z.literal("long_only").default("long_only"),
+  minimumRr: z.number().gt(0).max(10).default(2),
+  riskPerTradePct: z.number().min(0).max(10).default(0.5),
+  avoidEarningsWindow: z.boolean().default(true),
+  maxSpreadPct: z.number().gt(0).max(10).default(0.5),
+  minimumLiquidity: z.number().int().min(0).default(1_000_000),
+  requireHumanApproval: z.boolean().default(true),
+});
+export type CreateTradeCallRequest = z.infer<
+  typeof CreateTradeCallRequestSchema
+>;
+
+export const TradeCallFinalCallSchema = z.enum([
+  "BUY_CALL",
+  "SELL_CALL",
+  "NO_TRADE",
+  "DATA_REJECTED",
+]);
+export type TradeCallFinalCall = z.infer<typeof TradeCallFinalCallSchema>;
+
+export const TradeCallEntryZoneSchema = z.object({
+  low: z.number(),
+  high: z.number(),
+  triggerCondition: z.string().min(1),
+});
+export type TradeCallEntryZone = z.infer<typeof TradeCallEntryZoneSchema>;
+
+export const TradeCallTargetSchema = z.object({
+  label: z.enum(["T1", "T2", "T3"]),
+  price: z.number(),
+  basis: z.string().min(1),
+  expectedGainPct: z.number(),
+});
+export type TradeCallTarget = z.infer<typeof TradeCallTargetSchema>;
+
+export const TradeCallStopLossSchema = z.object({
+  price: z.number(),
+  basis: z.string().min(1),
+  maxLossPctFromEntry: z.number(),
+});
+export type TradeCallStopLoss = z.infer<typeof TradeCallStopLossSchema>;
+
+export const TradeCallRiskRewardSchema = z.object({
+  riskPerShare: z.number(),
+  rewardToT1: z.number(),
+  rewardToT2: z.number(),
+  rrToT1: z.number(),
+  rrToT2: z.number(),
+});
+export type TradeCallRiskReward = z.infer<typeof TradeCallRiskRewardSchema>;
+
+export const TradeCallScoreBreakdownSchema = z.object({
+  technical: z.number().int(),
+  riskReward: z.number().int(),
+  sourceQuality: z.number().int(),
+  total: z.number().int(),
+});
+export type TradeCallScoreBreakdown = z.infer<
+  typeof TradeCallScoreBreakdownSchema
+>;
+
+export const TradeCallVerificationItemSchema = z.object({
+  field: z.string().min(1),
+  issue: z.string().min(1),
+});
+export type TradeCallVerificationItem = z.infer<
+  typeof TradeCallVerificationItemSchema
+>;
+
+export const TradeCallVerificationSchema = z.object({
+  status: z.enum(["PASS", "FAIL"]),
+  passesCompleted: z.number().int().min(0),
+  failedItems: z.array(TradeCallVerificationItemSchema),
+  blockedReasonCodes: z.array(z.string()),
+  dataFreshness: z.enum(["PASS", "FAIL"]),
+  sourceTraceability: z.enum(["PASS", "FAIL"]),
+  calculationReproducibility: z.enum(["PASS", "FAIL"]),
+  riskRules: z.enum(["PASS", "FAIL"]),
+});
+export type TradeCallVerification = z.infer<
+  typeof TradeCallVerificationSchema
+>;
+
+export const TradeCallSourceSchema = z.object({
+  field: z.string().min(1),
+  source: z.string().min(1),
+  timestamp: z.string().datetime(),
+  urlOrFeedId: z.string().min(1),
+});
+export type TradeCallSource = z.infer<typeof TradeCallSourceSchema>;
+
+export const TradeCallAgentOutputSchema = z.object({
+  role: z.enum([
+    "planner",
+    "market_data",
+    "technical",
+    "risk",
+    "synthesis",
+    "verifier",
+    "explanation",
+  ]),
+  status: z.enum(["PASS", "FAIL", "NOT_CONFIGURED"]),
+  summary: z.string().min(1),
+  reasonCodes: z.array(z.string()),
+});
+export type TradeCallAgentOutput = z.infer<
+  typeof TradeCallAgentOutputSchema
+>;
+
+export const TradeCallPromptActionSchema = z.object({
+  action: z.literal("create_paper_preview"),
+  label: z.string().min(1),
+  enabled: z.boolean(),
+  reasonCodes: z.array(z.string()),
+});
+export type TradeCallPromptAction = z.infer<
+  typeof TradeCallPromptActionSchema
+>;
+
+export const TradeCallSchema = z.object({
+  runId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  ticker: z.string().min(1),
+  timeframe: z.literal("swing"),
+  status: z.enum(["queued", "running", "completed", "failed"]),
+  finalCall: TradeCallFinalCallSchema,
+  direction: z.enum(["LONG", "CASH"]).nullable(),
+  currentPrice: z.number().nullable(),
+  entryZone: TradeCallEntryZoneSchema.nullable(),
+  targets: z.array(TradeCallTargetSchema),
+  stopLoss: TradeCallStopLossSchema.nullable(),
+  riskReward: TradeCallRiskRewardSchema.nullable(),
+  confidenceScore: z.number().int().min(0).max(100),
+  scoreBreakdown: TradeCallScoreBreakdownSchema,
+  verification: TradeCallVerificationSchema,
+  sources: z.array(TradeCallSourceSchema),
+  tradeThesis: z.array(z.string()),
+  contraryThesis: z.array(z.string()),
+  promptActions: z.array(TradeCallPromptActionSchema),
+  agentOutputs: z.array(TradeCallAgentOutputSchema),
+  asOf: z.string().datetime(),
+  createdAt: z.string().datetime(),
+});
+export type TradeCall = z.infer<typeof TradeCallSchema>;
+
 export const JobStatusSchema = z.enum([
   "queued",
   "running",

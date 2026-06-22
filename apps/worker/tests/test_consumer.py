@@ -2,7 +2,7 @@ import json
 import logging
 import unittest
 
-from app.consumer import RedisQueueConsumer
+from app.consumer import RedisQueueConsumer, default_job_handlers
 from app.job_store import MemoryWorkerJobStore, WorkerJobRecord
 from app.jobs import WorkerJobEnvelope
 from app.kill_switch import KillSwitchActiveError
@@ -44,6 +44,41 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(handled[0].job_id, "job-1")
         self.assertEqual(handled[0].payload, {"symbol": "AAPL"})
         self.assertEqual(client.dead_letters, [])
+
+    def test_successful_job_logs_lifecycle(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:backtest",
+                    json.dumps(
+                        {
+                            "id": "job-1",
+                            "job_name": "backtest",
+                            "platform_account_id": "platform-account-id",
+                            "requested_by_user_id": "user-id",
+                            "trace_id": "trace-id",
+                        }
+                    ),
+                )
+            ]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": lambda _envelope: None},
+            poll_timeout_seconds=1,
+            logger=enabled_test_logger(),
+        )
+
+        with self.assertLogs("worker-consumer-log-tests", level="INFO") as captured:
+            self.assertTrue(consumer.poll_once())
+
+        log_output = "\n".join(captured.output)
+        self.assertIn("worker job started", log_output)
+        self.assertIn("worker job succeeded", log_output)
+        self.assertIn("job_id=job-1", log_output)
+        self.assertIn("job_name=backtest", log_output)
+        self.assertIn("trace_id=trace-id", log_output)
 
     def test_poll_once_returns_false_when_queue_is_empty(self) -> None:
         client = FakeRedisClient([])
@@ -109,6 +144,64 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(dead_letter["error_type"], "RuntimeError")
         self.assertEqual(dead_letter["error"], "handler failed")
         self.assertIn('"job-1"', dead_letter["raw_payload"])
+
+    def test_failed_job_logs_retry(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:backtest",
+                    json.dumps(
+                        {
+                            "id": "job-1",
+                            "job_name": "backtest",
+                            "request_key": "request-key",
+                            "platform_account_id": "platform-account-id",
+                            "requested_by_user_id": "user-id",
+                            "trace_id": "trace-id",
+                        }
+                    ),
+                )
+            ]
+        )
+
+        def fail(_envelope: WorkerJobEnvelope) -> None:
+            raise RuntimeError("handler failed")
+
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": fail},
+            poll_timeout_seconds=1,
+            max_attempts=2,
+            logger=enabled_test_logger(),
+        )
+
+        with self.assertLogs("worker-consumer-log-tests", level="ERROR") as captured:
+            self.assertTrue(consumer.poll_once())
+
+        log_output = "\n".join(captured.output)
+        self.assertIn("worker job retry scheduled", log_output)
+        self.assertIn("job_id=job-1", log_output)
+        self.assertIn("attempt=1", log_output)
+        self.assertEqual(len(client.items), 1)
+
+    def test_invalid_job_payload_logs_rejection(self) -> None:
+        client = FakeRedisClient([("stakes:backtest", "not-json")])
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={},
+            poll_timeout_seconds=1,
+            logger=enabled_test_logger(),
+        )
+
+        with self.assertLogs("worker-consumer-log-tests", level="ERROR") as captured:
+            self.assertTrue(consumer.poll_once())
+
+        log_output = "\n".join(captured.output)
+        self.assertIn("worker job rejected", log_output)
+        self.assertIn("queue=stakes:backtest", log_output)
+        self.assertEqual(len(client.dead_letters), 1)
 
     def test_failed_job_is_requeued_until_max_attempts(self) -> None:
         client = FakeRedisClient(
@@ -194,6 +287,103 @@ class RedisQueueConsumerTests(unittest.TestCase):
 
         self.assertEqual(handled, [])
         self.assertEqual(store.records["request-key"].job_id, "job-1")
+
+    def test_verified_trade_call_job_result_is_stored(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:strategy_validation",
+                    json.dumps(
+                        {
+                            "id": "job-1",
+                            "job_name": "strategy_validation",
+                            "request_key": "request-key",
+                            "platform_account_id": "platform-account-id",
+                            "requested_by_user_id": "user-id",
+                            "trace_id": "trace-id",
+                            "payload": {
+                                "kind": "verified_trade_call",
+                                "run_id": "tc-platform-account-id-nvda-20260621",
+                                "ticker": "nvda",
+                                "timeframe": "swing",
+                                "strategy_type": "long_only",
+                                "minimum_rr": 2,
+                                "risk_per_trade_pct": 0.5,
+                                "max_spread_pct": 0.5,
+                                "minimum_liquidity": 1_000_000,
+                                "require_human_approval": True,
+                            },
+                        }
+                    ),
+                )
+            ]
+        )
+        store = MemoryWorkerJobStore()
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:strategy_validation"],
+            handlers=default_job_handlers(test_logger()),
+            poll_timeout_seconds=1,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        record = store.records["request-key"]
+        self.assertEqual(record.status, "succeeded")
+        self.assertIsNotNone(record.result)
+        self.assertEqual(record.result["kind"], "verified_trade_call")
+        self.assertEqual(record.result["ticker"], "NVDA")
+        self.assertEqual(record.result["result_summary"]["paper_execution"], "disabled")
+
+    def test_invalid_verified_trade_call_job_fails(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:strategy_validation",
+                    json.dumps(
+                        {
+                            "id": "job-1",
+                            "job_name": "strategy_validation",
+                            "request_key": "request-key",
+                            "platform_account_id": "platform-account-id",
+                            "requested_by_user_id": "user-id",
+                            "trace_id": "trace-id",
+                            "payload": {
+                                "kind": "verified_trade_call",
+                                "run_id": "tc-platform-account-id-bad-20260621",
+                                "ticker": "BAD!",
+                                "timeframe": "swing",
+                                "strategy_type": "long_only",
+                                "minimum_rr": 2,
+                                "risk_per_trade_pct": 0.5,
+                                "max_spread_pct": 0.5,
+                                "minimum_liquidity": 1_000_000,
+                                "require_human_approval": True,
+                            },
+                        }
+                    ),
+                )
+            ]
+        )
+        store = MemoryWorkerJobStore()
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:strategy_validation"],
+            handlers=default_job_handlers(test_logger()),
+            poll_timeout_seconds=1,
+            max_attempts=1,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(store.records["request-key"].status, "failed")
+        self.assertEqual(len(client.dead_letters), 1)
+        dead_letter = json.loads(client.dead_letters[0][1])
+        self.assertEqual(dead_letter["error_type"], "ValueError")
 
     def test_locked_job_is_skipped(self) -> None:
         handled: list[str] = []
@@ -315,6 +505,12 @@ class RedisQueueConsumerTests(unittest.TestCase):
 def test_logger() -> logging.Logger:
     logger = logging.getLogger("worker-consumer-tests")
     logger.disabled = True
+    return logger
+
+
+def enabled_test_logger() -> logging.Logger:
+    logger = logging.getLogger("worker-consumer-log-tests")
+    logger.disabled = False
     return logger
 
 

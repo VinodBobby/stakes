@@ -15,8 +15,9 @@ from app.job_store import PostgresWorkerJobStore
 from app.jobs import supported_queue_names
 from app.kill_switch import SupabaseKillSwitchGuard
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger(settings.app_name)
+logger.setLevel(logging.INFO)
 
 
 def main() -> None:

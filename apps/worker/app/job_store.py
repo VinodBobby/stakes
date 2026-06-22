@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -16,12 +16,18 @@ class WorkerJobRecord:
     status: str
     attempts: int
     job_id: str
+    result: dict[str, Any] | None = None
 
 
 class WorkerJobStore(Protocol):
     def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> bool: ...
 
-    def succeed(self, envelope: WorkerJobEnvelope) -> None: ...
+    def succeed(
+        self,
+        envelope: WorkerJobEnvelope,
+        *,
+        result: dict[str, Any] | None = None,
+    ) -> None: ...
 
     def fail(
         self,
@@ -51,9 +57,15 @@ class MemoryWorkerJobStore:
         )
         return True
 
-    def succeed(self, envelope: WorkerJobEnvelope) -> None:
+    def succeed(
+        self,
+        envelope: WorkerJobEnvelope,
+        *,
+        result: dict[str, Any] | None = None,
+    ) -> None:
         record = self.records[envelope.idempotency_key]
         record.status = "succeeded"
+        record.result = result
 
     def fail(
         self,
@@ -116,11 +128,18 @@ class PostgresWorkerJobStore:
                 )
                 return cursor.fetchone() is not None
 
-    def succeed(self, envelope: WorkerJobEnvelope) -> None:
-        result = {
+    def succeed(
+        self,
+        envelope: WorkerJobEnvelope,
+        *,
+        result: dict[str, Any] | None = None,
+    ) -> None:
+        persisted_result = {
             "job_id": envelope.job_id,
             "completed_at": _timestamp(),
         }
+        if result is not None:
+            persisted_result.update(result)
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -134,7 +153,7 @@ class PostgresWorkerJobStore:
                         updated_at = now()
                     where request_key = %s
                     """,
-                    (Jsonb(result), envelope.idempotency_key),
+                    (Jsonb(persisted_result), envelope.idempotency_key),
                 )
 
     def fail(

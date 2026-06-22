@@ -672,6 +672,124 @@ class SingleStockDecisionResponse(BaseModel):
     evaluated_at: str
 
 
+class CreateTradeCallRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ticker: str = Field(min_length=1, max_length=10)
+    timeframe: Literal["swing"] = "swing"
+    strategy_type: Literal["long_only"] = "long_only"
+    minimum_rr: float = Field(default=2.0, gt=0, le=10)
+    risk_per_trade_pct: float = Field(default=0.5, ge=0, le=10)
+    avoid_earnings_window: bool = True
+    max_spread_pct: float = Field(default=0.5, gt=0, le=10)
+    minimum_liquidity: int = Field(default=1_000_000, ge=0)
+    require_human_approval: bool = True
+
+
+class TradeCallEntryZoneResponse(BaseModel):
+    low: float
+    high: float
+    trigger_condition: str
+
+
+class TradeCallTargetResponse(BaseModel):
+    label: Literal["T1", "T2", "T3"]
+    price: float
+    basis: str
+    expected_gain_pct: float
+
+
+class TradeCallStopLossResponse(BaseModel):
+    price: float
+    basis: str
+    max_loss_pct_from_entry: float
+
+
+class TradeCallRiskRewardResponse(BaseModel):
+    risk_per_share: float
+    reward_to_t1: float
+    reward_to_t2: float
+    rr_to_t1: float
+    rr_to_t2: float
+
+
+class TradeCallScoreBreakdownResponse(BaseModel):
+    technical: int
+    risk_reward: int
+    source_quality: int
+    total: int
+
+
+class TradeCallVerificationItemResponse(BaseModel):
+    field: str
+    issue: str
+
+
+class TradeCallVerificationResponse(BaseModel):
+    status: Literal["PASS", "FAIL"]
+    passes_completed: int
+    failed_items: list[TradeCallVerificationItemResponse]
+    blocked_reason_codes: list[str]
+    data_freshness: Literal["PASS", "FAIL"]
+    source_traceability: Literal["PASS", "FAIL"]
+    calculation_reproducibility: Literal["PASS", "FAIL"]
+    risk_rules: Literal["PASS", "FAIL"]
+
+
+class TradeCallSourceResponse(BaseModel):
+    field: str
+    source: str
+    timestamp: str
+    url_or_feed_id: str
+
+
+class TradeCallAgentOutputResponse(BaseModel):
+    role: Literal[
+        "planner",
+        "market_data",
+        "technical",
+        "risk",
+        "synthesis",
+        "verifier",
+        "explanation",
+    ]
+    status: Literal["PASS", "FAIL", "NOT_CONFIGURED"]
+    summary: str
+    reason_codes: list[str]
+
+
+class TradeCallPromptActionResponse(BaseModel):
+    action: Literal["create_paper_preview"]
+    label: str
+    enabled: bool
+    reason_codes: list[str]
+
+
+class TradeCallResponse(BaseModel):
+    run_id: str
+    platform_account_id: str
+    ticker: str
+    timeframe: Literal["swing"]
+    status: Literal["queued", "running", "completed", "failed"]
+    final_call: Literal["BUY_CALL", "SELL_CALL", "NO_TRADE", "DATA_REJECTED"]
+    direction: Literal["LONG", "CASH"] | None
+    current_price: float | None
+    entry_zone: TradeCallEntryZoneResponse | None
+    targets: list[TradeCallTargetResponse]
+    stop_loss: TradeCallStopLossResponse | None
+    risk_reward: TradeCallRiskRewardResponse | None
+    confidence_score: int = Field(ge=0, le=100)
+    score_breakdown: TradeCallScoreBreakdownResponse
+    verification: TradeCallVerificationResponse
+    sources: list[TradeCallSourceResponse]
+    trade_thesis: list[str]
+    contrary_thesis: list[str]
+    prompt_actions: list[TradeCallPromptActionResponse]
+    agent_outputs: list[TradeCallAgentOutputResponse]
+    as_of: str
+    created_at: str
+
+
 class CreateBacktestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

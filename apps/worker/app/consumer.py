@@ -5,7 +5,7 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
@@ -17,8 +17,12 @@ from app.jobs import (
     worker_job_retry_payload,
 )
 from app.kill_switch import KillSwitchActiveError, KillSwitchGuard
+from app.trade_calls import (
+    build_verified_trade_call_job_result,
+    is_verified_trade_call_job,
+)
 
-JobHandler = Callable[[WorkerJobEnvelope], None]
+JobHandler = Callable[[WorkerJobEnvelope], dict[str, Any] | None]
 
 
 class RedisQueueClient(Protocol):
@@ -86,15 +90,21 @@ class RedisQueueConsumer:
 
         queue_name = _decode(item[0])
         raw_payload = item[1]
+        envelope: WorkerJobEnvelope | None = None
         lock_key: str | None = None
         lock_acquired = False
         try:
             envelope = parse_worker_job(raw_payload)
+            attempt = envelope.attempts + 1
             lock_key = self._lock_key(envelope)
             if not self._acquire_lock(lock_key):
                 self.logger.info(
-                    "worker job skipped because lock is held job_id=%s request_key=%s",
+                    "worker job skipped lock_held job_id=%s job_name=%s "
+                    "queue=%s trace_id=%s request_key=%s",
                     envelope.job_id,
+                    envelope.job_name,
+                    queue_name,
+                    envelope.trace_id,
                     envelope.idempotency_key,
                 )
                 return True
@@ -105,21 +115,56 @@ class RedisQueueConsumer:
                 self.worker_id,
             ):
                 self.logger.info(
-                    "worker job skipped because it already completed job_id=%s",
+                    "worker job skipped already_completed job_id=%s job_name=%s "
+                    "queue=%s trace_id=%s request_key=%s",
                     envelope.job_id,
+                    envelope.job_name,
+                    queue_name,
+                    envelope.trace_id,
+                    envelope.idempotency_key,
                 )
                 return True
 
             handler = self.handlers.get(envelope.job_name)
             if handler is None:
                 raise ValueError(f"No handler registered for {envelope.job_name}")
+            self.logger.info(
+                "worker job started job_id=%s job_name=%s queue=%s "
+                "trace_id=%s attempt=%s",
+                envelope.job_id,
+                envelope.job_name,
+                queue_name,
+                envelope.trace_id,
+                attempt,
+            )
             self._enforce_kill_switch(envelope)
-            handler(envelope)
+            result = handler(envelope)
             if self.job_store is not None:
-                self.job_store.succeed(envelope)
+                self.job_store.succeed(envelope, result=result)
+            self.logger.info(
+                "worker job succeeded job_id=%s job_name=%s queue=%s "
+                "trace_id=%s attempt=%s",
+                envelope.job_id,
+                envelope.job_name,
+                queue_name,
+                envelope.trace_id,
+                attempt,
+            )
         except Exception as error:
-            if self._retry_or_dead_letter(queue_name, raw_payload, error):
-                self.logger.exception("worker job failed")
+            try:
+                self._retry_or_dead_letter(
+                    queue_name,
+                    raw_payload,
+                    error,
+                    envelope=envelope,
+                )
+            except Exception:
+                self.logger.exception(
+                    "worker job failure handling failed queue=%s error_type=%s",
+                    queue_name,
+                    error.__class__.__name__,
+                )
+                raise
         finally:
             if lock_acquired and lock_key is not None:
                 self.client.delete(lock_key)
@@ -158,6 +203,13 @@ class RedisQueueConsumer:
                 self.dead_letter_queue,
                 json.dumps(payload, sort_keys=True),
             )
+            self.logger.info(
+                "worker dead letter written queue=%s dead_letter_queue=%s "
+                "error_type=%s",
+                queue_name,
+                self.dead_letter_queue,
+                error.__class__.__name__,
+            )
         except Exception:
             self.logger.exception("failed to write worker dead letter")
 
@@ -166,12 +218,20 @@ class RedisQueueConsumer:
         queue_name: str,
         raw_payload: bytes | str,
         error: Exception,
-    ) -> bool:
-        try:
-            envelope = parse_worker_job(raw_payload)
-        except ValueError:
-            self._dead_letter(queue_name, raw_payload, error)
-            return True
+        *,
+        envelope: WorkerJobEnvelope | None = None,
+    ) -> None:
+        if envelope is None:
+            try:
+                envelope = parse_worker_job(raw_payload)
+            except ValueError:
+                self.logger.exception(
+                    "worker job rejected queue=%s error_type=%s",
+                    queue_name,
+                    error.__class__.__name__,
+                )
+                self._dead_letter(queue_name, raw_payload, error)
+                return
 
         attempts = envelope.attempts + 1
         final = (
@@ -182,12 +242,34 @@ class RedisQueueConsumer:
             self.job_store.fail(envelope, error, attempts=attempts, final=final)
 
         if final:
+            self.logger.exception(
+                "worker job failed permanently job_id=%s job_name=%s queue=%s "
+                "trace_id=%s attempt=%s max_attempts=%s error_type=%s",
+                envelope.job_id,
+                envelope.job_name,
+                queue_name,
+                envelope.trace_id,
+                attempts,
+                self.max_attempts,
+                error.__class__.__name__,
+            )
             self._dead_letter(queue_name, raw_payload, error)
-            return True
+            return
 
         retry_payload = worker_job_retry_payload(raw_payload, attempts)
         self.client.rpush(queue_name, retry_payload)
-        return True
+        self.logger.exception(
+            "worker job retry scheduled job_id=%s job_name=%s queue=%s "
+            "trace_id=%s attempt=%s next_attempt=%s max_attempts=%s error_type=%s",
+            envelope.job_id,
+            envelope.job_name,
+            queue_name,
+            envelope.trace_id,
+            attempts,
+            attempts + 1,
+            self.max_attempts,
+            error.__class__.__name__,
+        )
 
     def _lock_key(self, envelope: WorkerJobEnvelope) -> str:
         return f"stakes:lock:{envelope.idempotency_key}"
@@ -209,13 +291,29 @@ class RedisQueueConsumer:
 
 
 def default_job_handlers(logger: logging.Logger) -> dict[JobName, JobHandler]:
-    def handle(envelope: WorkerJobEnvelope) -> None:
+    def handle(envelope: WorkerJobEnvelope) -> dict[str, Any] | None:
         logger.info(
             "accepted worker job job_id=%s job_name=%s trace_id=%s",
             envelope.job_id,
             envelope.job_name,
             envelope.trace_id,
         )
+        return None
+
+    def handle_strategy_validation(
+        envelope: WorkerJobEnvelope,
+    ) -> dict[str, Any] | None:
+        if not is_verified_trade_call_job(envelope):
+            return handle(envelope)
+
+        result = build_verified_trade_call_job_result(envelope)
+        logger.info(
+            "accepted verified trade call job job_id=%s run_id=%s ticker=%s",
+            envelope.job_id,
+            result["run_id"],
+            result["ticker"],
+        )
+        return result
 
     return {
         "account_sync": handle,
@@ -227,7 +325,7 @@ def default_job_handlers(logger: logging.Logger) -> dict[JobName, JobHandler]:
         "optimization": handle,
         "paper_execution": handle,
         "reconciliation": handle,
-        "strategy_validation": handle,
+        "strategy_validation": handle_strategy_validation,
     }
 
 
