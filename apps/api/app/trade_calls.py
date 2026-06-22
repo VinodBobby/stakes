@@ -11,9 +11,14 @@ from psycopg.types.json import Jsonb
 
 from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
+from app.decisions import SingleStockDecisionSignal, build_single_stock_decision
 from app.operations import get_risk_policy
+from app.order_previews import build_paper_order_preview
+from app.portfolio import sample_current_portfolio
 from app.schemas import (
+    CreateSingleStockStrategyRequest,
     CreateTradeCallRequest,
+    PaperOrderPreviewResponse,
     RiskPolicyResponse,
     TradeCallAgentOutputResponse,
     TradeCallEntryZoneResponse,
@@ -27,7 +32,11 @@ from app.schemas import (
     TradeCallVerificationItemResponse,
     TradeCallVerificationResponse,
 )
-from app.strategies import normalize_strategy_symbol, validate_asset
+from app.strategies import (
+    build_single_stock_strategy_version,
+    normalize_strategy_symbol,
+    validate_asset,
+)
 
 TradeCallFinal = Literal["BUY_CALL", "SELL_CALL", "NO_TRADE", "DATA_REJECTED"]
 DecisionRunStatus = Literal["queued", "running", "approved", "rejected", "failed"]
@@ -330,6 +339,70 @@ def get_trade_call(
     return response
 
 
+def create_trade_call_paper_preview(
+    platform_account_id: str,
+    run_id: str,
+    *,
+    store: TradeCallRepository | None = None,
+    audit_store: AuditEventRepository | None = None,
+) -> PaperOrderPreviewResponse:
+    trade_call = get_trade_call(platform_account_id, run_id, store=store)
+    if not _paper_preview_allowed(trade_call):
+        raise HTTPException(status_code=422, detail="VERIFIED_ACTIONABLE_CALL_REQUIRED")
+
+    portfolio = sample_current_portfolio(platform_account_id)
+    risk_policy = get_risk_policy(platform_account_id)
+    target_stock_allocation_pct = _trade_call_target_stock_allocation_pct(
+        trade_call,
+        risk_policy,
+    )
+    strategy = build_single_stock_strategy_version(
+        platform_account_id,
+        CreateSingleStockStrategyRequest(
+            name=f"{trade_call.ticker} verified trade call",
+            symbol=trade_call.ticker,
+            ai_generated=True,
+            cash_buffer_pct=risk_policy.cash_buffer_pct,
+            max_stock_allocation_pct=max(target_stock_allocation_pct, 1),
+            entry_moving_average_days=50,
+            exit_moving_average_days=50,
+            rebalance_drift_threshold_pct=5,
+        ),
+        use_configured_symbols=False,
+    ).model_copy(
+        update={
+            "target_stock_allocation_pct": target_stock_allocation_pct,
+            "target_cash_allocation_pct": round(
+                100 - target_stock_allocation_pct,
+                2,
+            ),
+        }
+    )
+    decision = build_single_stock_decision(
+        platform_account_id=platform_account_id,
+        strategy=strategy,
+        portfolio=portfolio,
+        signal=SingleStockDecisionSignal(
+            price_above_entry_moving_average=trade_call.final_call == "BUY_CALL",
+            price_below_exit_moving_average=trade_call.final_call == "SELL_CALL",
+            risk_checks_passed=True,
+        ),
+    ).model_copy(update={"decision_id": f"dec-{trade_call.run_id}"})
+    preview = build_paper_order_preview(
+        platform_account_id=platform_account_id,
+        connected_financial_account_id=portfolio.connected_financial_account_id,
+        strategy=strategy,
+        decision=decision,
+        portfolio=portfolio,
+    )
+    _record_trade_call_preview_audit_event(
+        trade_call=trade_call,
+        preview=preview,
+        audit_store=audit_store,
+    )
+    return preview
+
+
 def _decision_run_row(
     response: TradeCallResponse,
     request: CreateTradeCallRequest,
@@ -386,6 +459,35 @@ def _parse_timestamp(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+def _paper_preview_allowed(response: TradeCallResponse) -> bool:
+    return (
+        response.status == "completed"
+        and response.verification.status == "PASS"
+        and response.final_call in {"BUY_CALL", "SELL_CALL"}
+        and any(
+            action.action == "create_paper_preview" and action.enabled
+            for action in response.prompt_actions
+        )
+    )
+
+
+def _trade_call_target_stock_allocation_pct(
+    response: TradeCallResponse,
+    risk_policy: RiskPolicyResponse,
+) -> float:
+    if response.final_call == "SELL_CALL":
+        return 0
+
+    policy_cap = min(
+        risk_policy.max_single_position_pct,
+        risk_policy.max_strategy_allocation_pct,
+        100 - risk_policy.cash_buffer_pct,
+    )
+    if policy_cap <= 0:
+        raise HTTPException(status_code=422, detail="TRADE_CALL_PREVIEW_POLICY_BLOCKED")
+    return round(policy_cap, 2)
+
+
 def _record_trade_call_audit_event(
     response: TradeCallResponse,
     *,
@@ -426,6 +528,28 @@ def _trade_call_audit_reason_codes(response: TradeCallResponse) -> list[str]:
         verification_code,
         *response.verification.blocked_reason_codes,
     ]
+
+
+def _record_trade_call_preview_audit_event(
+    *,
+    trade_call: TradeCallResponse,
+    preview: PaperOrderPreviewResponse,
+    audit_store: AuditEventRepository | None = None,
+) -> None:
+    record_audit_event(
+        platform_account_id=trade_call.platform_account_id,
+        action="order_preview.created",
+        object_type="order_preview",
+        object_id=preview.preview_id,
+        outcome="succeeded" if preview.status == "approved" else "blocked",
+        reason_codes=[
+            "TRADE_CALL_PAPER_PREVIEW_CREATED",
+            f"TRADE_CALL_{trade_call.final_call}",
+            *preview.rejection_reasons,
+        ],
+        occurred_at=preview.created_at,
+        store=audit_store,
+    )
 
 
 def build_trade_call(

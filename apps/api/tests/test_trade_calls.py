@@ -143,6 +143,68 @@ class TradeCallTests(unittest.TestCase):
         self.assertEqual(audit_events[0]["outcome"], "succeeded")
         self.assertIn("TRADE_CALL_BUY_CALL", audit_events[0]["reason_codes"])
 
+    def test_trade_call_paper_preview_endpoint_creates_prompt_only_preview(
+        self,
+    ) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        create_response = client.post(
+            f"/accounts/{PLATFORM_ACCOUNT_ID}/trade-calls",
+            json={"ticker": "NVDA"},
+        )
+        created = create_response.json()
+
+        preview_response = client.post(
+            f"/accounts/{PLATFORM_ACCOUNT_ID}/trade-calls/"
+            f"{created['run_id']}/paper-preview"
+        )
+
+        self.assertEqual(preview_response.status_code, 200)
+        preview = preview_response.json()
+        self.assertEqual(preview["symbol"], "NVDA")
+        self.assertEqual(preview["side"], "buy")
+        self.assertEqual(preview["decision_id"], f"dec-{created['run_id']}")
+        self.assertFalse(preview["submitted"])
+
+        audit_response = client.get(
+            f"/accounts/{PLATFORM_ACCOUNT_ID}/audit-events",
+            params={"action": "order_preview.created", "object_type": "order_preview"},
+        )
+
+        self.assertEqual(audit_response.status_code, 200)
+        audit_events = [
+            event
+            for event in audit_response.json()
+            if event["object_id"] == preview["preview_id"]
+        ]
+        self.assertEqual(len(audit_events), 1)
+        self.assertIn(
+            "TRADE_CALL_PAPER_PREVIEW_CREATED",
+            audit_events[0]["reason_codes"],
+        )
+
+    def test_trade_call_paper_preview_endpoint_rejects_non_actionable_call(
+        self,
+    ) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        create_response = client.post(
+            f"/accounts/{PLATFORM_ACCOUNT_ID}/trade-calls",
+            json={"ticker": "AAPL"},
+        )
+        created = create_response.json()
+
+        preview_response = client.post(
+            f"/accounts/{PLATFORM_ACCOUNT_ID}/trade-calls/"
+            f"{created['run_id']}/paper-preview"
+        )
+
+        self.assertEqual(preview_response.status_code, 422)
+        self.assertEqual(
+            preview_response.json()["detail"],
+            "VERIFIED_ACTIONABLE_CALL_REQUIRED",
+        )
+
     def test_memory_store_round_trips_trade_call(self) -> None:
         store = MemoryTradeCallStore()
         audit_store = MemoryAuditEventStore()

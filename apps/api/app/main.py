@@ -165,6 +165,7 @@ from app.supabase_fallback_policies import (
 )
 from app.trade_calls import (
     create_trade_call,
+    create_trade_call_paper_preview,
     get_trade_call,
     list_trade_calls,
 )
@@ -799,6 +800,18 @@ def account_trade_call(
     run_id: str,
 ) -> TradeCallResponse:
     return get_trade_call(platform_account_id, run_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/trade-calls/{run_id}/paper-preview",
+    response_model=PaperOrderPreviewResponse,
+    dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
+)
+def trade_call_paper_preview(
+    platform_account_id: str,
+    run_id: str,
+) -> PaperOrderPreviewResponse:
+    return create_trade_call_paper_preview(platform_account_id, run_id)
 
 
 @app.get(

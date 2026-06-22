@@ -234,7 +234,7 @@ The UI must not use language implying guaranteed profit, certainty, or financial
 | `TRADE-CALL-API-QUEUE-PRODUCER` | Open | Switch API create to enqueue a `verified_trade_call` worker job and return queued state. | API can create a queued run without performing synchronous analysis. |
 | `TRADE-CALL-VERIFIER-AUDIT` | Implemented audit trail | Record a `decision.evaluated` audit event for every API-created trade call with succeeded, blocked, or failed outcome and verifier reason codes. | Every rejected/actionable call has a source trace and audit event. |
 | `TRADE-CALL-VERIFIER-RETRIES` | Open | Add retry handling around failed worker verifier fields once API create is queue-backed. | Retry behavior stays behind worker execution instead of synchronous API calls. |
-| `TRADE-CALL-PAPER-PREVIEW-PROMPT` | Later | Convert a verified actionable call into the existing supervised paper order preview flow. | No paper order is submitted; preview still requires explicit approval. |
+| `TRADE-CALL-PAPER-PREVIEW-PROMPT` | Implemented API prompt | Convert a verified actionable call into the existing supervised paper order preview flow. | No paper order is submitted; preview still requires explicit approval. |
 | `TRADE-CALL-DASHBOARD` | Later | Dashboard table/detail panel for calls, failed checks, source trace, and prompt actions. | UI distinguishes decision-support calls from order execution. |
 
 ## Product Decision
