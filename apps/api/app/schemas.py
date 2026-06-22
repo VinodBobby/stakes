@@ -377,6 +377,43 @@ class PredictionMarketDetailResponse(BaseModel):
     market: PredictionMarketSearchResultResponse
 
 
+class PredictionMarketOrderbookLevelResponse(BaseModel):
+    price: float
+    size: float
+
+
+class PredictionMarketPriceHistoryPointResponse(BaseModel):
+    timestamp: str
+    price: float
+    volume_usd: float
+
+
+class PredictionMarketOutcomeOrderbookResponse(BaseModel):
+    outcome_token_id: str
+    label: str
+    data_status: PredictionMarketDataStatus
+    bids: list[PredictionMarketOrderbookLevelResponse]
+    asks: list[PredictionMarketOrderbookLevelResponse]
+    best_bid: float | None
+    best_ask: float | None
+    midpoint: float | None
+    spread: float | None
+    last_trade_price: float | None
+    depth_usd: float
+    price_history: list[PredictionMarketPriceHistoryPointResponse]
+    last_synced_at: str
+
+
+class PredictionMarketOrderbookResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    market_id: str
+    source: Literal["static_sample"]
+    raw_payload_stored: Literal[False]
+    generated_at: str
+    outcomes: list[PredictionMarketOutcomeOrderbookResponse]
+
+
 class PredictionMarketWatchlistItemResponse(BaseModel):
     id: str
     platform_account_id: str

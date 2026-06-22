@@ -22,6 +22,7 @@ import type {
   PredictionMarketCapability,
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
+  PredictionMarketOrderbookResponse,
   PredictionMarketResearchConfidence,
   PredictionMarketSearchResponse,
   PredictionMarketSearchResult,
@@ -2566,6 +2567,8 @@ export default function Home() {
     useState<PredictionMarketSearchResponse | null>(null);
   const [predictionMarketDetailState, setPredictionMarketDetailState] =
     useState<PredictionMarketDetailResponse | null>(null);
+  const [predictionMarketOrderbookState, setPredictionMarketOrderbookState] =
+    useState<PredictionMarketOrderbookResponse | null>(null);
   const [predictionMarketWatchlistState, setPredictionMarketWatchlistState] =
     useState<PredictionMarketWatchlistResponse | null>(null);
   const [accountPortfolioSnapshotsState, setAccountPortfolioSnapshotsState] =
@@ -2697,6 +2700,7 @@ export default function Home() {
       setPredictionMarketIntegrationSetups(predictionMarketIntegrationRows);
       setPredictionMarketSearchState(predictionMarketSearchRows);
       setPredictionMarketDetailState(null);
+      setPredictionMarketOrderbookState(null);
       setPredictionMarketWatchlistState(predictionMarketWatchlistRows);
       setAccountBrokerCredentialsState(brokerCredentialRows);
       setAccountPortfolioSnapshotsState(portfolioSnapshotRows);
@@ -2729,6 +2733,7 @@ export default function Home() {
       setPredictionMarketIntegrationSetups(defaultPredictionMarketIntegrationSetups);
       setPredictionMarketSearchState(null);
       setPredictionMarketDetailState(null);
+      setPredictionMarketOrderbookState(null);
       setPredictionMarketWatchlistState(null);
       setAccountBrokerCredentialsState([]);
       setAccountPortfolioSnapshotsState([]);
@@ -3381,6 +3386,16 @@ export default function Home() {
       sessionToken,
     );
     setPredictionMarketDetailState(response);
+  }
+
+  async function loadPredictionMarketOrderbook(marketId: string) {
+    if (!activeAccount) return;
+    const response = await stakesApi.predictionMarketOrderbook(
+      activeAccount.id,
+      marketId,
+      sessionToken,
+    );
+    setPredictionMarketOrderbookState(response);
   }
 
   async function addPredictionMarketWatchlistItem(marketId: string) {
@@ -4116,9 +4131,11 @@ export default function Home() {
                   integrationSetups={predictionMarketIntegrationSetups}
                   onAddToWatchlist={addPredictionMarketWatchlistItem}
                   onLoadDetail={loadPredictionMarketDetail}
+                  onLoadOrderbook={loadPredictionMarketOrderbook}
                   onRemoveFromWatchlist={removePredictionMarketWatchlistItem}
                   onSaveWatchlistResearch={updatePredictionMarketWatchlistItem}
                   onSearch={searchPredictionMarkets}
+                  orderbookResponse={predictionMarketOrderbookState}
                   searchResponse={predictionMarketSearchState}
                   watchlistResponse={predictionMarketWatchlistState}
                 />
@@ -10509,15 +10526,32 @@ function getPredictionMarketStatusTone(
   return "neutral";
 }
 
+function getPredictionMarketDataStatusTone(
+  status: PredictionMarketSearchResult["dataStatus"],
+): "neutral" | "good" | "warn" | "danger" {
+  if (status === "fresh") {
+    return "good";
+  }
+  if (status === "missing") {
+    return "danger";
+  }
+  if (status === "stale" || status === "incomplete") {
+    return "warn";
+  }
+  return "neutral";
+}
+
 function PredictionMarketsScreen({
   account,
   detailResponse,
   integrationSetups,
   onAddToWatchlist,
   onLoadDetail,
+  onLoadOrderbook,
   onRemoveFromWatchlist,
   onSaveWatchlistResearch,
   onSearch,
+  orderbookResponse,
   searchResponse,
   watchlistResponse,
 }: {
@@ -10526,6 +10560,7 @@ function PredictionMarketsScreen({
   integrationSetups: PredictionMarketIntegrationSetup[];
   onAddToWatchlist: (marketId: string) => Promise<void>;
   onLoadDetail: (marketId: string) => Promise<void>;
+  onLoadOrderbook: (marketId: string) => Promise<void>;
   onRemoveFromWatchlist: (marketId: string) => Promise<void>;
   onSaveWatchlistResearch: (
     marketId: string,
@@ -10535,6 +10570,7 @@ function PredictionMarketsScreen({
     query: string,
     status: PredictionMarketStatus | null,
   ) => Promise<void>;
+  orderbookResponse: PredictionMarketOrderbookResponse | null;
   searchResponse: PredictionMarketSearchResponse | null;
   watchlistResponse: PredictionMarketWatchlistResponse | null;
 }) {
@@ -10553,9 +10589,11 @@ function PredictionMarketsScreen({
   const [isSearching, setIsSearching] = useState(false);
   const [isSavingResearch, setIsSavingResearch] = useState(false);
   const [loadingMarketId, setLoadingMarketId] = useState("");
+  const [loadingOrderbookMarketId, setLoadingOrderbookMarketId] = useState("");
   const [watchlistActionMarketId, setWatchlistActionMarketId] = useState("");
   const [searchError, setSearchError] = useState("");
   const [detailError, setDetailError] = useState("");
+  const [orderbookError, setOrderbookError] = useState("");
   const [watchlistError, setWatchlistError] = useState("");
   const polymarketSetup =
     integrationSetups.find((setup) => setup.provider === "polymarket") ??
@@ -10571,6 +10609,10 @@ function PredictionMarketsScreen({
     watchlistItems[0] ??
     null;
   const selectedMarket = detailResponse?.market ?? markets[0] ?? null;
+  const selectedOrderbook =
+    selectedMarket && orderbookResponse?.marketId === selectedMarket.marketId
+      ? orderbookResponse
+      : null;
   const executionTone =
     polymarketSetup.executionStatus === "enabled"
       ? "good"
@@ -10630,6 +10672,22 @@ function PredictionMarketsScreen({
       );
     } finally {
       setLoadingMarketId("");
+    }
+  }
+
+  async function refreshOrderbook(marketId: string) {
+    setLoadingOrderbookMarketId(marketId);
+    setOrderbookError("");
+    try {
+      await onLoadOrderbook(marketId);
+    } catch (error) {
+      setOrderbookError(
+        error instanceof Error
+          ? error.message
+          : "Unable to refresh prediction market orderbook.",
+      );
+    } finally {
+      setLoadingOrderbookMarketId("");
     }
   }
 
@@ -11087,6 +11145,88 @@ function PredictionMarketsScreen({
                 </div>
               ))}
             </div>
+            <div className="panel-heading">
+              <div>
+                <h3>Orderbook Snapshot</h3>
+                <p className="body-copy">
+                  Static normalized quotes for this market. Live REST polling
+                  and worker sync remain separate follow-up slices.
+                </p>
+              </div>
+              <div className="status-stack">
+                {selectedOrderbook && (
+                  <StatusChip label={selectedOrderbook.source} tone="neutral" />
+                )}
+                <button
+                  className="secondary-action"
+                  disabled={
+                    loadingOrderbookMarketId === selectedMarket.marketId
+                  }
+                  onClick={() => void refreshOrderbook(selectedMarket.marketId)}
+                  type="button"
+                >
+                  {loadingOrderbookMarketId === selectedMarket.marketId
+                    ? "Refreshing"
+                    : "Refresh orderbook"}
+                </button>
+              </div>
+            </div>
+            {orderbookError && (
+              <div className="form-status">
+                Orderbook failed: {orderbookError}
+              </div>
+            )}
+            {!selectedOrderbook ? (
+              <EmptyState label="Refresh the selected market to inspect normalized bid, ask, depth, and price history." />
+            ) : (
+              <div className="table compact">
+                <div className="table-row table-head">
+                  <span>Outcome</span>
+                  <span>Bid / Ask</span>
+                  <span>Mid / Spread</span>
+                  <span>Depth</span>
+                  <span>History</span>
+                  <span>Data</span>
+                </div>
+                {selectedOrderbook.outcomes.map((outcome) => (
+                  <div className="table-row" key={outcome.outcomeTokenId}>
+                    <span>
+                      <strong>{outcome.label}</strong>
+                      <span>{outcome.outcomeTokenId}</span>
+                    </span>
+                    <span>
+                      {formatPredictionMarketPrice(outcome.bestBid)}
+                      {" / "}
+                      {formatPredictionMarketPrice(outcome.bestAsk)}
+                    </span>
+                    <span>
+                      {formatPredictionMarketPrice(outcome.midpoint)}
+                      {" / "}
+                      {formatPredictionMarketPrice(outcome.spread)}
+                    </span>
+                    <span>{formatCurrency(outcome.depthUsd)}</span>
+                    <span>
+                      {outcome.priceHistory.length === 0
+                        ? "No history"
+                        : outcome.priceHistory
+                            .map((point) =>
+                              formatPredictionMarketPrice(point.price),
+                            )
+                            .join(" -> ")}
+                    </span>
+                    <span className="status-stack">
+                      <StatusChip
+                        label={outcome.dataStatus}
+                        tone={getPredictionMarketDataStatusTone(
+                          outcome.dataStatus,
+                        )}
+                      />
+                      <span>{outcome.lastSyncedAt}</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </section>

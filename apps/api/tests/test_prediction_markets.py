@@ -3,6 +3,7 @@ import unittest
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
     get_prediction_market_detail,
+    get_prediction_market_orderbook,
     list_prediction_market_watchlist,
     remove_prediction_market_watchlist_item,
     search_prediction_markets,
@@ -78,6 +79,37 @@ class PredictionMarketSearchTests(unittest.TestCase):
 
     def test_prediction_market_detail_returns_none_for_unknown_market(self) -> None:
         response = get_prediction_market_detail(
+            platform_account_id="platform-account-id",
+            market_id="missing-market-id",
+        )
+
+        self.assertIsNone(response)
+
+    def test_prediction_market_orderbook_returns_static_snapshot(self) -> None:
+        response = get_prediction_market_orderbook(
+            platform_account_id="platform-account-id",
+            market_id="mkt-fed-cut-september-2026",
+        )
+
+        self.assertIsNotNone(response)
+        if response is None:
+            return
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.source, "static_sample")
+        self.assertFalse(response.raw_payload_stored)
+        self.assertEqual(response.market_id, "mkt-fed-cut-september-2026")
+        self.assertEqual(len(response.outcomes), 2)
+        self.assertGreater(response.outcomes[0].depth_usd, 0)
+        self.assertIsNotNone(response.outcomes[0].best_bid)
+        self.assertIsNotNone(response.outcomes[0].best_ask)
+        self.assertIsNotNone(response.outcomes[0].midpoint)
+        self.assertGreaterEqual(len(response.outcomes[0].price_history), 3)
+
+    def test_prediction_market_orderbook_returns_none_for_unknown_market(
+        self,
+    ) -> None:
+        response = get_prediction_market_orderbook(
             platform_account_id="platform-account-id",
             market_id="missing-market-id",
         )

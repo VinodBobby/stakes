@@ -31,6 +31,7 @@ import type {
   PortfolioSnapshot,
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
+  PredictionMarketOrderbookResponse,
   PredictionMarketSearchResponse,
   PredictionMarketStatus,
   PredictionMarketWatchlistResponse,
@@ -444,6 +445,17 @@ export const stakesApi = {
       `/accounts/${accountId}/prediction-markets/markets/${encodeURIComponent(
         marketId,
       )}`,
+      { token },
+    ),
+  predictionMarketOrderbook: (
+    accountId: string,
+    marketId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketOrderbookResponse>(
+      `/accounts/${accountId}/prediction-markets/markets/${encodeURIComponent(
+        marketId,
+      )}/orderbook`,
       { token },
     ),
   predictionMarketWatchlist: (accountId: string, token?: string | null) =>

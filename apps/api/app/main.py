@@ -75,6 +75,7 @@ from app.prediction_market_integrations import (
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
     get_prediction_market_detail,
+    get_prediction_market_orderbook,
     list_prediction_market_watchlist,
     remove_prediction_market_watchlist_item,
     search_prediction_markets,
@@ -123,6 +124,7 @@ from app.schemas import (
     PortfolioSnapshotResponse,
     PredictionMarketDetailResponse,
     PredictionMarketIntegrationSetupResponse,
+    PredictionMarketOrderbookResponse,
     PredictionMarketSearchResponse,
     PredictionMarketWatchlistResponse,
     ProviderRequestResponse,
@@ -399,6 +401,24 @@ def prediction_market_detail(
     if detail is None:
         raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
     return detail
+
+
+@app.get(
+    "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/orderbook",
+    response_model=PredictionMarketOrderbookResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def prediction_market_orderbook(
+    platform_account_id: str,
+    market_id: str,
+) -> PredictionMarketOrderbookResponse:
+    orderbook = get_prediction_market_orderbook(
+        platform_account_id=platform_account_id,
+        market_id=market_id,
+    )
+    if orderbook is None:
+        raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
+    return orderbook
 
 
 @app.get(

@@ -3,7 +3,11 @@ from __future__ import annotations
 from app.schemas import (
     CreatePredictionMarketWatchlistItemRequest,
     PredictionMarketDetailResponse,
+    PredictionMarketOrderbookLevelResponse,
+    PredictionMarketOrderbookResponse,
+    PredictionMarketOutcomeOrderbookResponse,
     PredictionMarketOutcomeResponse,
+    PredictionMarketPriceHistoryPointResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSearchResultResponse,
     PredictionMarketStatus,
@@ -185,6 +189,27 @@ def get_prediction_market_detail(
     )
 
 
+def get_prediction_market_orderbook(
+    platform_account_id: str,
+    market_id: str,
+) -> PredictionMarketOrderbookResponse | None:
+    market = _find_market(market_id)
+    if market is None:
+        return None
+    return PredictionMarketOrderbookResponse(
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        market_id=market.market_id,
+        source="static_sample",
+        raw_payload_stored=False,
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        outcomes=[
+            _build_outcome_orderbook(market, outcome)
+            for outcome in market.outcomes
+        ],
+    )
+
+
 def list_prediction_market_watchlist(
     platform_account_id: str,
 ) -> PredictionMarketWatchlistResponse:
@@ -283,6 +308,92 @@ def _find_market(market_id: str) -> PredictionMarketSearchResultResponse | None:
         if market.market_id == market_id:
             return market
     return None
+
+
+def _build_outcome_orderbook(
+    market: PredictionMarketSearchResultResponse,
+    outcome: PredictionMarketOutcomeResponse,
+) -> PredictionMarketOutcomeOrderbookResponse:
+    if market.status != "open" or outcome.price is None:
+        return PredictionMarketOutcomeOrderbookResponse(
+            outcome_token_id=outcome.outcome_token_id,
+            label=outcome.label,
+            data_status=market.data_status,
+            bids=[],
+            asks=[],
+            best_bid=None,
+            best_ask=None,
+            midpoint=None,
+            spread=None,
+            last_trade_price=outcome.price,
+            depth_usd=0.0,
+            price_history=_price_history(outcome.price, market.volume_usd),
+            last_synced_at=market.last_synced_at,
+        )
+
+    best_bid = round(max(0.01, outcome.price - 0.02), 2)
+    best_ask = round(min(0.99, outcome.price + 0.02), 2)
+    bids = _orderbook_levels(best_bid, -1)
+    asks = _orderbook_levels(best_ask, 1)
+    return PredictionMarketOutcomeOrderbookResponse(
+        outcome_token_id=outcome.outcome_token_id,
+        label=outcome.label,
+        data_status=market.data_status,
+        bids=bids,
+        asks=asks,
+        best_bid=best_bid,
+        best_ask=best_ask,
+        midpoint=round((best_bid + best_ask) / 2, 4),
+        spread=round(best_ask - best_bid, 4),
+        last_trade_price=outcome.price,
+        depth_usd=_depth_usd([*bids, *asks]),
+        price_history=_price_history(outcome.price, market.volume_usd),
+        last_synced_at=market.last_synced_at,
+    )
+
+
+def _orderbook_levels(
+    start_price: float,
+    direction: int,
+) -> list[PredictionMarketOrderbookLevelResponse]:
+    sizes = [600.0, 1200.0, 2200.0]
+    levels: list[PredictionMarketOrderbookLevelResponse] = []
+    for index, size in enumerate(sizes):
+        price = round(start_price + direction * 0.02 * index, 2)
+        price = max(0.01, min(0.99, price))
+        levels.append(
+            PredictionMarketOrderbookLevelResponse(price=price, size=size)
+        )
+    return levels
+
+
+def _depth_usd(levels: list[PredictionMarketOrderbookLevelResponse]) -> float:
+    return round(sum(level.price * level.size for level in levels), 2)
+
+
+def _price_history(
+    price: float | None,
+    volume_usd: float,
+) -> list[PredictionMarketPriceHistoryPointResponse]:
+    if price is None:
+        return []
+    return [
+        PredictionMarketPriceHistoryPointResponse(
+            timestamp="2026-06-20T12:00:00Z",
+            price=round(max(0.01, min(0.99, price - 0.03)), 2),
+            volume_usd=round(volume_usd * 0.08, 2),
+        ),
+        PredictionMarketPriceHistoryPointResponse(
+            timestamp="2026-06-21T12:00:00Z",
+            price=round(max(0.01, min(0.99, price - 0.01)), 2),
+            volume_usd=round(volume_usd * 0.06, 2),
+        ),
+        PredictionMarketPriceHistoryPointResponse(
+            timestamp=SAMPLE_MARKET_SYNCED_AT,
+            price=price,
+            volume_usd=round(volume_usd * 0.05, 2),
+        ),
+    ]
 
 
 def _watchlist_response(

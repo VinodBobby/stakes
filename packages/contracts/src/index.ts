@@ -567,6 +567,55 @@ export type PredictionMarketDetailResponse = z.infer<
   typeof PredictionMarketDetailResponseSchema
 >;
 
+export const PredictionMarketOrderbookLevelSchema = z.object({
+  price: z.number().min(0).max(1),
+  size: z.number().nonnegative(),
+});
+export type PredictionMarketOrderbookLevel = z.infer<
+  typeof PredictionMarketOrderbookLevelSchema
+>;
+
+export const PredictionMarketPriceHistoryPointSchema = z.object({
+  timestamp: z.string().datetime(),
+  price: z.number().min(0).max(1),
+  volumeUsd: z.number().nonnegative(),
+});
+export type PredictionMarketPriceHistoryPoint = z.infer<
+  typeof PredictionMarketPriceHistoryPointSchema
+>;
+
+export const PredictionMarketOutcomeOrderbookSchema = z.object({
+  outcomeTokenId: z.string().min(1),
+  label: z.string().min(1),
+  dataStatus: PredictionMarketDataStatusSchema,
+  bids: z.array(PredictionMarketOrderbookLevelSchema),
+  asks: z.array(PredictionMarketOrderbookLevelSchema),
+  bestBid: z.number().min(0).max(1).nullable(),
+  bestAsk: z.number().min(0).max(1).nullable(),
+  midpoint: z.number().min(0).max(1).nullable(),
+  spread: z.number().min(0).max(1).nullable(),
+  lastTradePrice: z.number().min(0).max(1).nullable(),
+  depthUsd: z.number().nonnegative(),
+  priceHistory: z.array(PredictionMarketPriceHistoryPointSchema),
+  lastSyncedAt: z.string().datetime(),
+});
+export type PredictionMarketOutcomeOrderbook = z.infer<
+  typeof PredictionMarketOutcomeOrderbookSchema
+>;
+
+export const PredictionMarketOrderbookResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  marketId: z.string().min(1),
+  source: z.literal("static_sample"),
+  rawPayloadStored: z.literal(false),
+  generatedAt: z.string().datetime(),
+  outcomes: z.array(PredictionMarketOutcomeOrderbookSchema),
+});
+export type PredictionMarketOrderbookResponse = z.infer<
+  typeof PredictionMarketOrderbookResponseSchema
+>;
+
 export const PredictionMarketResearchConfidenceSchema = z.enum([
   "low",
   "medium",
