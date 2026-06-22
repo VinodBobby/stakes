@@ -53,7 +53,11 @@ _SAMPLE_MARKETS: list[PredictionMarketSearchResultResponse] = [
         volume_usd=2450000.0,
         liquidity_usd=185000.0,
         close_time="2026-09-16T20:00:00Z",
+        resolution_status="pending",
         resolution_source="Federal Reserve target rate announcement",
+        resolved_outcome_token_id=None,
+        resolved_outcome_label=None,
+        resolution_checked_at=SAMPLE_MARKET_SYNCED_AT,
         outcomes=[
             PredictionMarketOutcomeResponse(
                 outcome_token_id="yes-fed-cut-september-2026",
@@ -84,7 +88,11 @@ _SAMPLE_MARKETS: list[PredictionMarketSearchResultResponse] = [
         volume_usd=980000.0,
         liquidity_usd=76000.0,
         close_time="2026-12-31T23:59:59Z",
+        resolution_status="pending",
         resolution_source="Official US government publication",
+        resolved_outcome_token_id=None,
+        resolved_outcome_label=None,
+        resolution_checked_at=SAMPLE_MARKET_SYNCED_AT,
         outcomes=[
             PredictionMarketOutcomeResponse(
                 outcome_token_id="yes-ai-chip-export-rule-2026",
@@ -115,7 +123,11 @@ _SAMPLE_MARKETS: list[PredictionMarketSearchResultResponse] = [
         volume_usd=1320000.0,
         liquidity_usd=92000.0,
         close_time="2026-12-31T23:59:59Z",
+        resolution_status="pending",
         resolution_source="Issuer and exchange-reported ETF flow data",
+        resolved_outcome_token_id=None,
+        resolved_outcome_label=None,
+        resolution_checked_at=SAMPLE_MARKET_SYNCED_AT,
         outcomes=[
             PredictionMarketOutcomeResponse(
                 outcome_token_id="yes-eth-etf-10b-inflows-2026",
@@ -148,7 +160,11 @@ _SAMPLE_MARKETS: list[PredictionMarketSearchResultResponse] = [
         volume_usd=710000.0,
         liquidity_usd=0.0,
         close_time="2026-06-10T12:30:00Z",
+        resolution_status="resolved",
         resolution_source="Bureau of Labor Statistics CPI release",
+        resolved_outcome_token_id="yes-may-2026-cpi-above-3",
+        resolved_outcome_label="Yes",
+        resolution_checked_at="2026-06-10T14:00:00Z",
         outcomes=[
             PredictionMarketOutcomeResponse(
                 outcome_token_id="yes-may-2026-cpi-above-3",

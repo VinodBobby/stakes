@@ -508,6 +508,17 @@ export type PredictionMarketDataStatus = z.infer<
   typeof PredictionMarketDataStatusSchema
 >;
 
+export const PredictionMarketResolutionStatusSchema = z.enum([
+  "pending",
+  "resolved",
+  "disputed",
+  "voided",
+  "unknown",
+]);
+export type PredictionMarketResolutionStatus = z.infer<
+  typeof PredictionMarketResolutionStatusSchema
+>;
+
 export const PredictionMarketOutcomeSchema = z.object({
   outcomeTokenId: z.string().min(1),
   label: z.string().min(1),
@@ -532,7 +543,11 @@ export const PredictionMarketSearchResultSchema = z.object({
   volumeUsd: z.number().nonnegative(),
   liquidityUsd: z.number().nonnegative(),
   closeTime: z.string().datetime().nullable(),
+  resolutionStatus: PredictionMarketResolutionStatusSchema,
   resolutionSource: z.string().min(1).nullable(),
+  resolvedOutcomeTokenId: z.string().min(1).nullable(),
+  resolvedOutcomeLabel: z.string().min(1).nullable(),
+  resolutionCheckedAt: z.string().datetime().nullable(),
   outcomes: z.array(PredictionMarketOutcomeSchema).min(1),
   dataStatus: PredictionMarketDataStatusSchema,
   lastSyncedAt: z.string().datetime(),

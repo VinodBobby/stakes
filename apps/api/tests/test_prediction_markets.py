@@ -88,6 +88,9 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(response.source, "static_sample")
         self.assertFalse(response.raw_payload_stored)
         self.assertEqual(response.market.market_id, "mkt-fed-cut-september-2026")
+        self.assertEqual(response.market.resolution_status, "pending")
+        self.assertIsNone(response.market.resolved_outcome_token_id)
+        self.assertIsNone(response.market.resolved_outcome_label)
         self.assertGreaterEqual(len(response.market.outcomes), 2)
 
     def test_prediction_market_detail_returns_none_for_unknown_market(self) -> None:
@@ -97,6 +100,31 @@ class PredictionMarketSearchTests(unittest.TestCase):
         )
 
         self.assertIsNone(response)
+
+    def test_prediction_market_detail_includes_resolution_state(self) -> None:
+        response = get_prediction_market_detail(
+            platform_account_id="platform-account-id",
+            market_id="mkt-may-2026-cpi-above-3",
+        )
+
+        self.assertIsNotNone(response)
+        if response is None:
+            return
+        self.assertEqual(response.market.status, "resolved")
+        self.assertEqual(response.market.resolution_status, "resolved")
+        self.assertEqual(
+            response.market.resolution_source,
+            "Bureau of Labor Statistics CPI release",
+        )
+        self.assertEqual(
+            response.market.resolved_outcome_token_id,
+            "yes-may-2026-cpi-above-3",
+        )
+        self.assertEqual(response.market.resolved_outcome_label, "Yes")
+        self.assertEqual(
+            response.market.resolution_checked_at,
+            "2026-06-10T14:00:00Z",
+        )
 
     def test_prediction_market_orderbook_returns_static_snapshot(self) -> None:
         response = get_prediction_market_orderbook(

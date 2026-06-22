@@ -327,6 +327,13 @@ class PredictionMarketIntegrationSetupResponse(BaseModel):
 
 PredictionMarketStatus = Literal["open", "closed", "resolved"]
 PredictionMarketDataStatus = Literal["fresh", "stale", "incomplete", "missing"]
+PredictionMarketResolutionStatus = Literal[
+    "pending",
+    "resolved",
+    "disputed",
+    "voided",
+    "unknown",
+]
 PredictionMarketResearchConfidence = Literal["low", "medium", "high"]
 PredictionMarketSimulatedOrderSide = Literal["buy"]
 PredictionMarketSimulatedOrderType = Literal["limit"]
@@ -423,7 +430,11 @@ class PredictionMarketSearchResultResponse(BaseModel):
     volume_usd: float
     liquidity_usd: float
     close_time: str | None
+    resolution_status: PredictionMarketResolutionStatus
     resolution_source: str | None
+    resolved_outcome_token_id: str | None
+    resolved_outcome_label: str | None
+    resolution_checked_at: str | None
     outcomes: list[PredictionMarketOutcomeResponse]
     data_status: PredictionMarketDataStatus
     last_synced_at: str

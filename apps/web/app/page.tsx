@@ -10640,6 +10640,21 @@ function getPredictionMarketStatusTone(
   return "neutral";
 }
 
+function getPredictionMarketResolutionTone(
+  status: PredictionMarketSearchResult["resolutionStatus"],
+): "neutral" | "good" | "warn" | "danger" {
+  if (status === "resolved") {
+    return "good";
+  }
+  if (status === "disputed" || status === "voided") {
+    return "danger";
+  }
+  if (status === "pending") {
+    return "warn";
+  }
+  return "neutral";
+}
+
 function getPredictionMarketDataStatusTone(
   status: PredictionMarketSearchResult["dataStatus"],
 ): "neutral" | "good" | "warn" | "danger" {
@@ -12095,6 +12110,23 @@ function PredictionMarketsScreen({
               <Metric label="Condition" value={selectedMarket.conditionId} />
               <Metric label="Close" value={selectedMarket.closeTime ?? "n/a"} />
               <Metric
+                label="Resolution"
+                value={
+                  <StatusChip
+                    label={formatCredentialStatus(
+                      selectedMarket.resolutionStatus,
+                    )}
+                    tone={getPredictionMarketResolutionTone(
+                      selectedMarket.resolutionStatus,
+                    )}
+                  />
+                }
+              />
+              <Metric
+                label="Resolved outcome"
+                value={selectedMarket.resolvedOutcomeLabel ?? "Pending"}
+              />
+              <Metric
                 label="Volume"
                 value={formatCurrency(selectedMarket.volumeUsd)}
               />
@@ -12105,6 +12137,13 @@ function PredictionMarketsScreen({
               <span>Slug: {selectedMarket.marketSlug}</span>
               <span>
                 Resolution source: {selectedMarket.resolutionSource ?? "n/a"}
+              </span>
+              <span>
+                Resolution checked:{" "}
+                {selectedMarket.resolutionCheckedAt ?? "Not checked"}
+              </span>
+              <span>
+                Resolved token: {selectedMarket.resolvedOutcomeTokenId ?? "n/a"}
               </span>
               <span>Tags: {selectedMarket.tags.join(", ")}</span>
             </div>
