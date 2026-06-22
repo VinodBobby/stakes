@@ -1,6 +1,11 @@
 import unittest
 from unittest.mock import patch
 
+from app.audit_events import (
+    MemoryAuditEventStore,
+    list_audit_events,
+    reset_audit_event_store,
+)
 from app.main import app
 from app.schemas import CreateTradeCallRequest
 from app.trade_calls import (
@@ -17,6 +22,9 @@ PLATFORM_ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
 
 
 class TradeCallTests(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_audit_event_store()
+
     def test_builds_verified_buy_call(self) -> None:
         result = build_trade_call(
             PLATFORM_ACCOUNT_ID,
@@ -120,16 +128,62 @@ class TradeCallTests(unittest.TestCase):
             {trade_call["run_id"] for trade_call in list_response.json()},
         )
 
+        audit_response = client.get(
+            f"/accounts/{PLATFORM_ACCOUNT_ID}/audit-events",
+            params={"action": "decision.evaluated", "object_type": "decision"},
+        )
+
+        self.assertEqual(audit_response.status_code, 200)
+        audit_events = [
+            event
+            for event in audit_response.json()
+            if event["object_id"] == created["run_id"]
+        ]
+        self.assertEqual(len(audit_events), 1)
+        self.assertEqual(audit_events[0]["outcome"], "succeeded")
+        self.assertIn("TRADE_CALL_BUY_CALL", audit_events[0]["reason_codes"])
+
     def test_memory_store_round_trips_trade_call(self) -> None:
         store = MemoryTradeCallStore()
+        audit_store = MemoryAuditEventStore()
         request = CreateTradeCallRequest(ticker="NVDA")
 
-        created = create_trade_call(PLATFORM_ACCOUNT_ID, request, store=store)
+        created = create_trade_call(
+            PLATFORM_ACCOUNT_ID,
+            request,
+            store=store,
+            audit_store=audit_store,
+        )
         listed = list_trade_calls(PLATFORM_ACCOUNT_ID, store=store)
         fetched = get_trade_call(PLATFORM_ACCOUNT_ID, created.run_id, store=store)
 
         self.assertEqual(fetched.run_id, created.run_id)
         self.assertEqual([trade_call.run_id for trade_call in listed], [created.run_id])
+
+    def test_trade_call_audit_events_capture_rejected_outcomes(self) -> None:
+        cases = [
+            ("AAPL", "blocked", "TRADE_CALL_NO_TRADE"),
+            ("TLT", "failed", "TRADE_CALL_DATA_REJECTED"),
+        ]
+
+        for ticker, expected_outcome, expected_reason_code in cases:
+            with self.subTest(ticker=ticker):
+                audit_store = MemoryAuditEventStore()
+                created = create_trade_call(
+                    PLATFORM_ACCOUNT_ID,
+                    CreateTradeCallRequest(ticker=ticker),
+                    store=MemoryTradeCallStore(),
+                    audit_store=audit_store,
+                )
+                audit_events = list_audit_events(
+                    PLATFORM_ACCOUNT_ID,
+                    store=audit_store,
+                )
+
+                self.assertEqual(len(audit_events), 1)
+                self.assertEqual(audit_events[0].object_id, created.run_id)
+                self.assertEqual(audit_events[0].outcome, expected_outcome)
+                self.assertIn(expected_reason_code, audit_events[0].reason_codes)
 
 
 class PostgresTradeCallStoreTests(unittest.TestCase):
@@ -142,6 +196,7 @@ class PostgresTradeCallStoreTests(unittest.TestCase):
                 PLATFORM_ACCOUNT_ID,
                 CreateTradeCallRequest(ticker="NVDA"),
                 store=store,
+                audit_store=MemoryAuditEventStore(),
             )
             fetched = get_trade_call(PLATFORM_ACCOUNT_ID, created.run_id, store=store)
             listed = list_trade_calls(PLATFORM_ACCOUNT_ID, store=store)

@@ -9,6 +9,7 @@ import psycopg
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
+from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
 from app.operations import get_risk_policy
 from app.schemas import (
@@ -300,10 +301,12 @@ def create_trade_call(
     request: CreateTradeCallRequest,
     *,
     store: TradeCallRepository | None = None,
+    audit_store: AuditEventRepository | None = None,
 ) -> TradeCallResponse:
     active_store = _active_store(store)
     response = build_trade_call(platform_account_id, request)
     active_store.upsert(response, request)
+    _record_trade_call_audit_event(response, audit_store=audit_store)
     return response
 
 
@@ -381,6 +384,48 @@ def _decision_run_status(response: TradeCallResponse) -> DecisionRunStatus:
 
 def _parse_timestamp(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _record_trade_call_audit_event(
+    response: TradeCallResponse,
+    *,
+    audit_store: AuditEventRepository | None = None,
+) -> None:
+    record_audit_event(
+        platform_account_id=response.platform_account_id,
+        action="decision.evaluated",
+        object_type="decision",
+        object_id=response.run_id,
+        outcome=_trade_call_audit_outcome(response),
+        reason_codes=_trade_call_audit_reason_codes(response),
+        occurred_at=response.created_at,
+        store=audit_store,
+    )
+
+
+def _trade_call_audit_outcome(response: TradeCallResponse) -> Literal[
+    "succeeded",
+    "blocked",
+    "failed",
+]:
+    if response.status == "failed" or response.final_call == "DATA_REJECTED":
+        return "failed"
+    if response.final_call in {"BUY_CALL", "SELL_CALL"}:
+        return "succeeded"
+    return "blocked"
+
+
+def _trade_call_audit_reason_codes(response: TradeCallResponse) -> list[str]:
+    verification_code = (
+        "TRADE_CALL_VERIFICATION_PASSED"
+        if response.verification.status == "PASS"
+        else "TRADE_CALL_VERIFICATION_FAILED"
+    )
+    return [
+        f"TRADE_CALL_{response.final_call}",
+        verification_code,
+        *response.verification.blocked_reason_codes,
+    ]
 
 
 def build_trade_call(
