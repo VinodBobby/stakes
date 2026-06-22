@@ -235,7 +235,7 @@ The UI must not use language implying guaranteed profit, certainty, or financial
 | `TRADE-CALL-VERIFIER-AUDIT` | Implemented audit trail | Record a `decision.evaluated` audit event for every API-created trade call with succeeded, blocked, or failed outcome and verifier reason codes. | Every rejected/actionable call has a source trace and audit event. |
 | `TRADE-CALL-VERIFIER-RETRIES` | Implemented worker side | Add retry handling around failed worker verifier fields while treating malformed verified-call payloads as final. | Retry behavior stays behind worker execution instead of synchronous API calls. |
 | `TRADE-CALL-PAPER-PREVIEW-PROMPT` | Implemented API prompt | Convert a verified actionable call into the existing supervised paper order preview flow. | No paper order is submitted; preview still requires explicit approval. |
-| `TRADE-CALL-DASHBOARD` | Later | Dashboard table/detail panel for calls, failed checks, source trace, and prompt actions. | UI distinguishes decision-support calls from order execution. |
+| `TRADE-CALL-DASHBOARD` | Implemented web dashboard | Dashboard table/detail panel for calls, failed checks, source trace, agent outputs, targets, and prompt actions. | UI distinguishes decision-support calls from order execution. |
 
 ## Product Decision
 

@@ -31,6 +31,7 @@ import type {
   SingleStockDecision,
   StrategyComparisonItem,
   StrategyVersion,
+  TradeCall,
 } from "@stakes/contracts";
 
 const apiBaseUrl =
@@ -641,6 +642,8 @@ export const stakesApi = {
       `/accounts/${accountId}/strategies/${strategyId}/decision/current`,
       { token },
     ),
+  tradeCalls: (accountId: string, token?: string | null) =>
+    apiFetch<TradeCall[]>(`/accounts/${accountId}/trade-calls`, { token }),
   orderPreview: (accountId: string, strategyId: string, token?: string | null) =>
     apiFetch<PaperOrderPreview>(
       `/accounts/${accountId}/strategies/${strategyId}/order-preview`,

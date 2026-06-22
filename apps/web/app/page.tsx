@@ -31,6 +31,7 @@ import type {
   StrategyConfidenceAssessment,
   StrategyRule,
   StrategyVersion,
+  TradeCall,
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
 import {
@@ -79,6 +80,7 @@ type ScreenId =
   | "strategy-detail"
   | "decision-workspace"
   | "decision-detail"
+  | "trade-call-dashboard"
   | "confidence-center"
   | "backtest-lab"
   | "backtest-detail"
@@ -476,6 +478,11 @@ const screenTemplates: ScreenTemplate[] = [
   {
     id: "decision-detail",
     label: "Decision Detail",
+    group: "Research",
+  },
+  {
+    id: "trade-call-dashboard",
+    label: "Trade Call Dashboard",
     group: "Research",
   },
   {
@@ -2123,6 +2130,28 @@ const getDecisionTone = (action: SingleStockDecision["action"]) => {
   return "good";
 };
 
+const formatTradeCallLabel = (value: string) =>
+  value
+    .replace(/_/g, " ")
+    .toLowerCase()
+    .replace(/^\w/, (character) => character.toUpperCase());
+
+const getTradeCallTone = (
+  finalCall: TradeCall["finalCall"],
+): "neutral" | "good" | "warn" | "danger" => {
+  if (finalCall === "BUY_CALL") {
+    return "good";
+  }
+  if (finalCall === "SELL_CALL" || finalCall === "NO_TRADE") {
+    return "warn";
+  }
+  return "danger";
+};
+
+const getVerificationTone = (
+  status: TradeCall["verification"]["status"],
+): "neutral" | "good" | "warn" => (status === "PASS" ? "good" : "warn");
+
 const buildSingleStockDecisionSummary = (
   strategy: Strategy,
   account?: ConnectedAccount,
@@ -2463,6 +2492,9 @@ export default function Home() {
   const [accountBacktestsState, setAccountBacktestsState] = useState<Backtest[]>(
     [],
   );
+  const [accountTradeCallsState, setAccountTradeCallsState] = useState<
+    TradeCall[]
+  >([]);
   const [accountDeploymentsState, setAccountDeploymentsState] = useState<
     Deployment[]
   >([]);
@@ -2511,6 +2543,9 @@ export default function Home() {
       const brokerCredentialsRequest = stakesApi
         .brokerCredentials(accountId, token)
         .catch(() => [] as BrokerCredential[]);
+      const tradeCallsRequest = stakesApi
+        .tradeCalls(accountId, token)
+        .catch(() => [] as TradeCall[]);
       const [
         account,
         users,
@@ -2521,6 +2556,7 @@ export default function Home() {
         portfolioSnapshotRows,
         strategyRows,
         backtestRows,
+        tradeCallRows,
         deploymentRows,
         jobRows,
         alertRows,
@@ -2542,6 +2578,7 @@ export default function Home() {
         stakesApi.portfolioSnapshots(accountId, token),
         stakesApi.strategies(accountId, token),
         stakesApi.backtests(accountId, token),
+        tradeCallsRequest,
         stakesApi.deployments(accountId, token),
         stakesApi.jobs(accountId, token),
         stakesApi.alerts(accountId, token),
@@ -2565,6 +2602,7 @@ export default function Home() {
       setAccountPortfolioSnapshotsState(portfolioSnapshotRows);
       setStrategies(strategyRows as Strategy[]);
       setAccountBacktestsState(backtestRows.map(backtestFromApi));
+      setAccountTradeCallsState(tradeCallRows);
       setAccountDeploymentsState(
         deploymentRows.length > 0
           ? (deploymentRows as Deployment[])
@@ -2592,6 +2630,7 @@ export default function Home() {
       setAccountPortfolioSnapshotsState([]);
       setStrategies([]);
       setAccountBacktestsState([]);
+      setAccountTradeCallsState([]);
       setAccountDeploymentsState([]);
       setAccountJobsState([]);
       setIsPollingProgress(false);
@@ -2882,6 +2921,9 @@ export default function Home() {
   );
   const accountBacktests = accountBacktestsState.filter(
     (backtest) => backtest.platformAccountId === activeAccount?.id,
+  );
+  const accountTradeCalls = accountTradeCallsState.filter(
+    (tradeCall) => tradeCall.platformAccountId === activeAccount?.id,
   );
   const accountDeployments = accountDeploymentsState.filter(
     (deployment) => deployment.platformAccountId === activeAccount?.id,
@@ -3210,6 +3252,7 @@ export default function Home() {
     setSessionToken(null);
     setProfile(null);
     setStrategies([]);
+    setAccountTradeCallsState([]);
     setAccountBrokerCredentialsState([]);
   }
 
@@ -4001,6 +4044,11 @@ export default function Home() {
                   strategy={accountStrategies[0]}
                   connectedAccount={accountConnectedAccounts[0]}
                   onNavigate={handleNavigate}
+                />
+              )}
+              {activeScreenId === "trade-call-dashboard" && (
+                <TradeCallDashboardScreen
+                  tradeCalls={accountTradeCalls}
                 />
               )}
               {activeScreenId === "confidence-center" && (
@@ -12416,6 +12464,390 @@ function DecisionDetailScreen({
           data={generateCandlestickData(60, 150, 0.02)}
           height={220}
         />
+      </section>
+    </div>
+  );
+}
+
+function TradeCallDashboardScreen({
+  tradeCalls,
+}: {
+  tradeCalls: TradeCall[];
+}) {
+  const [selectedRunId, setSelectedRunId] = useState("");
+  const sortedTradeCalls = useMemo(
+    () =>
+      [...tradeCalls].sort(
+        (left, right) =>
+          new Date(right.createdAt).getTime() -
+          new Date(left.createdAt).getTime(),
+      ),
+    [tradeCalls],
+  );
+
+  useEffect(() => {
+    if (
+      sortedTradeCalls.length > 0 &&
+      !sortedTradeCalls.some((tradeCall) => tradeCall.runId === selectedRunId)
+    ) {
+      setSelectedRunId(sortedTradeCalls[0]?.runId ?? "");
+    }
+  }, [selectedRunId, sortedTradeCalls]);
+
+  const selectedCall =
+    sortedTradeCalls.find((tradeCall) => tradeCall.runId === selectedRunId) ??
+    sortedTradeCalls[0];
+  const actionableCount = sortedTradeCalls.filter(
+    (tradeCall) =>
+      tradeCall.verification.status === "PASS" &&
+      (tradeCall.finalCall === "BUY_CALL" ||
+        tradeCall.finalCall === "SELL_CALL"),
+  ).length;
+  const blockedCount = sortedTradeCalls.filter(
+    (tradeCall) =>
+      tradeCall.verification.status === "FAIL" ||
+      tradeCall.finalCall === "NO_TRADE" ||
+      tradeCall.finalCall === "DATA_REJECTED",
+  ).length;
+  const promptableCount = sortedTradeCalls.filter((tradeCall) =>
+    tradeCall.promptActions.some((action) => action.enabled),
+  ).length;
+
+  if (!selectedCall) {
+    return (
+      <div className="stack">
+        <section className="surface">
+          <h3>Trade Calls</h3>
+          <EmptyState label="No trade calls are available for this account." />
+        </section>
+      </div>
+    );
+  }
+
+  const promptAction = selectedCall.promptActions[0];
+  const failedChecks = selectedCall.verification.failedItems;
+  const sourceTraceComplete =
+    selectedCall.sources.length > 0 &&
+    selectedCall.verification.sourceTraceability === "PASS";
+  const paperPromptEnabled = selectedCall.promptActions.some(
+    (action) => action.enabled,
+  );
+  const callReadinessItems: CompactReadinessCardItem[] = [
+    {
+      id: "verification",
+      label: "Verifier",
+      description:
+        selectedCall.verification.status === "PASS"
+          ? `${selectedCall.verification.passesCompleted} verification passes completed.`
+          : selectedCall.verification.blockedReasonCodes.join(", ") ||
+            "Verification blocked this call.",
+      status:
+        selectedCall.verification.status === "PASS" ? "complete" : "blocked",
+      statusLabel: selectedCall.verification.status,
+    },
+    {
+      id: "failed-checks",
+      label: "Failed checks",
+      description:
+        failedChecks.length === 0
+          ? "No failed verification fields are attached to this call."
+          : failedChecks
+              .map((item) => `${item.field}: ${item.issue}`)
+              .join(" | "),
+      status: failedChecks.length === 0 ? "complete" : "blocked",
+      statusLabel:
+        failedChecks.length === 0 ? "clear" : `${failedChecks.length} failed`,
+    },
+    {
+      id: "sources",
+      label: "Source trace",
+      description: sourceTraceComplete
+        ? `${selectedCall.sources.length} source reference${selectedCall.sources.length === 1 ? "" : "s"} are linked.`
+        : "Source trace is incomplete for this call.",
+      status: sourceTraceComplete ? "complete" : "blocked",
+      statusLabel: sourceTraceComplete
+        ? `${selectedCall.sources.length} sources`
+        : "incomplete",
+    },
+    {
+      id: "prompt",
+      label: "Prompt action",
+      description: paperPromptEnabled
+        ? "Supervised paper preview prompt is enabled for this verified call."
+        : promptAction?.reasonCodes.join(", ") ||
+          "No paper preview prompt is enabled for this call.",
+      status: paperPromptEnabled ? "complete" : "blocked",
+      statusLabel: paperPromptEnabled ? "enabled" : "blocked",
+    },
+  ];
+
+  return (
+    <div className="stack">
+      <div className="summary-grid">
+        <Metric label="Calls" value={String(sortedTradeCalls.length)} />
+        <Metric label="Actionable" value={String(actionableCount)} />
+        <Metric label="Blocked" value={String(blockedCount)} />
+        <Metric label="Promptable" value={String(promptableCount)} />
+      </div>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Trade Call Review</h3>
+            <p className="body-copy">
+              Review verified calls, failed checks, source trace, and supervised
+              paper-preview prompts.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={formatTradeCallLabel(selectedCall.finalCall)}
+              tone={getTradeCallTone(selectedCall.finalCall)}
+            />
+            <StatusChip
+              label={selectedCall.verification.status}
+              tone={getVerificationTone(selectedCall.verification.status)}
+            />
+          </div>
+        </div>
+        <CompactReadinessGrid
+          className="decision-readiness-grid"
+          items={callReadinessItems}
+        />
+      </section>
+
+      <section className="surface">
+        <h3>Calls</h3>
+        <div className="table">
+          <div className="table-row table-head">
+            <span>Ticker</span>
+            <span>Call</span>
+            <span>Verification</span>
+            <span>Confidence</span>
+            <span>Prompt</span>
+            <span>As of</span>
+          </div>
+          {sortedTradeCalls.map((tradeCall) => (
+            <div className="table-row" key={tradeCall.runId}>
+              <span>
+                <button
+                  className={
+                    tradeCall.runId === selectedCall.runId
+                      ? "research-table-button is-active"
+                      : "research-table-button"
+                  }
+                  onClick={() => setSelectedRunId(tradeCall.runId)}
+                  type="button"
+                >
+                  {tradeCall.ticker}
+                </button>
+              </span>
+              <span>
+                <StatusChip
+                  label={formatTradeCallLabel(tradeCall.finalCall)}
+                  tone={getTradeCallTone(tradeCall.finalCall)}
+                />
+              </span>
+              <span>
+                <StatusChip
+                  label={tradeCall.verification.status}
+                  tone={getVerificationTone(tradeCall.verification.status)}
+                />
+              </span>
+              <span>{tradeCall.confidenceScore}/100</span>
+              <span>
+                {tradeCall.promptActions.some((action) => action.enabled)
+                  ? "Enabled"
+                  : "Blocked"}
+              </span>
+              <span>
+                {formatDate(tradeCall.asOf)} {formatTime(tradeCall.asOf)}
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <div className="two-column">
+        <section className="surface">
+          <h3>Call Detail</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Run ID</dt>
+              <dd>{selectedCall.runId}</dd>
+            </div>
+            <div>
+              <dt>Direction</dt>
+              <dd>{selectedCall.direction ?? "No position change"}</dd>
+            </div>
+            <div>
+              <dt>Current price</dt>
+              <dd>
+                {selectedCall.currentPrice !== null
+                  ? formatCurrency(selectedCall.currentPrice)
+                  : "No price"}
+              </dd>
+            </div>
+            <div>
+              <dt>Entry zone</dt>
+              <dd>
+                {selectedCall.entryZone
+                  ? `${formatCurrency(selectedCall.entryZone.low)} - ${formatCurrency(
+                      selectedCall.entryZone.high,
+                    )}`
+                  : "No actionable entry"}
+              </dd>
+            </div>
+            <div>
+              <dt>Stop loss</dt>
+              <dd>
+                {selectedCall.stopLoss
+                  ? `${formatCurrency(selectedCall.stopLoss.price)} - ${selectedCall.stopLoss.basis}`
+                  : "No stop generated"}
+              </dd>
+            </div>
+            <div>
+              <dt>Risk reward</dt>
+              <dd>
+                {selectedCall.riskReward
+                  ? `${selectedCall.riskReward.rrToT1}R to T1, ${selectedCall.riskReward.rrToT2}R to T2`
+                  : "No risk/reward target"}
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        <section className="surface">
+          <h3>Verifier Notes</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Score breakdown</dt>
+              <dd>
+                Technical {selectedCall.scoreBreakdown.technical}, risk/reward{" "}
+                {selectedCall.scoreBreakdown.riskReward}, source{" "}
+                {selectedCall.scoreBreakdown.sourceQuality}
+              </dd>
+            </div>
+            <div>
+              <dt>Blocked reason codes</dt>
+              <dd className="status-stack">
+                {selectedCall.verification.blockedReasonCodes.length > 0 ? (
+                  selectedCall.verification.blockedReasonCodes.map((code) => (
+                    <StatusChip key={code} label={code} tone="warn" />
+                  ))
+                ) : (
+                  <StatusChip label="None" tone="good" />
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>Trade thesis</dt>
+              <dd>{selectedCall.tradeThesis.join(" ") || "No thesis"}</dd>
+            </div>
+            <div>
+              <dt>Contrary thesis</dt>
+              <dd>
+                {selectedCall.contraryThesis.join(" ") || "No contrary thesis"}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+
+      <section className="surface">
+        <h3>Targets</h3>
+        {selectedCall.targets.length === 0 ? (
+          <EmptyState label="No targets were generated for this call." />
+        ) : (
+          <div className="table compact">
+            <div className="table-row table-head">
+              <span>Label</span>
+              <span>Price</span>
+              <span>Gain</span>
+              <span>Basis</span>
+            </div>
+            {selectedCall.targets.map((target) => (
+              <div className="table-row" key={target.label}>
+                <span>{target.label}</span>
+                <span>{formatCurrency(target.price)}</span>
+                <span>{formatPercent(target.expectedGainPct)}</span>
+                <span>{target.basis}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="surface">
+        <h3>Source Trace</h3>
+        <div className="table compact">
+          <div className="table-row table-head">
+            <span>Field</span>
+            <span>Source</span>
+            <span>Timestamp</span>
+            <span>Reference</span>
+          </div>
+          {selectedCall.sources.map((source) => (
+            <div className="table-row" key={`${source.field}-${source.urlOrFeedId}`}>
+              <span>{source.field}</span>
+              <span>{source.source}</span>
+              <span>
+                {formatDate(source.timestamp)} {formatTime(source.timestamp)}
+              </span>
+              <span>{source.urlOrFeedId}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="surface">
+        <h3>Agent Outputs</h3>
+        <div className="table compact">
+          <div className="table-row table-head">
+            <span>Role</span>
+            <span>Status</span>
+            <span>Summary</span>
+            <span>Reason codes</span>
+          </div>
+          {selectedCall.agentOutputs.map((output) => (
+            <div className="table-row" key={output.role}>
+              <span>{formatTradeCallLabel(output.role)}</span>
+              <span>
+                <StatusChip
+                  label={output.status}
+                  tone={output.status === "PASS" ? "good" : "warn"}
+                />
+              </span>
+              <span>{output.summary}</span>
+              <span>{output.reasonCodes.join(", ") || "None"}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="surface">
+        <h3>Prompt Actions</h3>
+        <div className="table compact">
+          <div className="table-row table-head">
+            <span>Action</span>
+            <span>State</span>
+            <span>Label</span>
+            <span>Reason codes</span>
+          </div>
+          {selectedCall.promptActions.map((action) => (
+            <div className="table-row" key={action.action}>
+              <span>{formatTradeCallLabel(action.action)}</span>
+              <span>
+                <StatusChip
+                  label={action.enabled ? "enabled" : "blocked"}
+                  tone={action.enabled ? "good" : "warn"}
+                />
+              </span>
+              <span>{action.label}</span>
+              <span>{action.reasonCodes.join(", ") || "None"}</span>
+            </div>
+          ))}
+        </div>
       </section>
     </div>
   );
