@@ -327,6 +327,7 @@ class PredictionMarketIntegrationSetupResponse(BaseModel):
 
 PredictionMarketStatus = Literal["open", "closed", "resolved"]
 PredictionMarketDataStatus = Literal["fresh", "stale", "incomplete", "missing"]
+PredictionMarketResearchConfidence = Literal["low", "medium", "high"]
 
 
 class PredictionMarketOutcomeResponse(BaseModel):
@@ -383,7 +384,12 @@ class PredictionMarketWatchlistItemResponse(BaseModel):
     market_id: str
     market: PredictionMarketSearchResultResponse
     note: str | None
+    tags: list[str]
+    thesis: str | None
+    probability_estimate: float | None
+    confidence: PredictionMarketResearchConfidence | None
     created_at: str
+    updated_at: str
 
 
 class PredictionMarketWatchlistResponse(BaseModel):
@@ -399,6 +405,20 @@ class CreatePredictionMarketWatchlistItemRequest(BaseModel):
 
     market_id: str = Field(min_length=1)
     note: str | None = Field(default=None, max_length=240)
+    tags: list[str] = Field(default_factory=list, max_length=8)
+    thesis: str | None = Field(default=None, max_length=1000)
+    probability_estimate: float | None = Field(default=None, ge=0, le=1)
+    confidence: PredictionMarketResearchConfidence | None = None
+
+
+class UpdatePredictionMarketWatchlistItemRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note: str | None = Field(default=None, max_length=240)
+    tags: list[str] | None = Field(default=None, max_length=8)
+    thesis: str | None = Field(default=None, max_length=1000)
+    probability_estimate: float | None = Field(default=None, ge=0, le=1)
+    confidence: PredictionMarketResearchConfidence | None = None
 
 
 class BrokerIntegrationSetupResponse(BaseModel):

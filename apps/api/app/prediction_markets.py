@@ -9,6 +9,7 @@ from app.schemas import (
     PredictionMarketStatus,
     PredictionMarketWatchlistItemResponse,
     PredictionMarketWatchlistResponse,
+    UpdatePredictionMarketWatchlistItemRequest,
 )
 
 SAMPLE_MARKET_SYNCED_AT = "2026-06-22T12:00:00Z"
@@ -206,13 +207,44 @@ def add_prediction_market_watchlist_item(
         provider="polymarket",
         market_id=market.market_id,
         market=market,
-        note=request.note,
+        note=_blank_to_none(request.note),
+        tags=_normalize_research_tags(request.tags),
+        thesis=_blank_to_none(request.thesis),
+        probability_estimate=request.probability_estimate,
+        confidence=request.confidence,
         created_at=(
             existing_item.created_at
             if existing_item
             else SAMPLE_MARKET_SYNCED_AT
         ),
+        updated_at=SAMPLE_MARKET_SYNCED_AT,
     )
+    return _watchlist_response(platform_account_id)
+
+
+def update_prediction_market_watchlist_item(
+    platform_account_id: str,
+    market_id: str,
+    request: UpdatePredictionMarketWatchlistItemRequest,
+) -> PredictionMarketWatchlistResponse | None:
+    account_watchlist = _WATCHLISTS.get(platform_account_id)
+    if account_watchlist is None or market_id not in account_watchlist:
+        return None
+
+    item = account_watchlist[market_id]
+    updates: dict[str, object] = {"updated_at": SAMPLE_MARKET_SYNCED_AT}
+    if "note" in request.model_fields_set:
+        updates["note"] = _blank_to_none(request.note)
+    if "tags" in request.model_fields_set:
+        updates["tags"] = _normalize_research_tags(request.tags or [])
+    if "thesis" in request.model_fields_set:
+        updates["thesis"] = _blank_to_none(request.thesis)
+    if "probability_estimate" in request.model_fields_set:
+        updates["probability_estimate"] = request.probability_estimate
+    if "confidence" in request.model_fields_set:
+        updates["confidence"] = request.confidence
+
+    account_watchlist[market_id] = item.model_copy(update=updates)
     return _watchlist_response(platform_account_id)
 
 
@@ -264,6 +296,27 @@ def _watchlist_response(
         generated_at=SAMPLE_MARKET_SYNCED_AT,
         items=items,
     )
+
+
+def _blank_to_none(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _normalize_research_tags(tags: list[str]) -> list[str]:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for tag in tags:
+        cleaned = tag.strip().lower()[:32]
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        normalized.append(cleaned)
+        if len(normalized) == 8:
+            break
+    return normalized
 
 
 def _market_search_text(market: PredictionMarketSearchResultResponse) -> str:

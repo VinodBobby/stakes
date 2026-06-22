@@ -22,6 +22,7 @@ import type {
   PredictionMarketCapability,
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
+  PredictionMarketResearchConfidence,
   PredictionMarketSearchResponse,
   PredictionMarketSearchResult,
   PredictionMarketStatus,
@@ -39,6 +40,7 @@ import type {
   StrategyRule,
   StrategyVersion,
   TradeCall,
+  UpdatePredictionMarketWatchlistItemRequest,
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
 import {
@@ -3401,6 +3403,20 @@ export default function Home() {
     setPredictionMarketWatchlistState(response);
   }
 
+  async function updatePredictionMarketWatchlistItem(
+    marketId: string,
+    body: UpdatePredictionMarketWatchlistItemRequest,
+  ) {
+    if (!activeAccount) return;
+    const response = await stakesApi.updatePredictionMarketWatchlistItem(
+      activeAccount.id,
+      marketId,
+      body,
+      sessionToken,
+    );
+    setPredictionMarketWatchlistState(response);
+  }
+
   async function createSingleStockStrategy(input: SingleStockBuilderInput) {
     if (!activeAccount) return;
     try {
@@ -4101,6 +4117,7 @@ export default function Home() {
                   onAddToWatchlist={addPredictionMarketWatchlistItem}
                   onLoadDetail={loadPredictionMarketDetail}
                   onRemoveFromWatchlist={removePredictionMarketWatchlistItem}
+                  onSaveWatchlistResearch={updatePredictionMarketWatchlistItem}
                   onSearch={searchPredictionMarkets}
                   searchResponse={predictionMarketSearchState}
                   watchlistResponse={predictionMarketWatchlistState}
@@ -10473,6 +10490,13 @@ function formatPredictionMarketPrice(price: number | null) {
   return `${Math.round(price * 100)}c`;
 }
 
+function formatPredictionMarketProbability(probability: number | null) {
+  if (probability === null) {
+    return "No estimate";
+  }
+  return `${Math.round(probability * 100)}%`;
+}
+
 function getPredictionMarketStatusTone(
   status: PredictionMarketSearchResult["status"],
 ): "neutral" | "good" | "warn" {
@@ -10492,6 +10516,7 @@ function PredictionMarketsScreen({
   onAddToWatchlist,
   onLoadDetail,
   onRemoveFromWatchlist,
+  onSaveWatchlistResearch,
   onSearch,
   searchResponse,
   watchlistResponse,
@@ -10502,6 +10527,10 @@ function PredictionMarketsScreen({
   onAddToWatchlist: (marketId: string) => Promise<void>;
   onLoadDetail: (marketId: string) => Promise<void>;
   onRemoveFromWatchlist: (marketId: string) => Promise<void>;
+  onSaveWatchlistResearch: (
+    marketId: string,
+    body: UpdatePredictionMarketWatchlistItemRequest,
+  ) => Promise<void>;
   onSearch: (
     query: string,
     status: PredictionMarketStatus | null,
@@ -10513,7 +10542,16 @@ function PredictionMarketsScreen({
   const [statusFilter, setStatusFilter] = useState<
     PredictionMarketStatus | "all"
   >(searchResponse?.status ?? "all");
+  const [researchMarketId, setResearchMarketId] = useState("");
+  const [researchNote, setResearchNote] = useState("");
+  const [researchTags, setResearchTags] = useState("");
+  const [researchThesis, setResearchThesis] = useState("");
+  const [researchProbability, setResearchProbability] = useState("");
+  const [researchConfidence, setResearchConfidence] = useState<
+    PredictionMarketResearchConfidence | ""
+  >("");
   const [isSearching, setIsSearching] = useState(false);
+  const [isSavingResearch, setIsSavingResearch] = useState(false);
   const [loadingMarketId, setLoadingMarketId] = useState("");
   const [watchlistActionMarketId, setWatchlistActionMarketId] = useState("");
   const [searchError, setSearchError] = useState("");
@@ -10528,13 +10566,39 @@ function PredictionMarketsScreen({
     () => new Set(watchlistItems.map((item) => item.marketId)),
     [watchlistItems],
   );
+  const selectedResearchItem =
+    watchlistItems.find((item) => item.marketId === researchMarketId) ??
+    watchlistItems[0] ??
+    null;
   const selectedMarket = detailResponse?.market ?? markets[0] ?? null;
   const executionTone =
     polymarketSetup.executionStatus === "enabled"
       ? "good"
       : polymarketSetup.executionStatus === "read_only"
         ? "warn"
-        : "danger";
+      : "danger";
+
+  useEffect(() => {
+    if (!selectedResearchItem) {
+      setResearchMarketId("");
+      setResearchNote("");
+      setResearchTags("");
+      setResearchThesis("");
+      setResearchProbability("");
+      setResearchConfidence("");
+      return;
+    }
+    setResearchMarketId(selectedResearchItem.marketId);
+    setResearchNote(selectedResearchItem.note ?? "");
+    setResearchTags(selectedResearchItem.tags.join(", "));
+    setResearchThesis(selectedResearchItem.thesis ?? "");
+    setResearchProbability(
+      selectedResearchItem.probabilityEstimate === null
+        ? ""
+        : `${Math.round(selectedResearchItem.probabilityEstimate * 100)}`,
+    );
+    setResearchConfidence(selectedResearchItem.confidence ?? "");
+  }, [selectedResearchItem]);
 
   async function submitSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -10587,6 +10651,46 @@ function PredictionMarketsScreen({
       );
     } finally {
       setWatchlistActionMarketId("");
+    }
+  }
+
+  async function submitResearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedResearchItem) return;
+
+    const probabilityText = researchProbability.trim();
+    const probability = probabilityText ? Number(probabilityText) : null;
+    if (
+      probability !== null &&
+      (!Number.isFinite(probability) || probability < 0 || probability > 100)
+    ) {
+      setWatchlistError("Probability estimate must be between 0 and 100.");
+      return;
+    }
+
+    setIsSavingResearch(true);
+    setWatchlistError("");
+    try {
+      await onSaveWatchlistResearch(selectedResearchItem.marketId, {
+        note: researchNote.trim() || null,
+        tags: researchTags
+          .split(",")
+          .map((tag) => tag.trim())
+          .filter(Boolean)
+          .slice(0, 8),
+        thesis: researchThesis.trim() || null,
+        probabilityEstimate:
+          probability === null ? null : Number((probability / 100).toFixed(4)),
+        confidence: researchConfidence || null,
+      });
+    } catch (error) {
+      setWatchlistError(
+        error instanceof Error
+          ? error.message
+          : "Unable to save prediction market research notes.",
+      );
+    } finally {
+      setIsSavingResearch(false);
     }
   }
 
@@ -10786,51 +10890,143 @@ function PredictionMarketsScreen({
         {watchlistItems.length === 0 ? (
           <EmptyState label="No prediction markets are on this account watchlist." />
         ) : (
-          <div className="table compact">
-            <div className="table-row table-head">
-              <span>Market</span>
-              <span>Category</span>
-              <span>Best prices</span>
-              <span>Status</span>
-              <span>Action</span>
-            </div>
-            {watchlistItems.map((item) => (
-              <div className="table-row" key={item.id}>
-                <span>
-                  <strong>{item.market.marketQuestion}</strong>
-                  <span>{item.market.eventTitle}</span>
-                </span>
-                <span>{item.market.category}</span>
-                <span>
-                  {item.market.outcomes
-                    .map(
-                      (outcome) =>
-                        `${outcome.label} ${formatPredictionMarketPrice(
-                          outcome.price,
-                        )}`,
-                    )
-                    .join(" / ")}
-                </span>
-                <span>
-                  <StatusChip
-                    label={item.market.status}
-                    tone={getPredictionMarketStatusTone(item.market.status)}
-                  />
-                </span>
-                <span>
-                  <button
-                    className="secondary-action"
-                    disabled={watchlistActionMarketId === item.marketId}
-                    onClick={() => void toggleWatchlist(item.marketId)}
-                    type="button"
-                  >
-                    {watchlistActionMarketId === item.marketId
-                      ? "Saving"
-                      : "Remove"}
-                  </button>
-                </span>
+          <div className="stack">
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Market</span>
+                <span>Category</span>
+                <span>Best prices</span>
+                <span>Status</span>
+                <span>Research</span>
+                <span>Action</span>
               </div>
-            ))}
+              {watchlistItems.map((item) => (
+                <div className="table-row" key={item.id}>
+                  <span>
+                    <strong>{item.market.marketQuestion}</strong>
+                    <span>{item.market.eventTitle}</span>
+                  </span>
+                  <span>{item.market.category}</span>
+                  <span>
+                    {item.market.outcomes
+                      .map(
+                        (outcome) =>
+                          `${outcome.label} ${formatPredictionMarketPrice(
+                            outcome.price,
+                          )}`,
+                      )
+                      .join(" / ")}
+                  </span>
+                  <span>
+                    <StatusChip
+                      label={item.market.status}
+                      tone={getPredictionMarketStatusTone(item.market.status)}
+                    />
+                  </span>
+                  <span>
+                    <strong>
+                      {formatPredictionMarketProbability(
+                        item.probabilityEstimate,
+                      )}
+                    </strong>
+                    <span>{item.confidence ?? "No confidence"}</span>
+                    {item.tags.length > 0 && <span>{item.tags.join(", ")}</span>}
+                  </span>
+                  <span>
+                    <button
+                      className="secondary-action"
+                      disabled={watchlistActionMarketId === item.marketId}
+                      onClick={() => void toggleWatchlist(item.marketId)}
+                      type="button"
+                    >
+                      {watchlistActionMarketId === item.marketId
+                        ? "Saving"
+                        : "Remove"}
+                    </button>
+                  </span>
+                </div>
+              ))}
+            </div>
+            {selectedResearchItem && (
+              <form className="credential-form" onSubmit={submitResearch}>
+                <label>
+                  Research market
+                  <select
+                    onChange={(event) =>
+                      setResearchMarketId(event.target.value)
+                    }
+                    value={selectedResearchItem.marketId}
+                  >
+                    {watchlistItems.map((item) => (
+                      <option key={item.marketId} value={item.marketId}>
+                        {item.market.marketQuestion}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Tags
+                  <input
+                    onChange={(event) => setResearchTags(event.target.value)}
+                    placeholder="macro, rates"
+                    value={researchTags}
+                  />
+                </label>
+                <label>
+                  Probability estimate (%)
+                  <input
+                    max="100"
+                    min="0"
+                    onChange={(event) =>
+                      setResearchProbability(event.target.value)
+                    }
+                    placeholder="45"
+                    step="1"
+                    type="number"
+                    value={researchProbability}
+                  />
+                </label>
+                <label>
+                  Confidence
+                  <select
+                    onChange={(event) =>
+                      setResearchConfidence(
+                        event.target.value as
+                          | PredictionMarketResearchConfidence
+                          | "",
+                      )
+                    }
+                    value={researchConfidence}
+                  >
+                    <option value="">No confidence</option>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                  </select>
+                </label>
+                <label>
+                  Note
+                  <input
+                    onChange={(event) => setResearchNote(event.target.value)}
+                    placeholder="Internal note"
+                    value={researchNote}
+                  />
+                </label>
+                <label>
+                  Thesis
+                  <input
+                    onChange={(event) => setResearchThesis(event.target.value)}
+                    placeholder="Why this market matters"
+                    value={researchThesis}
+                  />
+                </label>
+                <div className="action-row">
+                  <button disabled={isSavingResearch} type="submit">
+                    {isSavingResearch ? "Saving..." : "Save research"}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         )}
       </section>

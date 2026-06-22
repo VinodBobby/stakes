@@ -567,6 +567,15 @@ export type PredictionMarketDetailResponse = z.infer<
   typeof PredictionMarketDetailResponseSchema
 >;
 
+export const PredictionMarketResearchConfidenceSchema = z.enum([
+  "low",
+  "medium",
+  "high",
+]);
+export type PredictionMarketResearchConfidence = z.infer<
+  typeof PredictionMarketResearchConfidenceSchema
+>;
+
 export const PredictionMarketWatchlistItemSchema = z.object({
   id: z.string().min(1),
   platformAccountId: z.string().min(1),
@@ -574,7 +583,12 @@ export const PredictionMarketWatchlistItemSchema = z.object({
   marketId: z.string().min(1),
   market: PredictionMarketSearchResultSchema,
   note: z.string().max(240).nullable(),
+  tags: z.array(z.string().min(1).max(32)).max(8),
+  thesis: z.string().max(1000).nullable(),
+  probabilityEstimate: z.number().min(0).max(1).nullable(),
+  confidence: PredictionMarketResearchConfidenceSchema.nullable(),
   createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
 });
 export type PredictionMarketWatchlistItem = z.infer<
   typeof PredictionMarketWatchlistItemSchema
@@ -594,9 +608,24 @@ export type PredictionMarketWatchlistResponse = z.infer<
 export const CreatePredictionMarketWatchlistItemRequestSchema = z.object({
   marketId: z.string().min(1),
   note: z.string().max(240).nullable().optional(),
+  tags: z.array(z.string().min(1).max(32)).max(8).optional(),
+  thesis: z.string().max(1000).nullable().optional(),
+  probabilityEstimate: z.number().min(0).max(1).nullable().optional(),
+  confidence: PredictionMarketResearchConfidenceSchema.nullable().optional(),
 });
 export type CreatePredictionMarketWatchlistItemRequest = z.infer<
   typeof CreatePredictionMarketWatchlistItemRequestSchema
+>;
+
+export const UpdatePredictionMarketWatchlistItemRequestSchema = z.object({
+  note: z.string().max(240).nullable().optional(),
+  tags: z.array(z.string().min(1).max(32)).max(8).optional(),
+  thesis: z.string().max(1000).nullable().optional(),
+  probabilityEstimate: z.number().min(0).max(1).nullable().optional(),
+  confidence: PredictionMarketResearchConfidenceSchema.nullable().optional(),
+});
+export type UpdatePredictionMarketWatchlistItemRequest = z.infer<
+  typeof UpdatePredictionMarketWatchlistItemRequestSchema
 >;
 
 export const BrokerIntegrationSetupSchema = z.object({

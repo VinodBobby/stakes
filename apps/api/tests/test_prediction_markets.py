@@ -6,8 +6,12 @@ from app.prediction_markets import (
     list_prediction_market_watchlist,
     remove_prediction_market_watchlist_item,
     search_prediction_markets,
+    update_prediction_market_watchlist_item,
 )
-from app.schemas import CreatePredictionMarketWatchlistItemRequest
+from app.schemas import (
+    CreatePredictionMarketWatchlistItemRequest,
+    UpdatePredictionMarketWatchlistItemRequest,
+)
 
 
 class PredictionMarketSearchTests(unittest.TestCase):
@@ -136,3 +140,46 @@ class PredictionMarketSearchTests(unittest.TestCase):
         )
 
         self.assertEqual(other_account_watchlist.items, [])
+
+    def test_prediction_market_watchlist_research_metadata_updates(self) -> None:
+        account_id = "watchlist-account-research"
+        market_id = "mkt-new-ai-chip-export-rule-2026"
+        add_prediction_market_watchlist_item(
+            platform_account_id=account_id,
+            request=CreatePredictionMarketWatchlistItemRequest(
+                market_id=market_id,
+            ),
+        )
+
+        updated = update_prediction_market_watchlist_item(
+            platform_account_id=account_id,
+            market_id=market_id,
+            request=UpdatePredictionMarketWatchlistItemRequest(
+                note="Track policy risk",
+                tags=[" AI ", "policy", "ai"],
+                thesis="Export policy is a meaningful catalyst.",
+                probability_estimate=0.41,
+                confidence="medium",
+            ),
+        )
+
+        self.assertIsNotNone(updated)
+        if updated is None:
+            return
+        item = updated.items[0]
+        self.assertEqual(item.note, "Track policy risk")
+        self.assertEqual(item.tags, ["ai", "policy"])
+        self.assertEqual(item.thesis, "Export policy is a meaningful catalyst.")
+        self.assertEqual(item.probability_estimate, 0.41)
+        self.assertEqual(item.confidence, "medium")
+
+    def test_prediction_market_watchlist_research_update_requires_item(self) -> None:
+        updated = update_prediction_market_watchlist_item(
+            platform_account_id="watchlist-account-missing-item",
+            market_id="mkt-new-ai-chip-export-rule-2026",
+            request=UpdatePredictionMarketWatchlistItemRequest(
+                thesis="Should not create a watchlist item.",
+            ),
+        )
+
+        self.assertIsNone(updated)

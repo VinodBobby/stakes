@@ -38,6 +38,7 @@ import type {
   StrategyComparisonItem,
   StrategyVersion,
   TradeCall,
+  UpdatePredictionMarketWatchlistItemRequest,
 } from "@stakes/contracts";
 
 const apiBaseUrl =
@@ -469,6 +470,18 @@ export const stakesApi = {
         marketId,
       )}`,
       { method: "DELETE", token },
+    ),
+  updatePredictionMarketWatchlistItem: (
+    accountId: string,
+    marketId: string,
+    body: UpdatePredictionMarketWatchlistItemRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketWatchlistResponse>(
+      `/accounts/${accountId}/prediction-markets/watchlist/${encodeURIComponent(
+        marketId,
+      )}`,
+      { method: "PATCH", token, body },
     ),
   brokerCredentials: (accountId: string, token?: string | null) =>
     apiFetch<BrokerCredential[]>(

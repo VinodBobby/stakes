@@ -78,6 +78,7 @@ from app.prediction_markets import (
     list_prediction_market_watchlist,
     remove_prediction_market_watchlist_item,
     search_prediction_markets,
+    update_prediction_market_watchlist_item,
 )
 from app.rbac import Role, require_account_access, require_account_role
 from app.robinhood_crypto import discover_robinhood_crypto_accounts
@@ -147,6 +148,7 @@ from app.schemas import (
     TradeCallQueuedResponse,
     TradeCallResponse,
     UpdateBrokerFallbackPolicyRequest,
+    UpdatePredictionMarketWatchlistItemRequest,
     UserProfileResponse,
     ValidateAlpacaAssetsRequest,
     ValidateAlpacaBrokerCredentialRequest,
@@ -425,6 +427,29 @@ def add_prediction_market_watchlist(
     )
     if watchlist is None:
         raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
+    return watchlist
+
+
+@app.patch(
+    "/accounts/{platform_account_id}/prediction-markets/watchlist/{market_id}",
+    response_model=PredictionMarketWatchlistResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def update_prediction_market_watchlist(
+    platform_account_id: str,
+    market_id: str,
+    request: UpdatePredictionMarketWatchlistItemRequest,
+) -> PredictionMarketWatchlistResponse:
+    watchlist = update_prediction_market_watchlist_item(
+        platform_account_id=platform_account_id,
+        market_id=market_id,
+        request=request,
+    )
+    if watchlist is None:
+        raise HTTPException(
+            status_code=404,
+            detail="PREDICTION_MARKET_WATCHLIST_ITEM_NOT_FOUND",
+        )
     return watchlist
 
 
