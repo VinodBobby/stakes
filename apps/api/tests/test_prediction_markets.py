@@ -7,6 +7,7 @@ from app.prediction_markets import (
     create_prediction_market_position_sync_gate,
     create_prediction_market_real_order_cancel_gate,
     create_prediction_market_real_order_preview_gate,
+    create_prediction_market_real_order_reconciliation_gate,
     create_prediction_market_real_order_submit_gate,
     create_prediction_market_resolution_sync_gate,
     create_prediction_market_simulated_order_preview,
@@ -699,6 +700,44 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(body["order_id"], "real-order-placeholder")
         self.assertEqual(body["status"], "blocked")
         self.assertFalse(body["cancel_accepted"])
+        self.assertFalse(body["provider_request_attempted"])
+        self.assertFalse(body["raw_payload_stored"])
+
+    def test_prediction_market_real_order_reconciliation_gate_is_blocked(
+        self,
+    ) -> None:
+        response = create_prediction_market_real_order_reconciliation_gate(
+            platform_account_id="platform-account-id",
+        )
+
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.reconciliation_status, "blocked")
+        self.assertFalse(response.reconciliation_accepted)
+        self.assertFalse(response.worker_job_queued)
+        self.assertFalse(response.provider_request_attempted)
+        self.assertFalse(response.raw_payload_stored)
+        self.assertEqual(response.source, "static_policy_gate")
+        self.assertIn(
+            "ORDER_RECONCILIATION_WORKER_NOT_IMPLEMENTED",
+            response.blocked_reason_codes,
+        )
+
+    def test_prediction_market_real_order_reconciliation_gate_route_is_blocked(
+        self,
+    ) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.post(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+            "prediction-markets/real-orders/reconcile",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["reconciliation_status"], "blocked")
+        self.assertFalse(body["reconciliation_accepted"])
+        self.assertFalse(body["worker_job_queued"])
         self.assertFalse(body["provider_request_attempted"])
         self.assertFalse(body["raw_payload_stored"])
 

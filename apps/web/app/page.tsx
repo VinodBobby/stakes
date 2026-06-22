@@ -35,6 +35,7 @@ import type {
   PredictionMarketPositionStatus,
   PredictionMarketRealOrderCancelGateResponse,
   PredictionMarketRealOrderPreviewGateResponse,
+  PredictionMarketRealOrderReconciliationGateResponse,
   PredictionMarketRealOrderStatus,
   PredictionMarketRealOrderSubmitGateResponse,
   PredictionMarketRealOrdersResponse,
@@ -3593,6 +3594,14 @@ export default function Home() {
     );
   }
 
+  async function createPredictionMarketRealOrderReconciliationGate() {
+    if (!activeAccount) return null;
+    return stakesApi.createPredictionMarketRealOrderReconciliationGate(
+      activeAccount.id,
+      sessionToken,
+    );
+  }
+
   async function addPredictionMarketWatchlistItem(marketId: string) {
     if (!activeAccount) return;
     const response = await stakesApi.addPredictionMarketWatchlistItem(
@@ -4335,6 +4344,9 @@ export default function Home() {
                   }
                   onCreateRealOrderCancelGate={
                     createPredictionMarketRealOrderCancelGate
+                  }
+                  onCreateRealOrderReconciliationGate={
+                    createPredictionMarketRealOrderReconciliationGate
                   }
                   onCreatePositionSyncGate={
                     createPredictionMarketPositionSyncGate
@@ -10886,6 +10898,7 @@ function PredictionMarketsScreen({
   onCreatePositionSyncGate,
   onCreateResolutionSyncGate,
   onCreateRealOrderCancelGate,
+  onCreateRealOrderReconciliationGate,
   onCreateRealOrderPreviewGate,
   onCreateRealOrderSubmitGate,
   onCreateRiskEvaluation,
@@ -10921,6 +10934,9 @@ function PredictionMarketsScreen({
   onCreateRealOrderCancelGate: (
     orderId: string,
   ) => Promise<PredictionMarketRealOrderCancelGateResponse | null>;
+  onCreateRealOrderReconciliationGate: () => Promise<
+    PredictionMarketRealOrderReconciliationGateResponse | null
+  >;
   onCreateRealOrderPreviewGate: (
     body: CreatePredictionMarketRealOrderPreviewRequest,
   ) => Promise<PredictionMarketRealOrderPreviewGateResponse | null>;
@@ -10980,6 +10996,8 @@ function PredictionMarketsScreen({
     useState(false);
   const [isCheckingRealCancelGate, setIsCheckingRealCancelGate] =
     useState(false);
+  const [isCheckingRealReconciliationGate, setIsCheckingRealReconciliationGate] =
+    useState(false);
   const [isCheckingPositionSyncGate, setIsCheckingPositionSyncGate] =
     useState(false);
   const [isCheckingResolutionSyncGate, setIsCheckingResolutionSyncGate] =
@@ -11004,6 +11022,10 @@ function PredictionMarketsScreen({
   const [realCancelGateError, setRealCancelGateError] = useState("");
   const [realCancelGateResult, setRealCancelGateResult] =
     useState<PredictionMarketRealOrderCancelGateResponse | null>(null);
+  const [realReconciliationGateError, setRealReconciliationGateError] =
+    useState("");
+  const [realReconciliationGateResult, setRealReconciliationGateResult] =
+    useState<PredictionMarketRealOrderReconciliationGateResponse | null>(null);
   const [positionSyncGateError, setPositionSyncGateError] = useState("");
   const [positionSyncGateResult, setPositionSyncGateResult] =
     useState<PredictionMarketPositionSyncGateResponse | null>(null);
@@ -11372,6 +11394,23 @@ function PredictionMarketsScreen({
       );
     } finally {
       setIsCheckingRealCancelGate(false);
+    }
+  }
+
+  async function checkRealReconciliationGate() {
+    setIsCheckingRealReconciliationGate(true);
+    setRealReconciliationGateError("");
+    try {
+      const result = await onCreateRealOrderReconciliationGate();
+      setRealReconciliationGateResult(result);
+    } catch (error) {
+      setRealReconciliationGateError(
+        error instanceof Error
+          ? error.message
+          : "Unable to check real prediction market reconciliation gate.",
+      );
+    } finally {
+      setIsCheckingRealReconciliationGate(false);
     }
   }
 
@@ -12780,6 +12819,73 @@ function PredictionMarketsScreen({
             </div>
             <div className="data-list wide">
               {realCancelGateResult.blockedReasons.map((reason) => (
+                <span key={reason}>{reason}</span>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="action-row">
+          <button
+            disabled={isCheckingRealReconciliationGate}
+            onClick={checkRealReconciliationGate}
+            type="button"
+          >
+            {isCheckingRealReconciliationGate
+              ? "Checking reconcile..."
+              : "Check reconciliation gate"}
+          </button>
+        </div>
+        {realReconciliationGateError && (
+          <div className="form-status">
+            Real order reconciliation gate failed:{" "}
+            {realReconciliationGateError}
+          </div>
+        )}
+        {realReconciliationGateResult && (
+          <div className="stack">
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Reconciliation gate</span>
+                <span>Status</span>
+                <span>Provider call</span>
+                <span>Worker job</span>
+                <span>Accepted</span>
+              </div>
+              <div className="table-row">
+                <span>
+                  <strong>{realReconciliationGateResult.id}</strong>
+                  <span>{realReconciliationGateResult.source}</span>
+                </span>
+                <span>
+                  <StatusChip
+                    label={realReconciliationGateResult.reconciliationStatus}
+                    tone="danger"
+                  />
+                </span>
+                <span>
+                  {realReconciliationGateResult.providerRequestAttempted
+                    ? "Attempted"
+                    : "Not attempted"}
+                </span>
+                <span>
+                  {realReconciliationGateResult.workerJobQueued
+                    ? "Queued"
+                    : "Not queued"}
+                </span>
+                <span>
+                  {realReconciliationGateResult.reconciliationAccepted
+                    ? "Accepted"
+                    : "Blocked"}
+                </span>
+              </div>
+            </div>
+            <div className="data-list wide">
+              {realReconciliationGateResult.blockedReasonCodes.map((code) => (
+                <span key={code}>{code}</span>
+              ))}
+            </div>
+            <div className="data-list wide">
+              {realReconciliationGateResult.blockedReasons.map((reason) => (
                 <span key={reason}>{reason}</span>
               ))}
             </div>

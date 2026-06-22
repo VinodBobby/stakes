@@ -30,6 +30,7 @@ from app.schemas import (
     PredictionMarketRealOrderCancelGateResponse,
     PredictionMarketRealOrderFiltersResponse,
     PredictionMarketRealOrderPreviewGateResponse,
+    PredictionMarketRealOrderReconciliationGateResponse,
     PredictionMarketRealOrdersResponse,
     PredictionMarketRealOrderStatus,
     PredictionMarketRealOrderSubmitGateResponse,
@@ -901,6 +902,35 @@ def create_prediction_market_real_order_cancel_gate(
             "Polymarket credentials are not ready for order cancellation.",
             "A live geoblock check has not run near cancel time.",
             "Real Polymarket order cancellation is not implemented.",
+        ],
+        created_at=SAMPLE_MARKET_SYNCED_AT,
+    )
+
+
+def create_prediction_market_real_order_reconciliation_gate(
+    platform_account_id: str,
+) -> PredictionMarketRealOrderReconciliationGateResponse:
+    return PredictionMarketRealOrderReconciliationGateResponse(
+        id=f"real-reconcile-blocked-{platform_account_id[:8]}",
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        reconciliation_status="blocked",
+        reconciliation_accepted=False,
+        worker_job_queued=False,
+        provider_request_attempted=False,
+        raw_payload_stored=False,
+        source="static_policy_gate",
+        blocked_reason_codes=[
+            "REAL_ORDERS_NOT_PERSISTED",
+            "CREDENTIALS_NOT_READY",
+            "ORDER_RECONCILIATION_ADAPTER_NOT_IMPLEMENTED",
+            "ORDER_RECONCILIATION_WORKER_NOT_IMPLEMENTED",
+        ],
+        blocked_reasons=[
+            "No persisted real Polymarket orders are available to reconcile.",
+            "Polymarket credentials are not ready for order reconciliation.",
+            "Real Polymarket order reconciliation adapter support is not implemented.",
+            "Polymarket order reconciliation worker support is not implemented.",
         ],
         created_at=SAMPLE_MARKET_SYNCED_AT,
     )

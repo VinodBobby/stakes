@@ -798,6 +798,31 @@ export type PredictionMarketRealOrderCancelGateResponse = z.infer<
   typeof PredictionMarketRealOrderCancelGateResponseSchema
 >;
 
+export const PredictionMarketRealOrderReconciliationGateStatusSchema =
+  z.enum(["blocked"]);
+export type PredictionMarketRealOrderReconciliationGateStatus = z.infer<
+  typeof PredictionMarketRealOrderReconciliationGateStatusSchema
+>;
+
+export const PredictionMarketRealOrderReconciliationGateResponseSchema =
+  z.object({
+    id: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    provider: PredictionMarketVenueProviderSchema,
+    reconciliationStatus: PredictionMarketRealOrderReconciliationGateStatusSchema,
+    reconciliationAccepted: z.literal(false),
+    workerJobQueued: z.literal(false),
+    providerRequestAttempted: z.literal(false),
+    rawPayloadStored: z.literal(false),
+    source: z.literal("static_policy_gate"),
+    blockedReasonCodes: z.array(z.string().min(1)),
+    blockedReasons: z.array(z.string().min(1)),
+    createdAt: z.string().datetime(),
+  });
+export type PredictionMarketRealOrderReconciliationGateResponse = z.infer<
+  typeof PredictionMarketRealOrderReconciliationGateResponseSchema
+>;
+
 export const CreatePredictionMarketRealOrderSubmitRequestSchema = z.object({
   previewId: z.string().min(1),
   idempotencyKey: z.string().min(1),

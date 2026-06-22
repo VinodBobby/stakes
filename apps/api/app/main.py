@@ -77,6 +77,7 @@ from app.prediction_markets import (
     create_prediction_market_position_sync_gate,
     create_prediction_market_real_order_cancel_gate,
     create_prediction_market_real_order_preview_gate,
+    create_prediction_market_real_order_reconciliation_gate,
     create_prediction_market_real_order_submit_gate,
     create_prediction_market_resolution_sync_gate,
     create_prediction_market_simulated_order_preview,
@@ -153,6 +154,7 @@ from app.schemas import (
     PredictionMarketPositionSyncGateResponse,
     PredictionMarketRealOrderCancelGateResponse,
     PredictionMarketRealOrderPreviewGateResponse,
+    PredictionMarketRealOrderReconciliationGateResponse,
     PredictionMarketRealOrdersResponse,
     PredictionMarketRealOrderStatus,
     PredictionMarketRealOrderSubmitGateResponse,
@@ -600,6 +602,19 @@ def create_prediction_market_real_order_cancel_gate_route(
     return create_prediction_market_real_order_cancel_gate(
         platform_account_id=platform_account_id,
         order_id=order_id,
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/prediction-markets/real-orders/reconcile",
+    response_model=PredictionMarketRealOrderReconciliationGateResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def create_prediction_market_real_order_reconciliation_gate_route(
+    platform_account_id: str,
+) -> PredictionMarketRealOrderReconciliationGateResponse:
+    return create_prediction_market_real_order_reconciliation_gate(
+        platform_account_id=platform_account_id,
     )
 
 
