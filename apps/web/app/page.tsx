@@ -25,6 +25,7 @@ import type {
   PredictionMarketSearchResponse,
   PredictionMarketSearchResult,
   PredictionMarketStatus,
+  PredictionMarketWatchlistResponse,
   ProviderRequestMetadata,
   PortfolioHolding,
   ProfileType,
@@ -2563,6 +2564,8 @@ export default function Home() {
     useState<PredictionMarketSearchResponse | null>(null);
   const [predictionMarketDetailState, setPredictionMarketDetailState] =
     useState<PredictionMarketDetailResponse | null>(null);
+  const [predictionMarketWatchlistState, setPredictionMarketWatchlistState] =
+    useState<PredictionMarketWatchlistResponse | null>(null);
   const [accountPortfolioSnapshotsState, setAccountPortfolioSnapshotsState] =
     useState<PortfolioSnapshot[]>([]);
   const [accountBacktestsState, setAccountBacktestsState] = useState<Backtest[]>(
@@ -2622,6 +2625,9 @@ export default function Home() {
       const predictionMarketSearchRequest = stakesApi
         .predictionMarketSearch(accountId, { limit: 8 }, token)
         .catch(() => null);
+      const predictionMarketWatchlistRequest = stakesApi
+        .predictionMarketWatchlist(accountId, token)
+        .catch(() => null);
       const brokerCredentialsRequest = stakesApi
         .brokerCredentials(accountId, token)
         .catch(() => [] as BrokerCredential[]);
@@ -2635,6 +2641,7 @@ export default function Home() {
         brokerIntegrationRows,
         predictionMarketIntegrationRows,
         predictionMarketSearchRows,
+        predictionMarketWatchlistRows,
         brokerCredentialRows,
         currentPortfolio,
         portfolioSnapshotRows,
@@ -2659,6 +2666,7 @@ export default function Home() {
         brokerIntegrationsRequest,
         predictionMarketIntegrationsRequest,
         predictionMarketSearchRequest,
+        predictionMarketWatchlistRequest,
         brokerCredentialsRequest,
         stakesApi.currentPortfolio(accountId, token),
         stakesApi.portfolioSnapshots(accountId, token),
@@ -2687,6 +2695,7 @@ export default function Home() {
       setPredictionMarketIntegrationSetups(predictionMarketIntegrationRows);
       setPredictionMarketSearchState(predictionMarketSearchRows);
       setPredictionMarketDetailState(null);
+      setPredictionMarketWatchlistState(predictionMarketWatchlistRows);
       setAccountBrokerCredentialsState(brokerCredentialRows);
       setAccountPortfolioSnapshotsState(portfolioSnapshotRows);
       setStrategies(strategyRows as Strategy[]);
@@ -2718,6 +2727,7 @@ export default function Home() {
       setPredictionMarketIntegrationSetups(defaultPredictionMarketIntegrationSetups);
       setPredictionMarketSearchState(null);
       setPredictionMarketDetailState(null);
+      setPredictionMarketWatchlistState(null);
       setAccountBrokerCredentialsState([]);
       setAccountPortfolioSnapshotsState([]);
       setStrategies([]);
@@ -3369,6 +3379,26 @@ export default function Home() {
       sessionToken,
     );
     setPredictionMarketDetailState(response);
+  }
+
+  async function addPredictionMarketWatchlistItem(marketId: string) {
+    if (!activeAccount) return;
+    const response = await stakesApi.addPredictionMarketWatchlistItem(
+      activeAccount.id,
+      { marketId },
+      sessionToken,
+    );
+    setPredictionMarketWatchlistState(response);
+  }
+
+  async function removePredictionMarketWatchlistItem(marketId: string) {
+    if (!activeAccount) return;
+    const response = await stakesApi.removePredictionMarketWatchlistItem(
+      activeAccount.id,
+      marketId,
+      sessionToken,
+    );
+    setPredictionMarketWatchlistState(response);
   }
 
   async function createSingleStockStrategy(input: SingleStockBuilderInput) {
@@ -4068,9 +4098,12 @@ export default function Home() {
                   account={activeAccount}
                   detailResponse={predictionMarketDetailState}
                   integrationSetups={predictionMarketIntegrationSetups}
+                  onAddToWatchlist={addPredictionMarketWatchlistItem}
                   onLoadDetail={loadPredictionMarketDetail}
+                  onRemoveFromWatchlist={removePredictionMarketWatchlistItem}
                   onSearch={searchPredictionMarkets}
                   searchResponse={predictionMarketSearchState}
+                  watchlistResponse={predictionMarketWatchlistState}
                 />
               )}
               {activeScreenId === "strategy-registry" && (
@@ -10456,19 +10489,25 @@ function PredictionMarketsScreen({
   account,
   detailResponse,
   integrationSetups,
+  onAddToWatchlist,
   onLoadDetail,
+  onRemoveFromWatchlist,
   onSearch,
   searchResponse,
+  watchlistResponse,
 }: {
   account?: PlatformAccountView;
   detailResponse: PredictionMarketDetailResponse | null;
   integrationSetups: PredictionMarketIntegrationSetup[];
+  onAddToWatchlist: (marketId: string) => Promise<void>;
   onLoadDetail: (marketId: string) => Promise<void>;
+  onRemoveFromWatchlist: (marketId: string) => Promise<void>;
   onSearch: (
     query: string,
     status: PredictionMarketStatus | null,
   ) => Promise<void>;
   searchResponse: PredictionMarketSearchResponse | null;
+  watchlistResponse: PredictionMarketWatchlistResponse | null;
 }) {
   const [query, setQuery] = useState(searchResponse?.query ?? "");
   const [statusFilter, setStatusFilter] = useState<
@@ -10476,12 +10515,19 @@ function PredictionMarketsScreen({
   >(searchResponse?.status ?? "all");
   const [isSearching, setIsSearching] = useState(false);
   const [loadingMarketId, setLoadingMarketId] = useState("");
+  const [watchlistActionMarketId, setWatchlistActionMarketId] = useState("");
   const [searchError, setSearchError] = useState("");
   const [detailError, setDetailError] = useState("");
+  const [watchlistError, setWatchlistError] = useState("");
   const polymarketSetup =
     integrationSetups.find((setup) => setup.provider === "polymarket") ??
     defaultPredictionMarketIntegrationSetups[0];
   const markets = searchResponse?.markets ?? [];
+  const watchlistItems = watchlistResponse?.items ?? [];
+  const watchlistedMarketIds = useMemo(
+    () => new Set(watchlistItems.map((item) => item.marketId)),
+    [watchlistItems],
+  );
   const selectedMarket = detailResponse?.market ?? markets[0] ?? null;
   const executionTone =
     polymarketSetup.executionStatus === "enabled"
@@ -10520,6 +10566,27 @@ function PredictionMarketsScreen({
       );
     } finally {
       setLoadingMarketId("");
+    }
+  }
+
+  async function toggleWatchlist(marketId: string) {
+    const isWatchlisted = watchlistedMarketIds.has(marketId);
+    setWatchlistActionMarketId(marketId);
+    setWatchlistError("");
+    try {
+      if (isWatchlisted) {
+        await onRemoveFromWatchlist(marketId);
+      } else {
+        await onAddToWatchlist(marketId);
+      }
+    } catch (error) {
+      setWatchlistError(
+        error instanceof Error
+          ? error.message
+          : "Unable to update prediction market watchlist.",
+      );
+    } finally {
+      setWatchlistActionMarketId("");
     }
   }
 
@@ -10623,6 +10690,9 @@ function PredictionMarketsScreen({
         {searchError && (
           <div className="form-status">Search failed: {searchError}</div>
         )}
+        {watchlistError && (
+          <div className="form-status">Watchlist failed: {watchlistError}</div>
+        )}
         {markets.length === 0 ? (
           <EmptyState label="No prediction markets matched the current filters." />
         ) : (
@@ -10633,6 +10703,7 @@ function PredictionMarketsScreen({
               <span>Outcomes</span>
               <span>Liquidity</span>
               <span>Status</span>
+              <span>Watch</span>
               <span>Detail</span>
             </div>
             {markets.map((market) => (
@@ -10663,6 +10734,20 @@ function PredictionMarketsScreen({
                 <span>
                   <button
                     className="secondary-action"
+                    disabled={watchlistActionMarketId === market.marketId}
+                    onClick={() => void toggleWatchlist(market.marketId)}
+                    type="button"
+                  >
+                    {watchlistActionMarketId === market.marketId
+                      ? "Saving"
+                      : watchlistedMarketIds.has(market.marketId)
+                        ? "Unwatch"
+                        : "Watch"}
+                  </button>
+                </span>
+                <span>
+                  <button
+                    className="secondary-action"
                     disabled={loadingMarketId === market.marketId}
                     onClick={() => void loadDetail(market.marketId)}
                     type="button"
@@ -10670,6 +10755,78 @@ function PredictionMarketsScreen({
                     {loadingMarketId === market.marketId
                       ? "Loading"
                       : "View detail"}
+                  </button>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Watchlist</h3>
+            <p className="body-copy">
+              Track markets for this platform account. Items are process-memory
+              only until watchlist persistence is added.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={watchlistResponse?.source ?? "memory"}
+              tone="neutral"
+            />
+            <StatusChip
+              label={`${watchlistItems.length} tracked`}
+              tone="good"
+            />
+          </div>
+        </div>
+        {watchlistItems.length === 0 ? (
+          <EmptyState label="No prediction markets are on this account watchlist." />
+        ) : (
+          <div className="table compact">
+            <div className="table-row table-head">
+              <span>Market</span>
+              <span>Category</span>
+              <span>Best prices</span>
+              <span>Status</span>
+              <span>Action</span>
+            </div>
+            {watchlistItems.map((item) => (
+              <div className="table-row" key={item.id}>
+                <span>
+                  <strong>{item.market.marketQuestion}</strong>
+                  <span>{item.market.eventTitle}</span>
+                </span>
+                <span>{item.market.category}</span>
+                <span>
+                  {item.market.outcomes
+                    .map(
+                      (outcome) =>
+                        `${outcome.label} ${formatPredictionMarketPrice(
+                          outcome.price,
+                        )}`,
+                    )
+                    .join(" / ")}
+                </span>
+                <span>
+                  <StatusChip
+                    label={item.market.status}
+                    tone={getPredictionMarketStatusTone(item.market.status)}
+                  />
+                </span>
+                <span>
+                  <button
+                    className="secondary-action"
+                    disabled={watchlistActionMarketId === item.marketId}
+                    onClick={() => void toggleWatchlist(item.marketId)}
+                    type="button"
+                  >
+                    {watchlistActionMarketId === item.marketId
+                      ? "Saving"
+                      : "Remove"}
                   </button>
                 </span>
               </div>

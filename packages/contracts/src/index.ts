@@ -567,6 +567,38 @@ export type PredictionMarketDetailResponse = z.infer<
   typeof PredictionMarketDetailResponseSchema
 >;
 
+export const PredictionMarketWatchlistItemSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  marketId: z.string().min(1),
+  market: PredictionMarketSearchResultSchema,
+  note: z.string().max(240).nullable(),
+  createdAt: z.string().datetime(),
+});
+export type PredictionMarketWatchlistItem = z.infer<
+  typeof PredictionMarketWatchlistItemSchema
+>;
+
+export const PredictionMarketWatchlistResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  source: z.literal("memory"),
+  generatedAt: z.string().datetime(),
+  items: z.array(PredictionMarketWatchlistItemSchema),
+});
+export type PredictionMarketWatchlistResponse = z.infer<
+  typeof PredictionMarketWatchlistResponseSchema
+>;
+
+export const CreatePredictionMarketWatchlistItemRequestSchema = z.object({
+  marketId: z.string().min(1),
+  note: z.string().max(240).nullable().optional(),
+});
+export type CreatePredictionMarketWatchlistItemRequest = z.infer<
+  typeof CreatePredictionMarketWatchlistItemRequestSchema
+>;
+
 export const BrokerIntegrationSetupSchema = z.object({
   provider: BrokerProviderSchema,
   label: z.string().min(1),

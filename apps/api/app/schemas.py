@@ -376,6 +376,31 @@ class PredictionMarketDetailResponse(BaseModel):
     market: PredictionMarketSearchResultResponse
 
 
+class PredictionMarketWatchlistItemResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    market_id: str
+    market: PredictionMarketSearchResultResponse
+    note: str | None
+    created_at: str
+
+
+class PredictionMarketWatchlistResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    source: Literal["memory"]
+    generated_at: str
+    items: list[PredictionMarketWatchlistItemResponse]
+
+
+class CreatePredictionMarketWatchlistItemRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    market_id: str = Field(min_length=1)
+    note: str | None = Field(default=None, max_length=240)
+
+
 class BrokerIntegrationSetupResponse(BaseModel):
     provider: Literal["alpaca", "schwab", "robinhood"]
     label: str

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from app.schemas import (
+    CreatePredictionMarketWatchlistItemRequest,
     PredictionMarketDetailResponse,
     PredictionMarketOutcomeResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSearchResultResponse,
     PredictionMarketStatus,
+    PredictionMarketWatchlistItemResponse,
+    PredictionMarketWatchlistResponse,
 )
 
 SAMPLE_MARKET_SYNCED_AT = "2026-06-22T12:00:00Z"
@@ -140,6 +143,8 @@ _SAMPLE_MARKETS: list[PredictionMarketSearchResultResponse] = [
     ),
 ]
 
+_WATCHLISTS: dict[str, dict[str, PredictionMarketWatchlistItemResponse]] = {}
+
 
 def search_prediction_markets(
     platform_account_id: str,
@@ -166,11 +171,7 @@ def get_prediction_market_detail(
     platform_account_id: str,
     market_id: str,
 ) -> PredictionMarketDetailResponse | None:
-    market = None
-    for sample_market in _SAMPLE_MARKETS:
-        if sample_market.market_id == market_id:
-            market = sample_market
-            break
+    market = _find_market(market_id)
     if market is None:
         return None
     return PredictionMarketDetailResponse(
@@ -181,6 +182,48 @@ def get_prediction_market_detail(
         generated_at=SAMPLE_MARKET_SYNCED_AT,
         market=market,
     )
+
+
+def list_prediction_market_watchlist(
+    platform_account_id: str,
+) -> PredictionMarketWatchlistResponse:
+    return _watchlist_response(platform_account_id)
+
+
+def add_prediction_market_watchlist_item(
+    platform_account_id: str,
+    request: CreatePredictionMarketWatchlistItemRequest,
+) -> PredictionMarketWatchlistResponse | None:
+    market = _find_market(request.market_id)
+    if market is None:
+        return None
+
+    account_watchlist = _WATCHLISTS.setdefault(platform_account_id, {})
+    existing_item = account_watchlist.get(market.market_id)
+    account_watchlist[market.market_id] = PredictionMarketWatchlistItemResponse(
+        id=f"{platform_account_id}:{market.market_id}",
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        market_id=market.market_id,
+        market=market,
+        note=request.note,
+        created_at=(
+            existing_item.created_at
+            if existing_item
+            else SAMPLE_MARKET_SYNCED_AT
+        ),
+    )
+    return _watchlist_response(platform_account_id)
+
+
+def remove_prediction_market_watchlist_item(
+    platform_account_id: str,
+    market_id: str,
+) -> PredictionMarketWatchlistResponse:
+    account_watchlist = _WATCHLISTS.get(platform_account_id)
+    if account_watchlist is not None:
+        account_watchlist.pop(market_id, None)
+    return _watchlist_response(platform_account_id)
 
 
 def _filter_markets(
@@ -200,6 +243,26 @@ def _filter_markets(
     return sorted(
         results,
         key=lambda market: (market.status != "open", -market.liquidity_usd),
+    )
+
+
+def _find_market(market_id: str) -> PredictionMarketSearchResultResponse | None:
+    for market in _SAMPLE_MARKETS:
+        if market.market_id == market_id:
+            return market
+    return None
+
+
+def _watchlist_response(
+    platform_account_id: str,
+) -> PredictionMarketWatchlistResponse:
+    items = list(_WATCHLISTS.get(platform_account_id, {}).values())
+    return PredictionMarketWatchlistResponse(
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        source="memory",
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        items=items,
     )
 
 

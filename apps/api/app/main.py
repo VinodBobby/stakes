@@ -73,7 +73,10 @@ from app.prediction_market_integrations import (
     list_prediction_market_integration_setups,
 )
 from app.prediction_markets import (
+    add_prediction_market_watchlist_item,
     get_prediction_market_detail,
+    list_prediction_market_watchlist,
+    remove_prediction_market_watchlist_item,
     search_prediction_markets,
 )
 from app.rbac import Role, require_account_access, require_account_role
@@ -100,6 +103,7 @@ from app.schemas import (
     CreateBacktestRequest,
     CreateDeploymentRequest,
     CreateEvaluationScorecardRequest,
+    CreatePredictionMarketWatchlistItemRequest,
     CreateRobinhoodBrokerCredentialRequest,
     CreateRobinhoodBrokerCredentialsRequest,
     CreateSchwabBrokerCredentialRequest,
@@ -119,6 +123,7 @@ from app.schemas import (
     PredictionMarketDetailResponse,
     PredictionMarketIntegrationSetupResponse,
     PredictionMarketSearchResponse,
+    PredictionMarketWatchlistResponse,
     ProviderRequestResponse,
     ReadinessResponse,
     RetentionPolicyResponse,
@@ -392,6 +397,50 @@ def prediction_market_detail(
     if detail is None:
         raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
     return detail
+
+
+@app.get(
+    "/accounts/{platform_account_id}/prediction-markets/watchlist",
+    response_model=PredictionMarketWatchlistResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def prediction_market_watchlist(
+    platform_account_id: str,
+) -> PredictionMarketWatchlistResponse:
+    return list_prediction_market_watchlist(platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/prediction-markets/watchlist",
+    response_model=PredictionMarketWatchlistResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def add_prediction_market_watchlist(
+    platform_account_id: str,
+    request: CreatePredictionMarketWatchlistItemRequest,
+) -> PredictionMarketWatchlistResponse:
+    watchlist = add_prediction_market_watchlist_item(
+        platform_account_id=platform_account_id,
+        request=request,
+    )
+    if watchlist is None:
+        raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
+    return watchlist
+
+
+@app.delete(
+    "/accounts/{platform_account_id}/prediction-markets/watchlist/{market_id}",
+    response_model=PredictionMarketWatchlistResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def remove_prediction_market_watchlist(
+    platform_account_id: str,
+    market_id: str,
+) -> PredictionMarketWatchlistResponse:
+    return remove_prediction_market_watchlist_item(
+        platform_account_id=platform_account_id,
+        market_id=market_id,
+    )
 
 
 @app.post(

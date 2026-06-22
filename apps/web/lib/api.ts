@@ -10,6 +10,7 @@ import type {
   BrokerCredentialValidation,
   BrokerFallbackPolicy,
   CreateAlpacaBrokerCredentialRequest,
+  CreatePredictionMarketWatchlistItemRequest,
   CreateSchwabBrokerCredentialsRequest,
   CreateRobinhoodBrokerCredentialRequest,
   CreateRobinhoodBrokerCredentialsRequest,
@@ -32,6 +33,7 @@ import type {
   PredictionMarketIntegrationSetup,
   PredictionMarketSearchResponse,
   PredictionMarketStatus,
+  PredictionMarketWatchlistResponse,
   SingleStockDecision,
   StrategyComparisonItem,
   StrategyVersion,
@@ -348,7 +350,7 @@ function formatApiError(detail: string, fallback: string) {
 async function apiFetch<T>(
   path: string,
   options: {
-    method?: "GET" | "POST" | "PATCH";
+    method?: "GET" | "POST" | "PATCH" | "DELETE";
     token?: string | null;
     body?: JsonValue;
   } = {},
@@ -442,6 +444,31 @@ export const stakesApi = {
         marketId,
       )}`,
       { token },
+    ),
+  predictionMarketWatchlist: (accountId: string, token?: string | null) =>
+    apiFetch<PredictionMarketWatchlistResponse>(
+      `/accounts/${accountId}/prediction-markets/watchlist`,
+      { token },
+    ),
+  addPredictionMarketWatchlistItem: (
+    accountId: string,
+    body: CreatePredictionMarketWatchlistItemRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketWatchlistResponse>(
+      `/accounts/${accountId}/prediction-markets/watchlist`,
+      { method: "POST", token, body },
+    ),
+  removePredictionMarketWatchlistItem: (
+    accountId: string,
+    marketId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketWatchlistResponse>(
+      `/accounts/${accountId}/prediction-markets/watchlist/${encodeURIComponent(
+        marketId,
+      )}`,
+      { method: "DELETE", token },
     ),
   brokerCredentials: (accountId: string, token?: string | null) =>
     apiFetch<BrokerCredential[]>(
