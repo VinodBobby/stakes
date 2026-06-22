@@ -13,6 +13,9 @@ from app.schemas import (
     PredictionMarketOrderbookResponse,
     PredictionMarketOutcomeOrderbookResponse,
     PredictionMarketOutcomeResponse,
+    PredictionMarketPositionFiltersResponse,
+    PredictionMarketPositionsResponse,
+    PredictionMarketPositionStatus,
     PredictionMarketPriceHistoryPointResponse,
     PredictionMarketRealOrderFiltersResponse,
     PredictionMarketRealOrderPreviewGateResponse,
@@ -431,6 +434,29 @@ def list_prediction_market_real_orders(
             status=status,
         ),
         orders=[],
+    )
+
+
+def list_prediction_market_positions(
+    platform_account_id: str,
+    status: PredictionMarketPositionStatus | None = None,
+) -> PredictionMarketPositionsResponse:
+    return PredictionMarketPositionsResponse(
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        source="static_policy_gate",
+        sync_status="not_configured",
+        raw_payload_stored=False,
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        filters=PredictionMarketPositionFiltersResponse(status=status),
+        warnings=[
+            "Live Polymarket position sync is not configured for this account.",
+            (
+                "Prediction market positions are intentionally separate from "
+                "stock and cash portfolio snapshots."
+            ),
+        ],
+        positions=[],
     )
 
 

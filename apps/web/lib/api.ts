@@ -37,6 +37,8 @@ import type {
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
   PredictionMarketOrderbookResponse,
+  PredictionMarketPositionsResponse,
+  PredictionMarketPositionStatus,
   PredictionMarketRealOrderPreviewGateResponse,
   PredictionMarketRealOrderStatus,
   PredictionMarketRealOrderSubmitGateResponse,
@@ -520,6 +522,25 @@ export const stakesApi = {
     const queryString = searchParams.toString();
     return apiFetch<PredictionMarketRealOrdersResponse>(
       `/accounts/${accountId}/prediction-markets/real-orders${
+        queryString ? `?${queryString}` : ""
+      }`,
+      { token },
+    );
+  },
+  predictionMarketPositions: (
+    accountId: string,
+    params: {
+      status?: PredictionMarketPositionStatus | null;
+    } = {},
+    token?: string | null,
+  ) => {
+    const searchParams = new URLSearchParams();
+    if (params.status) {
+      searchParams.set("status", params.status);
+    }
+    const queryString = searchParams.toString();
+    return apiFetch<PredictionMarketPositionsResponse>(
+      `/accounts/${accountId}/prediction-markets/positions${
         queryString ? `?${queryString}` : ""
       }`,
       { token },

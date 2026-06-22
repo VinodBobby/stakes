@@ -81,6 +81,7 @@ from app.prediction_markets import (
     get_prediction_market_credential_readiness,
     get_prediction_market_detail,
     get_prediction_market_orderbook,
+    list_prediction_market_positions,
     list_prediction_market_real_orders,
     list_prediction_market_simulated_order_previews,
     list_prediction_market_watchlist,
@@ -137,6 +138,8 @@ from app.schemas import (
     PredictionMarketDetailResponse,
     PredictionMarketIntegrationSetupResponse,
     PredictionMarketOrderbookResponse,
+    PredictionMarketPositionsResponse,
+    PredictionMarketPositionStatus,
     PredictionMarketRealOrderPreviewGateResponse,
     PredictionMarketRealOrdersResponse,
     PredictionMarketRealOrderStatus,
@@ -244,6 +247,7 @@ ACCOUNT_TRADER_APPROVER_DEPENDENCIES = [
 ]
 ACCOUNT_AUDITOR_DEPENDENCIES = [Depends(require_account_role(Role.AUDITOR))]
 PREDICTION_MARKET_REAL_ORDER_STATUS_QUERY = Query(default=None, alias="status")
+PREDICTION_MARKET_POSITION_STATUS_QUERY = Query(default=None, alias="status")
 
 
 @app.middleware("http")
@@ -510,6 +514,23 @@ def prediction_market_real_orders(
         platform_account_id=platform_account_id,
         market_id=market_id,
         status=real_order_status,
+    )
+
+
+@app.get(
+    "/accounts/{platform_account_id}/prediction-markets/positions",
+    response_model=PredictionMarketPositionsResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def prediction_market_positions(
+    platform_account_id: str,
+    position_status: PredictionMarketPositionStatus | None = (
+        PREDICTION_MARKET_POSITION_STATUS_QUERY
+    ),
+) -> PredictionMarketPositionsResponse:
+    return list_prediction_market_positions(
+        platform_account_id=platform_account_id,
+        status=position_status,
     )
 
 

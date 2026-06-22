@@ -10,6 +10,7 @@ from app.prediction_markets import (
     get_prediction_market_credential_readiness,
     get_prediction_market_detail,
     get_prediction_market_orderbook,
+    list_prediction_market_positions,
     list_prediction_market_real_orders,
     list_prediction_market_simulated_order_previews,
     list_prediction_market_watchlist,
@@ -331,6 +332,39 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(body["filters"]["market_id"], "mkt-fed-cut-september-2026")
         self.assertEqual(body["filters"]["status"], "open")
         self.assertEqual(body["orders"], [])
+
+    def test_prediction_market_positions_are_separate_static_records(
+        self,
+    ) -> None:
+        response = list_prediction_market_positions(
+            platform_account_id="platform-account-id",
+            status="redeemable",
+        )
+
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.source, "static_policy_gate")
+        self.assertEqual(response.sync_status, "not_configured")
+        self.assertFalse(response.raw_payload_stored)
+        self.assertEqual(response.filters.status, "redeemable")
+        self.assertGreaterEqual(len(response.warnings), 1)
+        self.assertEqual(response.positions, [])
+
+    def test_prediction_market_positions_route_returns_empty_list(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+            "prediction-markets/positions?status=open",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["provider"], "polymarket")
+        self.assertEqual(body["source"], "static_policy_gate")
+        self.assertEqual(body["sync_status"], "not_configured")
+        self.assertEqual(body["filters"]["status"], "open")
+        self.assertEqual(body["positions"], [])
 
     def test_prediction_market_simulated_order_preview_is_saved(self) -> None:
         account_id = "simulated-preview-account-a"

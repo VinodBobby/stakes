@@ -348,6 +348,27 @@ PredictionMarketOrderReconciliationStatus = Literal[
     "reconciled",
     "unavailable",
 ]
+PredictionMarketPositionStatus = Literal[
+    "open",
+    "closed",
+    "resolved",
+    "redeemable",
+]
+PredictionMarketPositionResolutionStatus = Literal[
+    "pending",
+    "won",
+    "lost",
+    "voided",
+    "redeemable",
+    "unknown",
+]
+PredictionMarketPositionSyncStatus = Literal[
+    "not_configured",
+    "pending",
+    "synced",
+    "stale",
+    "unavailable",
+]
 PredictionMarketCredentialReadinessStatus = Literal[
     "not_configured",
     "pending_validation",
@@ -612,6 +633,49 @@ class PredictionMarketRealOrdersResponse(BaseModel):
     generated_at: str
     filters: PredictionMarketRealOrderFiltersResponse
     orders: list[PredictionMarketRealOrderResponse]
+
+
+class PredictionMarketPositionResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    event_id: str
+    event_title: str
+    market_id: str
+    market_question: str
+    condition_id: str
+    outcome_token_id: str
+    outcome_label: str
+    quantity: float
+    average_entry_price: float | None
+    current_price: float | None
+    current_estimated_value_usd: float | None
+    cost_basis_usd: float | None
+    unrealized_pnl_usd: float | None
+    realized_pnl_usd: float | None
+    redeemable_usd: float | None
+    status: PredictionMarketPositionStatus
+    resolution_status: PredictionMarketPositionResolutionStatus
+    data_status: PredictionMarketDataStatus
+    last_synced_at: str | None
+    raw_payload_stored: Literal[False]
+    warnings: list[str]
+
+
+class PredictionMarketPositionFiltersResponse(BaseModel):
+    status: PredictionMarketPositionStatus | None
+
+
+class PredictionMarketPositionsResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    source: Literal["static_policy_gate"]
+    sync_status: PredictionMarketPositionSyncStatus
+    raw_payload_stored: Literal[False]
+    generated_at: str
+    filters: PredictionMarketPositionFiltersResponse
+    warnings: list[str]
+    positions: list[PredictionMarketPositionResponse]
 
 
 class PredictionMarketSecretRequirementResponse(BaseModel):

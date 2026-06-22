@@ -831,6 +831,86 @@ export type PredictionMarketRealOrdersResponse = z.infer<
   typeof PredictionMarketRealOrdersResponseSchema
 >;
 
+export const PredictionMarketPositionStatusSchema = z.enum([
+  "open",
+  "closed",
+  "resolved",
+  "redeemable",
+]);
+export type PredictionMarketPositionStatus = z.infer<
+  typeof PredictionMarketPositionStatusSchema
+>;
+
+export const PredictionMarketPositionResolutionStatusSchema = z.enum([
+  "pending",
+  "won",
+  "lost",
+  "voided",
+  "redeemable",
+  "unknown",
+]);
+export type PredictionMarketPositionResolutionStatus = z.infer<
+  typeof PredictionMarketPositionResolutionStatusSchema
+>;
+
+export const PredictionMarketPositionSyncStatusSchema = z.enum([
+  "not_configured",
+  "pending",
+  "synced",
+  "stale",
+  "unavailable",
+]);
+export type PredictionMarketPositionSyncStatus = z.infer<
+  typeof PredictionMarketPositionSyncStatusSchema
+>;
+
+export const PredictionMarketPositionSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  eventId: z.string().min(1),
+  eventTitle: z.string().min(1),
+  marketId: z.string().min(1),
+  marketQuestion: z.string().min(1),
+  conditionId: z.string().min(1),
+  outcomeTokenId: z.string().min(1),
+  outcomeLabel: z.string().min(1),
+  quantity: z.number().nonnegative(),
+  averageEntryPrice: z.number().min(0).max(1).nullable(),
+  currentPrice: z.number().min(0).max(1).nullable(),
+  currentEstimatedValueUsd: z.number().nonnegative().nullable(),
+  costBasisUsd: z.number().nonnegative().nullable(),
+  unrealizedPnlUsd: z.number().nullable(),
+  realizedPnlUsd: z.number().nullable(),
+  redeemableUsd: z.number().nonnegative().nullable(),
+  status: PredictionMarketPositionStatusSchema,
+  resolutionStatus: PredictionMarketPositionResolutionStatusSchema,
+  dataStatus: PredictionMarketDataStatusSchema,
+  lastSyncedAt: z.string().datetime().nullable(),
+  rawPayloadStored: z.literal(false),
+  warnings: z.array(z.string().min(1)),
+});
+export type PredictionMarketPosition = z.infer<
+  typeof PredictionMarketPositionSchema
+>;
+
+export const PredictionMarketPositionsResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  source: z.literal("static_policy_gate"),
+  syncStatus: PredictionMarketPositionSyncStatusSchema,
+  rawPayloadStored: z.literal(false),
+  generatedAt: z.string().datetime(),
+  filters: z.object({
+    status: PredictionMarketPositionStatusSchema.nullable(),
+  }),
+  warnings: z.array(z.string().min(1)),
+  positions: z.array(PredictionMarketPositionSchema),
+});
+export type PredictionMarketPositionsResponse = z.infer<
+  typeof PredictionMarketPositionsResponseSchema
+>;
+
 export const PredictionMarketCredentialReadinessStatusSchema = z.enum([
   "not_configured",
   "pending_validation",

@@ -28,6 +28,8 @@ import type {
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
   PredictionMarketOrderbookResponse,
+  PredictionMarketPositionsResponse,
+  PredictionMarketPositionStatus,
   PredictionMarketRealOrderPreviewGateResponse,
   PredictionMarketRealOrderStatus,
   PredictionMarketRealOrderSubmitGateResponse,
@@ -1394,6 +1396,9 @@ const formatCurrency = (value: number) =>
     maximumFractionDigits: 0,
   }).format(value);
 
+const formatNullableCurrency = (value: number | null) =>
+  value === null ? "Unavailable" : formatCurrency(value);
+
 const formatPercent = (value: number) =>
   `${new Intl.NumberFormat("en-US", {
     maximumFractionDigits: 1,
@@ -2587,6 +2592,8 @@ export default function Home() {
     useState<PredictionMarketDetailResponse | null>(null);
   const [predictionMarketOrderbookState, setPredictionMarketOrderbookState] =
     useState<PredictionMarketOrderbookResponse | null>(null);
+  const [predictionMarketPositionsState, setPredictionMarketPositionsState] =
+    useState<PredictionMarketPositionsResponse | null>(null);
   const [predictionMarketRealOrdersState, setPredictionMarketRealOrdersState] =
     useState<PredictionMarketRealOrdersResponse | null>(null);
   const [predictionMarketSimulationState, setPredictionMarketSimulationState] =
@@ -2661,6 +2668,9 @@ export default function Home() {
       const predictionMarketRealOrdersRequest = stakesApi
         .predictionMarketRealOrders(accountId, {}, token)
         .catch(() => null);
+      const predictionMarketPositionsRequest = stakesApi
+        .predictionMarketPositions(accountId, {}, token)
+        .catch(() => null);
       const predictionMarketSimulationRequest = stakesApi
         .predictionMarketSimulatedOrderPreviews(accountId, token)
         .catch(() => null);
@@ -2683,6 +2693,7 @@ export default function Home() {
         predictionMarketCredentialReadinessRows,
         predictionMarketComplianceGateRows,
         predictionMarketRealOrderRows,
+        predictionMarketPositionRows,
         predictionMarketSimulationRows,
         predictionMarketWatchlistRows,
         brokerCredentialRows,
@@ -2712,6 +2723,7 @@ export default function Home() {
         predictionMarketCredentialReadinessRequest,
         predictionMarketComplianceGateRequest,
         predictionMarketRealOrdersRequest,
+        predictionMarketPositionsRequest,
         predictionMarketSimulationRequest,
         predictionMarketWatchlistRequest,
         brokerCredentialsRequest,
@@ -2748,6 +2760,7 @@ export default function Home() {
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketRealOrdersState(predictionMarketRealOrderRows);
+      setPredictionMarketPositionsState(predictionMarketPositionRows);
       setPredictionMarketSimulationState(predictionMarketSimulationRows);
       setPredictionMarketWatchlistState(predictionMarketWatchlistRows);
       setAccountBrokerCredentialsState(brokerCredentialRows);
@@ -2785,6 +2798,7 @@ export default function Home() {
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketRealOrdersState(null);
+      setPredictionMarketPositionsState(null);
       setPredictionMarketSimulationState(null);
       setPredictionMarketWatchlistState(null);
       setAccountBrokerCredentialsState([]);
@@ -4233,6 +4247,7 @@ export default function Home() {
                   onSaveWatchlistResearch={updatePredictionMarketWatchlistItem}
                   onSearch={searchPredictionMarkets}
                   orderbookResponse={predictionMarketOrderbookState}
+                  positionsResponse={predictionMarketPositionsState}
                   realOrdersResponse={predictionMarketRealOrdersState}
                   searchResponse={predictionMarketSearchState}
                   simulationResponse={predictionMarketSimulationState}
@@ -10678,6 +10693,18 @@ function getPredictionMarketGateTone(
   return "neutral";
 }
 
+function getPredictionMarketPositionTone(
+  status: PredictionMarketPositionStatus,
+): "neutral" | "good" | "warn" | "danger" {
+  if (status === "redeemable" || status === "resolved") {
+    return "good";
+  }
+  if (status === "open") {
+    return "warn";
+  }
+  return "neutral";
+}
+
 function getPredictionMarketRealOrderTone(
   status: PredictionMarketRealOrderStatus,
 ): "neutral" | "good" | "warn" | "danger" {
@@ -10714,6 +10741,7 @@ function PredictionMarketsScreen({
   onSaveWatchlistResearch,
   onSearch,
   orderbookResponse,
+  positionsResponse,
   realOrdersResponse,
   searchResponse,
   simulationResponse,
@@ -10746,6 +10774,7 @@ function PredictionMarketsScreen({
     status: PredictionMarketStatus | null,
   ) => Promise<void>;
   orderbookResponse: PredictionMarketOrderbookResponse | null;
+  positionsResponse: PredictionMarketPositionsResponse | null;
   realOrdersResponse: PredictionMarketRealOrdersResponse | null;
   searchResponse: PredictionMarketSearchResponse | null;
   simulationResponse: PredictionMarketSimulatedOrderPreviewsResponse | null;
@@ -10792,9 +10821,20 @@ function PredictionMarketsScreen({
     integrationSetups.find((setup) => setup.provider === "polymarket") ??
     defaultPredictionMarketIntegrationSetups[0];
   const markets = searchResponse?.markets ?? [];
+  const positions = positionsResponse?.positions ?? [];
   const realOrders = realOrdersResponse?.orders ?? [];
   const simulationPreviews = simulationResponse?.previews ?? [];
   const watchlistItems = watchlistResponse?.items ?? [];
+  const positionStatusOrder: PredictionMarketPositionStatus[] = [
+    "open",
+    "closed",
+    "resolved",
+    "redeemable",
+  ];
+  const positionGroups = positionStatusOrder.map((status) => ({
+    status,
+    count: positions.filter((position) => position.status === status).length,
+  }));
   const watchlistedMarketIds = useMemo(
     () => new Set(watchlistItems.map((item) => item.marketId)),
     [watchlistItems],
@@ -11548,6 +11588,122 @@ function PredictionMarketsScreen({
                 </span>
               </div>
             ))}
+          </div>
+        )}
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Positions</h3>
+            <p className="body-copy">
+              Prediction-market positions stay separate from stock and cash
+              portfolio snapshots.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={positionsResponse?.source ?? "static_policy_gate"}
+              tone="neutral"
+            />
+            <StatusChip
+              label={formatCredentialStatus(
+                positionsResponse?.syncStatus ?? "not_configured",
+              )}
+              tone="warn"
+            />
+            <StatusChip
+              label={`${positions.length} positions`}
+              tone="neutral"
+            />
+          </div>
+        </div>
+        <div className="data-list wide">
+          {positionGroups.map((group) => (
+            <span key={group.status}>
+              {formatCredentialStatus(group.status)} {group.count}
+            </span>
+          ))}
+        </div>
+        {positionsResponse?.warnings.length ? (
+          <div className="data-list wide">
+            {positionsResponse.warnings.map((warning) => (
+              <span key={warning}>{warning}</span>
+            ))}
+          </div>
+        ) : null}
+        {!positionsResponse ? (
+          <EmptyState label="Polymarket position metadata is not available for this account." />
+        ) : positions.length === 0 ? (
+          <EmptyState label="No Polymarket positions are synced for this account." />
+        ) : (
+          <div className="stack">
+            {positionStatusOrder.map((status) => {
+              const statusPositions = positions.filter(
+                (position) => position.status === status,
+              );
+              if (statusPositions.length === 0) {
+                return null;
+              }
+
+              return (
+                <div className="table compact" key={status}>
+                  <div className="table-row table-head">
+                    <span>{formatCredentialStatus(status)}</span>
+                    <span>Quantity</span>
+                    <span>Basis</span>
+                    <span>Value</span>
+                    <span>P/L</span>
+                    <span>Resolution</span>
+                  </div>
+                  {statusPositions.map((position) => (
+                    <div className="table-row" key={position.id}>
+                      <span>
+                        <strong>{position.outcomeLabel}</strong>
+                        <span>{position.marketQuestion}</span>
+                      </span>
+                      <span>{position.quantity}</span>
+                      <span>
+                        {formatNullableCurrency(position.costBasisUsd)}
+                        <span>
+                          Avg{" "}
+                          {formatPredictionMarketPrice(
+                            position.averageEntryPrice,
+                          )}
+                        </span>
+                      </span>
+                      <span>
+                        {formatNullableCurrency(
+                          position.currentEstimatedValueUsd,
+                        )}
+                        <span>
+                          Price{" "}
+                          {formatPredictionMarketPrice(position.currentPrice)}
+                        </span>
+                      </span>
+                      <span>
+                        {formatNullableCurrency(position.unrealizedPnlUsd)}
+                        <span>
+                          Realized{" "}
+                          {formatNullableCurrency(position.realizedPnlUsd)}
+                        </span>
+                      </span>
+                      <span className="status-stack">
+                        <StatusChip
+                          label={position.resolutionStatus}
+                          tone={getPredictionMarketPositionTone(
+                            position.status,
+                          )}
+                        />
+                        {position.warnings.length > 0 && (
+                          <StatusChip label="warnings" tone="warn" />
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
