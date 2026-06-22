@@ -1,8 +1,16 @@
 import unittest
+from unittest.mock import patch
 
 from app.main import app
 from app.schemas import CreateTradeCallRequest
-from app.trade_calls import build_trade_call
+from app.trade_calls import (
+    MemoryTradeCallStore,
+    PostgresTradeCallStore,
+    build_trade_call,
+    create_trade_call,
+    get_trade_call,
+    list_trade_calls,
+)
 from fastapi.testclient import TestClient
 
 PLATFORM_ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
@@ -111,3 +119,126 @@ class TradeCallTests(unittest.TestCase):
             created["run_id"],
             {trade_call["run_id"] for trade_call in list_response.json()},
         )
+
+    def test_memory_store_round_trips_trade_call(self) -> None:
+        store = MemoryTradeCallStore()
+        request = CreateTradeCallRequest(ticker="NVDA")
+
+        created = create_trade_call(PLATFORM_ACCOUNT_ID, request, store=store)
+        listed = list_trade_calls(PLATFORM_ACCOUNT_ID, store=store)
+        fetched = get_trade_call(PLATFORM_ACCOUNT_ID, created.run_id, store=store)
+
+        self.assertEqual(fetched.run_id, created.run_id)
+        self.assertEqual([trade_call.run_id for trade_call in listed], [created.run_id])
+
+
+class PostgresTradeCallStoreTests(unittest.TestCase):
+    def test_create_uses_decision_runs_for_verified_trade_calls(self) -> None:
+        state: dict[str, object] = {"runs": {}, "executed": []}
+        store = PostgresTradeCallStore("postgresql://db/stakes")
+
+        with patch("app.trade_calls.psycopg.connect", _connect_stub(state)):
+            created = create_trade_call(
+                PLATFORM_ACCOUNT_ID,
+                CreateTradeCallRequest(ticker="NVDA"),
+                store=store,
+            )
+            fetched = get_trade_call(PLATFORM_ACCOUNT_ID, created.run_id, store=store)
+            listed = list_trade_calls(PLATFORM_ACCOUNT_ID, store=store)
+
+        self.assertEqual(fetched.run_id, created.run_id)
+        self.assertEqual([trade_call.run_id for trade_call in listed], [created.run_id])
+
+        insert_params = [
+            params
+            for query, params in state["executed"]
+            if "insert into decision_runs" in query.lower()
+        ][0]
+        self.assertEqual(insert_params["id"], created.run_id)
+        self.assertEqual(insert_params["platform_account_id"], PLATFORM_ACCOUNT_ID)
+        self.assertEqual(insert_params["status"], "approved")
+        self.assertEqual(insert_params["credential_source"], "none")
+        self.assertEqual(
+            insert_params["input_snapshot"].obj["request"]["ticker"],
+            "NVDA",
+        )
+        self.assertEqual(
+            insert_params["decision_payload"].obj["trade_call"]["run_id"],
+            created.run_id,
+        )
+
+
+class _CursorStub:
+    def __init__(self, state: dict[str, object]) -> None:
+        self.state = state
+        self._rows: list[tuple[dict[str, object]]] = []
+
+    def __enter__(self) -> "_CursorStub":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def execute(self, query: str, params: object = None) -> None:
+        self.state["executed"].append((query, params))
+        normalized = " ".join(query.lower().split())
+        runs = self.state["runs"]
+
+        if "insert into decision_runs" in normalized:
+            assert isinstance(params, dict)
+            runs[params["id"]] = params["decision_payload"].obj
+            self._rows = []
+            return
+
+        if (
+            normalized.startswith("select decision_payload")
+            and "where platform_account_id = %s and id = %s" in normalized
+        ):
+            platform_account_id, run_id = params
+            payload = runs.get(run_id)
+            if payload is not None:
+                trade_call = payload["trade_call"]
+                if trade_call["platform_account_id"] == platform_account_id:
+                    self._rows = [(payload,)]
+                    return
+            self._rows = []
+            return
+
+        if (
+            normalized.startswith("select decision_payload")
+            and "where platform_account_id = %s" in normalized
+        ):
+            platform_account_id = params[0]
+            self._rows = [
+                (payload,)
+                for payload in runs.values()
+                if payload["trade_call"]["platform_account_id"] == platform_account_id
+            ]
+            return
+
+    def fetchone(self) -> tuple[dict[str, object]] | None:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[tuple[dict[str, object]]]:
+        return self._rows
+
+
+class _ConnectionStub:
+    def __init__(self, state: dict[str, object]) -> None:
+        self.state = state
+
+    def __enter__(self) -> "_ConnectionStub":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def cursor(self) -> _CursorStub:
+        return _CursorStub(self.state)
+
+
+def _connect_stub(state: dict[str, object]):
+    def connect(*_args: object, **_kwargs: object) -> _ConnectionStub:
+        return _ConnectionStub(state)
+
+    return connect

@@ -3,10 +3,13 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal, Protocol
 
+import psycopg
 from fastapi import HTTPException
+from psycopg.types.json import Jsonb
 
+from app.config import settings
 from app.operations import get_risk_policy
 from app.schemas import (
     CreateTradeCallRequest,
@@ -26,6 +29,23 @@ from app.schemas import (
 from app.strategies import normalize_strategy_symbol, validate_asset
 
 TradeCallFinal = Literal["BUY_CALL", "SELL_CALL", "NO_TRADE", "DATA_REJECTED"]
+DecisionRunStatus = Literal["queued", "running", "approved", "rejected", "failed"]
+
+
+class TradeCallRepository(Protocol):
+    def upsert(
+        self,
+        response: TradeCallResponse,
+        request: CreateTradeCallRequest,
+    ) -> None: ...
+
+    def list(self, platform_account_id: str) -> list[TradeCallResponse]: ...
+
+    def get(
+        self,
+        platform_account_id: str,
+        run_id: str,
+    ) -> TradeCallResponse | None: ...
 
 
 @dataclass(frozen=True)
@@ -135,7 +155,11 @@ class MemoryTradeCallStore:
     def __init__(self) -> None:
         self.runs: dict[str, TradeCallResponse] = {}
 
-    def upsert(self, response: TradeCallResponse) -> None:
+    def upsert(
+        self,
+        response: TradeCallResponse,
+        _request: CreateTradeCallRequest,
+    ) -> None:
         self.runs[response.run_id] = response
 
     def list(self, platform_account_id: str) -> list[TradeCallResponse]:
@@ -156,39 +180,207 @@ class MemoryTradeCallStore:
         return run
 
 
-_TRADE_CALL_STORE = MemoryTradeCallStore()
+class PostgresTradeCallStore:
+    """Postgres-backed verified trade-call store using decision_runs."""
+
+    def __init__(self, database_url: str) -> None:
+        self.database_url = database_url
+
+    def upsert(
+        self,
+        response: TradeCallResponse,
+        request: CreateTradeCallRequest,
+    ) -> None:
+        row = _decision_run_row(response, request)
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into decision_runs (
+                      id,
+                      platform_account_id,
+                      supabase_user_id,
+                      supabase_profile_id,
+                      connected_broker_account_id,
+                      broker_credential_id,
+                      credential_source,
+                      automation_deployment_id,
+                      strategy_version_id,
+                      status,
+                      signal_time,
+                      input_snapshot,
+                      decision_payload,
+                      created_at
+                    )
+                    values (
+                      %(id)s,
+                      %(platform_account_id)s,
+                      %(supabase_user_id)s,
+                      %(supabase_profile_id)s,
+                      %(connected_broker_account_id)s,
+                      %(broker_credential_id)s,
+                      %(credential_source)s,
+                      %(automation_deployment_id)s,
+                      %(strategy_version_id)s,
+                      %(status)s,
+                      %(signal_time)s,
+                      %(input_snapshot)s,
+                      %(decision_payload)s,
+                      %(created_at)s
+                    )
+                    on conflict (id) do update
+                    set status = excluded.status,
+                        signal_time = excluded.signal_time,
+                        input_snapshot = excluded.input_snapshot,
+                        decision_payload = excluded.decision_payload
+                    """,
+                    row,
+                )
+
+    def list(self, platform_account_id: str) -> list[TradeCallResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select decision_payload
+                    from decision_runs
+                    where platform_account_id = %s
+                      and decision_payload->>'kind' = 'verified_trade_call'
+                    order by created_at desc, id desc
+                    """,
+                    (platform_account_id,),
+                )
+                rows = cursor.fetchall()
+        return [_trade_call_from_decision_payload(row[0]) for row in rows]
+
+    def get(self, platform_account_id: str, run_id: str) -> TradeCallResponse | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select decision_payload
+                    from decision_runs
+                    where platform_account_id = %s
+                      and id = %s
+                      and decision_payload->>'kind' = 'verified_trade_call'
+                    """,
+                    (platform_account_id, run_id),
+                )
+                row = cursor.fetchone()
+        if row is None:
+            return None
+        return _trade_call_from_decision_payload(row[0])
+
+    def _connect(self) -> psycopg.Connection:
+        return psycopg.connect(self.database_url, connect_timeout=2)
+
+
+_memory_trade_call_store = MemoryTradeCallStore()
+_postgres_trade_call_store: PostgresTradeCallStore | None = None
+
+
+def default_trade_call_store() -> TradeCallRepository:
+    if settings.trade_call_store == "memory":
+        return _memory_trade_call_store
+    if settings.trade_call_store != "postgres":
+        raise RuntimeError("STAKES_TRADE_CALL_STORE must be memory or postgres")
+
+    global _postgres_trade_call_store
+    if _postgres_trade_call_store is None:
+        _postgres_trade_call_store = PostgresTradeCallStore(settings.database_url)
+    return _postgres_trade_call_store
+
+
+def _active_store(store: TradeCallRepository | None) -> TradeCallRepository:
+    return store or default_trade_call_store()
 
 
 def create_trade_call(
     platform_account_id: str,
     request: CreateTradeCallRequest,
     *,
-    store: MemoryTradeCallStore | None = None,
+    store: TradeCallRepository | None = None,
 ) -> TradeCallResponse:
-    active_store = store or _TRADE_CALL_STORE
+    active_store = _active_store(store)
     response = build_trade_call(platform_account_id, request)
-    active_store.upsert(response)
+    active_store.upsert(response, request)
     return response
 
 
 def list_trade_calls(
     platform_account_id: str,
     *,
-    store: MemoryTradeCallStore | None = None,
+    store: TradeCallRepository | None = None,
 ) -> list[TradeCallResponse]:
-    return (store or _TRADE_CALL_STORE).list(platform_account_id)
+    return _active_store(store).list(platform_account_id)
 
 
 def get_trade_call(
     platform_account_id: str,
     run_id: str,
     *,
-    store: MemoryTradeCallStore | None = None,
+    store: TradeCallRepository | None = None,
 ) -> TradeCallResponse:
-    response = (store or _TRADE_CALL_STORE).get(platform_account_id, run_id)
+    response = _active_store(store).get(platform_account_id, run_id)
     if response is None:
         raise HTTPException(status_code=404, detail="TRADE_CALL_NOT_FOUND")
     return response
+
+
+def _decision_run_row(
+    response: TradeCallResponse,
+    request: CreateTradeCallRequest,
+) -> dict[str, object]:
+    return {
+        "id": response.run_id,
+        "platform_account_id": response.platform_account_id,
+        "supabase_user_id": None,
+        "supabase_profile_id": None,
+        "connected_broker_account_id": None,
+        "broker_credential_id": None,
+        "credential_source": "none",
+        "automation_deployment_id": None,
+        "strategy_version_id": None,
+        "status": _decision_run_status(response),
+        "signal_time": _parse_timestamp(response.as_of),
+        "input_snapshot": Jsonb(
+            {
+                "kind": "verified_trade_call",
+                "request": request.model_dump(mode="json"),
+            }
+        ),
+        "decision_payload": Jsonb(_decision_payload(response)),
+        "created_at": _parse_timestamp(response.created_at),
+    }
+
+
+def _decision_payload(response: TradeCallResponse) -> dict[str, Any]:
+    return {
+        "kind": "verified_trade_call",
+        "trade_call": response.model_dump(mode="json"),
+    }
+
+
+def _trade_call_from_decision_payload(
+    payload: dict[str, Any],
+) -> TradeCallResponse:
+    return TradeCallResponse.model_validate(payload["trade_call"])
+
+
+def _decision_run_status(response: TradeCallResponse) -> DecisionRunStatus:
+    if response.status == "queued":
+        return "queued"
+    if response.status == "running":
+        return "running"
+    if response.status == "failed":
+        return "failed"
+    if response.final_call in {"BUY_CALL", "SELL_CALL"}:
+        return "approved"
+    return "rejected"
+
+
+def _parse_timestamp(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 def build_trade_call(
