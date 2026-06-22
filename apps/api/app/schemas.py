@@ -325,6 +325,48 @@ class PredictionMarketIntegrationSetupResponse(BaseModel):
     limitations: list[str]
 
 
+PredictionMarketStatus = Literal["open", "closed", "resolved"]
+PredictionMarketDataStatus = Literal["fresh", "stale", "incomplete", "missing"]
+
+
+class PredictionMarketOutcomeResponse(BaseModel):
+    outcome_token_id: str
+    label: str
+    price: float | None
+
+
+class PredictionMarketSearchResultResponse(BaseModel):
+    provider: Literal["polymarket"]
+    event_id: str
+    event_slug: str
+    event_title: str
+    market_id: str
+    market_slug: str
+    market_question: str
+    condition_id: str
+    status: PredictionMarketStatus
+    category: str
+    tags: list[str]
+    volume_usd: float
+    liquidity_usd: float
+    close_time: str | None
+    resolution_source: str | None
+    outcomes: list[PredictionMarketOutcomeResponse]
+    data_status: PredictionMarketDataStatus
+    last_synced_at: str
+
+
+class PredictionMarketSearchResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    query: str
+    status: PredictionMarketStatus | None
+    source: Literal["static_sample"]
+    raw_payload_stored: Literal[False]
+    generated_at: str
+    markets: list[PredictionMarketSearchResultResponse]
+
+
 class BrokerIntegrationSetupResponse(BaseModel):
     provider: Literal["alpaca", "schwab", "robinhood"]
     label: str

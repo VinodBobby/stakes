@@ -21,6 +21,9 @@ import type {
   PortfolioSnapshot,
   PredictionMarketCapability,
   PredictionMarketIntegrationSetup,
+  PredictionMarketSearchResponse,
+  PredictionMarketSearchResult,
+  PredictionMarketStatus,
   ProviderRequestMetadata,
   PortfolioHolding,
   ProfileType,
@@ -2555,6 +2558,8 @@ export default function Home() {
   ] = useState<PredictionMarketIntegrationSetup[]>(
     defaultPredictionMarketIntegrationSetups,
   );
+  const [predictionMarketSearchState, setPredictionMarketSearchState] =
+    useState<PredictionMarketSearchResponse | null>(null);
   const [accountPortfolioSnapshotsState, setAccountPortfolioSnapshotsState] =
     useState<PortfolioSnapshot[]>([]);
   const [accountBacktestsState, setAccountBacktestsState] = useState<Backtest[]>(
@@ -2611,6 +2616,9 @@ export default function Home() {
       const predictionMarketIntegrationsRequest = stakesApi
         .predictionMarketIntegrations(token)
         .catch(() => defaultPredictionMarketIntegrationSetups);
+      const predictionMarketSearchRequest = stakesApi
+        .predictionMarketSearch(accountId, { limit: 8 }, token)
+        .catch(() => null);
       const brokerCredentialsRequest = stakesApi
         .brokerCredentials(accountId, token)
         .catch(() => [] as BrokerCredential[]);
@@ -2623,6 +2631,7 @@ export default function Home() {
         connectedAccountRows,
         brokerIntegrationRows,
         predictionMarketIntegrationRows,
+        predictionMarketSearchRows,
         brokerCredentialRows,
         currentPortfolio,
         portfolioSnapshotRows,
@@ -2646,6 +2655,7 @@ export default function Home() {
         stakesApi.connectedAccounts(accountId, token),
         brokerIntegrationsRequest,
         predictionMarketIntegrationsRequest,
+        predictionMarketSearchRequest,
         brokerCredentialsRequest,
         stakesApi.currentPortfolio(accountId, token),
         stakesApi.portfolioSnapshots(accountId, token),
@@ -2672,6 +2682,7 @@ export default function Home() {
       );
       setBrokerIntegrationSetups(brokerIntegrationRows);
       setPredictionMarketIntegrationSetups(predictionMarketIntegrationRows);
+      setPredictionMarketSearchState(predictionMarketSearchRows);
       setAccountBrokerCredentialsState(brokerCredentialRows);
       setAccountPortfolioSnapshotsState(portfolioSnapshotRows);
       setStrategies(strategyRows as Strategy[]);
@@ -2701,6 +2712,7 @@ export default function Home() {
       setAccountUsers([]);
       setAccountConnectedAccountsState([]);
       setPredictionMarketIntegrationSetups(defaultPredictionMarketIntegrationSetups);
+      setPredictionMarketSearchState(null);
       setAccountBrokerCredentialsState([]);
       setAccountPortfolioSnapshotsState([]);
       setStrategies([]);
@@ -3329,6 +3341,19 @@ export default function Home() {
     setStrategies([]);
     setAccountTradeCallsState([]);
     setAccountBrokerCredentialsState([]);
+  }
+
+  async function searchPredictionMarkets(
+    query: string,
+    status: PredictionMarketStatus | null,
+  ) {
+    if (!activeAccount) return;
+    const response = await stakesApi.predictionMarketSearch(
+      activeAccount.id,
+      { query: query.trim(), status, limit: 8 },
+      sessionToken,
+    );
+    setPredictionMarketSearchState(response);
   }
 
   async function createSingleStockStrategy(input: SingleStockBuilderInput) {
@@ -4025,7 +4050,10 @@ export default function Home() {
               )}
               {activeScreenId === "prediction-markets" && (
                 <PredictionMarketsScreen
+                  account={activeAccount}
                   integrationSetups={predictionMarketIntegrationSetups}
+                  onSearch={searchPredictionMarkets}
+                  searchResponse={predictionMarketSearchState}
                 />
               )}
               {activeScreenId === "strategy-registry" && (
@@ -10388,20 +10416,72 @@ function PortfolioSnapshotsScreen({
   );
 }
 
+function formatPredictionMarketPrice(price: number | null) {
+  if (price === null) {
+    return "n/a";
+  }
+  return `${Math.round(price * 100)}c`;
+}
+
+function getPredictionMarketStatusTone(
+  status: PredictionMarketSearchResult["status"],
+): "neutral" | "good" | "warn" {
+  if (status === "open") {
+    return "good";
+  }
+  if (status === "resolved") {
+    return "warn";
+  }
+  return "neutral";
+}
+
 function PredictionMarketsScreen({
+  account,
   integrationSetups,
+  onSearch,
+  searchResponse,
 }: {
+  account?: PlatformAccountView;
   integrationSetups: PredictionMarketIntegrationSetup[];
+  onSearch: (
+    query: string,
+    status: PredictionMarketStatus | null,
+  ) => Promise<void>;
+  searchResponse: PredictionMarketSearchResponse | null;
 }) {
+  const [query, setQuery] = useState(searchResponse?.query ?? "");
+  const [statusFilter, setStatusFilter] = useState<
+    PredictionMarketStatus | "all"
+  >(searchResponse?.status ?? "all");
+  const [isSearching, setIsSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
   const polymarketSetup =
     integrationSetups.find((setup) => setup.provider === "polymarket") ??
     defaultPredictionMarketIntegrationSetups[0];
+  const markets = searchResponse?.markets ?? [];
   const executionTone =
     polymarketSetup.executionStatus === "enabled"
       ? "good"
       : polymarketSetup.executionStatus === "read_only"
         ? "warn"
         : "danger";
+
+  async function submitSearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setIsSearching(true);
+    setSearchError("");
+    try {
+      await onSearch(query, statusFilter === "all" ? null : statusFilter);
+    } catch (error) {
+      setSearchError(
+        error instanceof Error
+          ? error.message
+          : "Unable to search prediction markets.",
+      );
+    } finally {
+      setIsSearching(false);
+    }
+  }
 
   return (
     <div className="stack">
@@ -10421,6 +10501,7 @@ function PredictionMarketsScreen({
               tone={executionTone}
             />
             <StatusChip label={polymarketSetup.label} tone="neutral" />
+            {account && <StatusChip label={account.name} tone="neutral" />}
           </div>
         </div>
         <div className="metric-grid">
@@ -10441,6 +10522,107 @@ function PredictionMarketsScreen({
             value={`${polymarketSetup.capabilities.length}`}
           />
         </div>
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Market Discovery</h3>
+            <p className="body-copy">
+              Search static sample markets through the account-scoped API. Live
+              Polymarket data ingestion and persistence are separate follow-up
+              slices.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={searchResponse?.source ?? "static_sample"}
+              tone="neutral"
+            />
+            <StatusChip
+              label={
+                searchResponse?.rawPayloadStored
+                  ? "Raw payload stored"
+                  : "Metadata only"
+              }
+              tone="good"
+            />
+          </div>
+        </div>
+        <form className="credential-form" onSubmit={submitSearch}>
+          <label>
+            Search
+            <input
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="fed, AI, inflation, crypto"
+              value={query}
+            />
+          </label>
+          <label>
+            Status
+            <select
+              onChange={(event) =>
+                setStatusFilter(
+                  event.target.value as PredictionMarketStatus | "all",
+                )
+              }
+              value={statusFilter}
+            >
+              <option value="all">All</option>
+              <option value="open">Open</option>
+              <option value="closed">Closed</option>
+              <option value="resolved">Resolved</option>
+            </select>
+          </label>
+          <div className="action-row">
+            <button disabled={isSearching} type="submit">
+              {isSearching ? "Searching..." : "Search markets"}
+            </button>
+          </div>
+        </form>
+        {searchError && (
+          <div className="form-status">Search failed: {searchError}</div>
+        )}
+        {markets.length === 0 ? (
+          <EmptyState label="No prediction markets matched the current filters." />
+        ) : (
+          <div className="table compact">
+            <div className="table-row table-head">
+              <span>Market</span>
+              <span>Category</span>
+              <span>Outcomes</span>
+              <span>Liquidity</span>
+              <span>Status</span>
+            </div>
+            {markets.map((market) => (
+              <div className="table-row" key={market.marketId}>
+                <span>
+                  <strong>{market.marketQuestion}</strong>
+                  <span>{market.eventTitle}</span>
+                </span>
+                <span>{market.category}</span>
+                <span>
+                  {market.outcomes
+                    .map(
+                      (outcome) =>
+                        `${outcome.label} ${formatPredictionMarketPrice(
+                          outcome.price,
+                        )}`,
+                    )
+                    .join(" / ")}
+                </span>
+                <span>{formatCurrency(market.liquidityUsd)}</span>
+                <span className="status-stack">
+                  <StatusChip
+                    label={market.status}
+                    tone={getPredictionMarketStatusTone(market.status)}
+                  />
+                  <StatusChip label={market.dataStatus} tone="neutral" />
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="surface">

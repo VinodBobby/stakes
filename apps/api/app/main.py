@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.audit_events import list_audit_events
@@ -72,6 +72,7 @@ from app.portfolio import (
 from app.prediction_market_integrations import (
     list_prediction_market_integration_setups,
 )
+from app.prediction_markets import search_prediction_markets
 from app.rbac import Role, require_account_access, require_account_role
 from app.robinhood_crypto import discover_robinhood_crypto_accounts
 from app.schemas import (
@@ -113,6 +114,7 @@ from app.schemas import (
     PlatformAccountResponse,
     PortfolioSnapshotResponse,
     PredictionMarketIntegrationSetupResponse,
+    PredictionMarketSearchResponse,
     ProviderRequestResponse,
     ReadinessResponse,
     RetentionPolicyResponse,
@@ -346,6 +348,28 @@ def prediction_market_integrations() -> (
     list[PredictionMarketIntegrationSetupResponse]
 ):
     return list_prediction_market_integration_setups()
+
+
+@app.get(
+    "/accounts/{platform_account_id}/prediction-markets/search",
+    response_model=PredictionMarketSearchResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def prediction_market_search(
+    platform_account_id: str,
+    query: str = "",
+    prediction_market_status: Literal["open", "closed", "resolved"] | None = Query(
+        default=None,
+        alias="status",
+    ),
+    limit: int = Query(default=10, ge=1, le=25),
+) -> PredictionMarketSearchResponse:
+    return search_prediction_markets(
+        platform_account_id=platform_account_id,
+        query=query,
+        status=prediction_market_status,
+        limit=limit,
+    )
 
 
 @app.post(

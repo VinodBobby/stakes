@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+from app.schemas import (
+    PredictionMarketOutcomeResponse,
+    PredictionMarketSearchResponse,
+    PredictionMarketSearchResultResponse,
+    PredictionMarketStatus,
+)
+
+SAMPLE_MARKET_SYNCED_AT = "2026-06-22T12:00:00Z"
+
+
+_SAMPLE_MARKETS: list[PredictionMarketSearchResultResponse] = [
+    PredictionMarketSearchResultResponse(
+        provider="polymarket",
+        event_id="evt-fed-september-2026",
+        event_slug="fed-september-2026",
+        event_title="Federal Reserve policy path",
+        market_id="mkt-fed-cut-september-2026",
+        market_slug="fed-cut-september-2026",
+        market_question="Will the Fed cut rates by September 2026?",
+        condition_id="cond-fed-cut-september-2026",
+        status="open",
+        category="Macro",
+        tags=["rates", "federal-reserve", "macro"],
+        volume_usd=2450000.0,
+        liquidity_usd=185000.0,
+        close_time="2026-09-16T20:00:00Z",
+        resolution_source="Federal Reserve target rate announcement",
+        outcomes=[
+            PredictionMarketOutcomeResponse(
+                outcome_token_id="yes-fed-cut-september-2026",
+                label="Yes",
+                price=0.42,
+            ),
+            PredictionMarketOutcomeResponse(
+                outcome_token_id="no-fed-cut-september-2026",
+                label="No",
+                price=0.58,
+            ),
+        ],
+        data_status="fresh",
+        last_synced_at=SAMPLE_MARKET_SYNCED_AT,
+    ),
+    PredictionMarketSearchResultResponse(
+        provider="polymarket",
+        event_id="evt-ai-chip-exports-2026",
+        event_slug="ai-chip-exports-2026",
+        event_title="AI chip export restrictions",
+        market_id="mkt-new-ai-chip-export-rule-2026",
+        market_slug="new-ai-chip-export-rule-2026",
+        market_question="Will the US announce new AI chip export restrictions in 2026?",
+        condition_id="cond-new-ai-chip-export-rule-2026",
+        status="open",
+        category="Technology",
+        tags=["ai", "semiconductors", "policy"],
+        volume_usd=980000.0,
+        liquidity_usd=76000.0,
+        close_time="2026-12-31T23:59:59Z",
+        resolution_source="Official US government publication",
+        outcomes=[
+            PredictionMarketOutcomeResponse(
+                outcome_token_id="yes-ai-chip-export-rule-2026",
+                label="Yes",
+                price=0.36,
+            ),
+            PredictionMarketOutcomeResponse(
+                outcome_token_id="no-ai-chip-export-rule-2026",
+                label="No",
+                price=0.64,
+            ),
+        ],
+        data_status="fresh",
+        last_synced_at=SAMPLE_MARKET_SYNCED_AT,
+    ),
+    PredictionMarketSearchResultResponse(
+        provider="polymarket",
+        event_id="evt-eth-etf-flows-2026",
+        event_slug="eth-etf-flows-2026",
+        event_title="Ethereum ETF flows",
+        market_id="mkt-eth-etf-10b-inflows-2026",
+        market_slug="eth-etf-10b-inflows-2026",
+        market_question="Will spot ETH ETFs see at least $10B net inflows in 2026?",
+        condition_id="cond-eth-etf-10b-inflows-2026",
+        status="open",
+        category="Crypto",
+        tags=["ethereum", "etf", "flows"],
+        volume_usd=1320000.0,
+        liquidity_usd=92000.0,
+        close_time="2026-12-31T23:59:59Z",
+        resolution_source="Issuer and exchange-reported ETF flow data",
+        outcomes=[
+            PredictionMarketOutcomeResponse(
+                outcome_token_id="yes-eth-etf-10b-inflows-2026",
+                label="Yes",
+                price=0.51,
+            ),
+            PredictionMarketOutcomeResponse(
+                outcome_token_id="no-eth-etf-10b-inflows-2026",
+                label="No",
+                price=0.49,
+            ),
+        ],
+        data_status="fresh",
+        last_synced_at=SAMPLE_MARKET_SYNCED_AT,
+    ),
+    PredictionMarketSearchResultResponse(
+        provider="polymarket",
+        event_id="evt-cpi-may-2026",
+        event_slug="cpi-may-2026",
+        event_title="US CPI inflation",
+        market_id="mkt-may-2026-cpi-above-3",
+        market_slug="may-2026-cpi-above-3",
+        market_question=(
+            "Will US headline CPI for May 2026 be above 3.0% year over year?"
+        ),
+        condition_id="cond-may-2026-cpi-above-3",
+        status="resolved",
+        category="Macro",
+        tags=["inflation", "cpi", "macro"],
+        volume_usd=710000.0,
+        liquidity_usd=0.0,
+        close_time="2026-06-10T12:30:00Z",
+        resolution_source="Bureau of Labor Statistics CPI release",
+        outcomes=[
+            PredictionMarketOutcomeResponse(
+                outcome_token_id="yes-may-2026-cpi-above-3",
+                label="Yes",
+                price=1.0,
+            ),
+            PredictionMarketOutcomeResponse(
+                outcome_token_id="no-may-2026-cpi-above-3",
+                label="No",
+                price=0.0,
+            ),
+        ],
+        data_status="stale",
+        last_synced_at=SAMPLE_MARKET_SYNCED_AT,
+    ),
+]
+
+
+def search_prediction_markets(
+    platform_account_id: str,
+    query: str = "",
+    status: PredictionMarketStatus | None = None,
+    limit: int = 10,
+) -> PredictionMarketSearchResponse:
+    normalized_query = query.strip()
+    markets = _filter_markets(normalized_query, status)
+    bounded_limit = max(1, min(limit, 25))
+    return PredictionMarketSearchResponse(
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        query=normalized_query,
+        status=status,
+        source="static_sample",
+        raw_payload_stored=False,
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        markets=markets[:bounded_limit],
+    )
+
+
+def _filter_markets(
+    query: str,
+    status: PredictionMarketStatus | None,
+) -> list[PredictionMarketSearchResultResponse]:
+    query_key = query.lower()
+    results = _SAMPLE_MARKETS
+    if status:
+        results = [market for market in results if market.status == status]
+    if query_key:
+        results = [
+            market
+            for market in results
+            if query_key in _market_search_text(market)
+        ]
+    return sorted(
+        results,
+        key=lambda market: (market.status != "open", -market.liquidity_usd),
+    )
+
+
+def _market_search_text(market: PredictionMarketSearchResultResponse) -> str:
+    return " ".join(
+        [
+            market.event_title,
+            market.market_question,
+            market.category,
+            *market.tags,
+        ]
+    ).lower()

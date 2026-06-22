@@ -29,6 +29,8 @@ import type {
   PaperOrderPreview,
   PortfolioSnapshot,
   PredictionMarketIntegrationSetup,
+  PredictionMarketSearchResponse,
+  PredictionMarketStatus,
   SingleStockDecision,
   StrategyComparisonItem,
   StrategyVersion,
@@ -402,6 +404,33 @@ export const stakesApi = {
       "/prediction-market-integrations",
       { token },
     ),
+  predictionMarketSearch: (
+    accountId: string,
+    params: {
+      query?: string;
+      status?: PredictionMarketStatus | null;
+      limit?: number;
+    } = {},
+    token?: string | null,
+  ) => {
+    const searchParams = new URLSearchParams();
+    if (params.query) {
+      searchParams.set("query", params.query);
+    }
+    if (params.status) {
+      searchParams.set("status", params.status);
+    }
+    if (params.limit) {
+      searchParams.set("limit", String(params.limit));
+    }
+    const queryString = searchParams.toString();
+    return apiFetch<PredictionMarketSearchResponse>(
+      `/accounts/${accountId}/prediction-markets/search${
+        queryString ? `?${queryString}` : ""
+      }`,
+      { token },
+    );
+  },
   brokerCredentials: (accountId: string, token?: string | null) =>
     apiFetch<BrokerCredential[]>(
       `/accounts/${accountId}/broker-credentials`,

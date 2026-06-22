@@ -491,6 +491,70 @@ export type PredictionMarketIntegrationSetup = z.infer<
   typeof PredictionMarketIntegrationSetupSchema
 >;
 
+export const PredictionMarketStatusSchema = z.enum([
+  "open",
+  "closed",
+  "resolved",
+]);
+export type PredictionMarketStatus = z.infer<typeof PredictionMarketStatusSchema>;
+
+export const PredictionMarketDataStatusSchema = z.enum([
+  "fresh",
+  "stale",
+  "incomplete",
+  "missing",
+]);
+export type PredictionMarketDataStatus = z.infer<
+  typeof PredictionMarketDataStatusSchema
+>;
+
+export const PredictionMarketOutcomeSchema = z.object({
+  outcomeTokenId: z.string().min(1),
+  label: z.string().min(1),
+  price: z.number().min(0).max(1).nullable(),
+});
+export type PredictionMarketOutcome = z.infer<
+  typeof PredictionMarketOutcomeSchema
+>;
+
+export const PredictionMarketSearchResultSchema = z.object({
+  provider: PredictionMarketVenueProviderSchema,
+  eventId: z.string().min(1),
+  eventSlug: z.string().min(1),
+  eventTitle: z.string().min(1),
+  marketId: z.string().min(1),
+  marketSlug: z.string().min(1),
+  marketQuestion: z.string().min(1),
+  conditionId: z.string().min(1),
+  status: PredictionMarketStatusSchema,
+  category: z.string().min(1),
+  tags: z.array(z.string().min(1)),
+  volumeUsd: z.number().nonnegative(),
+  liquidityUsd: z.number().nonnegative(),
+  closeTime: z.string().datetime().nullable(),
+  resolutionSource: z.string().min(1).nullable(),
+  outcomes: z.array(PredictionMarketOutcomeSchema).min(1),
+  dataStatus: PredictionMarketDataStatusSchema,
+  lastSyncedAt: z.string().datetime(),
+});
+export type PredictionMarketSearchResult = z.infer<
+  typeof PredictionMarketSearchResultSchema
+>;
+
+export const PredictionMarketSearchResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  query: z.string(),
+  status: PredictionMarketStatusSchema.nullable(),
+  source: z.literal("static_sample"),
+  rawPayloadStored: z.literal(false),
+  generatedAt: z.string().datetime(),
+  markets: z.array(PredictionMarketSearchResultSchema),
+});
+export type PredictionMarketSearchResponse = z.infer<
+  typeof PredictionMarketSearchResponseSchema
+>;
+
 export const BrokerIntegrationSetupSchema = z.object({
   provider: BrokerProviderSchema,
   label: z.string().min(1),
