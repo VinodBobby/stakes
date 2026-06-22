@@ -896,6 +896,28 @@ export const TradeCallSchema = z.object({
 });
 export type TradeCall = z.infer<typeof TradeCallSchema>;
 
+export const TradeCallQueuedSchema = z.object({
+  runId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  ticker: z.string().min(1),
+  timeframe: z.literal("swing"),
+  status: z.literal("queued"),
+  jobId: z.string().min(1),
+  queueName: z.string().min(1),
+  requestKey: z.string().min(1),
+  traceId: z.string().min(1),
+  createdAt: z.string().datetime(),
+});
+export type TradeCallQueued = z.infer<typeof TradeCallQueuedSchema>;
+
+export const TradeCallCreateResponseSchema = z.union([
+  TradeCallSchema,
+  TradeCallQueuedSchema,
+]);
+export type TradeCallCreateResponse = z.infer<
+  typeof TradeCallCreateResponseSchema
+>;
+
 export const JobStatusSchema = z.enum([
   "queued",
   "running",

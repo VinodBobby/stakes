@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import json
 import math
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
 import psycopg
+import redis
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
 from app.audit_events import AuditEventRepository, record_audit_event
+from app.auth import get_current_auth_context
 from app.config import settings
 from app.decisions import SingleStockDecisionSignal, build_single_stock_decision
 from app.operations import get_risk_policy
@@ -23,6 +27,7 @@ from app.schemas import (
     TradeCallAgentOutputResponse,
     TradeCallEntryZoneResponse,
     TradeCallPromptActionResponse,
+    TradeCallQueuedResponse,
     TradeCallResponse,
     TradeCallRiskRewardResponse,
     TradeCallScoreBreakdownResponse,
@@ -56,6 +61,10 @@ class TradeCallRepository(Protocol):
         platform_account_id: str,
         run_id: str,
     ) -> TradeCallResponse | None: ...
+
+
+class TradeCallQueueProducer(Protocol):
+    def enqueue(self, queue_name: str, envelope: dict[str, Any]) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -190,6 +199,14 @@ class MemoryTradeCallStore:
         return run
 
 
+class MemoryTradeCallQueueProducer:
+    def __init__(self) -> None:
+        self.items: list[tuple[str, dict[str, Any]]] = []
+
+    def enqueue(self, queue_name: str, envelope: dict[str, Any]) -> None:
+        self.items.append((queue_name, envelope))
+
+
 class PostgresTradeCallStore:
     """Postgres-backed verified trade-call store using decision_runs."""
 
@@ -285,8 +302,18 @@ class PostgresTradeCallStore:
         return psycopg.connect(self.database_url, connect_timeout=2)
 
 
+class RedisTradeCallQueueProducer:
+    def __init__(self, redis_url: str) -> None:
+        self.redis_url = redis_url
+
+    def enqueue(self, queue_name: str, envelope: dict[str, Any]) -> None:
+        client = redis.Redis.from_url(self.redis_url, decode_responses=True)
+        client.rpush(queue_name, json.dumps(envelope, sort_keys=True))
+
+
 _memory_trade_call_store = MemoryTradeCallStore()
 _postgres_trade_call_store: PostgresTradeCallStore | None = None
+_redis_trade_call_queue_producer: RedisTradeCallQueueProducer | None = None
 
 
 def default_trade_call_store() -> TradeCallRepository:
@@ -301,8 +328,47 @@ def default_trade_call_store() -> TradeCallRepository:
     return _postgres_trade_call_store
 
 
+def default_trade_call_queue_producer() -> TradeCallQueueProducer:
+    global _redis_trade_call_queue_producer
+    if _redis_trade_call_queue_producer is None:
+        _redis_trade_call_queue_producer = RedisTradeCallQueueProducer(
+            settings.redis_url,
+        )
+    return _redis_trade_call_queue_producer
+
+
 def _active_store(store: TradeCallRepository | None) -> TradeCallRepository:
     return store or default_trade_call_store()
+
+
+def _active_queue_producer(
+    producer: TradeCallQueueProducer | None,
+) -> TradeCallQueueProducer:
+    return producer or default_trade_call_queue_producer()
+
+
+def create_trade_call_submission(
+    platform_account_id: str,
+    request: CreateTradeCallRequest,
+    *,
+    store: TradeCallRepository | None = None,
+    audit_store: AuditEventRepository | None = None,
+    queue_producer: TradeCallQueueProducer | None = None,
+) -> TradeCallResponse | TradeCallQueuedResponse:
+    if settings.trade_call_create_mode == "sync":
+        return create_trade_call(
+            platform_account_id,
+            request,
+            store=store,
+            audit_store=audit_store,
+        )
+    if settings.trade_call_create_mode == "queued":
+        return enqueue_trade_call(
+            platform_account_id,
+            request,
+            queue_producer=queue_producer,
+        )
+    raise RuntimeError("STAKES_TRADE_CALL_CREATE_MODE must be sync or queued")
 
 
 def create_trade_call(
@@ -317,6 +383,63 @@ def create_trade_call(
     active_store.upsert(response, request)
     _record_trade_call_audit_event(response, audit_store=audit_store)
     return response
+
+
+def enqueue_trade_call(
+    platform_account_id: str,
+    request: CreateTradeCallRequest,
+    *,
+    queue_producer: TradeCallQueueProducer | None = None,
+) -> TradeCallQueuedResponse:
+    symbol = normalize_strategy_symbol(request.ticker)
+    validate_asset(symbol, platform_account_id=platform_account_id)
+    get_risk_policy(platform_account_id)
+
+    now = _timestamp()
+    run_id = _trade_call_run_id(platform_account_id, symbol, now)
+    queue_name = settings.trade_call_queue_name
+    job_id = f"job-{run_id}"
+    request_key = f"{platform_account_id}:{run_id}:verified_trade_call"
+    trace_id = f"trace-{uuid.uuid4().hex}"
+    auth_context = get_current_auth_context()
+    requested_by_user_id = auth_context.user_id if auth_context else "stakes-api"
+
+    envelope = {
+        "id": job_id,
+        "job_id": job_id,
+        "job_name": "strategy_validation",
+        "queue_name": queue_name,
+        "platform_account_id": platform_account_id,
+        "requested_by_user_id": requested_by_user_id,
+        "trace_id": trace_id,
+        "request_key": request_key,
+        "payload": {
+            "kind": "verified_trade_call",
+            "run_id": run_id,
+            "ticker": symbol,
+            "timeframe": request.timeframe,
+            "strategy_type": request.strategy_type,
+            "minimum_rr": request.minimum_rr,
+            "risk_per_trade_pct": request.risk_per_trade_pct,
+            "max_spread_pct": request.max_spread_pct,
+            "minimum_liquidity": request.minimum_liquidity,
+            "require_human_approval": request.require_human_approval,
+        },
+    }
+    _active_queue_producer(queue_producer).enqueue(queue_name, envelope)
+
+    return TradeCallQueuedResponse(
+        run_id=run_id,
+        platform_account_id=platform_account_id,
+        ticker=symbol,
+        timeframe=request.timeframe,
+        status="queued",
+        job_id=job_id,
+        queue_name=queue_name,
+        request_key=request_key,
+        trace_id=trace_id,
+        created_at=now,
+    )
 
 
 def list_trade_calls(
@@ -560,7 +683,7 @@ def build_trade_call(
     asset_validation = validate_asset(symbol, platform_account_id=platform_account_id)
     risk_policy = get_risk_policy(platform_account_id)
     now = _timestamp()
-    run_id = f"tc-{platform_account_id}-{symbol.lower()}-{now[:10].replace('-', '')}"
+    run_id = _trade_call_run_id(platform_account_id, symbol, now)
     asset_source = TradeCallSourceResponse(
         field="asset_validation",
         source="ALPACA",
@@ -674,6 +797,11 @@ def _timestamp() -> str:
         "+00:00",
         "Z",
     )
+
+
+def _trade_call_run_id(platform_account_id: str, symbol: str, timestamp: str) -> str:
+    date_key = timestamp[:10].replace("-", "")
+    return f"tc-{platform_account_id}-{symbol.lower()}-{date_key}"
 
 
 def _data_rejected_response(

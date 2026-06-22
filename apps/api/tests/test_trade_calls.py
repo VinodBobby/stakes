@@ -6,13 +6,16 @@ from app.audit_events import (
     list_audit_events,
     reset_audit_event_store,
 )
+from app.config import settings
 from app.main import app
 from app.schemas import CreateTradeCallRequest
 from app.trade_calls import (
+    MemoryTradeCallQueueProducer,
     MemoryTradeCallStore,
     PostgresTradeCallStore,
     build_trade_call,
     create_trade_call,
+    create_trade_call_submission,
     get_trade_call,
     list_trade_calls,
 )
@@ -142,6 +145,86 @@ class TradeCallTests(unittest.TestCase):
         self.assertEqual(len(audit_events), 1)
         self.assertEqual(audit_events[0]["outcome"], "succeeded")
         self.assertIn("TRADE_CALL_BUY_CALL", audit_events[0]["reason_codes"])
+
+    def test_queued_trade_call_submission_enqueues_worker_job(self) -> None:
+        producer = MemoryTradeCallQueueProducer()
+
+        with (
+            patch.object(settings, "trade_call_create_mode", "queued"),
+            patch.object(
+                settings,
+                "trade_call_queue_name",
+                "stakes:strategy_validation",
+            ),
+        ):
+            queued = create_trade_call_submission(
+                PLATFORM_ACCOUNT_ID,
+                CreateTradeCallRequest(ticker="nvda", minimum_rr=2.5),
+                queue_producer=producer,
+            )
+
+        self.assertEqual(queued.status, "queued")
+        self.assertEqual(queued.ticker, "NVDA")
+        self.assertEqual(queued.queue_name, "stakes:strategy_validation")
+        self.assertEqual(len(producer.items), 1)
+
+        queue_name, envelope = producer.items[0]
+        self.assertEqual(queue_name, "stakes:strategy_validation")
+        self.assertEqual(envelope["id"], queued.job_id)
+        self.assertEqual(envelope["job_name"], "strategy_validation")
+        self.assertEqual(envelope["platform_account_id"], PLATFORM_ACCOUNT_ID)
+        self.assertEqual(envelope["requested_by_user_id"], "stakes-api")
+        self.assertEqual(envelope["request_key"], queued.request_key)
+        self.assertEqual(envelope["trace_id"], queued.trace_id)
+        self.assertEqual(
+            envelope["request_key"],
+            f"{PLATFORM_ACCOUNT_ID}:{queued.run_id}:verified_trade_call",
+        )
+        self.assertEqual(
+            envelope["payload"],
+            {
+                "kind": "verified_trade_call",
+                "run_id": queued.run_id,
+                "ticker": "NVDA",
+                "timeframe": "swing",
+                "strategy_type": "long_only",
+                "minimum_rr": 2.5,
+                "risk_per_trade_pct": 0.5,
+                "max_spread_pct": 0.5,
+                "minimum_liquidity": 1_000_000,
+                "require_human_approval": True,
+            },
+        )
+
+    def test_trade_call_api_create_can_return_queued_state(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        producer = MemoryTradeCallQueueProducer()
+
+        with (
+            patch.object(settings, "trade_call_create_mode", "queued"),
+            patch.object(
+                settings,
+                "trade_call_queue_name",
+                "stakes:strategy_validation",
+            ),
+            patch(
+                "app.trade_calls.default_trade_call_queue_producer",
+                return_value=producer,
+            ),
+        ):
+            create_response = client.post(
+                f"/accounts/{PLATFORM_ACCOUNT_ID}/trade-calls",
+                json={"ticker": "NVDA"},
+            )
+
+        self.assertEqual(create_response.status_code, 201)
+        queued = create_response.json()
+        self.assertEqual(queued["status"], "queued")
+        self.assertEqual(queued["ticker"], "NVDA")
+        self.assertEqual(queued["queue_name"], "stakes:strategy_validation")
+        self.assertIn("job_id", queued)
+        self.assertNotIn("final_call", queued)
+        self.assertEqual(len(producer.items), 1)
 
     def test_trade_call_paper_preview_endpoint_creates_prompt_only_preview(
         self,

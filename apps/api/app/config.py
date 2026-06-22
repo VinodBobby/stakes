@@ -34,6 +34,14 @@ class Settings:
             "STAKES_TRADE_CALL_STORE",
             "memory" if self.auth_mode == "local" else "postgres",
         ).lower()
+        self.trade_call_create_mode = os.getenv(
+            "STAKES_TRADE_CALL_CREATE_MODE",
+            "sync",
+        ).lower()
+        self.trade_call_queue_name = os.getenv(
+            "STAKES_TRADE_CALL_QUEUE_NAME",
+            "stakes:strategy_validation",
+        )
         self.local_auth_token = os.getenv("STAKES_LOCAL_AUTH_TOKEN", "")
         self.local_auth_user_id = os.getenv("STAKES_LOCAL_AUTH_USER_ID", "usr-admin")
         self.local_auth_email = os.getenv(

@@ -129,6 +129,7 @@ from app.schemas import (
     StrategyVersionResponse,
     SupportedStrategySymbolsResponse,
     SupportedStrategySymbolsUpdateRequest,
+    TradeCallQueuedResponse,
     TradeCallResponse,
     UpdateBrokerFallbackPolicyRequest,
     UserProfileResponse,
@@ -164,8 +165,8 @@ from app.supabase_fallback_policies import (
     update_broker_fallback_policy,
 )
 from app.trade_calls import (
-    create_trade_call,
     create_trade_call_paper_preview,
+    create_trade_call_submission,
     get_trade_call,
     list_trade_calls,
 )
@@ -770,15 +771,15 @@ def backtests(platform_account_id: str) -> list[BacktestResultResponse]:
 
 @app.post(
     "/accounts/{platform_account_id}/trade-calls",
-    response_model=TradeCallResponse,
+    response_model=TradeCallResponse | TradeCallQueuedResponse,
     status_code=201,
     dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
 )
 def create_account_trade_call(
     platform_account_id: str,
     request: CreateTradeCallRequest,
-) -> TradeCallResponse:
-    return create_trade_call(platform_account_id, request)
+) -> TradeCallResponse | TradeCallQueuedResponse:
+    return create_trade_call_submission(platform_account_id, request)
 
 
 @app.get(

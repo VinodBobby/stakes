@@ -790,6 +790,19 @@ class TradeCallResponse(BaseModel):
     created_at: str
 
 
+class TradeCallQueuedResponse(BaseModel):
+    run_id: str
+    platform_account_id: str
+    ticker: str
+    timeframe: Literal["swing"]
+    status: Literal["queued"]
+    job_id: str
+    queue_name: str
+    request_key: str
+    trace_id: str
+    created_at: str
+
+
 class CreateBacktestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
