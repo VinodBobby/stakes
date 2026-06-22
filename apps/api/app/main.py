@@ -77,6 +77,7 @@ from app.prediction_markets import (
     create_prediction_market_position_sync_gate,
     create_prediction_market_real_order_preview_gate,
     create_prediction_market_real_order_submit_gate,
+    create_prediction_market_resolution_sync_gate,
     create_prediction_market_simulated_order_preview,
     evaluate_prediction_market_risk,
     get_prediction_market_compliance_gate,
@@ -154,6 +155,7 @@ from app.schemas import (
     PredictionMarketRealOrderStatus,
     PredictionMarketRealOrderSubmitGateResponse,
     PredictionMarketRedemptionGateResponse,
+    PredictionMarketResolutionSyncGateResponse,
     PredictionMarketRiskEvaluationResponse,
     PredictionMarketRiskPolicyResponse,
     PredictionMarketSearchResponse,
@@ -487,6 +489,17 @@ def prediction_market_redemption_gate(
     platform_account_id: str,
 ) -> PredictionMarketRedemptionGateResponse:
     return get_prediction_market_redemption_gate(platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/prediction-markets/resolutions/sync",
+    response_model=PredictionMarketResolutionSyncGateResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def create_prediction_market_resolution_sync_gate_route(
+    platform_account_id: str,
+) -> PredictionMarketResolutionSyncGateResponse:
+    return create_prediction_market_resolution_sync_gate(platform_account_id)
 
 
 @app.get(

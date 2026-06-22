@@ -34,6 +34,8 @@ from app.schemas import (
     PredictionMarketRealOrderSubmitGateResponse,
     PredictionMarketRedemptionCheckResponse,
     PredictionMarketRedemptionGateResponse,
+    PredictionMarketResolutionSyncGateCheckResponse,
+    PredictionMarketResolutionSyncGateResponse,
     PredictionMarketRiskEvaluationCheckResponse,
     PredictionMarketRiskEvaluationResponse,
     PredictionMarketRiskPolicyResponse,
@@ -411,6 +413,63 @@ def get_prediction_market_redemption_gate(
             "A live geoblock check has not run near redemption time.",
             "Compliance has not approved Polymarket wallet redemption.",
             "CTF redemption adapter support is not implemented.",
+        ],
+    )
+
+
+def create_prediction_market_resolution_sync_gate(
+    platform_account_id: str,
+) -> PredictionMarketResolutionSyncGateResponse:
+    return PredictionMarketResolutionSyncGateResponse(
+        id=f"resolution-sync-blocked-{platform_account_id[:8]}",
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        environment="live",
+        sync_status="blocked",
+        sync_accepted=False,
+        worker_job_queued=False,
+        provider_request_attempted=False,
+        raw_payload_stored=False,
+        source="static_policy_gate",
+        checked_at=None,
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        checks=[
+            PredictionMarketResolutionSyncGateCheckResponse(
+                id="credential_readiness",
+                label="Polymarket credential readiness",
+                status="blocked",
+                required_before_resolution_sync=True,
+            ),
+            PredictionMarketResolutionSyncGateCheckResponse(
+                id="geoblock_check",
+                label="Live provider geoblock check",
+                status="not_implemented",
+                required_before_resolution_sync=True,
+            ),
+            PredictionMarketResolutionSyncGateCheckResponse(
+                id="resolution_adapter",
+                label="Resolution state adapter readiness",
+                status="not_implemented",
+                required_before_resolution_sync=True,
+            ),
+            PredictionMarketResolutionSyncGateCheckResponse(
+                id="worker_job",
+                label="Worker resolution sync job",
+                status="not_implemented",
+                required_before_resolution_sync=True,
+            ),
+        ],
+        blocked_reason_codes=[
+            "CREDENTIALS_NOT_READY",
+            "GEOBLOCK_NOT_CHECKED",
+            "RESOLUTION_SYNC_ADAPTER_NOT_IMPLEMENTED",
+            "RESOLUTION_SYNC_WORKER_NOT_IMPLEMENTED",
+        ],
+        blocked_reasons=[
+            "Polymarket credentials are not ready for resolution sync.",
+            "A live geoblock check has not run near resolution sync time.",
+            "Polymarket resolution state adapter support is not implemented.",
+            "Polymarket resolution sync worker support is not implemented.",
         ],
     )
 

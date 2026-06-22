@@ -1115,6 +1115,43 @@ export type PredictionMarketRedemptionGateResponse = z.infer<
   typeof PredictionMarketRedemptionGateResponseSchema
 >;
 
+export const PredictionMarketResolutionSyncGateStatusSchema =
+  z.enum(["blocked"]);
+export type PredictionMarketResolutionSyncGateStatus = z.infer<
+  typeof PredictionMarketResolutionSyncGateStatusSchema
+>;
+
+export const PredictionMarketResolutionSyncGateCheckSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  status: PredictionMarketComplianceCheckStatusSchema,
+  requiredBeforeResolutionSync: z.boolean(),
+});
+export type PredictionMarketResolutionSyncGateCheck = z.infer<
+  typeof PredictionMarketResolutionSyncGateCheckSchema
+>;
+
+export const PredictionMarketResolutionSyncGateResponseSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  environment: z.literal("live"),
+  syncStatus: PredictionMarketResolutionSyncGateStatusSchema,
+  syncAccepted: z.literal(false),
+  workerJobQueued: z.literal(false),
+  providerRequestAttempted: z.literal(false),
+  rawPayloadStored: z.literal(false),
+  source: z.literal("static_policy_gate"),
+  checkedAt: z.string().datetime().nullable(),
+  generatedAt: z.string().datetime(),
+  checks: z.array(PredictionMarketResolutionSyncGateCheckSchema),
+  blockedReasonCodes: z.array(z.string().min(1)),
+  blockedReasons: z.array(z.string().min(1)),
+});
+export type PredictionMarketResolutionSyncGateResponse = z.infer<
+  typeof PredictionMarketResolutionSyncGateResponseSchema
+>;
+
 export const PredictionMarketRiskPolicyStatusSchema =
   z.enum(["static_default"]);
 export type PredictionMarketRiskPolicyStatus = z.infer<

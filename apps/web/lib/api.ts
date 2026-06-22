@@ -47,6 +47,7 @@ import type {
   PredictionMarketRealOrderSubmitGateResponse,
   PredictionMarketRealOrdersResponse,
   PredictionMarketRedemptionGateResponse,
+  PredictionMarketResolutionSyncGateResponse,
   PredictionMarketRiskEvaluationResponse,
   PredictionMarketRiskPolicyResponse,
   PredictionMarketSearchResponse,
@@ -500,6 +501,14 @@ export const stakesApi = {
     apiFetch<PredictionMarketRedemptionGateResponse>(
       `/accounts/${accountId}/prediction-markets/redemption-gate`,
       { token },
+    ),
+  createPredictionMarketResolutionSyncGate: (
+    accountId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketResolutionSyncGateResponse>(
+      `/accounts/${accountId}/prediction-markets/resolutions/sync`,
+      { method: "POST", token },
     ),
   predictionMarketRiskPolicy: (
     accountId: string,

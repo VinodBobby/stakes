@@ -38,6 +38,7 @@ import type {
   PredictionMarketRealOrderSubmitGateResponse,
   PredictionMarketRealOrdersResponse,
   PredictionMarketRedemptionGateResponse,
+  PredictionMarketResolutionSyncGateResponse,
   PredictionMarketRiskEvaluationResponse,
   PredictionMarketRiskPolicyResponse,
   PredictionMarketResearchConfidence,
@@ -3552,6 +3553,14 @@ export default function Home() {
     );
   }
 
+  async function createPredictionMarketResolutionSyncGate() {
+    if (!activeAccount) return null;
+    return stakesApi.createPredictionMarketResolutionSyncGate(
+      activeAccount.id,
+      sessionToken,
+    );
+  }
+
   async function createPredictionMarketRealOrderPreviewGate(
     body: CreatePredictionMarketRealOrderPreviewRequest,
   ) {
@@ -4316,6 +4325,9 @@ export default function Home() {
                   }
                   onCreatePositionSyncGate={
                     createPredictionMarketPositionSyncGate
+                  }
+                  onCreateResolutionSyncGate={
+                    createPredictionMarketResolutionSyncGate
                   }
                   onCreateSimulatedOrderPreview={
                     createPredictionMarketSimulatedOrderPreview
@@ -10859,6 +10871,7 @@ function PredictionMarketsScreen({
   integrationSetups,
   onAddToWatchlist,
   onCreatePositionSyncGate,
+  onCreateResolutionSyncGate,
   onCreateRealOrderPreviewGate,
   onCreateRealOrderSubmitGate,
   onCreateRiskEvaluation,
@@ -10887,6 +10900,9 @@ function PredictionMarketsScreen({
   onAddToWatchlist: (marketId: string) => Promise<void>;
   onCreatePositionSyncGate: () => Promise<
     PredictionMarketPositionSyncGateResponse | null
+  >;
+  onCreateResolutionSyncGate: () => Promise<
+    PredictionMarketResolutionSyncGateResponse | null
   >;
   onCreateRealOrderPreviewGate: (
     body: CreatePredictionMarketRealOrderPreviewRequest,
@@ -10947,6 +10963,8 @@ function PredictionMarketsScreen({
     useState(false);
   const [isCheckingPositionSyncGate, setIsCheckingPositionSyncGate] =
     useState(false);
+  const [isCheckingResolutionSyncGate, setIsCheckingResolutionSyncGate] =
+    useState(false);
   const [isSavingResearch, setIsSavingResearch] = useState(false);
   const [loadingMarketId, setLoadingMarketId] = useState("");
   const [loadingOrderbookMarketId, setLoadingOrderbookMarketId] = useState("");
@@ -10967,6 +10985,9 @@ function PredictionMarketsScreen({
   const [positionSyncGateError, setPositionSyncGateError] = useState("");
   const [positionSyncGateResult, setPositionSyncGateResult] =
     useState<PredictionMarketPositionSyncGateResponse | null>(null);
+  const [resolutionSyncGateError, setResolutionSyncGateError] = useState("");
+  const [resolutionSyncGateResult, setResolutionSyncGateResult] =
+    useState<PredictionMarketResolutionSyncGateResponse | null>(null);
   const [watchlistError, setWatchlistError] = useState("");
   const polymarketSetup =
     integrationSetups.find((setup) => setup.provider === "polymarket") ??
@@ -11327,6 +11348,23 @@ function PredictionMarketsScreen({
       );
     } finally {
       setIsCheckingPositionSyncGate(false);
+    }
+  }
+
+  async function checkResolutionSyncGate() {
+    setIsCheckingResolutionSyncGate(true);
+    setResolutionSyncGateError("");
+    try {
+      const result = await onCreateResolutionSyncGate();
+      setResolutionSyncGateResult(result);
+    } catch (error) {
+      setResolutionSyncGateError(
+        error instanceof Error
+          ? error.message
+          : "Unable to check Polymarket resolution sync gate.",
+      );
+    } finally {
+      setIsCheckingResolutionSyncGate(false);
     }
   }
 
@@ -11723,6 +11761,88 @@ function PredictionMarketsScreen({
             <div className="data-list wide">
               {redemptionGate.blockedReasons.map((reason) => (
                 <span key={reason}>{reason}</span>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="action-row">
+          <button
+            disabled={isCheckingResolutionSyncGate}
+            onClick={checkResolutionSyncGate}
+            type="button"
+          >
+            {isCheckingResolutionSyncGate
+              ? "Checking resolution..."
+              : "Check resolution sync"}
+          </button>
+        </div>
+        {resolutionSyncGateError && (
+          <div className="form-status">
+            Resolution sync gate failed: {resolutionSyncGateError}
+          </div>
+        )}
+        {resolutionSyncGateResult && (
+          <div className="stack">
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Resolution sync gate</span>
+                <span>Status</span>
+                <span>Provider call</span>
+                <span>Worker job</span>
+                <span>Accepted</span>
+              </div>
+              <div className="table-row">
+                <span>
+                  <strong>{resolutionSyncGateResult.id}</strong>
+                  <span>{resolutionSyncGateResult.source}</span>
+                </span>
+                <span>
+                  <StatusChip
+                    label={resolutionSyncGateResult.syncStatus}
+                    tone="danger"
+                  />
+                </span>
+                <span>
+                  {resolutionSyncGateResult.providerRequestAttempted
+                    ? "Attempted"
+                    : "Not attempted"}
+                </span>
+                <span>
+                  {resolutionSyncGateResult.workerJobQueued
+                    ? "Queued"
+                    : "Not queued"}
+                </span>
+                <span>
+                  {resolutionSyncGateResult.syncAccepted
+                    ? "Accepted"
+                    : "Blocked"}
+                </span>
+              </div>
+            </div>
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Gate</span>
+                <span>Status</span>
+                <span>Required</span>
+              </div>
+              {resolutionSyncGateResult.checks.map((check) => (
+                <div className="table-row" key={check.id}>
+                  <span>{check.label}</span>
+                  <span>
+                    <StatusChip
+                      label={formatCredentialStatus(check.status)}
+                      tone={getPredictionMarketGateTone(check.status)}
+                    />
+                  </span>
+                  <span>
+                    {check.requiredBeforeResolutionSync ? "Yes" : "No"}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="data-list wide">
+              {resolutionSyncGateResult.blockedReasonCodes.map((code) => (
+                <span key={code}>{code}</span>
               ))}
             </div>
           </div>
