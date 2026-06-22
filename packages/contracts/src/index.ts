@@ -1070,6 +1070,35 @@ export type PredictionMarketRedemptionGateResponse = z.infer<
   typeof PredictionMarketRedemptionGateResponseSchema
 >;
 
+export const PredictionMarketRiskPolicyStatusSchema =
+  z.enum(["static_default"]);
+export type PredictionMarketRiskPolicyStatus = z.infer<
+  typeof PredictionMarketRiskPolicyStatusSchema
+>;
+
+export const PredictionMarketRiskPolicyResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  policyStatus: PredictionMarketRiskPolicyStatusSchema,
+  enforcementMode: z.literal("metadata_only"),
+  source: z.literal("static_default_policy"),
+  generatedAt: z.string().datetime(),
+  maxOrderNotionalUsd: z.number().nonnegative(),
+  maxMarketExposureUsd: z.number().nonnegative(),
+  maxEventExposureUsd: z.number().nonnegative(),
+  maxCategoryExposureUsd: z.number().nonnegative(),
+  minLiquidityUsd: z.number().nonnegative(),
+  allowedCategories: z.array(z.string().min(1)),
+  blockedCategories: z.array(z.string().min(1)),
+  requiresRiskCheckBeforePreview: z.literal(true),
+  requiresRiskCheckBeforeSubmit: z.literal(true),
+  riskEvaluationEnabled: z.literal(false),
+  warnings: z.array(z.string().min(1)),
+});
+export type PredictionMarketRiskPolicyResponse = z.infer<
+  typeof PredictionMarketRiskPolicyResponseSchema
+>;
+
 export const PredictionMarketResearchConfidenceSchema = z.enum([
   "low",
   "medium",

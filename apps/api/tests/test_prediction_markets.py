@@ -11,6 +11,7 @@ from app.prediction_markets import (
     get_prediction_market_detail,
     get_prediction_market_orderbook,
     get_prediction_market_redemption_gate,
+    get_prediction_market_risk_policy,
     list_prediction_market_positions,
     list_prediction_market_real_orders,
     list_prediction_market_simulated_order_previews,
@@ -243,6 +244,46 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertFalse(body["redeem_enabled"])
         self.assertFalse(body["provider_request_attempted"])
         self.assertFalse(body["raw_payload_stored"])
+
+    def test_prediction_market_risk_policy_returns_static_defaults(self) -> None:
+        response = get_prediction_market_risk_policy(
+            platform_account_id="platform-account-id",
+        )
+
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.policy_status, "static_default")
+        self.assertEqual(response.enforcement_mode, "metadata_only")
+        self.assertEqual(response.source, "static_default_policy")
+        self.assertEqual(response.max_order_notional_usd, 100.0)
+        self.assertEqual(response.max_market_exposure_usd, 250.0)
+        self.assertEqual(response.max_event_exposure_usd, 500.0)
+        self.assertEqual(response.max_category_exposure_usd, 750.0)
+        self.assertEqual(response.min_liquidity_usd, 25_000.0)
+        self.assertIn("Macro", response.allowed_categories)
+        self.assertIn("Elections", response.blocked_categories)
+        self.assertTrue(response.requires_risk_check_before_preview)
+        self.assertTrue(response.requires_risk_check_before_submit)
+        self.assertFalse(response.risk_evaluation_enabled)
+        self.assertGreaterEqual(len(response.warnings), 1)
+
+    def test_prediction_market_risk_policy_route_returns_static_defaults(
+        self,
+    ) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+            "prediction-markets/risk-policy",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["provider"], "polymarket")
+        self.assertEqual(body["policy_status"], "static_default")
+        self.assertEqual(body["enforcement_mode"], "metadata_only")
+        self.assertEqual(body["source"], "static_default_policy")
+        self.assertFalse(body["risk_evaluation_enabled"])
 
     def test_prediction_market_real_order_preview_gate_is_blocked(self) -> None:
         response = create_prediction_market_real_order_preview_gate(

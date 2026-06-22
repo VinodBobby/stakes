@@ -24,6 +24,7 @@ from app.schemas import (
     PredictionMarketRealOrderSubmitGateResponse,
     PredictionMarketRedemptionCheckResponse,
     PredictionMarketRedemptionGateResponse,
+    PredictionMarketRiskPolicyResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSearchResultResponse,
     PredictionMarketSecretRequirementResponse,
@@ -395,6 +396,39 @@ def get_prediction_market_redemption_gate(
             "A live geoblock check has not run near redemption time.",
             "Compliance has not approved Polymarket wallet redemption.",
             "CTF redemption adapter support is not implemented.",
+        ],
+    )
+
+
+def get_prediction_market_risk_policy(
+    platform_account_id: str,
+) -> PredictionMarketRiskPolicyResponse:
+    return PredictionMarketRiskPolicyResponse(
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        policy_status="static_default",
+        enforcement_mode="metadata_only",
+        source="static_default_policy",
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        max_order_notional_usd=100.0,
+        max_market_exposure_usd=250.0,
+        max_event_exposure_usd=500.0,
+        max_category_exposure_usd=750.0,
+        min_liquidity_usd=25_000.0,
+        allowed_categories=["Macro", "Technology", "Crypto"],
+        blocked_categories=["Sports", "Elections"],
+        requires_risk_check_before_preview=True,
+        requires_risk_check_before_submit=True,
+        risk_evaluation_enabled=False,
+        warnings=[
+            (
+                "Prediction-market risk policy is metadata-only until "
+                "preview and submit risk evaluation are implemented."
+            ),
+            (
+                "Limits are intentionally separate from stock and cash "
+                "portfolio guardrails."
+            ),
         ],
     )
 

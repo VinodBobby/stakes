@@ -340,6 +340,7 @@ PredictionMarketSimulatedOrderType = Literal["limit"]
 PredictionMarketRealOrderPreviewStatus = Literal["blocked"]
 PredictionMarketRealOrderSubmitStatus = Literal["blocked"]
 PredictionMarketRedemptionStatus = Literal["blocked"]
+PredictionMarketRiskPolicyStatus = Literal["static_default"]
 PredictionMarketRealOrderStatus = Literal[
     "pending",
     "open",
@@ -758,6 +759,26 @@ class PredictionMarketRedemptionGateResponse(BaseModel):
     checks: list[PredictionMarketRedemptionCheckResponse]
     blocked_reason_codes: list[str]
     blocked_reasons: list[str]
+
+
+class PredictionMarketRiskPolicyResponse(BaseModel):
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    policy_status: PredictionMarketRiskPolicyStatus
+    enforcement_mode: Literal["metadata_only"]
+    source: Literal["static_default_policy"]
+    generated_at: str
+    max_order_notional_usd: float
+    max_market_exposure_usd: float
+    max_event_exposure_usd: float
+    max_category_exposure_usd: float
+    min_liquidity_usd: float
+    allowed_categories: list[str]
+    blocked_categories: list[str]
+    requires_risk_check_before_preview: Literal[True]
+    requires_risk_check_before_submit: Literal[True]
+    risk_evaluation_enabled: Literal[False]
+    warnings: list[str]
 
 
 class PredictionMarketWatchlistItemResponse(BaseModel):

@@ -82,6 +82,7 @@ from app.prediction_markets import (
     get_prediction_market_detail,
     get_prediction_market_orderbook,
     get_prediction_market_redemption_gate,
+    get_prediction_market_risk_policy,
     list_prediction_market_positions,
     list_prediction_market_real_orders,
     list_prediction_market_simulated_order_previews,
@@ -146,6 +147,7 @@ from app.schemas import (
     PredictionMarketRealOrderStatus,
     PredictionMarketRealOrderSubmitGateResponse,
     PredictionMarketRedemptionGateResponse,
+    PredictionMarketRiskPolicyResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSimulatedOrderPreviewsResponse,
     PredictionMarketWatchlistResponse,
@@ -476,6 +478,17 @@ def prediction_market_redemption_gate(
     platform_account_id: str,
 ) -> PredictionMarketRedemptionGateResponse:
     return get_prediction_market_redemption_gate(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/prediction-markets/risk-policy",
+    response_model=PredictionMarketRiskPolicyResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def prediction_market_risk_policy(
+    platform_account_id: str,
+) -> PredictionMarketRiskPolicyResponse:
+    return get_prediction_market_risk_policy(platform_account_id)
 
 
 @app.post(

@@ -44,6 +44,7 @@ import type {
   PredictionMarketRealOrderSubmitGateResponse,
   PredictionMarketRealOrdersResponse,
   PredictionMarketRedemptionGateResponse,
+  PredictionMarketRiskPolicyResponse,
   PredictionMarketSearchResponse,
   PredictionMarketSimulatedOrderPreviewsResponse,
   PredictionMarketStatus,
@@ -493,6 +494,14 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketRedemptionGateResponse>(
       `/accounts/${accountId}/prediction-markets/redemption-gate`,
+      { token },
+    ),
+  predictionMarketRiskPolicy: (
+    accountId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketRiskPolicyResponse>(
+      `/accounts/${accountId}/prediction-markets/risk-policy`,
       { token },
     ),
   createPredictionMarketRealOrderPreviewGate: (

@@ -35,6 +35,7 @@ import type {
   PredictionMarketRealOrderSubmitGateResponse,
   PredictionMarketRealOrdersResponse,
   PredictionMarketRedemptionGateResponse,
+  PredictionMarketRiskPolicyResponse,
   PredictionMarketResearchConfidence,
   PredictionMarketSearchResponse,
   PredictionMarketSearchResult,
@@ -2593,6 +2594,10 @@ export default function Home() {
     predictionMarketRedemptionGateState,
     setPredictionMarketRedemptionGateState,
   ] = useState<PredictionMarketRedemptionGateResponse | null>(null);
+  const [
+    predictionMarketRiskPolicyState,
+    setPredictionMarketRiskPolicyState,
+  ] = useState<PredictionMarketRiskPolicyResponse | null>(null);
   const [predictionMarketDetailState, setPredictionMarketDetailState] =
     useState<PredictionMarketDetailResponse | null>(null);
   const [predictionMarketOrderbookState, setPredictionMarketOrderbookState] =
@@ -2673,6 +2678,9 @@ export default function Home() {
       const predictionMarketRedemptionGateRequest = stakesApi
         .predictionMarketRedemptionGate(accountId, token)
         .catch(() => null);
+      const predictionMarketRiskPolicyRequest = stakesApi
+        .predictionMarketRiskPolicy(accountId, token)
+        .catch(() => null);
       const predictionMarketRealOrdersRequest = stakesApi
         .predictionMarketRealOrders(accountId, {}, token)
         .catch(() => null);
@@ -2701,6 +2709,7 @@ export default function Home() {
         predictionMarketCredentialReadinessRows,
         predictionMarketComplianceGateRows,
         predictionMarketRedemptionGateRows,
+        predictionMarketRiskPolicyRows,
         predictionMarketRealOrderRows,
         predictionMarketPositionRows,
         predictionMarketSimulationRows,
@@ -2732,6 +2741,7 @@ export default function Home() {
         predictionMarketCredentialReadinessRequest,
         predictionMarketComplianceGateRequest,
         predictionMarketRedemptionGateRequest,
+        predictionMarketRiskPolicyRequest,
         predictionMarketRealOrdersRequest,
         predictionMarketPositionsRequest,
         predictionMarketSimulationRequest,
@@ -2768,6 +2778,7 @@ export default function Home() {
       );
       setPredictionMarketComplianceGateState(predictionMarketComplianceGateRows);
       setPredictionMarketRedemptionGateState(predictionMarketRedemptionGateRows);
+      setPredictionMarketRiskPolicyState(predictionMarketRiskPolicyRows);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketRealOrdersState(predictionMarketRealOrderRows);
@@ -2807,6 +2818,7 @@ export default function Home() {
       setPredictionMarketCredentialReadinessState(null);
       setPredictionMarketComplianceGateState(null);
       setPredictionMarketRedemptionGateState(null);
+      setPredictionMarketRiskPolicyState(null);
       setPredictionMarketDetailState(null);
       setPredictionMarketOrderbookState(null);
       setPredictionMarketRealOrdersState(null);
@@ -4262,6 +4274,7 @@ export default function Home() {
                   positionsResponse={predictionMarketPositionsState}
                   realOrdersResponse={predictionMarketRealOrdersState}
                   redemptionGate={predictionMarketRedemptionGateState}
+                  riskPolicy={predictionMarketRiskPolicyState}
                   searchResponse={predictionMarketSearchState}
                   simulationResponse={predictionMarketSimulationState}
                   watchlistResponse={predictionMarketWatchlistState}
@@ -10772,6 +10785,7 @@ function PredictionMarketsScreen({
   positionsResponse,
   realOrdersResponse,
   redemptionGate,
+  riskPolicy,
   searchResponse,
   simulationResponse,
   watchlistResponse,
@@ -10806,6 +10820,7 @@ function PredictionMarketsScreen({
   positionsResponse: PredictionMarketPositionsResponse | null;
   realOrdersResponse: PredictionMarketRealOrdersResponse | null;
   redemptionGate: PredictionMarketRedemptionGateResponse | null;
+  riskPolicy: PredictionMarketRiskPolicyResponse | null;
   searchResponse: PredictionMarketSearchResponse | null;
   simulationResponse: PredictionMarketSimulatedOrderPreviewsResponse | null;
   watchlistResponse: PredictionMarketWatchlistResponse | null;
@@ -11439,6 +11454,127 @@ function PredictionMarketsScreen({
             <div className="data-list wide">
               {redemptionGate.blockedReasons.map((reason) => (
                 <span key={reason}>{reason}</span>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Risk Controls</h3>
+            <p className="body-copy">
+              Polymarket risk limits are tracked separately from stock and cash
+              guardrails. Evaluation is disabled until preview and submit risk
+              checks are wired server-side.
+            </p>
+          </div>
+          <div className="status-stack">
+            {riskPolicy && (
+              <>
+                <StatusChip
+                  label={formatCredentialStatus(riskPolicy.policyStatus)}
+                  tone="warn"
+                />
+                <StatusChip
+                  label={
+                    riskPolicy.riskEvaluationEnabled
+                      ? "Evaluation enabled"
+                      : "Evaluation disabled"
+                  }
+                  tone={riskPolicy.riskEvaluationEnabled ? "good" : "warn"}
+                />
+              </>
+            )}
+          </div>
+        </div>
+        {!riskPolicy ? (
+          <EmptyState label="Prediction-market risk policy metadata is not available for this account." />
+        ) : (
+          <div className="stack">
+            <div className="metric-grid">
+              <Metric
+                label="Max order"
+                value={formatCurrency(riskPolicy.maxOrderNotionalUsd)}
+              />
+              <Metric
+                label="Market exposure"
+                value={formatCurrency(riskPolicy.maxMarketExposureUsd)}
+              />
+              <Metric
+                label="Event exposure"
+                value={formatCurrency(riskPolicy.maxEventExposureUsd)}
+              />
+              <Metric
+                label="Category exposure"
+                value={formatCurrency(riskPolicy.maxCategoryExposureUsd)}
+              />
+              <Metric
+                label="Min liquidity"
+                value={formatCurrency(riskPolicy.minLiquidityUsd)}
+              />
+            </div>
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Control</span>
+                <span>Value</span>
+                <span>Status</span>
+              </div>
+              <div className="table-row">
+                <span>Allowed categories</span>
+                <span>{riskPolicy.allowedCategories.join(", ")}</span>
+                <span>
+                  <StatusChip label="static" tone="neutral" />
+                </span>
+              </div>
+              <div className="table-row">
+                <span>Blocked categories</span>
+                <span>{riskPolicy.blockedCategories.join(", ")}</span>
+                <span>
+                  <StatusChip label="static" tone="warn" />
+                </span>
+              </div>
+              <div className="table-row">
+                <span>Preview risk check</span>
+                <span>
+                  {riskPolicy.requiresRiskCheckBeforePreview
+                    ? "Required"
+                    : "Not required"}
+                </span>
+                <span>
+                  <StatusChip
+                    label={
+                      riskPolicy.riskEvaluationEnabled
+                        ? "available"
+                        : "not wired"
+                    }
+                    tone={riskPolicy.riskEvaluationEnabled ? "good" : "warn"}
+                  />
+                </span>
+              </div>
+              <div className="table-row">
+                <span>Submit risk check</span>
+                <span>
+                  {riskPolicy.requiresRiskCheckBeforeSubmit
+                    ? "Required"
+                    : "Not required"}
+                </span>
+                <span>
+                  <StatusChip
+                    label={
+                      riskPolicy.riskEvaluationEnabled
+                        ? "available"
+                        : "not wired"
+                    }
+                    tone={riskPolicy.riskEvaluationEnabled ? "good" : "warn"}
+                  />
+                </span>
+              </div>
+            </div>
+            <div className="data-list wide">
+              {riskPolicy.warnings.map((warning) => (
+                <span key={warning}>{warning}</span>
               ))}
             </div>
           </div>
