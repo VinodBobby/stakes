@@ -928,6 +928,49 @@ export type PredictionMarketPositionsResponse = z.infer<
   typeof PredictionMarketPositionsResponseSchema
 >;
 
+export const PredictionMarketPositionSyncGateStatusSchema =
+  z.enum(["blocked"]);
+export type PredictionMarketPositionSyncGateStatus = z.infer<
+  typeof PredictionMarketPositionSyncGateStatusSchema
+>;
+
+export const PredictionMarketPositionSyncGateCheckStatusSchema = z.enum([
+  "blocked",
+  "not_implemented",
+]);
+export type PredictionMarketPositionSyncGateCheckStatus = z.infer<
+  typeof PredictionMarketPositionSyncGateCheckStatusSchema
+>;
+
+export const PredictionMarketPositionSyncGateCheckSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  status: PredictionMarketPositionSyncGateCheckStatusSchema,
+  requiredBeforeSync: z.boolean(),
+});
+export type PredictionMarketPositionSyncGateCheck = z.infer<
+  typeof PredictionMarketPositionSyncGateCheckSchema
+>;
+
+export const PredictionMarketPositionSyncGateResponseSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  syncStatus: PredictionMarketPositionSyncGateStatusSchema,
+  syncAccepted: z.literal(false),
+  workerJobQueued: z.literal(false),
+  providerRequestAttempted: z.literal(false),
+  rawPayloadStored: z.literal(false),
+  source: z.literal("static_policy_gate"),
+  generatedAt: z.string().datetime(),
+  checks: z.array(PredictionMarketPositionSyncGateCheckSchema),
+  blockedReasonCodes: z.array(z.string().min(1)),
+  blockedReasons: z.array(z.string().min(1)),
+});
+export type PredictionMarketPositionSyncGateResponse = z.infer<
+  typeof PredictionMarketPositionSyncGateResponseSchema
+>;
+
 export const PredictionMarketCredentialReadinessStatusSchema = z.enum([
   "not_configured",
   "pending_validation",

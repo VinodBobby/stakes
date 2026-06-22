@@ -31,6 +31,7 @@ import type {
   PredictionMarketOperationsReadinessResponse,
   PredictionMarketOrderbookResponse,
   PredictionMarketPositionsResponse,
+  PredictionMarketPositionSyncGateResponse,
   PredictionMarketPositionStatus,
   PredictionMarketRealOrderPreviewGateResponse,
   PredictionMarketRealOrderStatus,
@@ -3543,6 +3544,14 @@ export default function Home() {
     );
   }
 
+  async function createPredictionMarketPositionSyncGate() {
+    if (!activeAccount) return null;
+    return stakesApi.createPredictionMarketPositionSyncGate(
+      activeAccount.id,
+      sessionToken,
+    );
+  }
+
   async function createPredictionMarketRealOrderPreviewGate(
     body: CreatePredictionMarketRealOrderPreviewRequest,
   ) {
@@ -4304,6 +4313,9 @@ export default function Home() {
                   }
                   onCreateRealOrderSubmitGate={
                     createPredictionMarketRealOrderSubmitGate
+                  }
+                  onCreatePositionSyncGate={
+                    createPredictionMarketPositionSyncGate
                   }
                   onCreateSimulatedOrderPreview={
                     createPredictionMarketSimulatedOrderPreview
@@ -10846,6 +10858,7 @@ function PredictionMarketsScreen({
   detailResponse,
   integrationSetups,
   onAddToWatchlist,
+  onCreatePositionSyncGate,
   onCreateRealOrderPreviewGate,
   onCreateRealOrderSubmitGate,
   onCreateRiskEvaluation,
@@ -10872,6 +10885,9 @@ function PredictionMarketsScreen({
   detailResponse: PredictionMarketDetailResponse | null;
   integrationSetups: PredictionMarketIntegrationSetup[];
   onAddToWatchlist: (marketId: string) => Promise<void>;
+  onCreatePositionSyncGate: () => Promise<
+    PredictionMarketPositionSyncGateResponse | null
+  >;
   onCreateRealOrderPreviewGate: (
     body: CreatePredictionMarketRealOrderPreviewRequest,
   ) => Promise<PredictionMarketRealOrderPreviewGateResponse | null>;
@@ -10929,6 +10945,8 @@ function PredictionMarketsScreen({
     useState(false);
   const [isCheckingRealSubmitGate, setIsCheckingRealSubmitGate] =
     useState(false);
+  const [isCheckingPositionSyncGate, setIsCheckingPositionSyncGate] =
+    useState(false);
   const [isSavingResearch, setIsSavingResearch] = useState(false);
   const [loadingMarketId, setLoadingMarketId] = useState("");
   const [loadingOrderbookMarketId, setLoadingOrderbookMarketId] = useState("");
@@ -10946,6 +10964,9 @@ function PredictionMarketsScreen({
   const [realSubmitGateError, setRealSubmitGateError] = useState("");
   const [realSubmitGateResult, setRealSubmitGateResult] =
     useState<PredictionMarketRealOrderSubmitGateResponse | null>(null);
+  const [positionSyncGateError, setPositionSyncGateError] = useState("");
+  const [positionSyncGateResult, setPositionSyncGateResult] =
+    useState<PredictionMarketPositionSyncGateResponse | null>(null);
   const [watchlistError, setWatchlistError] = useState("");
   const polymarketSetup =
     integrationSetups.find((setup) => setup.provider === "polymarket") ??
@@ -11289,6 +11310,23 @@ function PredictionMarketsScreen({
       );
     } finally {
       setIsCheckingRealSubmitGate(false);
+    }
+  }
+
+  async function checkPositionSyncGate() {
+    setIsCheckingPositionSyncGate(true);
+    setPositionSyncGateError("");
+    try {
+      const result = await onCreatePositionSyncGate();
+      setPositionSyncGateResult(result);
+    } catch (error) {
+      setPositionSyncGateError(
+        error instanceof Error
+          ? error.message
+          : "Unable to check Polymarket position sync gate.",
+      );
+    } finally {
+      setIsCheckingPositionSyncGate(false);
     }
   }
 
@@ -12298,6 +12336,84 @@ function PredictionMarketsScreen({
             />
           </div>
         </div>
+        <div className="action-row">
+          <button
+            disabled={isCheckingPositionSyncGate}
+            onClick={checkPositionSyncGate}
+            type="button"
+          >
+            {isCheckingPositionSyncGate ? "Checking sync..." : "Check sync gate"}
+          </button>
+        </div>
+        {positionSyncGateError && (
+          <div className="form-status">
+            Position sync gate failed: {positionSyncGateError}
+          </div>
+        )}
+        {positionSyncGateResult && (
+          <div className="stack">
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Position sync gate</span>
+                <span>Status</span>
+                <span>Provider call</span>
+                <span>Worker job</span>
+                <span>Accepted</span>
+              </div>
+              <div className="table-row">
+                <span>
+                  <strong>{positionSyncGateResult.id}</strong>
+                  <span>{positionSyncGateResult.source}</span>
+                </span>
+                <span>
+                  <StatusChip
+                    label={positionSyncGateResult.syncStatus}
+                    tone="danger"
+                  />
+                </span>
+                <span>
+                  {positionSyncGateResult.providerRequestAttempted
+                    ? "Attempted"
+                    : "Not attempted"}
+                </span>
+                <span>
+                  {positionSyncGateResult.workerJobQueued
+                    ? "Queued"
+                    : "Not queued"}
+                </span>
+                <span>
+                  {positionSyncGateResult.syncAccepted ? "Accepted" : "Blocked"}
+                </span>
+              </div>
+            </div>
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Gate</span>
+                <span>Status</span>
+                <span>Required</span>
+              </div>
+              {positionSyncGateResult.checks.map((check) => (
+                <div className="table-row" key={check.id}>
+                  <span>{check.label}</span>
+                  <span>
+                    <StatusChip
+                      label={formatCredentialStatus(check.status)}
+                      tone={
+                        check.status === "blocked" ? "danger" : "warn"
+                      }
+                    />
+                  </span>
+                  <span>{check.requiredBeforeSync ? "Yes" : "No"}</span>
+                </div>
+              ))}
+            </div>
+            <div className="data-list wide">
+              {positionSyncGateResult.blockedReasonCodes.map((code) => (
+                <span key={code}>{code}</span>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="data-list wide">
           {positionGroups.map((group) => (
             <span key={group.status}>

@@ -40,6 +40,7 @@ import type {
   PredictionMarketOperationsReadinessResponse,
   PredictionMarketOrderbookResponse,
   PredictionMarketPositionsResponse,
+  PredictionMarketPositionSyncGateResponse,
   PredictionMarketPositionStatus,
   PredictionMarketRealOrderPreviewGateResponse,
   PredictionMarketRealOrderStatus,
@@ -593,6 +594,14 @@ export const stakesApi = {
       { token },
     );
   },
+  createPredictionMarketPositionSyncGate: (
+    accountId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketPositionSyncGateResponse>(
+      `/accounts/${accountId}/prediction-markets/positions/sync`,
+      { method: "POST", token },
+    ),
   predictionMarketSimulatedOrderPreviews: (
     accountId: string,
     token?: string | null,

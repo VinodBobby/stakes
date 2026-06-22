@@ -374,6 +374,8 @@ PredictionMarketOrderReconciliationStatus = Literal[
     "reconciled",
     "unavailable",
 ]
+PredictionMarketPositionSyncGateStatus = Literal["blocked"]
+PredictionMarketPositionSyncGateCheckStatus = Literal["blocked", "not_implemented"]
 PredictionMarketPositionStatus = Literal[
     "open",
     "closed",
@@ -706,6 +708,29 @@ class PredictionMarketPositionsResponse(BaseModel):
     filters: PredictionMarketPositionFiltersResponse
     warnings: list[str]
     positions: list[PredictionMarketPositionResponse]
+
+
+class PredictionMarketPositionSyncGateCheckResponse(BaseModel):
+    id: str
+    label: str
+    status: PredictionMarketPositionSyncGateCheckStatus
+    required_before_sync: bool
+
+
+class PredictionMarketPositionSyncGateResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    sync_status: PredictionMarketPositionSyncGateStatus
+    sync_accepted: Literal[False]
+    worker_job_queued: Literal[False]
+    provider_request_attempted: Literal[False]
+    raw_payload_stored: Literal[False]
+    source: Literal["static_policy_gate"]
+    generated_at: str
+    checks: list[PredictionMarketPositionSyncGateCheckResponse]
+    blocked_reason_codes: list[str]
+    blocked_reasons: list[str]
 
 
 class PredictionMarketSecretRequirementResponse(BaseModel):

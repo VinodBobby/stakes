@@ -74,6 +74,7 @@ from app.prediction_market_integrations import (
 )
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
+    create_prediction_market_position_sync_gate,
     create_prediction_market_real_order_preview_gate,
     create_prediction_market_real_order_submit_gate,
     create_prediction_market_simulated_order_preview,
@@ -147,6 +148,7 @@ from app.schemas import (
     PredictionMarketOrderbookResponse,
     PredictionMarketPositionsResponse,
     PredictionMarketPositionStatus,
+    PredictionMarketPositionSyncGateResponse,
     PredictionMarketRealOrderPreviewGateResponse,
     PredictionMarketRealOrdersResponse,
     PredictionMarketRealOrderStatus,
@@ -605,6 +607,17 @@ def prediction_market_positions(
         platform_account_id=platform_account_id,
         status=position_status,
     )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/prediction-markets/positions/sync",
+    response_model=PredictionMarketPositionSyncGateResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def create_prediction_market_position_sync_gate_route(
+    platform_account_id: str,
+) -> PredictionMarketPositionSyncGateResponse:
+    return create_prediction_market_position_sync_gate(platform_account_id)
 
 
 @app.get(

@@ -24,6 +24,8 @@ from app.schemas import (
     PredictionMarketPositionFiltersResponse,
     PredictionMarketPositionsResponse,
     PredictionMarketPositionStatus,
+    PredictionMarketPositionSyncGateCheckResponse,
+    PredictionMarketPositionSyncGateResponse,
     PredictionMarketPriceHistoryPointResponse,
     PredictionMarketRealOrderFiltersResponse,
     PredictionMarketRealOrderPreviewGateResponse,
@@ -852,6 +854,61 @@ def list_prediction_market_positions(
             ),
         ],
         positions=[],
+    )
+
+
+def create_prediction_market_position_sync_gate(
+    platform_account_id: str,
+) -> PredictionMarketPositionSyncGateResponse:
+    return PredictionMarketPositionSyncGateResponse(
+        id=f"position-sync-blocked-{platform_account_id[:8]}",
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        sync_status="blocked",
+        sync_accepted=False,
+        worker_job_queued=False,
+        provider_request_attempted=False,
+        raw_payload_stored=False,
+        source="static_policy_gate",
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        checks=[
+            PredictionMarketPositionSyncGateCheckResponse(
+                id="credential_readiness",
+                label="Polymarket credential readiness",
+                status="blocked",
+                required_before_sync=True,
+            ),
+            PredictionMarketPositionSyncGateCheckResponse(
+                id="geoblock_check",
+                label="Live provider geoblock check",
+                status="not_implemented",
+                required_before_sync=True,
+            ),
+            PredictionMarketPositionSyncGateCheckResponse(
+                id="position_adapter",
+                label="Position sync adapter readiness",
+                status="not_implemented",
+                required_before_sync=True,
+            ),
+            PredictionMarketPositionSyncGateCheckResponse(
+                id="worker_job",
+                label="Worker position sync job",
+                status="not_implemented",
+                required_before_sync=True,
+            ),
+        ],
+        blocked_reason_codes=[
+            "CREDENTIALS_NOT_READY",
+            "GEOBLOCK_NOT_CHECKED",
+            "POSITION_SYNC_ADAPTER_NOT_IMPLEMENTED",
+            "POSITION_SYNC_WORKER_NOT_IMPLEMENTED",
+        ],
+        blocked_reasons=[
+            "Polymarket credentials are not ready for position sync.",
+            "A live geoblock check has not run near sync time.",
+            "Read-only Polymarket position adapter support is not implemented.",
+            "Polymarket position sync worker support is not implemented.",
+        ],
     )
 
 
