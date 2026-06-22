@@ -3,6 +3,7 @@ from __future__ import annotations
 from app.schemas import (
     CreatePredictionMarketRealOrderPreviewRequest,
     CreatePredictionMarketRealOrderSubmitRequest,
+    CreatePredictionMarketRiskEvaluationRequest,
     CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
     PredictionMarketComplianceCheckResponse,
@@ -24,6 +25,8 @@ from app.schemas import (
     PredictionMarketRealOrderSubmitGateResponse,
     PredictionMarketRedemptionCheckResponse,
     PredictionMarketRedemptionGateResponse,
+    PredictionMarketRiskEvaluationCheckResponse,
+    PredictionMarketRiskEvaluationResponse,
     PredictionMarketRiskPolicyResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSearchResultResponse,
@@ -419,16 +422,165 @@ def get_prediction_market_risk_policy(
         blocked_categories=["Sports", "Elections"],
         requires_risk_check_before_preview=True,
         requires_risk_check_before_submit=True,
-        risk_evaluation_enabled=False,
+        risk_evaluation_enabled=True,
         warnings=[
             (
-                "Prediction-market risk policy is metadata-only until "
-                "preview and submit risk evaluation are implemented."
+                "Prediction-market risk evaluation is available as a "
+                "standalone check and is not yet enforced on preview or submit."
             ),
             (
                 "Limits are intentionally separate from stock and cash "
                 "portfolio guardrails."
             ),
+        ],
+    )
+
+
+def _risk_limit_check(
+    check_id: str,
+    label: str,
+    observed_value: float,
+    limit_value: float,
+    reason_code: str,
+) -> PredictionMarketRiskEvaluationCheckResponse:
+    passed = observed_value <= limit_value
+    return PredictionMarketRiskEvaluationCheckResponse(
+        id=check_id,
+        label=label,
+        status="passed" if passed else "blocked",
+        reason_codes=[] if passed else [reason_code],
+        observed_value_usd=round(observed_value, 2),
+        limit_value_usd=round(limit_value, 2),
+    )
+
+
+def _risk_minimum_check(
+    check_id: str,
+    label: str,
+    observed_value: float,
+    minimum_value: float,
+    reason_code: str,
+) -> PredictionMarketRiskEvaluationCheckResponse:
+    passed = observed_value >= minimum_value
+    return PredictionMarketRiskEvaluationCheckResponse(
+        id=check_id,
+        label=label,
+        status="passed" if passed else "blocked",
+        reason_codes=[] if passed else [reason_code],
+        observed_value_usd=round(observed_value, 2),
+        limit_value_usd=round(minimum_value, 2),
+    )
+
+
+def _risk_boolean_check(
+    check_id: str,
+    label: str,
+    passed: bool,
+    reason_code: str,
+) -> PredictionMarketRiskEvaluationCheckResponse:
+    return PredictionMarketRiskEvaluationCheckResponse(
+        id=check_id,
+        label=label,
+        status="passed" if passed else "blocked",
+        reason_codes=[] if passed else [reason_code],
+        observed_value_usd=None,
+        limit_value_usd=None,
+    )
+
+
+def evaluate_prediction_market_risk(
+    platform_account_id: str,
+    request: CreatePredictionMarketRiskEvaluationRequest,
+) -> PredictionMarketRiskEvaluationResponse | None:
+    market = _find_market(request.market_id)
+    if market is None:
+        return None
+    outcome = _find_outcome(market, request.outcome_token_id)
+    if outcome is None:
+        return None
+
+    policy = get_prediction_market_risk_policy(platform_account_id)
+    requested_notional = round(request.size * request.limit_price, 2)
+    projected_market_exposure = requested_notional
+    projected_event_exposure = requested_notional
+    projected_category_exposure = requested_notional
+    checks = [
+        _risk_limit_check(
+            check_id="max_order_notional",
+            label="Max order notional",
+            observed_value=requested_notional,
+            limit_value=policy.max_order_notional_usd,
+            reason_code="MAX_ORDER_NOTIONAL_EXCEEDED",
+        ),
+        _risk_limit_check(
+            check_id="max_market_exposure",
+            label="Max market exposure",
+            observed_value=projected_market_exposure,
+            limit_value=policy.max_market_exposure_usd,
+            reason_code="MAX_MARKET_EXPOSURE_EXCEEDED",
+        ),
+        _risk_limit_check(
+            check_id="max_event_exposure",
+            label="Max event exposure",
+            observed_value=projected_event_exposure,
+            limit_value=policy.max_event_exposure_usd,
+            reason_code="MAX_EVENT_EXPOSURE_EXCEEDED",
+        ),
+        _risk_limit_check(
+            check_id="max_category_exposure",
+            label="Max category exposure",
+            observed_value=projected_category_exposure,
+            limit_value=policy.max_category_exposure_usd,
+            reason_code="MAX_CATEGORY_EXPOSURE_EXCEEDED",
+        ),
+        _risk_boolean_check(
+            check_id="category_allowed",
+            label="Category allowed",
+            passed=market.category in policy.allowed_categories,
+            reason_code="CATEGORY_NOT_ALLOWED",
+        ),
+        _risk_boolean_check(
+            check_id="category_blocked",
+            label="Category not blocked",
+            passed=market.category not in policy.blocked_categories,
+            reason_code="CATEGORY_BLOCKED",
+        ),
+        _risk_minimum_check(
+            check_id="minimum_liquidity",
+            label="Minimum market liquidity",
+            observed_value=market.liquidity_usd,
+            minimum_value=policy.min_liquidity_usd,
+            reason_code="MINIMUM_LIQUIDITY_NOT_MET",
+        ),
+    ]
+    status = (
+        "blocked"
+        if any(check.status == "blocked" for check in checks)
+        else "passed"
+    )
+    return PredictionMarketRiskEvaluationResponse(
+        id=f"risk-eval-{platform_account_id[:8]}-{market.market_id}",
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        status=status,
+        enforcement_mode="standalone_check",
+        enforcement_enabled=False,
+        market_id=market.market_id,
+        market_question=market.market_question,
+        outcome_token_id=outcome.outcome_token_id,
+        outcome_label=outcome.label,
+        event_id=market.event_id,
+        category=market.category,
+        requested_notional_usd=requested_notional,
+        projected_market_exposure_usd=projected_market_exposure,
+        projected_event_exposure_usd=projected_event_exposure,
+        projected_category_exposure_usd=projected_category_exposure,
+        source="static_policy_evaluation",
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        checks=checks,
+        warnings=[
+            "Static risk evaluation assumes no open Polymarket positions.",
+            "Risk results are not persisted with preview or submit records yet.",
         ],
     )
 

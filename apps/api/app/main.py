@@ -77,6 +77,7 @@ from app.prediction_markets import (
     create_prediction_market_real_order_preview_gate,
     create_prediction_market_real_order_submit_gate,
     create_prediction_market_simulated_order_preview,
+    evaluate_prediction_market_risk,
     get_prediction_market_compliance_gate,
     get_prediction_market_credential_readiness,
     get_prediction_market_detail,
@@ -117,6 +118,7 @@ from app.schemas import (
     CreateEvaluationScorecardRequest,
     CreatePredictionMarketRealOrderPreviewRequest,
     CreatePredictionMarketRealOrderSubmitRequest,
+    CreatePredictionMarketRiskEvaluationRequest,
     CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
     CreateRobinhoodBrokerCredentialRequest,
@@ -147,6 +149,7 @@ from app.schemas import (
     PredictionMarketRealOrderStatus,
     PredictionMarketRealOrderSubmitGateResponse,
     PredictionMarketRedemptionGateResponse,
+    PredictionMarketRiskEvaluationResponse,
     PredictionMarketRiskPolicyResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSimulatedOrderPreviewsResponse,
@@ -489,6 +492,24 @@ def prediction_market_risk_policy(
     platform_account_id: str,
 ) -> PredictionMarketRiskPolicyResponse:
     return get_prediction_market_risk_policy(platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/prediction-markets/risk-checks",
+    response_model=PredictionMarketRiskEvaluationResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def create_prediction_market_risk_check(
+    platform_account_id: str,
+    request: CreatePredictionMarketRiskEvaluationRequest,
+) -> PredictionMarketRiskEvaluationResponse:
+    result = evaluate_prediction_market_risk(
+        platform_account_id=platform_account_id,
+        request=request,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
+    return result
 
 
 @app.post(

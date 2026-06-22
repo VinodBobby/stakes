@@ -6,6 +6,7 @@ from app.prediction_markets import (
     create_prediction_market_real_order_preview_gate,
     create_prediction_market_real_order_submit_gate,
     create_prediction_market_simulated_order_preview,
+    evaluate_prediction_market_risk,
     get_prediction_market_compliance_gate,
     get_prediction_market_credential_readiness,
     get_prediction_market_detail,
@@ -23,6 +24,7 @@ from app.prediction_markets import (
 from app.schemas import (
     CreatePredictionMarketRealOrderPreviewRequest,
     CreatePredictionMarketRealOrderSubmitRequest,
+    CreatePredictionMarketRiskEvaluationRequest,
     CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
     UpdatePredictionMarketWatchlistItemRequest,
@@ -264,7 +266,7 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertIn("Elections", response.blocked_categories)
         self.assertTrue(response.requires_risk_check_before_preview)
         self.assertTrue(response.requires_risk_check_before_submit)
-        self.assertFalse(response.risk_evaluation_enabled)
+        self.assertTrue(response.risk_evaluation_enabled)
         self.assertGreaterEqual(len(response.warnings), 1)
 
     def test_prediction_market_risk_policy_route_returns_static_defaults(
@@ -283,7 +285,98 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(body["policy_status"], "static_default")
         self.assertEqual(body["enforcement_mode"], "metadata_only")
         self.assertEqual(body["source"], "static_default_policy")
-        self.assertFalse(body["risk_evaluation_enabled"])
+        self.assertTrue(body["risk_evaluation_enabled"])
+
+    def test_prediction_market_risk_evaluation_passes_clean_draft(self) -> None:
+        response = evaluate_prediction_market_risk(
+            platform_account_id="platform-account-id",
+            request=CreatePredictionMarketRiskEvaluationRequest(
+                market_id="mkt-fed-cut-september-2026",
+                outcome_token_id="yes-fed-cut-september-2026",
+                side="buy",
+                order_type="limit",
+                size=100.0,
+                limit_price=0.45,
+            ),
+        )
+
+        self.assertIsNotNone(response)
+        if response is None:
+            return
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.status, "passed")
+        self.assertFalse(response.enforcement_enabled)
+        self.assertEqual(response.source, "static_policy_evaluation")
+        self.assertEqual(response.requested_notional_usd, 45.0)
+        self.assertTrue(all(check.status == "passed" for check in response.checks))
+
+    def test_prediction_market_risk_evaluation_blocks_oversized_draft(self) -> None:
+        response = evaluate_prediction_market_risk(
+            platform_account_id="platform-account-id",
+            request=CreatePredictionMarketRiskEvaluationRequest(
+                market_id="mkt-fed-cut-september-2026",
+                outcome_token_id="yes-fed-cut-september-2026",
+                side="buy",
+                order_type="limit",
+                size=300.0,
+                limit_price=0.45,
+            ),
+        )
+
+        self.assertIsNotNone(response)
+        if response is None:
+            return
+        self.assertEqual(response.status, "blocked")
+        blocked_codes = {
+            code
+            for check in response.checks
+            for code in check.reason_codes
+        }
+        self.assertIn("MAX_ORDER_NOTIONAL_EXCEEDED", blocked_codes)
+
+    def test_prediction_market_risk_check_route_returns_evaluation(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.post(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+            "prediction-markets/risk-checks",
+            json={
+                "market_id": "mkt-fed-cut-september-2026",
+                "outcome_token_id": "yes-fed-cut-september-2026",
+                "side": "buy",
+                "order_type": "limit",
+                "size": 300,
+                "limit_price": 0.45,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["status"], "blocked")
+        self.assertFalse(body["enforcement_enabled"])
+        self.assertEqual(body["source"], "static_policy_evaluation")
+        self.assertEqual(body["requested_notional_usd"], 135.0)
+
+    def test_prediction_market_risk_check_route_returns_404_for_unknown_market(
+        self,
+    ) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.post(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+            "prediction-markets/risk-checks",
+            json={
+                "market_id": "missing-market-id",
+                "outcome_token_id": "yes-fed-cut-september-2026",
+                "side": "buy",
+                "order_type": "limit",
+                "size": 100,
+                "limit_price": 0.45,
+            },
+        )
+
+        self.assertEqual(response.status_code, 404)
 
     def test_prediction_market_real_order_preview_gate_is_blocked(self) -> None:
         response = create_prediction_market_real_order_preview_gate(

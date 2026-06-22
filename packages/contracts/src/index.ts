@@ -1092,11 +1092,69 @@ export const PredictionMarketRiskPolicyResponseSchema = z.object({
   blockedCategories: z.array(z.string().min(1)),
   requiresRiskCheckBeforePreview: z.literal(true),
   requiresRiskCheckBeforeSubmit: z.literal(true),
-  riskEvaluationEnabled: z.literal(false),
+  riskEvaluationEnabled: z.literal(true),
   warnings: z.array(z.string().min(1)),
 });
 export type PredictionMarketRiskPolicyResponse = z.infer<
   typeof PredictionMarketRiskPolicyResponseSchema
+>;
+
+export const PredictionMarketRiskEvaluationStatusSchema = z.enum([
+  "passed",
+  "blocked",
+]);
+export type PredictionMarketRiskEvaluationStatus = z.infer<
+  typeof PredictionMarketRiskEvaluationStatusSchema
+>;
+
+export const PredictionMarketRiskEvaluationCheckSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  status: PredictionMarketRiskEvaluationStatusSchema,
+  reasonCodes: z.array(z.string().min(1)),
+  observedValueUsd: z.number().nonnegative().nullable(),
+  limitValueUsd: z.number().nonnegative().nullable(),
+});
+export type PredictionMarketRiskEvaluationCheck = z.infer<
+  typeof PredictionMarketRiskEvaluationCheckSchema
+>;
+
+export const PredictionMarketRiskEvaluationResponseSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  status: PredictionMarketRiskEvaluationStatusSchema,
+  enforcementMode: z.literal("standalone_check"),
+  enforcementEnabled: z.literal(false),
+  marketId: z.string().min(1),
+  marketQuestion: z.string().min(1),
+  outcomeTokenId: z.string().min(1),
+  outcomeLabel: z.string().min(1),
+  eventId: z.string().min(1),
+  category: z.string().min(1),
+  requestedNotionalUsd: z.number().nonnegative(),
+  projectedMarketExposureUsd: z.number().nonnegative(),
+  projectedEventExposureUsd: z.number().nonnegative(),
+  projectedCategoryExposureUsd: z.number().nonnegative(),
+  source: z.literal("static_policy_evaluation"),
+  generatedAt: z.string().datetime(),
+  checks: z.array(PredictionMarketRiskEvaluationCheckSchema),
+  warnings: z.array(z.string().min(1)),
+});
+export type PredictionMarketRiskEvaluationResponse = z.infer<
+  typeof PredictionMarketRiskEvaluationResponseSchema
+>;
+
+export const CreatePredictionMarketRiskEvaluationRequestSchema = z.object({
+  marketId: z.string().min(1),
+  outcomeTokenId: z.string().min(1),
+  side: PredictionMarketSimulatedOrderSideSchema,
+  orderType: PredictionMarketSimulatedOrderTypeSchema,
+  size: z.number().positive(),
+  limitPrice: z.number().min(0).max(1),
+});
+export type CreatePredictionMarketRiskEvaluationRequest = z.infer<
+  typeof CreatePredictionMarketRiskEvaluationRequestSchema
 >;
 
 export const PredictionMarketResearchConfidenceSchema = z.enum([

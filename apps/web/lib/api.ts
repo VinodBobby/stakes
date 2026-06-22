@@ -12,6 +12,7 @@ import type {
   CreateAlpacaBrokerCredentialRequest,
   CreatePredictionMarketRealOrderPreviewRequest,
   CreatePredictionMarketRealOrderSubmitRequest,
+  CreatePredictionMarketRiskEvaluationRequest,
   CreatePredictionMarketSimulatedOrderPreviewRequest,
   CreatePredictionMarketWatchlistItemRequest,
   CreateSchwabBrokerCredentialsRequest,
@@ -44,6 +45,7 @@ import type {
   PredictionMarketRealOrderSubmitGateResponse,
   PredictionMarketRealOrdersResponse,
   PredictionMarketRedemptionGateResponse,
+  PredictionMarketRiskEvaluationResponse,
   PredictionMarketRiskPolicyResponse,
   PredictionMarketSearchResponse,
   PredictionMarketSimulatedOrderPreviewsResponse,
@@ -503,6 +505,15 @@ export const stakesApi = {
     apiFetch<PredictionMarketRiskPolicyResponse>(
       `/accounts/${accountId}/prediction-markets/risk-policy`,
       { token },
+    ),
+  createPredictionMarketRiskEvaluation: (
+    accountId: string,
+    body: CreatePredictionMarketRiskEvaluationRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketRiskEvaluationResponse>(
+      `/accounts/${accountId}/prediction-markets/risk-checks`,
+      { method: "POST", token, body },
     ),
   createPredictionMarketRealOrderPreviewGate: (
     accountId: string,

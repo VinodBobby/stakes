@@ -341,6 +341,7 @@ PredictionMarketRealOrderPreviewStatus = Literal["blocked"]
 PredictionMarketRealOrderSubmitStatus = Literal["blocked"]
 PredictionMarketRedemptionStatus = Literal["blocked"]
 PredictionMarketRiskPolicyStatus = Literal["static_default"]
+PredictionMarketRiskEvaluationStatus = Literal["passed", "blocked"]
 PredictionMarketRealOrderStatus = Literal[
     "pending",
     "open",
@@ -777,8 +778,51 @@ class PredictionMarketRiskPolicyResponse(BaseModel):
     blocked_categories: list[str]
     requires_risk_check_before_preview: Literal[True]
     requires_risk_check_before_submit: Literal[True]
-    risk_evaluation_enabled: Literal[False]
+    risk_evaluation_enabled: Literal[True]
     warnings: list[str]
+
+
+class PredictionMarketRiskEvaluationCheckResponse(BaseModel):
+    id: str
+    label: str
+    status: PredictionMarketRiskEvaluationStatus
+    reason_codes: list[str]
+    observed_value_usd: float | None
+    limit_value_usd: float | None
+
+
+class PredictionMarketRiskEvaluationResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    status: PredictionMarketRiskEvaluationStatus
+    enforcement_mode: Literal["standalone_check"]
+    enforcement_enabled: Literal[False]
+    market_id: str
+    market_question: str
+    outcome_token_id: str
+    outcome_label: str
+    event_id: str
+    category: str
+    requested_notional_usd: float
+    projected_market_exposure_usd: float
+    projected_event_exposure_usd: float
+    projected_category_exposure_usd: float
+    source: Literal["static_policy_evaluation"]
+    generated_at: str
+    checks: list[PredictionMarketRiskEvaluationCheckResponse]
+    warnings: list[str]
+
+
+class CreatePredictionMarketRiskEvaluationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    market_id: str = Field(min_length=1)
+    outcome_token_id: str = Field(min_length=1)
+    side: PredictionMarketSimulatedOrderSide
+    order_type: PredictionMarketSimulatedOrderType
+    size: float = Field(gt=0)
+    limit_price: float = Field(ge=0, le=1)
 
 
 class PredictionMarketWatchlistItemResponse(BaseModel):

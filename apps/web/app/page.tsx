@@ -22,6 +22,7 @@ import type {
   PredictionMarketCapability,
   CreatePredictionMarketRealOrderPreviewRequest,
   CreatePredictionMarketRealOrderSubmitRequest,
+  CreatePredictionMarketRiskEvaluationRequest,
   CreatePredictionMarketSimulatedOrderPreviewRequest,
   PredictionMarketComplianceGateResponse,
   PredictionMarketCredentialReadinessResponse,
@@ -35,6 +36,7 @@ import type {
   PredictionMarketRealOrderSubmitGateResponse,
   PredictionMarketRealOrdersResponse,
   PredictionMarketRedemptionGateResponse,
+  PredictionMarketRiskEvaluationResponse,
   PredictionMarketRiskPolicyResponse,
   PredictionMarketResearchConfidence,
   PredictionMarketSearchResponse,
@@ -3500,6 +3502,17 @@ export default function Home() {
     setPredictionMarketSimulationState(response);
   }
 
+  async function createPredictionMarketRiskEvaluation(
+    body: CreatePredictionMarketRiskEvaluationRequest,
+  ) {
+    if (!activeAccount) return null;
+    return stakesApi.createPredictionMarketRiskEvaluation(
+      activeAccount.id,
+      body,
+      sessionToken,
+    );
+  }
+
   async function createPredictionMarketRealOrderPreviewGate(
     body: CreatePredictionMarketRealOrderPreviewRequest,
   ) {
@@ -4265,6 +4278,7 @@ export default function Home() {
                   onCreateSimulatedOrderPreview={
                     createPredictionMarketSimulatedOrderPreview
                   }
+                  onCreateRiskEvaluation={createPredictionMarketRiskEvaluation}
                   onLoadDetail={loadPredictionMarketDetail}
                   onLoadOrderbook={loadPredictionMarketOrderbook}
                   onRemoveFromWatchlist={removePredictionMarketWatchlistItem}
@@ -10775,6 +10789,7 @@ function PredictionMarketsScreen({
   onAddToWatchlist,
   onCreateRealOrderPreviewGate,
   onCreateRealOrderSubmitGate,
+  onCreateRiskEvaluation,
   onCreateSimulatedOrderPreview,
   onLoadDetail,
   onLoadOrderbook,
@@ -10802,6 +10817,9 @@ function PredictionMarketsScreen({
   onCreateRealOrderSubmitGate: (
     body: CreatePredictionMarketRealOrderSubmitRequest,
   ) => Promise<PredictionMarketRealOrderSubmitGateResponse | null>;
+  onCreateRiskEvaluation: (
+    body: CreatePredictionMarketRiskEvaluationRequest,
+  ) => Promise<PredictionMarketRiskEvaluationResponse | null>;
   onCreateSimulatedOrderPreview: (
     body: CreatePredictionMarketSimulatedOrderPreviewRequest,
   ) => Promise<void>;
@@ -10843,6 +10861,7 @@ function PredictionMarketsScreen({
   const [simulationLimitPrice, setSimulationLimitPrice] = useState("45");
   const [isSearching, setIsSearching] = useState(false);
   const [isCreatingSimulation, setIsCreatingSimulation] = useState(false);
+  const [isCheckingRisk, setIsCheckingRisk] = useState(false);
   const [isCheckingRealPreviewGate, setIsCheckingRealPreviewGate] =
     useState(false);
   const [isCheckingRealSubmitGate, setIsCheckingRealSubmitGate] =
@@ -10855,6 +10874,9 @@ function PredictionMarketsScreen({
   const [detailError, setDetailError] = useState("");
   const [orderbookError, setOrderbookError] = useState("");
   const [simulationError, setSimulationError] = useState("");
+  const [riskEvaluationError, setRiskEvaluationError] = useState("");
+  const [riskEvaluationResult, setRiskEvaluationResult] =
+    useState<PredictionMarketRiskEvaluationResponse | null>(null);
   const [realPreviewGateError, setRealPreviewGateError] = useState("");
   const [realPreviewGateResult, setRealPreviewGateResult] =
     useState<PredictionMarketRealOrderPreviewGateResponse | null>(null);
@@ -11050,6 +11072,8 @@ function PredictionMarketsScreen({
       markets.find((market) => market.marketId === marketId) ??
       (selectedMarket?.marketId === marketId ? selectedMarket : null);
     setSimulationOutcomeTokenId(nextMarket?.outcomes[0]?.outcomeTokenId ?? "");
+    setRiskEvaluationResult(null);
+    setRiskEvaluationError("");
     setRealPreviewGateResult(null);
     setRealPreviewGateError("");
     setRealSubmitGateResult(null);
@@ -11094,6 +11118,47 @@ function PredictionMarketsScreen({
       );
     } finally {
       setIsCreatingSimulation(false);
+    }
+  }
+
+  async function checkRiskEvaluation() {
+    if (!selectedSimulationMarket || !simulationOutcomeValue) return;
+
+    const size = Number(simulationSize);
+    const limitPricePercent = Number(simulationLimitPrice);
+    if (!Number.isFinite(size) || size <= 0) {
+      setRiskEvaluationError("Size must be greater than zero.");
+      return;
+    }
+    if (
+      !Number.isFinite(limitPricePercent) ||
+      limitPricePercent < 0 ||
+      limitPricePercent > 100
+    ) {
+      setRiskEvaluationError("Limit price must be between 0 and 100.");
+      return;
+    }
+
+    setIsCheckingRisk(true);
+    setRiskEvaluationError("");
+    try {
+      const result = await onCreateRiskEvaluation({
+        marketId: selectedSimulationMarket.marketId,
+        outcomeTokenId: simulationOutcomeValue,
+        side: "buy",
+        orderType: "limit",
+        size,
+        limitPrice: Number((limitPricePercent / 100).toFixed(4)),
+      });
+      setRiskEvaluationResult(result);
+    } catch (error) {
+      setRiskEvaluationError(
+        error instanceof Error
+          ? error.message
+          : "Unable to check prediction market risk.",
+      );
+    } finally {
+      setIsCheckingRisk(false);
     }
   }
 
@@ -11466,8 +11531,8 @@ function PredictionMarketsScreen({
             <h3>Risk Controls</h3>
             <p className="body-copy">
               Polymarket risk limits are tracked separately from stock and cash
-              guardrails. Evaluation is disabled until preview and submit risk
-              checks are wired server-side.
+              guardrails. Draft evaluation is available, while enforcement on
+              preview and submit remains server-side follow-up work.
             </p>
           </div>
           <div className="status-stack">
@@ -11546,7 +11611,7 @@ function PredictionMarketsScreen({
                   <StatusChip
                     label={
                       riskPolicy.riskEvaluationEnabled
-                        ? "available"
+                        ? "standalone"
                         : "not wired"
                     }
                     tone={riskPolicy.riskEvaluationEnabled ? "good" : "warn"}
@@ -11564,7 +11629,7 @@ function PredictionMarketsScreen({
                   <StatusChip
                     label={
                       riskPolicy.riskEvaluationEnabled
-                        ? "available"
+                        ? "standalone"
                         : "not wired"
                     }
                     tone={riskPolicy.riskEvaluationEnabled ? "good" : "warn"}
@@ -11668,6 +11733,17 @@ function PredictionMarketsScreen({
           <div className="action-row">
             <button
               disabled={
+                isCheckingRisk ||
+                !selectedSimulationMarket ||
+                !simulationOutcomeValue
+              }
+              onClick={checkRiskEvaluation}
+              type="button"
+            >
+              {isCheckingRisk ? "Checking risk..." : "Check risk"}
+            </button>
+            <button
+              disabled={
                 isCreatingSimulation ||
                 !selectedSimulationMarket ||
                 !simulationOutcomeValue
@@ -11691,6 +11767,79 @@ function PredictionMarketsScreen({
         </form>
         {simulationError && (
           <div className="form-status">Simulation failed: {simulationError}</div>
+        )}
+        {riskEvaluationError && (
+          <div className="form-status">
+            Risk check failed: {riskEvaluationError}
+          </div>
+        )}
+        {riskEvaluationResult && (
+          <div className="stack">
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Risk check</span>
+                <span>Status</span>
+                <span>Notional</span>
+                <span>Enforced</span>
+                <span>Source</span>
+              </div>
+              <div className="table-row">
+                <span>
+                  <strong>{riskEvaluationResult.outcomeLabel}</strong>
+                  <span>{riskEvaluationResult.marketQuestion}</span>
+                </span>
+                <span>
+                  <StatusChip
+                    label={riskEvaluationResult.status}
+                    tone={
+                      riskEvaluationResult.status === "passed"
+                        ? "good"
+                        : "danger"
+                    }
+                  />
+                </span>
+                <span>
+                  {formatCurrency(riskEvaluationResult.requestedNotionalUsd)}
+                </span>
+                <span>
+                  {riskEvaluationResult.enforcementEnabled ? "Yes" : "No"}
+                </span>
+                <span>{riskEvaluationResult.source}</span>
+              </div>
+            </div>
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Guardrail</span>
+                <span>Status</span>
+                <span>Observed</span>
+                <span>Limit</span>
+                <span>Reasons</span>
+              </div>
+              {riskEvaluationResult.checks.map((check) => (
+                <div className="table-row" key={check.id}>
+                  <span>{check.label}</span>
+                  <span>
+                    <StatusChip
+                      label={check.status}
+                      tone={check.status === "passed" ? "good" : "danger"}
+                    />
+                  </span>
+                  <span>{formatNullableCurrency(check.observedValueUsd)}</span>
+                  <span>{formatNullableCurrency(check.limitValueUsd)}</span>
+                  <span>
+                    {check.reasonCodes.length > 0
+                      ? check.reasonCodes.join(", ")
+                      : "None"}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="data-list wide">
+              {riskEvaluationResult.warnings.map((warning) => (
+                <span key={warning}>{warning}</span>
+              ))}
+            </div>
+          </div>
         )}
         {realPreviewGateError && (
           <div className="form-status">
