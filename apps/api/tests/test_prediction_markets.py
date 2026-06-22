@@ -1,7 +1,9 @@
 import unittest
 
+from app.main import app
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
+    create_prediction_market_real_order_preview_gate,
     create_prediction_market_simulated_order_preview,
     get_prediction_market_compliance_gate,
     get_prediction_market_credential_readiness,
@@ -14,10 +16,12 @@ from app.prediction_markets import (
     update_prediction_market_watchlist_item,
 )
 from app.schemas import (
+    CreatePredictionMarketRealOrderPreviewRequest,
     CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
     UpdatePredictionMarketWatchlistItemRequest,
 )
+from fastapi.testclient import TestClient
 
 
 class PredictionMarketSearchTests(unittest.TestCase):
@@ -170,6 +174,81 @@ class PredictionMarketSearchTests(unittest.TestCase):
             "Live Polymarket geoblock checks are not implemented.",
             response.blocked_reasons,
         )
+
+    def test_prediction_market_real_order_preview_gate_is_blocked(self) -> None:
+        response = create_prediction_market_real_order_preview_gate(
+            platform_account_id="platform-account-id",
+            request=CreatePredictionMarketRealOrderPreviewRequest(
+                market_id="mkt-fed-cut-september-2026",
+                outcome_token_id="yes-fed-cut-september-2026",
+                side="buy",
+                order_type="limit",
+                size=100.0,
+                limit_price=0.45,
+            ),
+        )
+
+        self.assertIsNotNone(response)
+        if response is None:
+            return
+        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.provider, "polymarket")
+        self.assertEqual(response.market_id, "mkt-fed-cut-september-2026")
+        self.assertEqual(response.outcome_token_id, "yes-fed-cut-september-2026")
+        self.assertEqual(response.status, "blocked")
+        self.assertFalse(response.submit_enabled)
+        self.assertFalse(response.provider_request_attempted)
+        self.assertIsNone(response.provider_order_id)
+        self.assertFalse(response.raw_payload_stored)
+        self.assertIsNone(response.preview_expires_at)
+        self.assertEqual(response.source, "static_policy_gate")
+        self.assertEqual(response.requested_cost_usd, 45.0)
+        self.assertIn(
+            "REAL_PREVIEW_NOT_IMPLEMENTED",
+            response.blocked_reason_codes,
+        )
+
+    def test_prediction_market_real_order_preview_gate_returns_none_for_unknown_market(
+        self,
+    ) -> None:
+        response = create_prediction_market_real_order_preview_gate(
+            platform_account_id="platform-account-id",
+            request=CreatePredictionMarketRealOrderPreviewRequest(
+                market_id="missing-market-id",
+                outcome_token_id="yes-fed-cut-september-2026",
+                side="buy",
+                order_type="limit",
+                size=100.0,
+                limit_price=0.45,
+            ),
+        )
+
+        self.assertIsNone(response)
+
+    def test_prediction_market_real_order_preview_gate_route_is_blocked(
+        self,
+    ) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.post(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+            "prediction-markets/real-order-previews",
+            json={
+                "market_id": "mkt-fed-cut-september-2026",
+                "outcome_token_id": "yes-fed-cut-september-2026",
+                "side": "buy",
+                "order_type": "limit",
+                "size": 100,
+                "limit_price": 0.45,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["status"], "blocked")
+        self.assertFalse(body["submit_enabled"])
+        self.assertFalse(body["provider_request_attempted"])
+        self.assertFalse(body["raw_payload_stored"])
 
     def test_prediction_market_simulated_order_preview_is_saved(self) -> None:
         account_id = "simulated-preview-account-a"

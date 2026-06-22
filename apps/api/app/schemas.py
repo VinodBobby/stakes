@@ -330,6 +330,7 @@ PredictionMarketDataStatus = Literal["fresh", "stale", "incomplete", "missing"]
 PredictionMarketResearchConfidence = Literal["low", "medium", "high"]
 PredictionMarketSimulatedOrderSide = Literal["buy"]
 PredictionMarketSimulatedOrderType = Literal["limit"]
+PredictionMarketRealOrderPreviewStatus = Literal["blocked"]
 PredictionMarketCredentialReadinessStatus = Literal[
     "not_configured",
     "pending_validation",
@@ -487,6 +488,42 @@ class PredictionMarketSimulatedOrderPreviewsResponse(BaseModel):
 
 
 class CreatePredictionMarketSimulatedOrderPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    market_id: str = Field(min_length=1)
+    outcome_token_id: str = Field(min_length=1)
+    side: PredictionMarketSimulatedOrderSide
+    order_type: PredictionMarketSimulatedOrderType
+    size: float = Field(gt=0)
+    limit_price: float = Field(ge=0, le=1)
+
+
+class PredictionMarketRealOrderPreviewGateResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    provider: Literal["polymarket"]
+    market_id: str
+    market_question: str
+    outcome_token_id: str
+    outcome_label: str
+    side: PredictionMarketSimulatedOrderSide
+    order_type: PredictionMarketSimulatedOrderType
+    size: float
+    limit_price: float
+    requested_cost_usd: float
+    status: PredictionMarketRealOrderPreviewStatus
+    submit_enabled: Literal[False]
+    provider_request_attempted: Literal[False]
+    provider_order_id: None
+    raw_payload_stored: Literal[False]
+    preview_expires_at: None
+    source: Literal["static_policy_gate"]
+    blocked_reason_codes: list[str]
+    blocked_reasons: list[str]
+    created_at: str
+
+
+class CreatePredictionMarketRealOrderPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     market_id: str = Field(min_length=1)

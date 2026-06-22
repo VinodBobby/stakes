@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.schemas import (
+    CreatePredictionMarketRealOrderPreviewRequest,
     CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
     PredictionMarketComplianceCheckResponse,
@@ -12,6 +13,7 @@ from app.schemas import (
     PredictionMarketOutcomeOrderbookResponse,
     PredictionMarketOutcomeResponse,
     PredictionMarketPriceHistoryPointResponse,
+    PredictionMarketRealOrderPreviewGateResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSearchResultResponse,
     PredictionMarketSecretRequirementResponse,
@@ -312,6 +314,58 @@ def get_prediction_market_compliance_gate(
             "Platform account Polymarket execution is disabled.",
             "Real Polymarket order previews are not implemented.",
         ],
+    )
+
+
+def create_prediction_market_real_order_preview_gate(
+    platform_account_id: str,
+    request: CreatePredictionMarketRealOrderPreviewRequest,
+) -> PredictionMarketRealOrderPreviewGateResponse | None:
+    market = _find_market(request.market_id)
+    if market is None:
+        return None
+    outcome = _find_outcome(market, request.outcome_token_id)
+    if outcome is None:
+        return None
+
+    return PredictionMarketRealOrderPreviewGateResponse(
+        id=(
+            f"real-preview-blocked-{platform_account_id[:8]}-"
+            f"{market.market_id}-{outcome.outcome_token_id}"
+        ),
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        market_id=market.market_id,
+        market_question=market.market_question,
+        outcome_token_id=outcome.outcome_token_id,
+        outcome_label=outcome.label,
+        side=request.side,
+        order_type=request.order_type,
+        size=request.size,
+        limit_price=request.limit_price,
+        requested_cost_usd=round(request.size * request.limit_price, 2),
+        status="blocked",
+        submit_enabled=False,
+        provider_request_attempted=False,
+        provider_order_id=None,
+        raw_payload_stored=False,
+        preview_expires_at=None,
+        source="static_policy_gate",
+        blocked_reason_codes=[
+            "CREDENTIALS_NOT_READY",
+            "GEOBLOCK_NOT_CHECKED",
+            "COMPLIANCE_NOT_APPROVED",
+            "ACCOUNT_EXECUTION_DISABLED",
+            "REAL_PREVIEW_NOT_IMPLEMENTED",
+        ],
+        blocked_reasons=[
+            "Polymarket credentials are not ready for live order preview.",
+            "A live geoblock check has not run near order time.",
+            "Compliance has not approved real Polymarket order placement.",
+            "Platform account Polymarket execution is disabled.",
+            "Real Polymarket order preview generation is not implemented.",
+        ],
+        created_at=SAMPLE_MARKET_SYNCED_AT,
     )
 
 

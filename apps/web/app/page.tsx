@@ -20,12 +20,14 @@ import type {
   PaperOrder,
   PortfolioSnapshot,
   PredictionMarketCapability,
+  CreatePredictionMarketRealOrderPreviewRequest,
   CreatePredictionMarketSimulatedOrderPreviewRequest,
   PredictionMarketComplianceGateResponse,
   PredictionMarketCredentialReadinessResponse,
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
   PredictionMarketOrderbookResponse,
+  PredictionMarketRealOrderPreviewGateResponse,
   PredictionMarketResearchConfidence,
   PredictionMarketSearchResponse,
   PredictionMarketSearchResult,
@@ -3447,6 +3449,17 @@ export default function Home() {
     setPredictionMarketSimulationState(response);
   }
 
+  async function createPredictionMarketRealOrderPreviewGate(
+    body: CreatePredictionMarketRealOrderPreviewRequest,
+  ) {
+    if (!activeAccount) return null;
+    return stakesApi.createPredictionMarketRealOrderPreviewGate(
+      activeAccount.id,
+      body,
+      sessionToken,
+    );
+  }
+
   async function addPredictionMarketWatchlistItem(marketId: string) {
     if (!activeAccount) return;
     const response = await stakesApi.addPredictionMarketWatchlistItem(
@@ -4181,6 +4194,9 @@ export default function Home() {
                   detailResponse={predictionMarketDetailState}
                   integrationSetups={predictionMarketIntegrationSetups}
                   onAddToWatchlist={addPredictionMarketWatchlistItem}
+                  onCreateRealOrderPreviewGate={
+                    createPredictionMarketRealOrderPreviewGate
+                  }
                   onCreateSimulatedOrderPreview={
                     createPredictionMarketSimulatedOrderPreview
                   }
@@ -10641,6 +10657,7 @@ function PredictionMarketsScreen({
   detailResponse,
   integrationSetups,
   onAddToWatchlist,
+  onCreateRealOrderPreviewGate,
   onCreateSimulatedOrderPreview,
   onLoadDetail,
   onLoadOrderbook,
@@ -10658,6 +10675,9 @@ function PredictionMarketsScreen({
   detailResponse: PredictionMarketDetailResponse | null;
   integrationSetups: PredictionMarketIntegrationSetup[];
   onAddToWatchlist: (marketId: string) => Promise<void>;
+  onCreateRealOrderPreviewGate: (
+    body: CreatePredictionMarketRealOrderPreviewRequest,
+  ) => Promise<PredictionMarketRealOrderPreviewGateResponse | null>;
   onCreateSimulatedOrderPreview: (
     body: CreatePredictionMarketSimulatedOrderPreviewRequest,
   ) => Promise<void>;
@@ -10695,6 +10715,8 @@ function PredictionMarketsScreen({
   const [simulationLimitPrice, setSimulationLimitPrice] = useState("45");
   const [isSearching, setIsSearching] = useState(false);
   const [isCreatingSimulation, setIsCreatingSimulation] = useState(false);
+  const [isCheckingRealPreviewGate, setIsCheckingRealPreviewGate] =
+    useState(false);
   const [isSavingResearch, setIsSavingResearch] = useState(false);
   const [loadingMarketId, setLoadingMarketId] = useState("");
   const [loadingOrderbookMarketId, setLoadingOrderbookMarketId] = useState("");
@@ -10703,6 +10725,9 @@ function PredictionMarketsScreen({
   const [detailError, setDetailError] = useState("");
   const [orderbookError, setOrderbookError] = useState("");
   const [simulationError, setSimulationError] = useState("");
+  const [realPreviewGateError, setRealPreviewGateError] = useState("");
+  const [realPreviewGateResult, setRealPreviewGateResult] =
+    useState<PredictionMarketRealOrderPreviewGateResponse | null>(null);
   const [watchlistError, setWatchlistError] = useState("");
   const polymarketSetup =
     integrationSetups.find((setup) => setup.provider === "polymarket") ??
@@ -10880,6 +10905,8 @@ function PredictionMarketsScreen({
       markets.find((market) => market.marketId === marketId) ??
       (selectedMarket?.marketId === marketId ? selectedMarket : null);
     setSimulationOutcomeTokenId(nextMarket?.outcomes[0]?.outcomeTokenId ?? "");
+    setRealPreviewGateResult(null);
+    setRealPreviewGateError("");
   }
 
   async function submitSimulation(event: FormEvent<HTMLFormElement>) {
@@ -10920,6 +10947,47 @@ function PredictionMarketsScreen({
       );
     } finally {
       setIsCreatingSimulation(false);
+    }
+  }
+
+  async function checkRealPreviewGate() {
+    if (!selectedSimulationMarket || !simulationOutcomeValue) return;
+
+    const size = Number(simulationSize);
+    const limitPricePercent = Number(simulationLimitPrice);
+    if (!Number.isFinite(size) || size <= 0) {
+      setRealPreviewGateError("Size must be greater than zero.");
+      return;
+    }
+    if (
+      !Number.isFinite(limitPricePercent) ||
+      limitPricePercent < 0 ||
+      limitPricePercent > 100
+    ) {
+      setRealPreviewGateError("Limit price must be between 0 and 100.");
+      return;
+    }
+
+    setIsCheckingRealPreviewGate(true);
+    setRealPreviewGateError("");
+    try {
+      const result = await onCreateRealOrderPreviewGate({
+        marketId: selectedSimulationMarket.marketId,
+        outcomeTokenId: simulationOutcomeValue,
+        side: "buy",
+        orderType: "limit",
+        size,
+        limitPrice: Number((limitPricePercent / 100).toFixed(4)),
+      });
+      setRealPreviewGateResult(result);
+    } catch (error) {
+      setRealPreviewGateError(
+        error instanceof Error
+          ? error.message
+          : "Unable to check real prediction market preview gate.",
+      );
+    } finally {
+      setIsCheckingRealPreviewGate(false);
     }
   }
 
@@ -11232,10 +11300,63 @@ function PredictionMarketsScreen({
             >
               {isCreatingSimulation ? "Simulating..." : "Create preview"}
             </button>
+            <button
+              disabled={
+                isCheckingRealPreviewGate ||
+                !selectedSimulationMarket ||
+                !simulationOutcomeValue
+              }
+              onClick={checkRealPreviewGate}
+              type="button"
+            >
+              {isCheckingRealPreviewGate ? "Checking..." : "Check real gate"}
+            </button>
           </div>
         </form>
         {simulationError && (
           <div className="form-status">Simulation failed: {simulationError}</div>
+        )}
+        {realPreviewGateError && (
+          <div className="form-status">
+            Real preview gate failed: {realPreviewGateError}
+          </div>
+        )}
+        {realPreviewGateResult && (
+          <div className="table compact">
+            <div className="table-row table-head">
+              <span>Real preview gate</span>
+              <span>Status</span>
+              <span>Requested cost</span>
+              <span>Provider call</span>
+              <span>Submit</span>
+            </div>
+            <div className="table-row">
+              <span>
+                <strong>{realPreviewGateResult.outcomeLabel}</strong>
+                <span>{realPreviewGateResult.marketQuestion}</span>
+              </span>
+              <span>
+                <StatusChip
+                  label={realPreviewGateResult.status}
+                  tone="danger"
+                />
+              </span>
+              <span>{formatCurrency(realPreviewGateResult.requestedCostUsd)}</span>
+              <span>
+                {realPreviewGateResult.providerRequestAttempted
+                  ? "Attempted"
+                  : "Not attempted"}
+              </span>
+              <span>
+                {realPreviewGateResult.submitEnabled ? "Enabled" : "Blocked"}
+              </span>
+            </div>
+            <div className="data-list wide">
+              {realPreviewGateResult.blockedReasonCodes.map((code) => (
+                <span key={code}>{code}</span>
+              ))}
+            </div>
+          </div>
         )}
         {simulationPreviews.length === 0 ? (
           <EmptyState label="No simulated prediction market previews have been saved yet." />

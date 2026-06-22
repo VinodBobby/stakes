@@ -74,6 +74,7 @@ from app.prediction_market_integrations import (
 )
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
+    create_prediction_market_real_order_preview_gate,
     create_prediction_market_simulated_order_preview,
     get_prediction_market_compliance_gate,
     get_prediction_market_credential_readiness,
@@ -109,6 +110,7 @@ from app.schemas import (
     CreateBacktestRequest,
     CreateDeploymentRequest,
     CreateEvaluationScorecardRequest,
+    CreatePredictionMarketRealOrderPreviewRequest,
     CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
     CreateRobinhoodBrokerCredentialRequest,
@@ -132,6 +134,7 @@ from app.schemas import (
     PredictionMarketDetailResponse,
     PredictionMarketIntegrationSetupResponse,
     PredictionMarketOrderbookResponse,
+    PredictionMarketRealOrderPreviewGateResponse,
     PredictionMarketSearchResponse,
     PredictionMarketSimulatedOrderPreviewsResponse,
     PredictionMarketWatchlistResponse,
@@ -449,6 +452,24 @@ def prediction_market_compliance_gate(
     platform_account_id: str,
 ) -> PredictionMarketComplianceGateResponse:
     return get_prediction_market_compliance_gate(platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/prediction-markets/real-order-previews",
+    response_model=PredictionMarketRealOrderPreviewGateResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def create_prediction_market_real_order_preview_gate_route(
+    platform_account_id: str,
+    request: CreatePredictionMarketRealOrderPreviewRequest,
+) -> PredictionMarketRealOrderPreviewGateResponse:
+    preview = create_prediction_market_real_order_preview_gate(
+        platform_account_id=platform_account_id,
+        request=request,
+    )
+    if preview is None:
+        raise HTTPException(status_code=404, detail="PREDICTION_MARKET_NOT_FOUND")
+    return preview
 
 
 @app.get(

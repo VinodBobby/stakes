@@ -684,6 +684,52 @@ export type CreatePredictionMarketSimulatedOrderPreviewRequest = z.infer<
   typeof CreatePredictionMarketSimulatedOrderPreviewRequestSchema
 >;
 
+export const PredictionMarketRealOrderPreviewStatusSchema =
+  z.enum(["blocked"]);
+export type PredictionMarketRealOrderPreviewStatus = z.infer<
+  typeof PredictionMarketRealOrderPreviewStatusSchema
+>;
+
+export const PredictionMarketRealOrderPreviewGateResponseSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  marketId: z.string().min(1),
+  marketQuestion: z.string().min(1),
+  outcomeTokenId: z.string().min(1),
+  outcomeLabel: z.string().min(1),
+  side: PredictionMarketSimulatedOrderSideSchema,
+  orderType: PredictionMarketSimulatedOrderTypeSchema,
+  size: z.number().positive(),
+  limitPrice: z.number().min(0).max(1),
+  requestedCostUsd: z.number().nonnegative(),
+  status: PredictionMarketRealOrderPreviewStatusSchema,
+  submitEnabled: z.literal(false),
+  providerRequestAttempted: z.literal(false),
+  providerOrderId: z.null(),
+  rawPayloadStored: z.literal(false),
+  previewExpiresAt: z.null(),
+  source: z.literal("static_policy_gate"),
+  blockedReasonCodes: z.array(z.string().min(1)),
+  blockedReasons: z.array(z.string().min(1)),
+  createdAt: z.string().datetime(),
+});
+export type PredictionMarketRealOrderPreviewGateResponse = z.infer<
+  typeof PredictionMarketRealOrderPreviewGateResponseSchema
+>;
+
+export const CreatePredictionMarketRealOrderPreviewRequestSchema = z.object({
+  marketId: z.string().min(1),
+  outcomeTokenId: z.string().min(1),
+  side: PredictionMarketSimulatedOrderSideSchema,
+  orderType: PredictionMarketSimulatedOrderTypeSchema,
+  size: z.number().positive(),
+  limitPrice: z.number().min(0).max(1),
+});
+export type CreatePredictionMarketRealOrderPreviewRequest = z.infer<
+  typeof CreatePredictionMarketRealOrderPreviewRequestSchema
+>;
+
 export const PredictionMarketCredentialReadinessStatusSchema = z.enum([
   "not_configured",
   "pending_validation",
