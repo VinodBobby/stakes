@@ -77,6 +77,50 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(response.query, "fed")
         self.assertEqual(response.status, "open")
 
+    def test_prediction_market_search_filters_by_market_metadata(self) -> None:
+        response = search_prediction_markets(
+            platform_account_id="platform-account-id",
+            query="",
+            status="open",
+            limit=10,
+            category="macro",
+            tag="rates",
+            min_volume_usd=2_000_000,
+            min_liquidity_usd=100_000,
+            close_after="2026-09-01T00:00:00Z",
+            close_before="2026-10-01T00:00:00Z",
+        )
+
+        self.assertEqual(
+            [market.market_id for market in response.markets],
+            ["mkt-fed-cut-september-2026"],
+        )
+
+    def test_prediction_market_search_route_accepts_metadata_filters(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(
+            (
+                "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/"
+                "prediction-markets/search"
+            ),
+            params={
+                "status": "open",
+                "category": "Technology",
+                "tag": "policy",
+                "minVolumeUsd": 500_000,
+                "minLiquidityUsd": 50_000,
+                "closeAfter": "2026-12-01T00:00:00Z",
+                "closeBefore": "2027-01-01T00:00:00Z",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [market["market_id"] for market in response.json()["markets"]],
+            ["mkt-new-ai-chip-export-rule-2026"],
+        )
+
     def test_prediction_market_search_bounds_limit(self) -> None:
         response = search_prediction_markets(
             platform_account_id="platform-account-id",
@@ -106,6 +150,20 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertIsNone(response.market.resolved_outcome_token_id)
         self.assertIsNone(response.market.resolved_outcome_label)
         self.assertGreaterEqual(len(response.market.outcomes), 2)
+        self.assertEqual(
+            [market.market_id for market in response.related_markets],
+            ["mkt-fed-hold-september-2026"],
+        )
+        self.assertTrue(
+            all(
+                market.event_id == response.market.event_id
+                for market in response.related_markets
+            )
+        )
+        self.assertNotIn(
+            response.market.market_id,
+            [market.market_id for market in response.related_markets],
+        )
 
     def test_prediction_market_detail_returns_none_for_unknown_market(self) -> None:
         response = get_prediction_market_detail(
@@ -1020,7 +1078,7 @@ class PredictionMarketSearchTests(unittest.TestCase):
     ) -> None:
         response = list_prediction_market_positions(
             platform_account_id="platform-account-id",
-            status="redeemable",
+            status="open",
         )
 
         self.assertEqual(response.platform_account_id, "platform-account-id")
@@ -1028,11 +1086,68 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(response.source, "static_policy_gate")
         self.assertEqual(response.sync_status, "not_configured")
         self.assertFalse(response.raw_payload_stored)
-        self.assertEqual(response.filters.status, "redeemable")
+        self.assertEqual(response.filters.status, "open")
         self.assertGreaterEqual(len(response.warnings), 1)
+        self.assertEqual(len(response.positions), 1)
+        position = response.positions[0]
+        self.assertEqual(position.platform_account_id, "platform-account-id")
+        self.assertEqual(position.provider, "polymarket")
+        self.assertEqual(position.event_id, "evt-fed-september-2026")
+        self.assertEqual(position.market_id, "mkt-fed-cut-september-2026")
+        self.assertEqual(position.condition_id, "cond-fed-cut-september-2026")
+        self.assertEqual(
+            position.outcome_token_id,
+            "yes-fed-cut-september-2026",
+        )
+        self.assertEqual(position.quantity, 150.0)
+        self.assertEqual(position.average_entry_price, 0.37)
+        self.assertEqual(position.current_price, 0.42)
+        self.assertEqual(position.current_estimated_value_usd, 63.0)
+        self.assertEqual(position.cost_basis_usd, 55.5)
+        self.assertEqual(position.unrealized_pnl_usd, 7.5)
+        self.assertEqual(position.status, "open")
+        self.assertEqual(position.resolution_status, "pending")
+        self.assertFalse(position.raw_payload_stored)
+        self.assertGreaterEqual(len(position.warnings), 1)
+
+    def test_prediction_market_positions_filter_returns_redeemable_records(
+        self,
+    ) -> None:
+        response = list_prediction_market_positions(
+            platform_account_id="platform-account-id",
+            status="redeemable",
+        )
+
+        self.assertEqual(response.filters.status, "redeemable")
+        self.assertEqual(len(response.positions), 1)
+        position = response.positions[0]
+        self.assertEqual(position.market_id, "mkt-may-2026-cpi-above-3")
+        self.assertEqual(position.outcome_token_id, "yes-may-2026-cpi-above-3")
+        self.assertEqual(position.status, "redeemable")
+        self.assertEqual(position.resolution_status, "redeemable")
+        self.assertEqual(position.quantity, 80.0)
+        self.assertEqual(position.average_entry_price, 0.44)
+        self.assertEqual(position.current_price, 1.0)
+        self.assertEqual(position.current_estimated_value_usd, 80.0)
+        self.assertEqual(position.cost_basis_usd, 35.2)
+        self.assertEqual(position.realized_pnl_usd, 44.8)
+        self.assertEqual(position.redeemable_usd, 80.0)
+        self.assertFalse(position.raw_payload_stored)
+
+    def test_prediction_market_positions_filter_excludes_other_statuses(
+        self,
+    ) -> None:
+        response = list_prediction_market_positions(
+            platform_account_id="platform-account-id",
+            status="closed",
+        )
+
+        self.assertEqual(response.filters.status, "closed")
         self.assertEqual(response.positions, [])
 
-    def test_prediction_market_positions_route_returns_empty_list(self) -> None:
+    def test_prediction_market_positions_route_returns_static_records(
+        self,
+    ) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
@@ -1046,7 +1161,13 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(body["source"], "static_policy_gate")
         self.assertEqual(body["sync_status"], "not_configured")
         self.assertEqual(body["filters"]["status"], "open")
-        self.assertEqual(body["positions"], [])
+        self.assertEqual(len(body["positions"]), 1)
+        position = body["positions"][0]
+        self.assertEqual(position["market_id"], "mkt-fed-cut-september-2026")
+        self.assertEqual(position["outcome_token_id"], "yes-fed-cut-september-2026")
+        self.assertEqual(position["status"], "open")
+        self.assertEqual(position["resolution_status"], "pending")
+        self.assertFalse(position["raw_payload_stored"])
 
     def test_prediction_market_position_sync_gate_is_blocked(self) -> None:
         account_id = "position-sync-account-a"

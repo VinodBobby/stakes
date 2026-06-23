@@ -157,6 +157,24 @@ class OperationsTests(unittest.TestCase):
             "GEOBLOCK_NOT_CHECKED",
             blocked_requests[0]["missing_data_flags"],
         )
+        self.assertIn(
+            "POLYMARKET_FAILURE_CATEGORY_EXECUTION_BLOCKED",
+            blocked_requests[0]["missing_data_flags"],
+        )
+        static_fallback_requests = [
+            request
+            for request in polymarket_requests
+            if request["endpoint_family"]
+            in {"prediction_market_data", "prediction_market_orderbook"}
+        ]
+        self.assertEqual(len(static_fallback_requests), 2)
+        self.assertTrue(
+            all(
+                "POLYMARKET_FAILURE_CATEGORY_STATIC_FALLBACK"
+                in request["missing_data_flags"]
+                for request in static_fallback_requests
+            )
+        )
 
     def test_deployments_show_paused_when_kill_switch_is_armed(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})

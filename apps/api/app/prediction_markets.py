@@ -25,6 +25,7 @@ from app.schemas import (
     PredictionMarketOutcomeOrderbookResponse,
     PredictionMarketOutcomeResponse,
     PredictionMarketPositionFiltersResponse,
+    PredictionMarketPositionResponse,
     PredictionMarketPositionsResponse,
     PredictionMarketPositionStatus,
     PredictionMarketPositionSyncGateCheckResponse,
@@ -98,6 +99,41 @@ _SAMPLE_MARKETS: list[PredictionMarketSearchResultResponse] = [
             ),
         ],
         data_status="fresh",
+        last_synced_at=SAMPLE_MARKET_SYNCED_AT,
+    ),
+    PredictionMarketSearchResultResponse(
+        provider="polymarket",
+        event_id="evt-fed-september-2026",
+        event_slug="fed-september-2026",
+        event_title="Federal Reserve policy path",
+        market_id="mkt-fed-hold-september-2026",
+        market_slug="fed-hold-september-2026",
+        market_question="Will the Fed hold rates steady in September 2026?",
+        condition_id="cond-fed-hold-september-2026",
+        status="closed",
+        category="Macro",
+        tags=["fomc", "policy-path", "macro"],
+        volume_usd=420000.0,
+        liquidity_usd=12000.0,
+        close_time="2026-08-15T20:00:00Z",
+        resolution_status="pending",
+        resolution_source="Federal Reserve target rate announcement",
+        resolved_outcome_token_id=None,
+        resolved_outcome_label=None,
+        resolution_checked_at=SAMPLE_MARKET_SYNCED_AT,
+        outcomes=[
+            PredictionMarketOutcomeResponse(
+                outcome_token_id="yes-fed-hold-september-2026",
+                label="Yes",
+                price=0.31,
+            ),
+            PredictionMarketOutcomeResponse(
+                outcome_token_id="no-fed-hold-september-2026",
+                label="No",
+                price=0.69,
+            ),
+        ],
+        data_status="stale",
         last_synced_at=SAMPLE_MARKET_SYNCED_AT,
     ),
     PredictionMarketSearchResultResponse(
@@ -221,9 +257,24 @@ def search_prediction_markets(
     query: str = "",
     status: PredictionMarketStatus | None = None,
     limit: int = 10,
+    category: str | None = None,
+    tag: str | None = None,
+    min_volume_usd: float | None = None,
+    min_liquidity_usd: float | None = None,
+    close_after: str | None = None,
+    close_before: str | None = None,
 ) -> PredictionMarketSearchResponse:
     normalized_query = query.strip()
-    markets = _filter_markets(normalized_query, status)
+    markets = _filter_markets(
+        query=normalized_query,
+        status=status,
+        category=category,
+        tag=tag,
+        min_volume_usd=min_volume_usd,
+        min_liquidity_usd=min_liquidity_usd,
+        close_after=close_after,
+        close_before=close_before,
+    )
     bounded_limit = max(1, min(limit, 25))
     return PredictionMarketSearchResponse(
         platform_account_id=platform_account_id,
@@ -251,6 +302,7 @@ def get_prediction_market_detail(
         raw_payload_stored=False,
         generated_at=SAMPLE_MARKET_SYNCED_AT,
         market=market,
+        related_markets=_related_markets(market),
     )
 
 
@@ -748,7 +800,7 @@ def evaluate_prediction_market_risk(
         generated_at=SAMPLE_MARKET_SYNCED_AT,
         checks=checks,
         warnings=[
-            "Static risk evaluation assumes no open Polymarket positions.",
+            "Static risk evaluation does not include live Polymarket positions.",
             "Risk results are not persisted with preview or submit records yet.",
         ],
     )
@@ -1105,6 +1157,11 @@ def list_prediction_market_positions(
     platform_account_id: str,
     status: PredictionMarketPositionStatus | None = None,
 ) -> PredictionMarketPositionsResponse:
+    positions = _sample_prediction_market_positions(platform_account_id)
+    if status is not None:
+        positions = [
+            position for position in positions if position.status == status
+        ]
     return PredictionMarketPositionsResponse(
         platform_account_id=platform_account_id,
         provider="polymarket",
@@ -1120,7 +1177,7 @@ def list_prediction_market_positions(
                 "stock and cash portfolio snapshots."
             ),
         ],
-        positions=[],
+        positions=positions,
     )
 
 
@@ -1520,11 +1577,53 @@ def _primary_yes_outcome(
 def _filter_markets(
     query: str,
     status: PredictionMarketStatus | None,
+    category: str | None,
+    tag: str | None,
+    min_volume_usd: float | None,
+    min_liquidity_usd: float | None,
+    close_after: str | None,
+    close_before: str | None,
 ) -> list[PredictionMarketSearchResultResponse]:
     query_key = query.lower()
+    category_key = category.strip().lower() if category else None
+    tag_key = tag.strip().lower() if tag else None
+    close_after_key = close_after.strip() if close_after else None
+    close_before_key = close_before.strip() if close_before else None
     results = _SAMPLE_MARKETS
     if status:
         results = [market for market in results if market.status == status]
+    if category_key:
+        results = [
+            market for market in results if market.category.lower() == category_key
+        ]
+    if tag_key:
+        results = [
+            market
+            for market in results
+            if tag_key in {market_tag.lower() for market_tag in market.tags}
+        ]
+    if min_volume_usd is not None:
+        results = [
+            market for market in results if market.volume_usd >= min_volume_usd
+        ]
+    if min_liquidity_usd is not None:
+        results = [
+            market
+            for market in results
+            if market.liquidity_usd >= min_liquidity_usd
+        ]
+    if close_after_key:
+        results = [
+            market
+            for market in results
+            if market.close_time is not None and market.close_time >= close_after_key
+        ]
+    if close_before_key:
+        results = [
+            market
+            for market in results
+            if market.close_time is not None and market.close_time <= close_before_key
+        ]
     if query_key:
         results = [
             market
@@ -1544,6 +1643,17 @@ def _find_market(market_id: str) -> PredictionMarketSearchResultResponse | None:
     return None
 
 
+def _related_markets(
+    selected_market: PredictionMarketSearchResultResponse,
+) -> list[PredictionMarketSearchResultResponse]:
+    return [
+        market
+        for market in _SAMPLE_MARKETS
+        if market.event_id == selected_market.event_id
+        and market.market_id != selected_market.market_id
+    ]
+
+
 def _find_outcome(
     market: PredictionMarketSearchResultResponse,
     outcome_token_id: str,
@@ -1552,6 +1662,121 @@ def _find_outcome(
         if outcome.outcome_token_id == outcome_token_id:
             return outcome
     return None
+
+
+def _sample_prediction_market_positions(
+    platform_account_id: str,
+) -> list[PredictionMarketPositionResponse]:
+    open_market = _find_market("mkt-fed-cut-september-2026")
+    resolved_market = _find_market("mkt-may-2026-cpi-above-3")
+    if open_market is None or resolved_market is None:
+        return []
+    open_outcome = _find_outcome(open_market, "yes-fed-cut-september-2026")
+    resolved_outcome = _find_outcome(
+        resolved_market,
+        "yes-may-2026-cpi-above-3",
+    )
+    if open_outcome is None or resolved_outcome is None:
+        return []
+
+    open_quantity = 150.0
+    open_average_entry_price = 0.37
+    open_current_price = open_outcome.price
+    open_cost_basis_usd = round(
+        open_quantity * open_average_entry_price,
+        2,
+    )
+    open_current_estimated_value_usd = (
+        round(open_quantity * open_current_price, 2)
+        if open_current_price is not None
+        else None
+    )
+    open_unrealized_pnl_usd = (
+        round(open_current_estimated_value_usd - open_cost_basis_usd, 2)
+        if open_current_estimated_value_usd is not None
+        else None
+    )
+    redeemable_quantity = 80.0
+    redeemable_average_entry_price = 0.44
+    redeemable_value_usd = round(redeemable_quantity, 2)
+    redeemable_cost_basis_usd = round(
+        redeemable_quantity * redeemable_average_entry_price,
+        2,
+    )
+
+    return [
+        PredictionMarketPositionResponse(
+            id=(
+                f"pm-position-{platform_account_id[:8]}-"
+                f"{open_market.market_id}"
+            ),
+            platform_account_id=platform_account_id,
+            provider="polymarket",
+            event_id=open_market.event_id,
+            event_title=open_market.event_title,
+            market_id=open_market.market_id,
+            market_question=open_market.market_question,
+            condition_id=open_market.condition_id,
+            outcome_token_id=open_outcome.outcome_token_id,
+            outcome_label=open_outcome.label,
+            quantity=open_quantity,
+            average_entry_price=open_average_entry_price,
+            current_price=open_current_price,
+            current_estimated_value_usd=open_current_estimated_value_usd,
+            cost_basis_usd=open_cost_basis_usd,
+            unrealized_pnl_usd=open_unrealized_pnl_usd,
+            realized_pnl_usd=0.0,
+            redeemable_usd=None,
+            status="open",
+            resolution_status="pending",
+            data_status=open_market.data_status,
+            last_synced_at=open_market.last_synced_at,
+            raw_payload_stored=False,
+            warnings=[
+                (
+                    "Static position sample; live Polymarket position sync is "
+                    "not configured."
+                ),
+            ],
+        ),
+        PredictionMarketPositionResponse(
+            id=(
+                f"pm-position-{platform_account_id[:8]}-"
+                f"{resolved_market.market_id}"
+            ),
+            platform_account_id=platform_account_id,
+            provider="polymarket",
+            event_id=resolved_market.event_id,
+            event_title=resolved_market.event_title,
+            market_id=resolved_market.market_id,
+            market_question=resolved_market.market_question,
+            condition_id=resolved_market.condition_id,
+            outcome_token_id=resolved_outcome.outcome_token_id,
+            outcome_label=resolved_outcome.label,
+            quantity=redeemable_quantity,
+            average_entry_price=redeemable_average_entry_price,
+            current_price=resolved_outcome.price,
+            current_estimated_value_usd=redeemable_value_usd,
+            cost_basis_usd=redeemable_cost_basis_usd,
+            unrealized_pnl_usd=0.0,
+            realized_pnl_usd=round(
+                redeemable_value_usd - redeemable_cost_basis_usd,
+                2,
+            ),
+            redeemable_usd=redeemable_value_usd,
+            status="redeemable",
+            resolution_status="redeemable",
+            data_status=resolved_market.data_status,
+            last_synced_at=resolved_market.resolution_checked_at,
+            raw_payload_stored=False,
+            warnings=[
+                (
+                    "Redeemable static sample; wallet redemption adapter is "
+                    "not configured."
+                ),
+            ],
+        ),
+    ]
 
 
 def _build_outcome_orderbook(

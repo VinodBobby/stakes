@@ -579,6 +579,7 @@ export const PredictionMarketDetailResponseSchema = z.object({
   rawPayloadStored: z.literal(false),
   generatedAt: z.string().datetime(),
   market: PredictionMarketSearchResultSchema,
+  relatedMarkets: z.array(PredictionMarketSearchResultSchema),
 });
 export type PredictionMarketDetailResponse = z.infer<
   typeof PredictionMarketDetailResponseSchema

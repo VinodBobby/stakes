@@ -421,12 +421,32 @@ def prediction_market_search(
         alias="status",
     ),
     limit: int = Query(default=10, ge=1, le=25),
+    category: str | None = None,
+    tag: str | None = None,
+    min_volume_usd: float | None = Query(
+        default=None,
+        ge=0,
+        alias="minVolumeUsd",
+    ),
+    min_liquidity_usd: float | None = Query(
+        default=None,
+        ge=0,
+        alias="minLiquidityUsd",
+    ),
+    close_after: str | None = Query(default=None, alias="closeAfter"),
+    close_before: str | None = Query(default=None, alias="closeBefore"),
 ) -> PredictionMarketSearchResponse:
     return search_prediction_markets(
         platform_account_id=platform_account_id,
         query=query,
         status=prediction_market_status,
         limit=limit,
+        category=category,
+        tag=tag,
+        min_volume_usd=min_volume_usd,
+        min_liquidity_usd=min_liquidity_usd,
+        close_after=close_after,
+        close_before=close_before,
     )
 
 

@@ -917,6 +917,7 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
                 bar_count=None,
                 missing_data_flags=[
                     "PROVIDER_REQUEST_NOT_ATTEMPTED",
+                    "POLYMARKET_FAILURE_CATEGORY_STATIC_FALLBACK",
                     "STATIC_SAMPLE_DATA",
                 ],
                 provider_request_id=(
@@ -945,6 +946,7 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
                 bar_count=None,
                 missing_data_flags=[
                     "PROVIDER_REQUEST_NOT_ATTEMPTED",
+                    "POLYMARKET_FAILURE_CATEGORY_STATIC_FALLBACK",
                     "STATIC_SAMPLE_DATA",
                 ],
                 provider_request_id=(
@@ -974,6 +976,7 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
                 bar_count=None,
                 missing_data_flags=[
                     "PROVIDER_REQUEST_NOT_ATTEMPTED",
+                    "POLYMARKET_FAILURE_CATEGORY_EXECUTION_BLOCKED",
                     "REAL_EXECUTION_DISABLED",
                     "GEOBLOCK_NOT_CHECKED",
                 ],

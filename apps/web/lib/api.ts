@@ -86,6 +86,18 @@ export type Me = {
   accessiblePlatformAccountIds: string[];
 };
 
+export type PredictionMarketSearchParams = {
+  query?: string;
+  status?: PredictionMarketStatus | null;
+  limit?: number;
+  category?: string;
+  tag?: string;
+  minVolumeUsd?: number;
+  minLiquidityUsd?: number;
+  closeAfter?: string;
+  closeBefore?: string;
+};
+
 export type PlatformAccountView = {
   id: string;
   name: string;
@@ -435,11 +447,7 @@ export const stakesApi = {
     ),
   predictionMarketSearch: (
     accountId: string,
-    params: {
-      query?: string;
-      status?: PredictionMarketStatus | null;
-      limit?: number;
-    } = {},
+    params: PredictionMarketSearchParams = {},
     token?: string | null,
   ) => {
     const searchParams = new URLSearchParams();
@@ -451,6 +459,24 @@ export const stakesApi = {
     }
     if (params.limit) {
       searchParams.set("limit", String(params.limit));
+    }
+    if (params.category) {
+      searchParams.set("category", params.category);
+    }
+    if (params.tag) {
+      searchParams.set("tag", params.tag);
+    }
+    if (params.minVolumeUsd !== undefined) {
+      searchParams.set("minVolumeUsd", String(params.minVolumeUsd));
+    }
+    if (params.minLiquidityUsd !== undefined) {
+      searchParams.set("minLiquidityUsd", String(params.minLiquidityUsd));
+    }
+    if (params.closeAfter) {
+      searchParams.set("closeAfter", params.closeAfter);
+    }
+    if (params.closeBefore) {
+      searchParams.set("closeBefore", params.closeBefore);
     }
     const queryString = searchParams.toString();
     return apiFetch<PredictionMarketSearchResponse>(

@@ -79,6 +79,7 @@ import {
   type BacktestTrade,
   type ConnectedAccountSummary,
   type PlatformAccountView,
+  type PredictionMarketSearchParams,
   type ProviderRequest,
   type RetentionPolicy,
   type RiskCheck,
@@ -3523,11 +3524,15 @@ export default function Home() {
   async function searchPredictionMarkets(
     query: string,
     status: PredictionMarketStatus | null,
+    filters: Omit<
+      PredictionMarketSearchParams,
+      "query" | "status" | "limit"
+    > = {},
   ) {
     if (!activeAccount) return;
     const response = await stakesApi.predictionMarketSearch(
       activeAccount.id,
-      { query: query.trim(), status, limit: 8 },
+      { query: query.trim(), status, ...filters, limit: 8 },
       sessionToken,
     );
     setPredictionMarketSearchState(response);
@@ -11020,6 +11025,10 @@ function PredictionMarketsScreen({
   onSearch: (
     query: string,
     status: PredictionMarketStatus | null,
+    filters?: Omit<
+      PredictionMarketSearchParams,
+      "query" | "status" | "limit"
+    >,
   ) => Promise<void>;
   operationsReadiness: PredictionMarketOperationsReadinessResponse | null;
   orderbookResponse: PredictionMarketOrderbookResponse | null;
@@ -11036,6 +11045,12 @@ function PredictionMarketsScreen({
   const [statusFilter, setStatusFilter] = useState<
     PredictionMarketStatus | "all"
   >(searchResponse?.status ?? "all");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
+  const [minVolumeFilter, setMinVolumeFilter] = useState("");
+  const [minLiquidityFilter, setMinLiquidityFilter] = useState("");
+  const [closeAfterFilter, setCloseAfterFilter] = useState("");
+  const [closeBeforeFilter, setCloseBeforeFilter] = useState("");
   const [researchMarketId, setResearchMarketId] = useState("");
   const [researchNote, setResearchNote] = useState("");
   const [researchTags, setResearchTags] = useState("");
@@ -11114,6 +11129,9 @@ function PredictionMarketsScreen({
   const strategyIdeas = strategyIdeasResponse?.strategies ?? [];
   const operationsChecks = operationsReadiness?.checks ?? [];
   const watchlistItems = watchlistResponse?.items ?? [];
+  const staleWatchlistItems = watchlistItems.filter(
+    (item) => item.market.dataStatus !== "fresh",
+  );
   const positionStatusOrder: PredictionMarketPositionStatus[] = [
     "open",
     "closed",
@@ -11133,6 +11151,7 @@ function PredictionMarketsScreen({
     watchlistItems[0] ??
     null;
   const selectedMarket = detailResponse?.market ?? markets[0] ?? null;
+  const relatedMarkets = detailResponse?.relatedMarkets ?? [];
   const simulationMarketValue =
     simulationMarketId || selectedMarket?.marketId || markets[0]?.marketId || "";
   const selectedSimulationMarket =
@@ -11193,10 +11212,32 @@ function PredictionMarketsScreen({
 
   async function submitSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const minVolume = minVolumeFilter.trim()
+      ? Number(minVolumeFilter.trim())
+      : undefined;
+    const minLiquidity = minLiquidityFilter.trim()
+      ? Number(minLiquidityFilter.trim())
+      : undefined;
+    if (
+      (minVolume !== undefined &&
+        (!Number.isFinite(minVolume) || minVolume < 0)) ||
+      (minLiquidity !== undefined &&
+        (!Number.isFinite(minLiquidity) || minLiquidity < 0))
+    ) {
+      setSearchError("Volume and liquidity filters must be positive numbers.");
+      return;
+    }
     setIsSearching(true);
     setSearchError("");
     try {
-      await onSearch(query, statusFilter === "all" ? null : statusFilter);
+      await onSearch(query, statusFilter === "all" ? null : statusFilter, {
+        category: categoryFilter.trim() || undefined,
+        tag: tagFilter.trim() || undefined,
+        minVolumeUsd: minVolume,
+        minLiquidityUsd: minLiquidity,
+        closeAfter: closeAfterFilter || undefined,
+        closeBefore: closeBeforeFilter || undefined,
+      });
     } catch (error) {
       setSearchError(
         error instanceof Error
@@ -12851,8 +12892,13 @@ function PredictionMarketsScreen({
                           position.currentEstimatedValueUsd,
                         )}
                         <span>
-                          Price{" "}
-                          {formatPredictionMarketPrice(position.currentPrice)}
+                          {position.redeemableUsd !== null
+                            ? `Redeemable ${formatNullableCurrency(
+                                position.redeemableUsd,
+                              )}`
+                            : `Price ${formatPredictionMarketPrice(
+                                position.currentPrice,
+                              )}`}
                         </span>
                       </span>
                       <span>
@@ -13121,6 +13167,60 @@ function PredictionMarketsScreen({
               <option value="resolved">Resolved</option>
             </select>
           </label>
+          <label>
+            Category
+            <input
+              onChange={(event) => setCategoryFilter(event.target.value)}
+              placeholder="Macro, Technology, Crypto"
+              value={categoryFilter}
+            />
+          </label>
+          <label>
+            Tag
+            <input
+              onChange={(event) => setTagFilter(event.target.value)}
+              placeholder="rates, policy, etf"
+              value={tagFilter}
+            />
+          </label>
+          <label>
+            Min volume
+            <input
+              min="0"
+              onChange={(event) => setMinVolumeFilter(event.target.value)}
+              placeholder="1000000"
+              step="10000"
+              type="number"
+              value={minVolumeFilter}
+            />
+          </label>
+          <label>
+            Min liquidity
+            <input
+              min="0"
+              onChange={(event) => setMinLiquidityFilter(event.target.value)}
+              placeholder="50000"
+              step="1000"
+              type="number"
+              value={minLiquidityFilter}
+            />
+          </label>
+          <label>
+            Close after
+            <input
+              onChange={(event) => setCloseAfterFilter(event.target.value)}
+              type="date"
+              value={closeAfterFilter}
+            />
+          </label>
+          <label>
+            Close before
+            <input
+              onChange={(event) => setCloseBeforeFilter(event.target.value)}
+              type="date"
+              value={closeBeforeFilter}
+            />
+          </label>
           <div className="action-row">
             <button disabled={isSearching} type="submit">
               {isSearching ? "Searching..." : "Search markets"}
@@ -13221,6 +13321,14 @@ function PredictionMarketsScreen({
               label={`${watchlistItems.length} tracked`}
               tone="good"
             />
+            <StatusChip
+              label={
+                staleWatchlistItems.length === 0
+                  ? "fresh data"
+                  : `${staleWatchlistItems.length} stale`
+              }
+              tone={staleWatchlistItems.length === 0 ? "good" : "warn"}
+            />
           </div>
         </div>
         {watchlistItems.length === 0 ? (
@@ -13233,6 +13341,7 @@ function PredictionMarketsScreen({
                 <span>Category</span>
                 <span>Best prices</span>
                 <span>Status</span>
+                <span>Data</span>
                 <span>Research</span>
                 <span>Action</span>
               </div>
@@ -13258,6 +13367,15 @@ function PredictionMarketsScreen({
                       label={item.market.status}
                       tone={getPredictionMarketStatusTone(item.market.status)}
                     />
+                  </span>
+                  <span className="status-stack">
+                    <StatusChip
+                      label={item.market.dataStatus}
+                      tone={getPredictionMarketDataStatusTone(
+                        item.market.dataStatus,
+                      )}
+                    />
+                    <span>{item.market.lastSyncedAt}</span>
                   </span>
                   <span>
                     <strong>
@@ -13495,6 +13613,43 @@ function PredictionMarketsScreen({
               </span>
               <span>Tags: {selectedMarket.tags.join(", ")}</span>
             </div>
+            {relatedMarkets.length > 0 && (
+              <div className="table compact">
+                <div className="table-row table-head">
+                  <span>Related market</span>
+                  <span>Status</span>
+                  <span>Liquidity</span>
+                  <span>Detail</span>
+                </div>
+                {relatedMarkets.map((market) => (
+                  <div className="table-row" key={market.marketId}>
+                    <span>
+                      <strong>{market.marketQuestion}</strong>
+                      <span>{market.marketSlug}</span>
+                    </span>
+                    <span>
+                      <StatusChip
+                        label={market.status}
+                        tone={getPredictionMarketStatusTone(market.status)}
+                      />
+                    </span>
+                    <span>{formatCurrency(market.liquidityUsd)}</span>
+                    <span>
+                      <button
+                        className="secondary-action"
+                        disabled={loadingMarketId === market.marketId}
+                        onClick={() => void loadDetail(market.marketId)}
+                        type="button"
+                      >
+                        {loadingMarketId === market.marketId
+                          ? "Loading"
+                          : "Open"}
+                      </button>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="table compact">
               <div className="table-row table-head">
                 <span>Outcome</span>

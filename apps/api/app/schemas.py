@@ -484,6 +484,7 @@ class PredictionMarketDetailResponse(BaseModel):
     raw_payload_stored: Literal[False]
     generated_at: str
     market: PredictionMarketSearchResultResponse
+    related_markets: list[PredictionMarketSearchResultResponse]
 
 
 class PredictionMarketMetadataSyncGateResponse(BaseModel):
