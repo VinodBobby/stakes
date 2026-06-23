@@ -26,6 +26,7 @@ AuditAction = Literal[
     "broker_fallback.used",
     "prediction_market.real_preview_blocked",
     "prediction_market.simulated_preview_created",
+    "prediction_market.watchlist_research_updated",
 ]
 AuditObjectType = Literal[
     "strategy",
@@ -39,6 +40,7 @@ AuditObjectType = Literal[
     "broker_fallback_policy",
     "prediction_market_order_preview",
     "prediction_market_simulated_order_preview",
+    "prediction_market_watchlist_item",
 ]
 AuditOutcome = Literal["succeeded", "blocked", "failed"]
 

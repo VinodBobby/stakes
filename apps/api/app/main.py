@@ -1627,6 +1627,7 @@ def audit_events(
         "broker_fallback.used",
         "prediction_market.real_preview_blocked",
         "prediction_market.simulated_preview_created",
+        "prediction_market.watchlist_research_updated",
     ]
     | None = None,
     object_type: Literal[
@@ -1641,6 +1642,7 @@ def audit_events(
         "broker_fallback_policy",
         "prediction_market_order_preview",
         "prediction_market_simulated_order_preview",
+        "prediction_market_watchlist_item",
     ]
     | None = None,
     outcome: Literal["succeeded", "blocked", "failed"] | None = None,

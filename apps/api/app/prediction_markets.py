@@ -1217,7 +1217,20 @@ def update_prediction_market_watchlist_item(
     if "confidence" in request.model_fields_set:
         updates["confidence"] = request.confidence
 
-    account_watchlist[market_id] = item.model_copy(update=updates)
+    updated_item = item.model_copy(update=updates)
+    account_watchlist[market_id] = updated_item
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="prediction_market.watchlist_research_updated",
+        object_type="prediction_market_watchlist_item",
+        object_id=updated_item.id,
+        reason_codes=[
+            "PREDICTION_MARKET_WATCHLIST_RESEARCH_UPDATED",
+            "RESEARCH_METADATA_ONLY",
+            "RAW_PROVIDER_PAYLOAD_NOT_STORED",
+        ],
+        occurred_at=updated_item.updated_at,
+    )
     return _watchlist_response(platform_account_id)
 
 

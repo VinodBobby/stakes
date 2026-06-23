@@ -1078,6 +1078,7 @@ class PredictionMarketSearchTests(unittest.TestCase):
     def test_prediction_market_watchlist_research_metadata_updates(self) -> None:
         account_id = "watchlist-account-research"
         market_id = "mkt-new-ai-chip-export-rule-2026"
+        reset_audit_event_store()
         add_prediction_market_watchlist_item(
             platform_account_id=account_id,
             request=CreatePredictionMarketWatchlistItemRequest(
@@ -1106,6 +1107,22 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(item.thesis, "Export policy is a meaningful catalyst.")
         self.assertEqual(item.probability_estimate, 0.41)
         self.assertEqual(item.confidence, "medium")
+        audit_events = list_audit_events(account_id)
+        self.assertEqual(len(audit_events), 1)
+        self.assertEqual(
+            audit_events[0].action,
+            "prediction_market.watchlist_research_updated",
+        )
+        self.assertEqual(
+            audit_events[0].object_type,
+            "prediction_market_watchlist_item",
+        )
+        self.assertEqual(audit_events[0].object_id, item.id)
+        self.assertIn(
+            "PREDICTION_MARKET_WATCHLIST_RESEARCH_UPDATED",
+            audit_events[0].reason_codes,
+        )
+        self.assertIsNone(audit_events[0].request_metadata)
 
     def test_prediction_market_watchlist_research_update_requires_item(self) -> None:
         updated = update_prediction_market_watchlist_item(

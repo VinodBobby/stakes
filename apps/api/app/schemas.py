@@ -1820,6 +1820,7 @@ class AuditEventResponse(BaseModel):
         "broker_fallback.used",
         "prediction_market.real_preview_blocked",
         "prediction_market.simulated_preview_created",
+        "prediction_market.watchlist_research_updated",
     ]
     object_type: Literal[
         "strategy",
@@ -1833,6 +1834,7 @@ class AuditEventResponse(BaseModel):
         "broker_fallback_policy",
         "prediction_market_order_preview",
         "prediction_market_simulated_order_preview",
+        "prediction_market_watchlist_item",
     ]
     object_id: str
     outcome: Literal["succeeded", "blocked", "failed"]

@@ -2422,6 +2422,7 @@ export const AuditEventActionSchema = z.enum([
   "broker_fallback.used",
   "prediction_market.real_preview_blocked",
   "prediction_market.simulated_preview_created",
+  "prediction_market.watchlist_research_updated",
 ]);
 export type AuditEventAction = z.infer<typeof AuditEventActionSchema>;
 
@@ -2437,6 +2438,7 @@ export const AuditEventObjectTypeSchema = z.enum([
   "broker_fallback_policy",
   "prediction_market_order_preview",
   "prediction_market_simulated_order_preview",
+  "prediction_market_watchlist_item",
 ]);
 export type AuditEventObjectType = z.infer<
   typeof AuditEventObjectTypeSchema
