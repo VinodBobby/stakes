@@ -54,6 +54,29 @@ class OperationsTests(unittest.TestCase):
         self.assertIn("Materialized strategy project", " ".join(job["log_lines"]))
         self.assertEqual(job["result_summary"]["latest_stage"], "parse_results")
 
+    def test_jobs_include_polymarket_worker_failure_summary(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(f"/accounts/{self.account_id}/jobs")
+
+        self.assertEqual(response.status_code, 200)
+        polymarket_jobs = [
+            job for job in response.json() if job["id"].startswith("job-polymarket")
+        ]
+        self.assertEqual(len(polymarket_jobs), 1)
+        job = polymarket_jobs[0]
+        self.assertEqual(job["status"], "failed")
+        self.assertEqual(job["progress_pct"], 100)
+        self.assertIn("provider request", " ".join(job["log_lines"]).lower())
+        self.assertEqual(job["result_summary"]["provider"], "POLYMARKET")
+        self.assertEqual(job["result_summary"]["retry_count"], "0")
+        self.assertEqual(job["result_summary"]["max_retries"], "0")
+        self.assertEqual(
+            job["result_summary"]["final_failure_reason"],
+            "POLYMARKET_SYNC_DISABLED",
+        )
+        self.assertIn("idempotency_key", job["result_summary"])
+
     def test_risk_settings_and_retention_are_account_scoped(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
@@ -104,10 +127,14 @@ class OperationsTests(unittest.TestCase):
             for request in response.json()
             if request["provider"] == "POLYMARKET"
         ]
-        self.assertEqual(len(polymarket_requests), 2)
+        self.assertEqual(len(polymarket_requests), 3)
         self.assertEqual(
             {request["endpoint_family"] for request in polymarket_requests},
-            {"prediction_market_data", "prediction_market_orderbook"},
+            {
+                "prediction_market_data",
+                "prediction_market_orderbook",
+                "prediction_market_real_execution",
+            },
         )
         self.assertTrue(
             all(
@@ -118,6 +145,17 @@ class OperationsTests(unittest.TestCase):
         )
         self.assertTrue(
             all(not request["raw_payload_stored"] for request in polymarket_requests)
+        )
+        blocked_requests = [
+            request
+            for request in polymarket_requests
+            if request["endpoint_family"] == "prediction_market_real_execution"
+        ]
+        self.assertEqual(len(blocked_requests), 1)
+        self.assertEqual(blocked_requests[0]["error"], "REAL_EXECUTION_DISABLED")
+        self.assertIn(
+            "GEOBLOCK_NOT_CHECKED",
+            blocked_requests[0]["missing_data_flags"],
         )
 
     def test_deployments_show_paused_when_kill_switch_is_armed(self) -> None:

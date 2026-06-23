@@ -404,9 +404,13 @@ type AuditEvent = {
     | "paper_order.submitted"
     | "alpaca.request_recorded"
     | "broker_fallback.used"
+    | "prediction_market.position_sync_blocked"
     | "prediction_market.real_cancel_blocked"
     | "prediction_market.real_preview_blocked"
+    | "prediction_market.real_reconciliation_blocked"
     | "prediction_market.real_submit_blocked"
+    | "prediction_market.resolution_sync_blocked"
+    | "prediction_market.risk_evaluated"
     | "prediction_market.simulated_preview_created"
     | "prediction_market.watchlist_item_added"
     | "prediction_market.watchlist_item_removed"
@@ -421,10 +425,14 @@ type AuditEvent = {
     | "paper_order"
     | "alpaca_request"
     | "broker_fallback_policy"
+    | "prediction_market_position_sync"
     | "prediction_market_order_cancel"
     | "prediction_market_order_preview"
+    | "prediction_market_order_reconciliation"
     | "prediction_market_order_submit"
     | "prediction_market_simulated_order_preview"
+    | "prediction_market_resolution_sync"
+    | "prediction_market_risk_evaluation"
     | "prediction_market_watchlist_item";
   objectId: string;
   outcome: "succeeded" | "blocked" | "failed";
@@ -1519,6 +1527,13 @@ const brokerCapabilitySummary: BrokerCapability[] = [
 function brokerHasCapability(
   setup: BrokerIntegrationSetup | undefined,
   capability: BrokerCapability,
+) {
+  return setup?.capabilities.includes(capability) ?? false;
+}
+
+function predictionMarketHasCapability(
+  setup: PredictionMarketIntegrationSetup | undefined,
+  capability: PredictionMarketCapability,
 ) {
   return setup?.capabilities.includes(capability) ?? false;
 }
@@ -11144,6 +11159,15 @@ function PredictionMarketsScreen({
       : polymarketSetup.executionStatus === "read_only"
         ? "warn"
       : "danger";
+  const realExecutionAvailable =
+    polymarketSetup.executionStatus === "enabled" &&
+    complianceGate?.geoblockStatus === "allowed";
+  const realPreviewGateAvailable =
+    realExecutionAvailable &&
+    predictionMarketHasCapability(polymarketSetup, "order_preview");
+  const realSubmitGateAvailable =
+    realExecutionAvailable &&
+    predictionMarketHasCapability(polymarketSetup, "order_submit");
 
   useEffect(() => {
     if (!selectedResearchItem) {
@@ -11315,18 +11339,52 @@ function PredictionMarketsScreen({
     }
   }
 
-  function updateSimulationMarket(marketId: string) {
-    setSimulationMarketId(marketId);
-    const nextMarket =
-      markets.find((market) => market.marketId === marketId) ??
-      (selectedMarket?.marketId === marketId ? selectedMarket : null);
-    setSimulationOutcomeTokenId(nextMarket?.outcomes[0]?.outcomeTokenId ?? "");
+  function resetSimulationGateState() {
     setRiskEvaluationResult(null);
     setRiskEvaluationError("");
     setRealPreviewGateResult(null);
     setRealPreviewGateError("");
     setRealSubmitGateResult(null);
     setRealSubmitGateError("");
+  }
+
+  function updateSimulationMarket(marketId: string) {
+    setSimulationMarketId(marketId);
+    const nextMarket =
+      markets.find((market) => market.marketId === marketId) ??
+      (selectedMarket?.marketId === marketId ? selectedMarket : null);
+    setSimulationOutcomeTokenId(nextMarket?.outcomes[0]?.outcomeTokenId ?? "");
+    resetSimulationGateState();
+  }
+
+  async function createStrategySimulationPreview(
+    draft: CreatePredictionMarketSimulatedOrderPreviewRequest,
+  ) {
+    setSimulationMarketId(draft.marketId);
+    setSimulationOutcomeTokenId(draft.outcomeTokenId);
+    setSimulationSize(`${draft.size}`);
+    setSimulationLimitPrice(`${Number((draft.limitPrice * 100).toFixed(2))}`);
+    resetSimulationGateState();
+    setIsCreatingSimulation(true);
+    setSimulationError("");
+    try {
+      await onCreateSimulatedOrderPreview({
+        marketId: draft.marketId,
+        outcomeTokenId: draft.outcomeTokenId,
+        side: draft.side,
+        orderType: draft.orderType,
+        size: draft.size,
+        limitPrice: draft.limitPrice,
+      });
+    } catch (error) {
+      setSimulationError(
+        error instanceof Error
+          ? error.message
+          : "Unable to create simulated prediction market preview.",
+      );
+    } finally {
+      setIsCreatingSimulation(false);
+    }
   }
 
   async function submitSimulation(event: FormEvent<HTMLFormElement>) {
@@ -12249,6 +12307,23 @@ function PredictionMarketsScreen({
                       {candidate.reasonCodes.length > 0
                         ? candidate.reasonCodes.join(", ")
                         : "None"}
+                      {candidate.simulatedPreviewDraft && (
+                        <button
+                          disabled={isCreatingSimulation}
+                          onClick={() => {
+                            if (candidate.simulatedPreviewDraft) {
+                              void createStrategySimulationPreview(
+                                candidate.simulatedPreviewDraft,
+                              );
+                            }
+                          }}
+                          type="button"
+                        >
+                          {isCreatingSimulation
+                            ? "Simulating..."
+                            : "Create sim preview"}
+                        </button>
+                      )}
                     </span>
                   </div>
                 ))}
@@ -12369,17 +12444,19 @@ function PredictionMarketsScreen({
             >
               {isCreatingSimulation ? "Simulating..." : "Create preview"}
             </button>
-            <button
-              disabled={
-                isCheckingRealPreviewGate ||
-                !selectedSimulationMarket ||
-                !simulationOutcomeValue
-              }
-              onClick={checkRealPreviewGate}
-              type="button"
-            >
-              {isCheckingRealPreviewGate ? "Checking..." : "Check real gate"}
-            </button>
+            {realPreviewGateAvailable && (
+              <button
+                disabled={
+                  isCheckingRealPreviewGate ||
+                  !selectedSimulationMarket ||
+                  !simulationOutcomeValue
+                }
+                onClick={checkRealPreviewGate}
+                type="button"
+              >
+                {isCheckingRealPreviewGate ? "Checking..." : "Check real gate"}
+              </button>
+            )}
           </div>
         </form>
         {simulationError && (
@@ -12498,20 +12575,23 @@ function PredictionMarketsScreen({
                 <span key={code}>{code}</span>
               ))}
             </div>
-            <div className="action-row">
-              <button
-                disabled={
-                  isCheckingRealSubmitGate ||
-                  !realPreviewGateResult
-                }
-                onClick={checkRealSubmitGate}
-                type="button"
-              >
-                {isCheckingRealSubmitGate
-                  ? "Checking submit..."
-                  : "Check submit gate"}
-              </button>
-            </div>
+            {realSubmitGateAvailable && (
+              <div className="action-row">
+                <button
+                  disabled={
+                    isCheckingRealSubmitGate ||
+                    !realPreviewGateResult ||
+                    !realPreviewGateResult.submitEnabled
+                  }
+                  onClick={checkRealSubmitGate}
+                  type="button"
+                >
+                  {isCheckingRealSubmitGate
+                    ? "Checking submit..."
+                    : "Check submit gate"}
+                </button>
+              </div>
+            )}
           </div>
         )}
         {realSubmitGateError && (

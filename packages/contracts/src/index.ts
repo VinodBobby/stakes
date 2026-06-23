@@ -1356,6 +1356,20 @@ export type PredictionMarketStrategySignalStatus = z.infer<
   typeof PredictionMarketStrategySignalStatusSchema
 >;
 
+export const PredictionMarketStrategySimulatedPreviewDraftSchema = z.object({
+  marketId: z.string().min(1),
+  outcomeTokenId: z.string().min(1),
+  side: PredictionMarketSimulatedOrderSideSchema,
+  orderType: PredictionMarketSimulatedOrderTypeSchema,
+  size: z.number().positive(),
+  limitPrice: z.number().min(0).max(1),
+  simulationOnly: z.literal(true),
+  realExecutionEnabled: z.literal(false),
+});
+export type PredictionMarketStrategySimulatedPreviewDraft = z.infer<
+  typeof PredictionMarketStrategySimulatedPreviewDraftSchema
+>;
+
 export const PredictionMarketStrategyCandidateSchema = z.object({
   marketId: z.string().min(1),
   marketQuestion: z.string().min(1),
@@ -1371,6 +1385,8 @@ export const PredictionMarketStrategyCandidateSchema = z.object({
   volumeUsd: z.number().nonnegative(),
   signalStatus: PredictionMarketStrategySignalStatusSchema,
   simulatedPreviewEligible: z.boolean(),
+  simulatedPreviewDraft:
+    PredictionMarketStrategySimulatedPreviewDraftSchema.nullable(),
   realExecutionEnabled: z.literal(false),
   reasonCodes: z.array(z.string().min(1)),
 });
@@ -2420,9 +2436,13 @@ export const AuditEventActionSchema = z.enum([
   "paper_order.submitted",
   "alpaca.request_recorded",
   "broker_fallback.used",
+  "prediction_market.position_sync_blocked",
   "prediction_market.real_cancel_blocked",
   "prediction_market.real_preview_blocked",
+  "prediction_market.real_reconciliation_blocked",
   "prediction_market.real_submit_blocked",
+  "prediction_market.resolution_sync_blocked",
+  "prediction_market.risk_evaluated",
   "prediction_market.simulated_preview_created",
   "prediction_market.watchlist_item_added",
   "prediction_market.watchlist_item_removed",
@@ -2440,10 +2460,14 @@ export const AuditEventObjectTypeSchema = z.enum([
   "paper_order",
   "alpaca_request",
   "broker_fallback_policy",
+  "prediction_market_position_sync",
   "prediction_market_order_cancel",
   "prediction_market_order_preview",
+  "prediction_market_order_reconciliation",
   "prediction_market_order_submit",
   "prediction_market_simulated_order_preview",
+  "prediction_market_resolution_sync",
+  "prediction_market_risk_evaluation",
   "prediction_market_watchlist_item",
 ]);
 export type AuditEventObjectType = z.infer<

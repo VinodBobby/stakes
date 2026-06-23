@@ -496,6 +496,29 @@ def list_jobs(platform_account_id: str) -> list[JobResponse]:
                 "score": "pending",
             },
         ),
+        JobResponse(
+            id=f"job-polymarket-sync-{platform_account_id[:8]}",
+            platform_account_id=platform_account_id,
+            name="Polymarket metadata sync",
+            status="failed",
+            updated_at="2026-05-13T15:35:00Z",
+            progress_pct=100,
+            log_lines=[
+                "Queued selective Polymarket metadata sync",
+                "Skipped provider request because live sync is disabled",
+                "Recorded final failure reason for operations review",
+            ],
+            result_summary={
+                "provider": "POLYMARKET",
+                "worker": "prediction_market_metadata_sync",
+                "retry_count": "0",
+                "max_retries": "0",
+                "idempotency_key": (
+                    f"polymarket-metadata-sync-{platform_account_id[:8]}"
+                ),
+                "final_failure_reason": "POLYMARKET_SYNC_DISABLED",
+            },
+        ),
     ]
 
 
@@ -930,6 +953,36 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
                 retrieved_at=polymarket_requested_at,
                 expires_at=_expires_at(15),
                 error=None,
+                raw_payload_stored=False,
+            ),
+            ProviderRequestResponse(
+                id=f"polymarket-real-preview-blocked-{platform_account_id[:8]}",
+                platform_account_id=platform_account_id,
+                provider="POLYMARKET",
+                provider_environment="live",
+                endpoint_family="prediction_market_real_execution",
+                request_type="real_order_preview_gate",
+                symbols=["mkt-fed-cut-september-2026"],
+                timeframe=None,
+                feed=None,
+                adjustment=None,
+                request_hash=(
+                    f"hash-polymarket-real-preview-blocked-"
+                    f"{platform_account_id[:8]}"
+                ),
+                response_hash=None,
+                bar_count=None,
+                missing_data_flags=[
+                    "PROVIDER_REQUEST_NOT_ATTEMPTED",
+                    "REAL_EXECUTION_DISABLED",
+                    "GEOBLOCK_NOT_CHECKED",
+                ],
+                provider_request_id=(
+                    f"polymarket-real-preview-blocked-{platform_account_id[:8]}"
+                ),
+                retrieved_at=polymarket_requested_at,
+                expires_at=_expires_at(15),
+                error="REAL_EXECUTION_DISABLED",
                 raw_payload_stored=False,
             ),
         ]

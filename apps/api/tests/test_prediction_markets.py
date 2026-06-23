@@ -340,11 +340,13 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertFalse(body["raw_payload_stored"])
 
     def test_prediction_market_resolution_sync_gate_is_blocked(self) -> None:
+        account_id = "resolution-sync-account-a"
+        reset_audit_event_store()
         response = create_prediction_market_resolution_sync_gate(
-            platform_account_id="platform-account-id",
+            platform_account_id=account_id,
         )
 
-        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.platform_account_id, account_id)
         self.assertEqual(response.provider, "polymarket")
         self.assertEqual(response.environment, "live")
         self.assertEqual(response.sync_status, "blocked")
@@ -360,6 +362,23 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertTrue(
             all(check.required_before_resolution_sync for check in response.checks)
         )
+        audit_events = list_audit_events(account_id)
+        self.assertEqual(len(audit_events), 1)
+        self.assertEqual(
+            audit_events[0].action,
+            "prediction_market.resolution_sync_blocked",
+        )
+        self.assertEqual(
+            audit_events[0].object_type,
+            "prediction_market_resolution_sync",
+        )
+        self.assertEqual(audit_events[0].object_id, response.id)
+        self.assertEqual(audit_events[0].outcome, "blocked")
+        self.assertIn(
+            "RESOLUTION_SYNC_WORKER_NOT_IMPLEMENTED",
+            audit_events[0].reason_codes,
+        )
+        self.assertIsNone(audit_events[0].request_metadata)
 
     def test_prediction_market_resolution_sync_gate_route_is_blocked(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
@@ -418,8 +437,10 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertTrue(body["risk_evaluation_enabled"])
 
     def test_prediction_market_risk_evaluation_passes_clean_draft(self) -> None:
+        account_id = "risk-evaluation-account-passed"
+        reset_audit_event_store()
         response = evaluate_prediction_market_risk(
-            platform_account_id="platform-account-id",
+            platform_account_id=account_id,
             request=CreatePredictionMarketRiskEvaluationRequest(
                 market_id="mkt-fed-cut-september-2026",
                 outcome_token_id="yes-fed-cut-september-2026",
@@ -433,17 +454,30 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertIsNotNone(response)
         if response is None:
             return
-        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.platform_account_id, account_id)
         self.assertEqual(response.provider, "polymarket")
         self.assertEqual(response.status, "passed")
         self.assertFalse(response.enforcement_enabled)
         self.assertEqual(response.source, "static_policy_evaluation")
         self.assertEqual(response.requested_notional_usd, 45.0)
         self.assertTrue(all(check.status == "passed" for check in response.checks))
+        audit_events = list_audit_events(account_id)
+        self.assertEqual(len(audit_events), 1)
+        self.assertEqual(audit_events[0].action, "prediction_market.risk_evaluated")
+        self.assertEqual(
+            audit_events[0].object_type,
+            "prediction_market_risk_evaluation",
+        )
+        self.assertEqual(audit_events[0].object_id, response.id)
+        self.assertEqual(audit_events[0].outcome, "succeeded")
+        self.assertEqual(audit_events[0].reason_codes, [])
+        self.assertIsNone(audit_events[0].request_metadata)
 
     def test_prediction_market_risk_evaluation_blocks_oversized_draft(self) -> None:
+        account_id = "risk-evaluation-account-blocked"
+        reset_audit_event_store()
         response = evaluate_prediction_market_risk(
-            platform_account_id="platform-account-id",
+            platform_account_id=account_id,
             request=CreatePredictionMarketRiskEvaluationRequest(
                 market_id="mkt-fed-cut-september-2026",
                 outcome_token_id="yes-fed-cut-september-2026",
@@ -464,6 +498,17 @@ class PredictionMarketSearchTests(unittest.TestCase):
             for code in check.reason_codes
         }
         self.assertIn("MAX_ORDER_NOTIONAL_EXCEEDED", blocked_codes)
+        audit_events = list_audit_events(account_id)
+        self.assertEqual(len(audit_events), 1)
+        self.assertEqual(audit_events[0].action, "prediction_market.risk_evaluated")
+        self.assertEqual(
+            audit_events[0].object_type,
+            "prediction_market_risk_evaluation",
+        )
+        self.assertEqual(audit_events[0].object_id, response.id)
+        self.assertEqual(audit_events[0].outcome, "blocked")
+        self.assertIn("MAX_ORDER_NOTIONAL_EXCEEDED", audit_events[0].reason_codes)
+        self.assertIsNone(audit_events[0].request_metadata)
 
     def test_prediction_market_risk_check_route_returns_evaluation(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
@@ -511,16 +556,18 @@ class PredictionMarketSearchTests(unittest.TestCase):
     def test_prediction_market_strategy_ideas_are_decision_support_only(
         self,
     ) -> None:
+        account_id = "strategy-ideas-account-a"
+        reset_audit_event_store()
         response = list_prediction_market_strategy_ideas(
-            platform_account_id="platform-account-id",
+            platform_account_id=account_id,
         )
 
-        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.platform_account_id, account_id)
         self.assertEqual(response.provider, "polymarket")
         self.assertEqual(response.source, "static_strategy_sample")
         self.assertGreaterEqual(len(response.strategies), 2)
         strategy = response.strategies[0]
-        self.assertEqual(strategy.platform_account_id, "platform-account-id")
+        self.assertEqual(strategy.platform_account_id, account_id)
         self.assertEqual(strategy.venue, "polymarket")
         self.assertEqual(strategy.status, "draft")
         self.assertTrue(strategy.simulated_preview_enabled)
@@ -540,6 +587,43 @@ class PredictionMarketSearchTests(unittest.TestCase):
                 for candidate in eligible_candidates
             )
         )
+        draft = eligible_candidates[0].simulated_preview_draft
+        self.assertIsNotNone(draft)
+        if draft is None:
+            return
+        self.assertEqual(draft.market_id, eligible_candidates[0].market_id)
+        self.assertEqual(
+            draft.outcome_token_id,
+            eligible_candidates[0].outcome_token_id,
+        )
+        self.assertEqual(draft.side, "buy")
+        self.assertEqual(draft.order_type, "limit")
+        self.assertEqual(draft.size, 100.0)
+        self.assertEqual(
+            draft.limit_price,
+            eligible_candidates[0].suggested_limit_price,
+        )
+        self.assertTrue(draft.simulation_only)
+        self.assertFalse(draft.real_execution_enabled)
+
+        simulation = create_prediction_market_simulated_order_preview(
+            platform_account_id=account_id,
+            request=CreatePredictionMarketSimulatedOrderPreviewRequest(
+                market_id=draft.market_id,
+                outcome_token_id=draft.outcome_token_id,
+                side=draft.side,
+                order_type=draft.order_type,
+                size=draft.size,
+                limit_price=draft.limit_price,
+            ),
+        )
+        self.assertIsNotNone(simulation)
+        if simulation is None:
+            return
+        preview = simulation.previews[0]
+        self.assertEqual(preview.market_id, draft.market_id)
+        self.assertEqual(preview.outcome_token_id, draft.outcome_token_id)
+        self.assertTrue(preview.simulation_only)
 
     def test_prediction_market_strategy_ideas_route_returns_static_artifacts(
         self,
@@ -557,6 +641,10 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(body["source"], "static_strategy_sample")
         self.assertEqual(body["strategies"][0]["venue"], "polymarket")
         self.assertFalse(body["strategies"][0]["real_execution_enabled"])
+        draft = body["strategies"][0]["candidates"][0]["simulated_preview_draft"]
+        self.assertIsNotNone(draft)
+        self.assertTrue(draft["simulation_only"])
+        self.assertFalse(draft["real_execution_enabled"])
 
     def test_prediction_market_operations_readiness_reports_missing_env_names(
         self,
@@ -839,11 +927,13 @@ class PredictionMarketSearchTests(unittest.TestCase):
     def test_prediction_market_real_order_reconciliation_gate_is_blocked(
         self,
     ) -> None:
+        account_id = "real-reconciliation-account-a"
+        reset_audit_event_store()
         response = create_prediction_market_real_order_reconciliation_gate(
-            platform_account_id="platform-account-id",
+            platform_account_id=account_id,
         )
 
-        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.platform_account_id, account_id)
         self.assertEqual(response.provider, "polymarket")
         self.assertEqual(response.reconciliation_status, "blocked")
         self.assertFalse(response.reconciliation_accepted)
@@ -855,6 +945,23 @@ class PredictionMarketSearchTests(unittest.TestCase):
             "ORDER_RECONCILIATION_WORKER_NOT_IMPLEMENTED",
             response.blocked_reason_codes,
         )
+        audit_events = list_audit_events(account_id)
+        self.assertEqual(len(audit_events), 1)
+        self.assertEqual(
+            audit_events[0].action,
+            "prediction_market.real_reconciliation_blocked",
+        )
+        self.assertEqual(
+            audit_events[0].object_type,
+            "prediction_market_order_reconciliation",
+        )
+        self.assertEqual(audit_events[0].object_id, response.id)
+        self.assertEqual(audit_events[0].outcome, "blocked")
+        self.assertIn(
+            "ORDER_RECONCILIATION_WORKER_NOT_IMPLEMENTED",
+            audit_events[0].reason_codes,
+        )
+        self.assertIsNone(audit_events[0].request_metadata)
 
     def test_prediction_market_real_order_reconciliation_gate_route_is_blocked(
         self,
@@ -942,11 +1049,13 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(body["positions"], [])
 
     def test_prediction_market_position_sync_gate_is_blocked(self) -> None:
+        account_id = "position-sync-account-a"
+        reset_audit_event_store()
         response = create_prediction_market_position_sync_gate(
-            platform_account_id="platform-account-id",
+            platform_account_id=account_id,
         )
 
-        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.platform_account_id, account_id)
         self.assertEqual(response.provider, "polymarket")
         self.assertEqual(response.sync_status, "blocked")
         self.assertFalse(response.sync_accepted)
@@ -961,6 +1070,23 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertTrue(
             all(check.required_before_sync for check in response.checks)
         )
+        audit_events = list_audit_events(account_id)
+        self.assertEqual(len(audit_events), 1)
+        self.assertEqual(
+            audit_events[0].action,
+            "prediction_market.position_sync_blocked",
+        )
+        self.assertEqual(
+            audit_events[0].object_type,
+            "prediction_market_position_sync",
+        )
+        self.assertEqual(audit_events[0].object_id, response.id)
+        self.assertEqual(audit_events[0].outcome, "blocked")
+        self.assertIn(
+            "POSITION_SYNC_WORKER_NOT_IMPLEMENTED",
+            audit_events[0].reason_codes,
+        )
+        self.assertIsNone(audit_events[0].request_metadata)
 
     def test_prediction_market_position_sync_gate_route_is_blocked(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})

@@ -962,6 +962,17 @@ class CreatePredictionMarketRiskEvaluationRequest(BaseModel):
     limit_price: float = Field(ge=0, le=1)
 
 
+class PredictionMarketStrategySimulatedPreviewDraftResponse(BaseModel):
+    market_id: str
+    outcome_token_id: str
+    side: PredictionMarketSimulatedOrderSide
+    order_type: PredictionMarketSimulatedOrderType
+    size: float
+    limit_price: float
+    simulation_only: Literal[True]
+    real_execution_enabled: Literal[False]
+
+
 class PredictionMarketStrategyCandidateResponse(BaseModel):
     market_id: str
     market_question: str
@@ -977,6 +988,9 @@ class PredictionMarketStrategyCandidateResponse(BaseModel):
     volume_usd: float
     signal_status: PredictionMarketStrategySignalStatus
     simulated_preview_eligible: bool
+    simulated_preview_draft: (
+        PredictionMarketStrategySimulatedPreviewDraftResponse | None
+    )
     real_execution_enabled: Literal[False]
     reason_codes: list[str]
 
@@ -1818,9 +1832,13 @@ class AuditEventResponse(BaseModel):
         "paper_order.submitted",
         "alpaca.request_recorded",
         "broker_fallback.used",
+        "prediction_market.position_sync_blocked",
         "prediction_market.real_cancel_blocked",
         "prediction_market.real_preview_blocked",
+        "prediction_market.real_reconciliation_blocked",
         "prediction_market.real_submit_blocked",
+        "prediction_market.resolution_sync_blocked",
+        "prediction_market.risk_evaluated",
         "prediction_market.simulated_preview_created",
         "prediction_market.watchlist_item_added",
         "prediction_market.watchlist_item_removed",
@@ -1836,10 +1854,14 @@ class AuditEventResponse(BaseModel):
         "paper_order",
         "alpaca_request",
         "broker_fallback_policy",
+        "prediction_market_position_sync",
         "prediction_market_order_cancel",
         "prediction_market_order_preview",
+        "prediction_market_order_reconciliation",
         "prediction_market_order_submit",
         "prediction_market_simulated_order_preview",
+        "prediction_market_resolution_sync",
+        "prediction_market_risk_evaluation",
         "prediction_market_watchlist_item",
     ]
     object_id: str

@@ -53,6 +53,7 @@ from app.schemas import (
     PredictionMarketStrategyCandidateResponse,
     PredictionMarketStrategyIdeaResponse,
     PredictionMarketStrategyIdeasResponse,
+    PredictionMarketStrategySimulatedPreviewDraftResponse,
     PredictionMarketWatchlistItemResponse,
     PredictionMarketWatchlistResponse,
     UpdatePredictionMarketWatchlistItemRequest,
@@ -60,6 +61,7 @@ from app.schemas import (
 
 SAMPLE_MARKET_SYNCED_AT = "2026-06-22T12:00:00Z"
 SAMPLE_PREVIEW_EXPIRES_AT = "2026-06-22T12:05:00Z"
+SAMPLE_STRATEGY_SIMULATION_SIZE = 100.0
 
 
 _SAMPLE_MARKETS: list[PredictionMarketSearchResultResponse] = [
@@ -501,7 +503,7 @@ def get_prediction_market_redemption_gate(
 def create_prediction_market_resolution_sync_gate(
     platform_account_id: str,
 ) -> PredictionMarketResolutionSyncGateResponse:
-    return PredictionMarketResolutionSyncGateResponse(
+    response = PredictionMarketResolutionSyncGateResponse(
         id=f"resolution-sync-blocked-{platform_account_id[:8]}",
         platform_account_id=platform_account_id,
         provider="polymarket",
@@ -553,6 +555,16 @@ def create_prediction_market_resolution_sync_gate(
             "Polymarket resolution sync worker support is not implemented.",
         ],
     )
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="prediction_market.resolution_sync_blocked",
+        object_type="prediction_market_resolution_sync",
+        object_id=response.id,
+        outcome="blocked",
+        reason_codes=response.blocked_reason_codes,
+        occurred_at=response.generated_at,
+    )
+    return response
 
 
 def get_prediction_market_risk_policy(
@@ -710,7 +722,12 @@ def evaluate_prediction_market_risk(
         if any(check.status == "blocked" for check in checks)
         else "passed"
     )
-    return PredictionMarketRiskEvaluationResponse(
+    risk_reason_codes = [
+        reason_code
+        for check in checks
+        for reason_code in check.reason_codes
+    ]
+    response = PredictionMarketRiskEvaluationResponse(
         id=f"risk-eval-{platform_account_id[:8]}-{market.market_id}",
         platform_account_id=platform_account_id,
         provider="polymarket",
@@ -735,6 +752,16 @@ def evaluate_prediction_market_risk(
             "Risk results are not persisted with preview or submit records yet.",
         ],
     )
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="prediction_market.risk_evaluated",
+        object_type="prediction_market_risk_evaluation",
+        object_id=response.id,
+        outcome="blocked" if response.status == "blocked" else "succeeded",
+        reason_codes=risk_reason_codes,
+        occurred_at=response.generated_at,
+    )
+    return response
 
 
 def list_prediction_market_strategy_ideas(
@@ -1019,7 +1046,7 @@ def create_prediction_market_real_order_cancel_gate(
 def create_prediction_market_real_order_reconciliation_gate(
     platform_account_id: str,
 ) -> PredictionMarketRealOrderReconciliationGateResponse:
-    return PredictionMarketRealOrderReconciliationGateResponse(
+    response = PredictionMarketRealOrderReconciliationGateResponse(
         id=f"real-reconcile-blocked-{platform_account_id[:8]}",
         platform_account_id=platform_account_id,
         provider="polymarket",
@@ -1043,6 +1070,16 @@ def create_prediction_market_real_order_reconciliation_gate(
         ],
         created_at=SAMPLE_MARKET_SYNCED_AT,
     )
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="prediction_market.real_reconciliation_blocked",
+        object_type="prediction_market_order_reconciliation",
+        object_id=response.id,
+        outcome="blocked",
+        reason_codes=response.blocked_reason_codes,
+        occurred_at=response.created_at,
+    )
+    return response
 
 
 def list_prediction_market_real_orders(
@@ -1090,7 +1127,7 @@ def list_prediction_market_positions(
 def create_prediction_market_position_sync_gate(
     platform_account_id: str,
 ) -> PredictionMarketPositionSyncGateResponse:
-    return PredictionMarketPositionSyncGateResponse(
+    response = PredictionMarketPositionSyncGateResponse(
         id=f"position-sync-blocked-{platform_account_id[:8]}",
         platform_account_id=platform_account_id,
         provider="polymarket",
@@ -1140,6 +1177,16 @@ def create_prediction_market_position_sync_gate(
             "Polymarket position sync worker support is not implemented.",
         ],
     )
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="prediction_market.position_sync_blocked",
+        object_type="prediction_market_position_sync",
+        object_id=response.id,
+        outcome="blocked",
+        reason_codes=response.blocked_reason_codes,
+        occurred_at=response.generated_at,
+    )
+    return response
 
 
 def list_prediction_market_simulated_order_previews(
@@ -1426,6 +1473,20 @@ def _build_prediction_market_strategy_candidate(
         if outcome.price is None or blocked
         else round(min(0.99, outcome.price + 0.03), 2)
     )
+    simulated_preview_draft = (
+        PredictionMarketStrategySimulatedPreviewDraftResponse(
+            market_id=market.market_id,
+            outcome_token_id=outcome.outcome_token_id,
+            side="buy",
+            order_type="limit",
+            size=SAMPLE_STRATEGY_SIMULATION_SIZE,
+            limit_price=suggested_limit_price,
+            simulation_only=True,
+            real_execution_enabled=False,
+        )
+        if signal_status == "eligible" and suggested_limit_price is not None
+        else None
+    )
     return PredictionMarketStrategyCandidateResponse(
         market_id=market.market_id,
         market_question=market.market_question,
@@ -1441,6 +1502,7 @@ def _build_prediction_market_strategy_candidate(
         volume_usd=market.volume_usd,
         signal_status=signal_status,
         simulated_preview_eligible=signal_status == "eligible",
+        simulated_preview_draft=simulated_preview_draft,
         real_execution_enabled=False,
         reason_codes=reason_codes,
     )
