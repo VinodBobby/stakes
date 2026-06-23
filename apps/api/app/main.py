@@ -1626,6 +1626,7 @@ def audit_events(
         "alpaca.request_recorded",
         "broker_fallback.used",
         "prediction_market.real_preview_blocked",
+        "prediction_market.simulated_preview_created",
     ]
     | None = None,
     object_type: Literal[
@@ -1639,6 +1640,7 @@ def audit_events(
         "alpaca_request",
         "broker_fallback_policy",
         "prediction_market_order_preview",
+        "prediction_market_simulated_order_preview",
     ]
     | None = None,
     outcome: Literal["succeeded", "blocked", "failed"] | None = None,

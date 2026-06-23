@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 
+from app.audit_events import list_audit_events, reset_audit_event_store
 from app.main import app
 from app.prediction_markets import (
     add_prediction_market_watchlist_item,
@@ -931,6 +932,7 @@ class PredictionMarketSearchTests(unittest.TestCase):
 
     def test_prediction_market_simulated_order_preview_is_saved(self) -> None:
         account_id = "simulated-preview-account-a"
+        reset_audit_event_store()
         response = create_prediction_market_simulated_order_preview(
             platform_account_id=account_id,
             request=CreatePredictionMarketSimulatedOrderPreviewRequest(
@@ -960,6 +962,19 @@ class PredictionMarketSearchTests(unittest.TestCase):
 
         listed = list_prediction_market_simulated_order_previews(account_id)
         self.assertEqual([preview.id for preview in listed.previews], [preview.id])
+        audit_events = list_audit_events(account_id)
+        self.assertEqual(len(audit_events), 1)
+        self.assertEqual(
+            audit_events[0].action,
+            "prediction_market.simulated_preview_created",
+        )
+        self.assertEqual(
+            audit_events[0].object_type,
+            "prediction_market_simulated_order_preview",
+        )
+        self.assertEqual(audit_events[0].object_id, preview.id)
+        self.assertIn("SIMULATION_ONLY", audit_events[0].reason_codes)
+        self.assertIsNone(audit_events[0].request_metadata)
 
     def test_prediction_market_simulated_order_preview_marks_unfilled_limit(
         self,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 
+from app.audit_events import record_audit_event
 from app.schemas import (
     CreatePredictionMarketRealOrderPreviewRequest,
     CreatePredictionMarketRealOrderSubmitRequest,
@@ -1142,6 +1143,18 @@ def create_prediction_market_simulated_order_preview(
         request=request,
     )
     account_previews.insert(0, preview)
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="prediction_market.simulated_preview_created",
+        object_type="prediction_market_simulated_order_preview",
+        object_id=preview.id,
+        reason_codes=[
+            "SIMULATION_ONLY",
+            "PREDICTION_MARKET_SIMULATED_PREVIEW_CREATED",
+            "RAW_PROVIDER_PAYLOAD_NOT_STORED",
+        ],
+        occurred_at=preview.created_at,
+    )
     return _simulated_order_previews_response(platform_account_id)
 
 
