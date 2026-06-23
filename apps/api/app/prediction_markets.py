@@ -873,7 +873,7 @@ def create_prediction_market_real_order_preview_gate(
     if outcome is None:
         return None
 
-    return PredictionMarketRealOrderPreviewGateResponse(
+    response = PredictionMarketRealOrderPreviewGateResponse(
         id=(
             f"real-preview-blocked-{platform_account_id[:8]}-"
             f"{market.market_id}-{outcome.outcome_token_id}"
@@ -912,6 +912,16 @@ def create_prediction_market_real_order_preview_gate(
         ],
         created_at=SAMPLE_MARKET_SYNCED_AT,
     )
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="prediction_market.real_preview_blocked",
+        object_type="prediction_market_order_preview",
+        object_id=response.id,
+        outcome="blocked",
+        reason_codes=response.blocked_reason_codes,
+        occurred_at=response.created_at,
+    )
+    return response
 
 
 def create_prediction_market_real_order_submit_gate(

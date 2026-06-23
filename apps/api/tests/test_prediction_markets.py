@@ -631,8 +631,10 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertGreaterEqual(len(body["checks"]), 4)
 
     def test_prediction_market_real_order_preview_gate_is_blocked(self) -> None:
+        account_id = "real-preview-account-a"
+        reset_audit_event_store()
         response = create_prediction_market_real_order_preview_gate(
-            platform_account_id="platform-account-id",
+            platform_account_id=account_id,
             request=CreatePredictionMarketRealOrderPreviewRequest(
                 market_id="mkt-fed-cut-september-2026",
                 outcome_token_id="yes-fed-cut-september-2026",
@@ -646,7 +648,7 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertIsNotNone(response)
         if response is None:
             return
-        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.platform_account_id, account_id)
         self.assertEqual(response.provider, "polymarket")
         self.assertEqual(response.market_id, "mkt-fed-cut-september-2026")
         self.assertEqual(response.outcome_token_id, "yes-fed-cut-september-2026")
@@ -662,6 +664,20 @@ class PredictionMarketSearchTests(unittest.TestCase):
             "REAL_PREVIEW_NOT_IMPLEMENTED",
             response.blocked_reason_codes,
         )
+        audit_events = list_audit_events(account_id)
+        self.assertEqual(len(audit_events), 1)
+        self.assertEqual(
+            audit_events[0].action,
+            "prediction_market.real_preview_blocked",
+        )
+        self.assertEqual(
+            audit_events[0].object_type,
+            "prediction_market_order_preview",
+        )
+        self.assertEqual(audit_events[0].object_id, response.id)
+        self.assertEqual(audit_events[0].outcome, "blocked")
+        self.assertIn("GEOBLOCK_NOT_CHECKED", audit_events[0].reason_codes)
+        self.assertIsNone(audit_events[0].request_metadata)
 
     def test_prediction_market_real_order_preview_gate_returns_none_for_unknown_market(
         self,
