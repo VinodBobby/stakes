@@ -584,6 +584,33 @@ export type PredictionMarketDetailResponse = z.infer<
   typeof PredictionMarketDetailResponseSchema
 >;
 
+export const PredictionMarketMetadataSyncGateStatusSchema =
+  z.enum(["blocked"]);
+export type PredictionMarketMetadataSyncGateStatus = z.infer<
+  typeof PredictionMarketMetadataSyncGateStatusSchema
+>;
+
+export const PredictionMarketMetadataSyncGateResponseSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  provider: PredictionMarketVenueProviderSchema,
+  eventId: z.string().min(1),
+  marketId: z.string().min(1),
+  marketQuestion: z.string().min(1),
+  syncStatus: PredictionMarketMetadataSyncGateStatusSchema,
+  syncAccepted: z.literal(false),
+  workerJobQueued: z.literal(false),
+  providerRequestAttempted: z.literal(false),
+  rawPayloadStored: z.literal(false),
+  source: z.literal("static_policy_gate"),
+  generatedAt: z.string().datetime(),
+  blockedReasonCodes: z.array(z.string().min(1)),
+  blockedReasons: z.array(z.string().min(1)),
+});
+export type PredictionMarketMetadataSyncGateResponse = z.infer<
+  typeof PredictionMarketMetadataSyncGateResponseSchema
+>;
+
 export const PredictionMarketOrderbookLevelSchema = z.object({
   price: z.number().min(0).max(1),
   size: z.number().nonnegative(),

@@ -28,6 +28,7 @@ import type {
   PredictionMarketCredentialReadinessResponse,
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
+  PredictionMarketMetadataSyncGateResponse,
   PredictionMarketOperationsReadinessResponse,
   PredictionMarketOrderbookResponse,
   PredictionMarketOrderbookSyncGateResponse,
@@ -3515,6 +3516,15 @@ export default function Home() {
     setPredictionMarketDetailState(response);
   }
 
+  async function createPredictionMarketMetadataSyncGate(marketId: string) {
+    if (!activeAccount) return null;
+    return stakesApi.createPredictionMarketMetadataSyncGate(
+      activeAccount.id,
+      marketId,
+      sessionToken,
+    );
+  }
+
   async function loadPredictionMarketOrderbook(marketId: string) {
     if (!activeAccount) return;
     const response = await stakesApi.predictionMarketOrderbook(
@@ -4368,6 +4378,9 @@ export default function Home() {
                     createPredictionMarketSimulatedOrderPreview
                   }
                   onCreateRiskEvaluation={createPredictionMarketRiskEvaluation}
+                  onCreateMetadataSyncGate={
+                    createPredictionMarketMetadataSyncGate
+                  }
                   onCreateOrderbookSyncGate={
                     createPredictionMarketOrderbookSyncGate
                   }
@@ -10915,6 +10928,7 @@ function PredictionMarketsScreen({
   onCreateRealOrderPreviewGate,
   onCreateRealOrderSubmitGate,
   onCreateRiskEvaluation,
+  onCreateMetadataSyncGate,
   onCreateOrderbookSyncGate,
   onCreateSimulatedOrderPreview,
   onLoadDetail,
@@ -10960,6 +10974,9 @@ function PredictionMarketsScreen({
   onCreateRiskEvaluation: (
     body: CreatePredictionMarketRiskEvaluationRequest,
   ) => Promise<PredictionMarketRiskEvaluationResponse | null>;
+  onCreateMetadataSyncGate: (
+    marketId: string,
+  ) => Promise<PredictionMarketMetadataSyncGateResponse | null>;
   onCreateOrderbookSyncGate: (
     marketId: string,
   ) => Promise<PredictionMarketOrderbookSyncGateResponse | null>;
@@ -11015,6 +11032,8 @@ function PredictionMarketsScreen({
     useState(false);
   const [isCheckingRealReconciliationGate, setIsCheckingRealReconciliationGate] =
     useState(false);
+  const [isCheckingMetadataSyncGate, setIsCheckingMetadataSyncGate] =
+    useState(false);
   const [isCheckingOrderbookSyncGate, setIsCheckingOrderbookSyncGate] =
     useState(false);
   const [isCheckingPositionSyncGate, setIsCheckingPositionSyncGate] =
@@ -11027,6 +11046,9 @@ function PredictionMarketsScreen({
   const [watchlistActionMarketId, setWatchlistActionMarketId] = useState("");
   const [searchError, setSearchError] = useState("");
   const [detailError, setDetailError] = useState("");
+  const [metadataSyncGateError, setMetadataSyncGateError] = useState("");
+  const [metadataSyncGateResult, setMetadataSyncGateResult] =
+    useState<PredictionMarketMetadataSyncGateResponse | null>(null);
   const [orderbookError, setOrderbookError] = useState("");
   const [orderbookSyncGateError, setOrderbookSyncGateError] = useState("");
   const [orderbookSyncGateResult, setOrderbookSyncGateResult] =
@@ -11100,6 +11122,10 @@ function PredictionMarketsScreen({
     selectedMarket && orderbookResponse?.marketId === selectedMarket.marketId
       ? orderbookResponse
       : null;
+  const selectedMetadataSyncGate =
+    selectedMarket && metadataSyncGateResult?.marketId === selectedMarket.marketId
+      ? metadataSyncGateResult
+      : null;
   const executionTone =
     polymarketSetup.executionStatus === "enabled"
       ? "good"
@@ -11159,6 +11185,25 @@ function PredictionMarketsScreen({
       );
     } finally {
       setLoadingMarketId("");
+    }
+  }
+
+  async function checkMetadataSyncGate() {
+    if (!selectedMarket) return;
+
+    setIsCheckingMetadataSyncGate(true);
+    setMetadataSyncGateError("");
+    try {
+      const result = await onCreateMetadataSyncGate(selectedMarket.marketId);
+      setMetadataSyncGateResult(result);
+    } catch (error) {
+      setMetadataSyncGateError(
+        error instanceof Error
+          ? error.message
+          : "Unable to check prediction market metadata sync gate.",
+      );
+    } finally {
+      setIsCheckingMetadataSyncGate(false);
     }
   }
 
@@ -13245,15 +13290,77 @@ function PredictionMarketsScreen({
               tone="neutral"
             />
             <StatusChip label="Read-only" tone="good" />
+            {selectedMarket && (
+              <button
+                className="secondary-action"
+                disabled={isCheckingMetadataSyncGate}
+                onClick={() => void checkMetadataSyncGate()}
+                type="button"
+              >
+                {isCheckingMetadataSyncGate
+                  ? "Checking sync"
+                  : "Check metadata sync"}
+              </button>
+            )}
           </div>
         </div>
         {detailError && (
           <div className="form-status">Detail failed: {detailError}</div>
         )}
+        {metadataSyncGateError && (
+          <div className="form-status">
+            Metadata sync gate failed: {metadataSyncGateError}
+          </div>
+        )}
         {!selectedMarket ? (
           <EmptyState label="Select a market to inspect provider identifiers and outcomes." />
         ) : (
           <div className="stack">
+            {selectedMetadataSyncGate && (
+              <div className="stack">
+                <div className="table compact">
+                  <div className="table-row table-head">
+                    <span>Metadata sync gate</span>
+                    <span>Status</span>
+                    <span>Provider call</span>
+                    <span>Worker job</span>
+                    <span>Accepted</span>
+                  </div>
+                  <div className="table-row">
+                    <span>
+                      <strong>{selectedMetadataSyncGate.marketId}</strong>
+                      <span>{selectedMetadataSyncGate.source}</span>
+                    </span>
+                    <span>
+                      <StatusChip
+                        label={selectedMetadataSyncGate.syncStatus}
+                        tone="danger"
+                      />
+                    </span>
+                    <span>
+                      {selectedMetadataSyncGate.providerRequestAttempted
+                        ? "Attempted"
+                        : "Not attempted"}
+                    </span>
+                    <span>
+                      {selectedMetadataSyncGate.workerJobQueued
+                        ? "Queued"
+                        : "Not queued"}
+                    </span>
+                    <span>
+                      {selectedMetadataSyncGate.syncAccepted
+                        ? "Accepted"
+                        : "Blocked"}
+                    </span>
+                  </div>
+                </div>
+                <div className="data-list wide">
+                  {selectedMetadataSyncGate.blockedReasonCodes.map((code) => (
+                    <span key={code}>{code}</span>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="metric-grid">
               <Metric label="Market" value={selectedMarket.marketId} />
               <Metric label="Condition" value={selectedMarket.conditionId} />

@@ -12,6 +12,7 @@ from app.schemas import (
     PredictionMarketComplianceGateResponse,
     PredictionMarketCredentialReadinessResponse,
     PredictionMarketDetailResponse,
+    PredictionMarketMetadataSyncGateResponse,
     PredictionMarketOperationsCheckStatus,
     PredictionMarketOperationsReadinessCheckResponse,
     PredictionMarketOperationsReadinessResponse,
@@ -247,6 +248,46 @@ def get_prediction_market_detail(
         raw_payload_stored=False,
         generated_at=SAMPLE_MARKET_SYNCED_AT,
         market=market,
+    )
+
+
+def create_prediction_market_metadata_sync_gate(
+    platform_account_id: str,
+    market_id: str,
+) -> PredictionMarketMetadataSyncGateResponse | None:
+    market = _find_market(market_id)
+    if market is None:
+        return None
+    return PredictionMarketMetadataSyncGateResponse(
+        id=f"metadata-sync-blocked-{platform_account_id[:8]}-{market.market_id}",
+        platform_account_id=platform_account_id,
+        provider="polymarket",
+        event_id=market.event_id,
+        market_id=market.market_id,
+        market_question=market.market_question,
+        sync_status="blocked",
+        sync_accepted=False,
+        worker_job_queued=False,
+        provider_request_attempted=False,
+        raw_payload_stored=False,
+        source="static_policy_gate",
+        generated_at=SAMPLE_MARKET_SYNCED_AT,
+        blocked_reason_codes=[
+            "MARKET_METADATA_SYNC_WORKER_NOT_IMPLEMENTED",
+            "MARKET_METADATA_CACHE_PERSISTENCE_NOT_IMPLEMENTED",
+            "PROVIDER_REQUEST_RECORDING_NOT_IMPLEMENTED",
+        ],
+        blocked_reasons=[
+            (
+                "Selective Polymarket market metadata sync worker support "
+                "is not implemented."
+            ),
+            "Market and event metadata cache persistence is not implemented.",
+            (
+                "Provider request metadata recording is not implemented for "
+                "market metadata sync."
+            ),
+        ],
     )
 
 

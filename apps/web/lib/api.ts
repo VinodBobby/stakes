@@ -37,6 +37,7 @@ import type {
   PredictionMarketCredentialReadinessResponse,
   PredictionMarketDetailResponse,
   PredictionMarketIntegrationSetup,
+  PredictionMarketMetadataSyncGateResponse,
   PredictionMarketOperationsReadinessResponse,
   PredictionMarketOrderbookResponse,
   PredictionMarketOrderbookSyncGateResponse,
@@ -469,6 +470,17 @@ export const stakesApi = {
         marketId,
       )}`,
       { token },
+    ),
+  createPredictionMarketMetadataSyncGate: (
+    accountId: string,
+    marketId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PredictionMarketMetadataSyncGateResponse>(
+      `/accounts/${accountId}/prediction-markets/markets/${encodeURIComponent(
+        marketId,
+      )}/sync`,
+      { method: "POST", token },
     ),
   predictionMarketOrderbook: (
     accountId: string,
