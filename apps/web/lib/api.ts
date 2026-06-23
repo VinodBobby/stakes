@@ -219,7 +219,7 @@ export type RiskCheck = {
 export type ProviderRequest = {
   id: string;
   platformAccountId: string;
-  provider: "ALPACA" | "SCHWAB" | "ROBINHOOD";
+  provider: "ALPACA" | "SCHWAB" | "ROBINHOOD" | "POLYMARKET";
   providerEnvironment: "paper" | "live" | "real";
   endpointFamily: string;
   requestType: string;

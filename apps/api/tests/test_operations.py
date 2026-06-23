@@ -93,6 +93,33 @@ class OperationsTests(unittest.TestCase):
             all(not request["raw_payload_stored"] for request in response.json())
         )
 
+    def test_provider_requests_include_polymarket_metadata_only_rows(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(f"/accounts/{self.account_id}/provider-requests")
+
+        self.assertEqual(response.status_code, 200)
+        polymarket_requests = [
+            request
+            for request in response.json()
+            if request["provider"] == "POLYMARKET"
+        ]
+        self.assertEqual(len(polymarket_requests), 2)
+        self.assertEqual(
+            {request["endpoint_family"] for request in polymarket_requests},
+            {"prediction_market_data", "prediction_market_orderbook"},
+        )
+        self.assertTrue(
+            all(
+                "PROVIDER_REQUEST_NOT_ATTEMPTED"
+                in request["missing_data_flags"]
+                for request in polymarket_requests
+            )
+        )
+        self.assertTrue(
+            all(not request["raw_payload_stored"] for request in polymarket_requests)
+        )
+
     def test_deployments_show_paused_when_kill_switch_is_armed(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 

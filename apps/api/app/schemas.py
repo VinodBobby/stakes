@@ -1226,7 +1226,7 @@ class PortfolioHoldingResponse(BaseModel):
 
 
 class ProviderRequestMetadataResponse(BaseModel):
-    provider: Literal["ALPACA", "SCHWAB", "ROBINHOOD"]
+    provider: Literal["ALPACA", "SCHWAB", "ROBINHOOD", "POLYMARKET"]
     provider_environment: Literal["paper", "live", "real"]
     request_id: str
     endpoint: str
@@ -2005,7 +2005,7 @@ class RiskCheckResponse(BaseModel):
 class ProviderRequestResponse(BaseModel):
     id: str
     platform_account_id: str
-    provider: Literal["ALPACA", "SCHWAB", "ROBINHOOD"]
+    provider: Literal["ALPACA", "SCHWAB", "ROBINHOOD", "POLYMARKET"]
     provider_environment: Literal["paper", "live", "real"]
     endpoint_family: str
     request_type: str

@@ -873,6 +873,68 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
             )
         )
 
+    polymarket_requested_at = _timestamp()
+    requests.extend(
+        [
+            ProviderRequestResponse(
+                id=f"polymarket-market-discovery-{platform_account_id[:8]}",
+                platform_account_id=platform_account_id,
+                provider="POLYMARKET",
+                provider_environment="live",
+                endpoint_family="prediction_market_data",
+                request_type="static_market_discovery",
+                symbols=["mkt-fed-cut-september-2026"],
+                timeframe=None,
+                feed=None,
+                adjustment=None,
+                request_hash=(
+                    f"hash-polymarket-market-discovery-{platform_account_id[:8]}"
+                ),
+                response_hash=None,
+                bar_count=None,
+                missing_data_flags=[
+                    "PROVIDER_REQUEST_NOT_ATTEMPTED",
+                    "STATIC_SAMPLE_DATA",
+                ],
+                provider_request_id=(
+                    f"polymarket-market-discovery-{platform_account_id[:8]}"
+                ),
+                retrieved_at=polymarket_requested_at,
+                expires_at=_expires_at(60),
+                error=None,
+                raw_payload_stored=False,
+            ),
+            ProviderRequestResponse(
+                id=f"polymarket-orderbook-read-{platform_account_id[:8]}",
+                platform_account_id=platform_account_id,
+                provider="POLYMARKET",
+                provider_environment="live",
+                endpoint_family="prediction_market_orderbook",
+                request_type="static_orderbook_snapshot",
+                symbols=["mkt-fed-cut-september-2026"],
+                timeframe=None,
+                feed=None,
+                adjustment=None,
+                request_hash=(
+                    f"hash-polymarket-orderbook-read-{platform_account_id[:8]}"
+                ),
+                response_hash=None,
+                bar_count=None,
+                missing_data_flags=[
+                    "PROVIDER_REQUEST_NOT_ATTEMPTED",
+                    "STATIC_SAMPLE_DATA",
+                ],
+                provider_request_id=(
+                    f"polymarket-orderbook-read-{platform_account_id[:8]}"
+                ),
+                retrieved_at=polymarket_requested_at,
+                expires_at=_expires_at(15),
+                error=None,
+                raw_payload_stored=False,
+            ),
+        ]
+    )
+
     return requests
 
 

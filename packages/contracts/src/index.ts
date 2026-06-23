@@ -32,7 +32,7 @@ export const PortfolioHoldingSchema = z.object({
 export type PortfolioHolding = z.infer<typeof PortfolioHoldingSchema>;
 
 export const ProviderRequestMetadataSchema = z.object({
-  provider: z.enum(["ALPACA", "SCHWAB", "ROBINHOOD"]),
+  provider: z.enum(["ALPACA", "SCHWAB", "ROBINHOOD", "POLYMARKET"]),
   providerEnvironment: z.enum(["paper", "live", "real"]),
   requestId: z.string().min(1),
   endpoint: z.string().min(1),
