@@ -783,12 +783,14 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertFalse(body["raw_payload_stored"])
 
     def test_prediction_market_real_order_cancel_gate_is_blocked(self) -> None:
+        account_id = "real-cancel-account-a"
+        reset_audit_event_store()
         response = create_prediction_market_real_order_cancel_gate(
-            platform_account_id="platform-account-id",
+            platform_account_id=account_id,
             order_id="real-order-placeholder",
         )
 
-        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.platform_account_id, account_id)
         self.assertEqual(response.provider, "polymarket")
         self.assertEqual(response.order_id, "real-order-placeholder")
         self.assertEqual(response.status, "blocked")
@@ -801,6 +803,20 @@ class PredictionMarketSearchTests(unittest.TestCase):
             "ORDER_CANCEL_NOT_IMPLEMENTED",
             response.blocked_reason_codes,
         )
+        audit_events = list_audit_events(account_id)
+        self.assertEqual(len(audit_events), 1)
+        self.assertEqual(
+            audit_events[0].action,
+            "prediction_market.real_cancel_blocked",
+        )
+        self.assertEqual(
+            audit_events[0].object_type,
+            "prediction_market_order_cancel",
+        )
+        self.assertEqual(audit_events[0].object_id, response.id)
+        self.assertEqual(audit_events[0].outcome, "blocked")
+        self.assertIn("ORDER_CANCEL_NOT_IMPLEMENTED", audit_events[0].reason_codes)
+        self.assertIsNone(audit_events[0].request_metadata)
 
     def test_prediction_market_real_order_cancel_gate_route_is_blocked(
         self,

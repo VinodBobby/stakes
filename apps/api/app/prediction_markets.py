@@ -979,7 +979,7 @@ def create_prediction_market_real_order_cancel_gate(
     platform_account_id: str,
     order_id: str,
 ) -> PredictionMarketRealOrderCancelGateResponse:
-    return PredictionMarketRealOrderCancelGateResponse(
+    response = PredictionMarketRealOrderCancelGateResponse(
         id=f"real-cancel-blocked-{platform_account_id[:8]}-{order_id}",
         platform_account_id=platform_account_id,
         provider="polymarket",
@@ -1004,6 +1004,16 @@ def create_prediction_market_real_order_cancel_gate(
         ],
         created_at=SAMPLE_MARKET_SYNCED_AT,
     )
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="prediction_market.real_cancel_blocked",
+        object_type="prediction_market_order_cancel",
+        object_id=response.id,
+        outcome="blocked",
+        reason_codes=response.blocked_reason_codes,
+        occurred_at=response.created_at,
+    )
+    return response
 
 
 def create_prediction_market_real_order_reconciliation_gate(
