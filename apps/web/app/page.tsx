@@ -11187,6 +11187,49 @@ function PredictionMarketsScreen({
   const realSubmitGateAvailable =
     realExecutionAvailable &&
     predictionMarketHasCapability(polymarketSetup, "order_submit");
+  const uiActionAvailability = [
+    {
+      action: "Market search",
+      status: predictionMarketHasCapability(polymarketSetup, "market_discovery")
+        ? "available"
+        : "hidden",
+      reason: predictionMarketHasCapability(polymarketSetup, "market_discovery")
+        ? "Read-only discovery capability is registered."
+        : "Market discovery is not registered.",
+    },
+    {
+      action: "Watchlist and research",
+      status: predictionMarketHasCapability(polymarketSetup, "market_data")
+        ? "available"
+        : "hidden",
+      reason: predictionMarketHasCapability(polymarketSetup, "market_data")
+        ? "Market metadata is available without credentials."
+        : "Market metadata capability is not registered.",
+    },
+    {
+      action: "Simulated previews",
+      status: predictionMarketHasCapability(polymarketSetup, "orderbook_read")
+        ? "available"
+        : "hidden",
+      reason: predictionMarketHasCapability(polymarketSetup, "orderbook_read")
+        ? "Simulation uses normalized orderbook data only."
+        : "Orderbook read capability is not registered.",
+    },
+    {
+      action: "Real order preview",
+      status: realPreviewGateAvailable ? "available" : "hidden",
+      reason: realPreviewGateAvailable
+        ? "Execution and preview capability are enabled."
+        : "Execution, geoblock, or preview capability is not enabled.",
+    },
+    {
+      action: "Real order submit",
+      status: realSubmitGateAvailable ? "available" : "hidden",
+      reason: realSubmitGateAvailable
+        ? "Execution and submit capability are enabled."
+        : "Execution, geoblock, or submit capability is not enabled.",
+    },
+  ];
 
   useEffect(() => {
     if (!selectedResearchItem) {
@@ -11683,6 +11726,25 @@ function PredictionMarketsScreen({
             label="Capabilities"
             value={`${polymarketSetup.capabilities.length}`}
           />
+        </div>
+        <div className="table compact">
+          <div className="table-row table-head">
+            <span>UI action</span>
+            <span>Visibility</span>
+            <span>Source</span>
+          </div>
+          {uiActionAvailability.map((item) => (
+            <div className="table-row" key={item.action}>
+              <span>{item.action}</span>
+              <span>
+                <StatusChip
+                  label={item.status}
+                  tone={item.status === "available" ? "good" : "warn"}
+                />
+              </span>
+              <span>{item.reason}</span>
+            </div>
+          ))}
         </div>
       </section>
 
