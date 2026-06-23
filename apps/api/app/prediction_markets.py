@@ -1174,7 +1174,7 @@ def add_prediction_market_watchlist_item(
 
     account_watchlist = _WATCHLISTS.setdefault(platform_account_id, {})
     existing_item = account_watchlist.get(market.market_id)
-    account_watchlist[market.market_id] = PredictionMarketWatchlistItemResponse(
+    watchlist_item = PredictionMarketWatchlistItemResponse(
         id=f"{platform_account_id}:{market.market_id}",
         platform_account_id=platform_account_id,
         provider="polymarket",
@@ -1191,6 +1191,19 @@ def add_prediction_market_watchlist_item(
             else SAMPLE_MARKET_SYNCED_AT
         ),
         updated_at=SAMPLE_MARKET_SYNCED_AT,
+    )
+    account_watchlist[market.market_id] = watchlist_item
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="prediction_market.watchlist_item_added",
+        object_type="prediction_market_watchlist_item",
+        object_id=watchlist_item.id,
+        reason_codes=[
+            "PREDICTION_MARKET_WATCHLIST_ITEM_ADDED",
+            "WATCHLIST_METADATA_ONLY",
+            "RAW_PROVIDER_PAYLOAD_NOT_STORED",
+        ],
+        occurred_at=watchlist_item.updated_at,
     )
     return _watchlist_response(platform_account_id)
 
@@ -1240,7 +1253,20 @@ def remove_prediction_market_watchlist_item(
 ) -> PredictionMarketWatchlistResponse:
     account_watchlist = _WATCHLISTS.get(platform_account_id)
     if account_watchlist is not None:
-        account_watchlist.pop(market_id, None)
+        removed_item = account_watchlist.pop(market_id, None)
+        if removed_item is not None:
+            record_audit_event(
+                platform_account_id=platform_account_id,
+                action="prediction_market.watchlist_item_removed",
+                object_type="prediction_market_watchlist_item",
+                object_id=removed_item.id,
+                reason_codes=[
+                    "PREDICTION_MARKET_WATCHLIST_ITEM_REMOVED",
+                    "WATCHLIST_METADATA_ONLY",
+                    "RAW_PROVIDER_PAYLOAD_NOT_STORED",
+                ],
+                occurred_at=SAMPLE_MARKET_SYNCED_AT,
+            )
     return _watchlist_response(platform_account_id)
 
 

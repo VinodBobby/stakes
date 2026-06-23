@@ -1020,6 +1020,7 @@ class PredictionMarketSearchTests(unittest.TestCase):
 
     def test_prediction_market_watchlist_adds_and_removes_known_market(self) -> None:
         account_id = "watchlist-account-a"
+        reset_audit_event_store()
 
         created = add_prediction_market_watchlist_item(
             platform_account_id=account_id,
@@ -1037,6 +1038,7 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(len(created.items), 1)
         self.assertEqual(created.items[0].market_id, "mkt-fed-cut-september-2026")
         self.assertEqual(created.items[0].note, "rate view")
+        created_item_id = created.items[0].id
 
         listed = list_prediction_market_watchlist(account_id)
         self.assertEqual(
@@ -1050,6 +1052,27 @@ class PredictionMarketSearchTests(unittest.TestCase):
         )
 
         self.assertEqual(removed.items, [])
+        audit_events = list_audit_events(account_id)
+        audit_events_by_action = {event.action: event for event in audit_events}
+        self.assertEqual(
+            set(audit_events_by_action),
+            {
+                "prediction_market.watchlist_item_added",
+                "prediction_market.watchlist_item_removed",
+            },
+        )
+        self.assertTrue(
+            all(
+                event.object_type == "prediction_market_watchlist_item"
+                for event in audit_events
+            )
+        )
+        self.assertTrue(
+            all(event.object_id == created_item_id for event in audit_events)
+        )
+        self.assertTrue(
+            all(event.request_metadata is None for event in audit_events)
+        )
 
     def test_prediction_market_watchlist_returns_none_for_unknown_market(self) -> None:
         created = add_prediction_market_watchlist_item(
@@ -1085,6 +1108,7 @@ class PredictionMarketSearchTests(unittest.TestCase):
                 market_id=market_id,
             ),
         )
+        reset_audit_event_store()
 
         updated = update_prediction_market_watchlist_item(
             platform_account_id=account_id,

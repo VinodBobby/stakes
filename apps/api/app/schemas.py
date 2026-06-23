@@ -1820,6 +1820,8 @@ class AuditEventResponse(BaseModel):
         "broker_fallback.used",
         "prediction_market.real_preview_blocked",
         "prediction_market.simulated_preview_created",
+        "prediction_market.watchlist_item_added",
+        "prediction_market.watchlist_item_removed",
         "prediction_market.watchlist_research_updated",
     ]
     object_type: Literal[
