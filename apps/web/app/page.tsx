@@ -12298,6 +12298,35 @@ function PredictionMarketsScreen({
                     {strategy.realExecutionEnabled ? "Enabled" : "Blocked"}
                   </span>
                 </div>
+                <div className="table-row">
+                  <span>
+                    <strong>Backtest summary</strong>
+                    <span>
+                      {strategy.backtestWindowDays} days /{" "}
+                      {strategy.backtestSampleCount} samples
+                    </span>
+                  </span>
+                  <span>
+                    Win rate {formatPercent(strategy.backtestWinRate * 100)}
+                  </span>
+                  <span>
+                    Avg return{" "}
+                    {formatCurrency(strategy.backtestAverageReturnUsd)}
+                  </span>
+                  <span>
+                    Drawdown {formatCurrency(strategy.backtestMaxDrawdownUsd)}
+                  </span>
+                  <span>
+                    <StatusChip
+                      label={
+                        strategy.backtestAvailable
+                          ? "static sample"
+                          : "unavailable"
+                      }
+                      tone={strategy.backtestAvailable ? "warn" : "neutral"}
+                    />
+                  </span>
+                </div>
                 <div className="table-row table-head">
                   <span>Candidate</span>
                   <span>Probability</span>

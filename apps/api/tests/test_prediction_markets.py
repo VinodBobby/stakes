@@ -518,6 +518,9 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertFalse(response.enforcement_enabled)
         self.assertEqual(response.source, "static_policy_evaluation")
         self.assertEqual(response.requested_notional_usd, 45.0)
+        self.assertEqual(response.projected_market_exposure_usd, 108.0)
+        self.assertEqual(response.projected_event_exposure_usd, 108.0)
+        self.assertEqual(response.projected_category_exposure_usd, 108.0)
         self.assertTrue(all(check.status == "passed" for check in response.checks))
         audit_events = list_audit_events(account_id)
         self.assertEqual(len(audit_events), 1)
@@ -550,6 +553,13 @@ class PredictionMarketSearchTests(unittest.TestCase):
         if response is None:
             return
         self.assertEqual(response.status, "blocked")
+        self.assertEqual(response.projected_market_exposure_usd, 198.0)
+        self.assertEqual(response.projected_event_exposure_usd, 198.0)
+        self.assertEqual(response.projected_category_exposure_usd, 198.0)
+        max_market_check = next(
+            check for check in response.checks if check.id == "max_market_exposure"
+        )
+        self.assertEqual(max_market_check.observed_value_usd, 198.0)
         blocked_codes = {
             code
             for check in response.checks
@@ -630,7 +640,18 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(strategy.status, "draft")
         self.assertTrue(strategy.simulated_preview_enabled)
         self.assertFalse(strategy.real_execution_enabled)
+        self.assertTrue(strategy.backtest_available)
+        self.assertEqual(strategy.backtest_window_days, 30)
+        self.assertGreater(strategy.backtest_sample_count, 0)
+        self.assertGreaterEqual(strategy.backtest_win_rate, 0.0)
+        self.assertLessEqual(strategy.backtest_win_rate, 1.0)
+        self.assertGreater(strategy.backtest_average_return_usd, 0.0)
+        self.assertLessEqual(strategy.backtest_max_drawdown_usd, 0.0)
         self.assertIn("REAL_EXECUTION_DISABLED", strategy.reason_codes)
+        self.assertIn(
+            "Backtest summary is static sample metadata, not persisted results.",
+            strategy.warnings,
+        )
         self.assertGreaterEqual(len(strategy.candidates), 1)
         eligible_candidates = [
             candidate

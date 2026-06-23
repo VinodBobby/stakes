@@ -1011,6 +1011,12 @@ class PredictionMarketStrategyIdeaResponse(BaseModel):
     probability_max: float
     simulated_preview_enabled: Literal[True]
     real_execution_enabled: Literal[False]
+    backtest_available: Literal[True]
+    backtest_window_days: int
+    backtest_sample_count: int
+    backtest_win_rate: float
+    backtest_average_return_usd: float
+    backtest_max_drawdown_usd: float
     reason_codes: list[str]
     candidates: list[PredictionMarketStrategyCandidateResponse]
     warnings: list[str]

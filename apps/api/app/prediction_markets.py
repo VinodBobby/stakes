@@ -704,6 +704,27 @@ def _risk_boolean_check(
     )
 
 
+def _position_exposure_usd(
+    positions: list[PredictionMarketPositionResponse],
+) -> float:
+    return round(
+        sum(
+            position.current_estimated_value_usd
+            if position.current_estimated_value_usd is not None
+            else position.cost_basis_usd or 0.0
+            for position in positions
+        ),
+        2,
+    )
+
+
+def _position_market_category(
+    position: PredictionMarketPositionResponse,
+) -> str | None:
+    market = _find_market(position.market_id)
+    return market.category if market is not None else None
+
+
 def evaluate_prediction_market_risk(
     platform_account_id: str,
     request: CreatePredictionMarketRiskEvaluationRequest,
@@ -717,9 +738,35 @@ def evaluate_prediction_market_risk(
 
     policy = get_prediction_market_risk_policy(platform_account_id)
     requested_notional = round(request.size * request.limit_price, 2)
-    projected_market_exposure = requested_notional
-    projected_event_exposure = requested_notional
-    projected_category_exposure = requested_notional
+    positions = _sample_prediction_market_positions(platform_account_id)
+    market_exposure = _position_exposure_usd(
+        [
+            position
+            for position in positions
+            if position.status == "open" and position.market_id == market.market_id
+        ]
+    )
+    event_exposure = _position_exposure_usd(
+        [
+            position
+            for position in positions
+            if position.status == "open" and position.event_id == market.event_id
+        ]
+    )
+    category_exposure = _position_exposure_usd(
+        [
+            position
+            for position in positions
+            if position.status == "open"
+            and _position_market_category(position) == market.category
+        ]
+    )
+    projected_market_exposure = round(market_exposure + requested_notional, 2)
+    projected_event_exposure = round(event_exposure + requested_notional, 2)
+    projected_category_exposure = round(
+        category_exposure + requested_notional,
+        2,
+    )
     checks = [
         _risk_limit_check(
             check_id="max_order_notional",
@@ -800,7 +847,7 @@ def evaluate_prediction_market_risk(
         generated_at=SAMPLE_MARKET_SYNCED_AT,
         checks=checks,
         warnings=[
-            "Static risk evaluation does not include live Polymarket positions.",
+            "Static risk evaluation includes static open Polymarket positions.",
             "Risk results are not persisted with preview or submit records yet.",
         ],
     )
@@ -832,6 +879,11 @@ def list_prediction_market_strategy_ideas(
             min_liquidity_usd=50_000.0,
             probability_min=0.35,
             probability_max=0.55,
+            backtest_window_days=30,
+            backtest_sample_count=12,
+            backtest_win_rate=0.58,
+            backtest_average_return_usd=6.4,
+            backtest_max_drawdown_usd=-18.5,
         ),
         _build_prediction_market_strategy_idea(
             platform_account_id=platform_account_id,
@@ -845,6 +897,11 @@ def list_prediction_market_strategy_ideas(
             min_liquidity_usd=50_000.0,
             probability_min=0.25,
             probability_max=0.50,
+            backtest_window_days=30,
+            backtest_sample_count=8,
+            backtest_win_rate=0.5,
+            backtest_average_return_usd=3.1,
+            backtest_max_drawdown_usd=-12.0,
         ),
     ]
     return PredictionMarketStrategyIdeasResponse(
@@ -1452,6 +1509,11 @@ def _build_prediction_market_strategy_idea(
     min_liquidity_usd: float,
     probability_min: float,
     probability_max: float,
+    backtest_window_days: int,
+    backtest_sample_count: int,
+    backtest_win_rate: float,
+    backtest_average_return_usd: float,
+    backtest_max_drawdown_usd: float,
 ) -> PredictionMarketStrategyIdeaResponse:
     candidates = [
         _build_prediction_market_strategy_candidate(
@@ -1484,11 +1546,18 @@ def _build_prediction_market_strategy_idea(
         probability_max=probability_max,
         simulated_preview_enabled=True,
         real_execution_enabled=False,
+        backtest_available=True,
+        backtest_window_days=backtest_window_days,
+        backtest_sample_count=backtest_sample_count,
+        backtest_win_rate=backtest_win_rate,
+        backtest_average_return_usd=backtest_average_return_usd,
+        backtest_max_drawdown_usd=backtest_max_drawdown_usd,
         reason_codes=["DECISION_SUPPORT_ONLY", "REAL_EXECUTION_DISABLED"],
         candidates=candidates,
         warnings=[
             "Prediction-market strategy ideas are decision-support artifacts.",
             "Use the simulation preview flow before any real-order workflow.",
+            "Backtest summary is static sample metadata, not persisted results.",
             "Live Polymarket execution remains disabled.",
         ],
         created_at=SAMPLE_MARKET_SYNCED_AT,
