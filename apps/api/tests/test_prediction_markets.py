@@ -758,6 +758,13 @@ class PredictionMarketSearchTests(unittest.TestCase):
             checks["clob_api_url"].reason_codes,
         )
         self.assertEqual(checks["metadata_retention"].status, "ok")
+        self.assertEqual(checks["provider_request_metadata"].status, "ok")
+        self.assertEqual(checks["bounded_worker_retries"].status, "ok")
+        self.assertEqual(checks["audit_reconstruction"].status, "ok")
+        self.assertEqual(
+            checks["provider_request_metadata"].missing_env,
+            [],
+        )
 
     def test_prediction_market_operations_readiness_can_be_ready_when_configured(
         self,
@@ -778,6 +785,10 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertEqual(response.status, "ready")
         self.assertTrue(all(check.status == "ok" for check in response.checks))
         self.assertTrue(all(check.missing_env == [] for check in response.checks))
+        self.assertIn(
+            "audit_reconstruction",
+            {check.id for check in response.checks},
+        )
 
     def test_prediction_market_operations_readiness_route_returns_metadata(
         self,

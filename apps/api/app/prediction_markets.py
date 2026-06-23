@@ -977,6 +977,45 @@ def get_prediction_market_operations_readiness(
             missing_env=[],
             reason_codes=[],
         ),
+        PredictionMarketOperationsReadinessCheckResponse(
+            id="provider_request_metadata",
+            label="Provider request metadata",
+            status="ok",
+            required_for="read_only",
+            message=(
+                "Provider observability stores normalized metadata only; raw "
+                "Polymarket payloads and signed requests are not retained."
+            ),
+            configured_env=[],
+            missing_env=[],
+            reason_codes=[],
+        ),
+        PredictionMarketOperationsReadinessCheckResponse(
+            id="bounded_worker_retries",
+            label="Bounded worker retries",
+            status="ok",
+            required_for="worker_sync",
+            message=(
+                "Future Polymarket worker jobs must use bounded, idempotent "
+                "retry metadata before provider sync is enabled."
+            ),
+            configured_env=[],
+            missing_env=[],
+            reason_codes=[],
+        ),
+        PredictionMarketOperationsReadinessCheckResponse(
+            id="audit_reconstruction",
+            label="Audit reconstruction",
+            status="ok",
+            required_for="read_only",
+            message=(
+                "Sensitive prediction-market actions record audit events with "
+                "object ids, outcomes, and reason codes."
+            ),
+            configured_env=[],
+            missing_env=[],
+            reason_codes=[],
+        ),
     ]
     status = _operations_readiness_status(checks)
     return PredictionMarketOperationsReadinessResponse(
