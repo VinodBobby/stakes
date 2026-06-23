@@ -1818,6 +1818,7 @@ class AuditEventResponse(BaseModel):
         "paper_order.submitted",
         "alpaca.request_recorded",
         "broker_fallback.used",
+        "prediction_market.real_preview_blocked",
     ]
     object_type: Literal[
         "strategy",
@@ -1829,6 +1830,7 @@ class AuditEventResponse(BaseModel):
         "paper_order",
         "alpaca_request",
         "broker_fallback_policy",
+        "prediction_market_order_preview",
     ]
     object_id: str
     outcome: Literal["succeeded", "blocked", "failed"]

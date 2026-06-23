@@ -24,6 +24,7 @@ AuditAction = Literal[
     "paper_order.submitted",
     "alpaca.request_recorded",
     "broker_fallback.used",
+    "prediction_market.real_preview_blocked",
 ]
 AuditObjectType = Literal[
     "strategy",
@@ -35,6 +36,7 @@ AuditObjectType = Literal[
     "paper_order",
     "alpaca_request",
     "broker_fallback_policy",
+    "prediction_market_order_preview",
 ]
 AuditOutcome = Literal["succeeded", "blocked", "failed"]
 
@@ -328,6 +330,22 @@ def sample_audit_events(platform_account_id: str) -> list[AuditEventResponse]:
             reason_codes=["RAW_PROVIDER_PAYLOAD_NOT_STORED"],
             request_metadata=_alpaca_request_metadata(),
             occurred_at=_timestamp(7),
+        ),
+        _build_audit_event(
+            platform_account_id=platform_account_id,
+            action="prediction_market.real_preview_blocked",
+            object_type="prediction_market_order_preview",
+            object_id="real-preview-blocked-mkt-fed-cut-september-2026",
+            outcome="blocked",
+            reason_codes=[
+                "CREDENTIALS_NOT_READY",
+                "GEOBLOCK_NOT_CHECKED",
+                "COMPLIANCE_NOT_APPROVED",
+                "ACCOUNT_EXECUTION_DISABLED",
+                "REAL_PREVIEW_NOT_IMPLEMENTED",
+                "RAW_PROVIDER_PAYLOAD_NOT_STORED",
+            ],
+            occurred_at=_timestamp(8),
         ),
     ]
 

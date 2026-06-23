@@ -2420,6 +2420,7 @@ export const AuditEventActionSchema = z.enum([
   "paper_order.submitted",
   "alpaca.request_recorded",
   "broker_fallback.used",
+  "prediction_market.real_preview_blocked",
 ]);
 export type AuditEventAction = z.infer<typeof AuditEventActionSchema>;
 
@@ -2433,6 +2434,7 @@ export const AuditEventObjectTypeSchema = z.enum([
   "paper_order",
   "alpaca_request",
   "broker_fallback_policy",
+  "prediction_market_order_preview",
 ]);
 export type AuditEventObjectType = z.infer<
   typeof AuditEventObjectTypeSchema

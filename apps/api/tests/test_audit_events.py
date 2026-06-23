@@ -19,7 +19,7 @@ class AuditEventTests(unittest.TestCase):
     def test_sample_events_cover_required_audit_actions(self) -> None:
         events = list_audit_events("6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1")
 
-        self.assertEqual(len(events), 8)
+        self.assertEqual(len(events), 9)
         self.assertEqual(
             {event.action for event in events},
             {
@@ -31,6 +31,7 @@ class AuditEventTests(unittest.TestCase):
                 "order_preview.created",
                 "paper_order.submitted",
                 "alpaca.request_recorded",
+                "prediction_market.real_preview_blocked",
             },
         )
         self.assertTrue(
@@ -150,6 +151,23 @@ class AuditEventTests(unittest.TestCase):
         self.assertFalse(body[0]["request_metadata"]["raw_payload_stored"])
         self.assertNotIn("secret", response.text.lower())
 
+    def test_endpoint_filters_prediction_market_audit_events(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/audit-events",
+            params={"action": "prediction_market.real_preview_blocked"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(len(body), 1)
+        self.assertEqual(body[0]["object_type"], "prediction_market_order_preview")
+        self.assertEqual(body[0]["outcome"], "blocked")
+        self.assertIn("GEOBLOCK_NOT_CHECKED", body[0]["reason_codes"])
+        self.assertFalse(body[0]["request_metadata"])
+        self.assertNotIn("secret", response.text.lower())
+
     def test_endpoint_filters_blocked_events(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
@@ -162,7 +180,11 @@ class AuditEventTests(unittest.TestCase):
         body = response.json()
         self.assertEqual(
             {event["action"] for event in body},
-            {"decision.evaluated", "order_preview.created"},
+            {
+                "decision.evaluated",
+                "order_preview.created",
+                "prediction_market.real_preview_blocked",
+            },
         )
 
 

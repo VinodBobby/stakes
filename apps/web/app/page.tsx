@@ -403,7 +403,8 @@ type AuditEvent = {
     | "order_preview.created"
     | "paper_order.submitted"
     | "alpaca.request_recorded"
-    | "broker_fallback.used";
+    | "broker_fallback.used"
+    | "prediction_market.real_preview_blocked";
   objectType:
     | "strategy"
     | "validation"
@@ -413,7 +414,8 @@ type AuditEvent = {
     | "order_preview"
     | "paper_order"
     | "alpaca_request"
-    | "broker_fallback_policy";
+    | "broker_fallback_policy"
+    | "prediction_market_order_preview";
   objectId: string;
   outcome: "succeeded" | "blocked" | "failed";
   reasonCodes: string[];
