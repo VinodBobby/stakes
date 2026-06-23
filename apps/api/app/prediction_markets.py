@@ -928,7 +928,7 @@ def create_prediction_market_real_order_submit_gate(
     platform_account_id: str,
     request: CreatePredictionMarketRealOrderSubmitRequest,
 ) -> PredictionMarketRealOrderSubmitGateResponse:
-    return PredictionMarketRealOrderSubmitGateResponse(
+    response = PredictionMarketRealOrderSubmitGateResponse(
         id=(
             f"real-submit-blocked-{platform_account_id[:8]}-"
             f"{request.idempotency_key}"
@@ -963,6 +963,16 @@ def create_prediction_market_real_order_submit_gate(
         ],
         created_at=SAMPLE_MARKET_SYNCED_AT,
     )
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="prediction_market.real_submit_blocked",
+        object_type="prediction_market_order_submit",
+        object_id=response.id,
+        outcome="blocked",
+        reason_codes=response.blocked_reason_codes,
+        occurred_at=response.created_at,
+    )
+    return response
 
 
 def create_prediction_market_real_order_cancel_gate(

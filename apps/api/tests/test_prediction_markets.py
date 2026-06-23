@@ -722,15 +722,17 @@ class PredictionMarketSearchTests(unittest.TestCase):
         self.assertFalse(body["raw_payload_stored"])
 
     def test_prediction_market_real_order_submit_gate_is_blocked(self) -> None:
+        account_id = "real-submit-account-a"
+        reset_audit_event_store()
         response = create_prediction_market_real_order_submit_gate(
-            platform_account_id="platform-account-id",
+            platform_account_id=account_id,
             request=CreatePredictionMarketRealOrderSubmitRequest(
                 preview_id="real-preview-blocked-platform-mkt-fed",
                 idempotency_key="idem-real-submit-1",
             ),
         )
 
-        self.assertEqual(response.platform_account_id, "platform-account-id")
+        self.assertEqual(response.platform_account_id, account_id)
         self.assertEqual(response.provider, "polymarket")
         self.assertEqual(response.preview_id, "real-preview-blocked-platform-mkt-fed")
         self.assertEqual(response.idempotency_key, "idem-real-submit-1")
@@ -744,6 +746,20 @@ class PredictionMarketSearchTests(unittest.TestCase):
             "REAL_SUBMIT_NOT_IMPLEMENTED",
             response.blocked_reason_codes,
         )
+        audit_events = list_audit_events(account_id)
+        self.assertEqual(len(audit_events), 1)
+        self.assertEqual(
+            audit_events[0].action,
+            "prediction_market.real_submit_blocked",
+        )
+        self.assertEqual(
+            audit_events[0].object_type,
+            "prediction_market_order_submit",
+        )
+        self.assertEqual(audit_events[0].object_id, response.id)
+        self.assertEqual(audit_events[0].outcome, "blocked")
+        self.assertIn("PREVIEW_NOT_APPROVED", audit_events[0].reason_codes)
+        self.assertIsNone(audit_events[0].request_metadata)
 
     def test_prediction_market_real_order_submit_gate_route_is_blocked(
         self,

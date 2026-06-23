@@ -405,6 +405,7 @@ type AuditEvent = {
     | "alpaca.request_recorded"
     | "broker_fallback.used"
     | "prediction_market.real_preview_blocked"
+    | "prediction_market.real_submit_blocked"
     | "prediction_market.simulated_preview_created"
     | "prediction_market.watchlist_item_added"
     | "prediction_market.watchlist_item_removed"
@@ -420,6 +421,7 @@ type AuditEvent = {
     | "alpaca_request"
     | "broker_fallback_policy"
     | "prediction_market_order_preview"
+    | "prediction_market_order_submit"
     | "prediction_market_simulated_order_preview"
     | "prediction_market_watchlist_item";
   objectId: string;
