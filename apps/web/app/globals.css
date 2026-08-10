@@ -604,6 +604,30 @@ code {
   position: relative;
 }
 
+.workflow-stepper.is-loading {
+  opacity: 0.42;
+}
+
+.workflow-stepper.is-loading .workflow-step {
+  --workflow-step-main: var(--muted);
+  --workflow-step-bg: transparent;
+  --workflow-step-border: var(--muted);
+  --workflow-step-line: var(--border);
+  color: var(--muted);
+}
+
+.workflow-stepper.is-loading .workflow-step-icon {
+  border: 1px solid var(--workflow-step-border);
+  box-shadow: none;
+  color: var(--muted);
+}
+
+.workflow-stepper.is-loading .workflow-step-icon,
+.workflow-stepper.is-loading .workflow-step-copy strong,
+.workflow-stepper.is-loading .workflow-step:not(:last-child)::after {
+  animation: none;
+}
+
 .workflow-step.complete {
   --workflow-step-main: var(--success);
   --workflow-step-bg: var(--success);

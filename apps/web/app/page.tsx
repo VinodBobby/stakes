@@ -2694,7 +2694,7 @@ export default function Home() {
   const [accountAuditEventsState, setAccountAuditEventsState] = useState<
     AuditEvent[]
   >([]);
-  const [isLoadingAccount, setIsLoadingAccount] = useState(false);
+  const [isAccountDataLoading, setIsAccountDataLoading] = useState(true);
   const [dataError, setDataError] = useState("");
   const [profileType, setProfileType] = useState<ProfileType>("admin");
   const [selectedAdminAccountId, setSelectedAdminAccountId] = useState(
@@ -2707,7 +2707,7 @@ export default function Home() {
   const [strategies, setStrategies] = useState<Strategy[]>([]);
 
   async function loadAccountResources(accountId: string, token?: string | null) {
-    setIsLoadingAccount(true);
+    setIsAccountDataLoading(true);
     setDataError("");
     try {
       const brokerIntegrationsRequest = stakesApi
@@ -2910,7 +2910,7 @@ export default function Home() {
       setAccountRetentionPolicyState(null);
       setAccountAuditEventsState([]);
     } finally {
-      setIsLoadingAccount(false);
+      setIsAccountDataLoading(false);
     }
   }
 
@@ -2930,6 +2930,7 @@ export default function Home() {
     setProfile(nextProfile);
     setProfileType(nextProfile.profileType);
     setAccountRows(nextAccounts);
+    setIsAccountDataLoading(true);
     setSelectedAdminAccountId(nextAccountId);
     setIsLoggedIn(true);
     setActiveScreenId("account-dashboard");
@@ -3042,6 +3043,7 @@ export default function Home() {
         setIsLoggedIn(false);
         setSessionToken(null);
         setProfile(null);
+        setIsAccountDataLoading(false);
         setStrategies([]);
         setAccountBrokerCredentialsState([]);
         setIsPollingProgress(false);
@@ -3064,6 +3066,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!isLoggedIn || !profile) {
+      setIsAccountDataLoading(false);
       setIsPollingProgress(false);
       return;
     }
@@ -3075,6 +3078,8 @@ export default function Home() {
 
     if (accountId) {
       void loadAccountResources(accountId, sessionToken);
+    } else {
+      setIsAccountDataLoading(false);
     }
   }, [isLoggedIn, profile, selectedAdminAccountId, sessionToken]);
 
@@ -4263,6 +4268,7 @@ export default function Home() {
 
         <main className="main">
           <WorkflowReadinessPanel
+            isLoading={isAccountDataLoading}
             items={readinessItems}
             onNavigate={handleNavigate}
           />
@@ -4293,11 +4299,6 @@ export default function Home() {
                 )}
               </div>
 
-              {isLoadingAccount && (
-                <div className="empty-state" style={{ minHeight: 60 }}>
-                  Loading account data from the API.
-                </div>
-              )}
               {dataError && (
                 <div className="login-error" style={{ marginBottom: 16 }}>
                   {dataError}
@@ -4676,9 +4677,11 @@ function CompactReadinessGrid({
 }
 
 function WorkflowReadinessPanel({
+  isLoading,
   items,
   onNavigate,
 }: {
+  isLoading: boolean;
   items: WorkflowReadinessItem[];
   onNavigate: (screen: ScreenId) => void;
 }) {
@@ -4706,7 +4709,11 @@ function WorkflowReadinessPanel({
           />
         </div>
       </div>
-      <WorkflowReadinessStepper items={items} onNavigate={onNavigate} />
+      <WorkflowReadinessStepper
+        isLoading={isLoading}
+        items={items}
+        onNavigate={onNavigate}
+      />
     </section>
   );
 }

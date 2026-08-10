@@ -15,6 +15,7 @@ export type WorkflowReadinessStepperItem<TTarget extends string = string> = {
 type WorkflowReadinessStepperProps<TTarget extends string> = {
   items: WorkflowReadinessStepperItem<TTarget>[];
   onNavigate: (target: TTarget) => void;
+  isLoading?: boolean;
 };
 
 type WorkflowStepperStyle = CSSProperties & {
@@ -29,6 +30,7 @@ type WorkflowStepStyle = CSSProperties & {
 export function WorkflowReadinessStepper<TTarget extends string>({
   items,
   onNavigate,
+  isLoading = false,
 }: WorkflowReadinessStepperProps<TTarget>) {
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const selectedItem = items.find((item) => item.id === selectedItemId);
@@ -39,7 +41,10 @@ export function WorkflowReadinessStepper<TTarget extends string>({
 
   return (
     <>
-      <ol className="workflow-stepper" style={stepperStyle}>
+      <ol
+        className={`workflow-stepper${isLoading ? " is-loading" : ""}`}
+        style={stepperStyle}
+      >
         {items.map((item, index) => {
           const stepStyle: WorkflowStepStyle = {
             "--workflow-step-delay": `${index * 180}ms`,
