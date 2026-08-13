@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Instrument_Sans, JetBrains_Mono } from "next/font/google";
+import { optimusThemeCssVariables } from "./style-guide";
 import "./globals.css";
 
 const instrumentSans = Instrument_Sans({
@@ -34,6 +35,7 @@ export default function RootLayout({
     <html
       lang="en"
       className={`${instrumentSans.variable} ${jetbrainsMono.variable}`}
+      style={optimusThemeCssVariables as React.CSSProperties}
     >
       <body className="bg-background">{children}</body>
     </html>

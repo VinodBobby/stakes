@@ -1,7 +1,7 @@
 export const optimusStyleGuide = {
   source: "https://v0-optimus-delta.vercel.app/",
   intent:
-    "Warm monochrome operational UI with sharp borders, restrained surfaces, sans-serif hierarchy, mono labels, and pill controls.",
+    "Warm monochrome operational UI with sharp borders, restrained surfaces, sans-serif hierarchy, technical mono values, and pill controls.",
   color: {
     background: "#fafaf9",
     foreground: "var(--foreground)",
@@ -13,10 +13,27 @@ export const optimusStyleGuide = {
     destructive: "#e40014",
   },
   typography: {
-    body: '"Instrument Sans", Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-    mono: '"JetBrains Mono", "SFMono-Regular", Consolas, monospace',
-    headingWeight: 650,
-    labelWeight: 650,
+    body: 'var(--font-sans, "Instrument Sans", Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)',
+    mono: 'var(--font-mono, "JetBrains Mono", "SFMono-Regular", Consolas, monospace)',
+    scale: {
+      xs: "11px",
+      sm: "12px",
+      control: "13px",
+      body: "14px",
+      lg: "16px",
+      section: "18px",
+      screen: "22px",
+      metric: "26px",
+      brand: "28px",
+      heroCompact: "30px",
+      hero: "32px",
+      heroLarge: "36px",
+    },
+    weights: {
+      regular: 400,
+      semibold: 600,
+      bold: 700,
+    },
     letterSpacing: "0",
   },
   shape: {
@@ -33,11 +50,33 @@ export const optimusStyleGuide = {
   componentRules: [
     "Use bordered white or soft off-white surfaces; avoid decorative card nesting.",
     "Use the sans-serif UI family for navigation, headings, controls, and body copy.",
-    "Use mono uppercase labels for contextual eyebrows and service metadata.",
+    "Use the shared 11px–36px scale by role: compact metadata, controls, body copy, section titles, screen titles, and hero metrics.",
+    "Use regular, semibold, and bold weights only: 400, 600, and 700.",
+    "Use the mono family only for code snippets and fixed-width technical values.",
     "Use rounded pill controls for segmented controls, chips, and primary actions.",
     "Keep status color sparse: green only for healthy state, amber for warnings, red for blocked states.",
     "Prefer fine divider lines and grid structure over heavy shadows.",
   ],
+} as const;
+
+export const optimusThemeCssVariables = {
+  "--theme-font-family": optimusStyleGuide.typography.body,
+  "--theme-font-family-mono": optimusStyleGuide.typography.mono,
+  "--theme-font-size-xs": optimusStyleGuide.typography.scale.xs,
+  "--theme-font-size-sm": optimusStyleGuide.typography.scale.sm,
+  "--theme-font-size-control": optimusStyleGuide.typography.scale.control,
+  "--theme-font-size-body": optimusStyleGuide.typography.scale.body,
+  "--theme-font-size-lg": optimusStyleGuide.typography.scale.lg,
+  "--theme-font-size-section": optimusStyleGuide.typography.scale.section,
+  "--theme-font-size-screen": optimusStyleGuide.typography.scale.screen,
+  "--theme-font-size-metric": optimusStyleGuide.typography.scale.metric,
+  "--theme-font-size-brand": optimusStyleGuide.typography.scale.brand,
+  "--theme-font-size-hero-compact": optimusStyleGuide.typography.scale.heroCompact,
+  "--theme-font-size-hero": optimusStyleGuide.typography.scale.hero,
+  "--theme-font-size-hero-large": optimusStyleGuide.typography.scale.heroLarge,
+  "--theme-font-weight-regular": String(optimusStyleGuide.typography.weights.regular),
+  "--theme-font-weight-semibold": String(optimusStyleGuide.typography.weights.semibold),
+  "--theme-font-weight-bold": String(optimusStyleGuide.typography.weights.bold),
 } as const;
 
 export type OptimusStyleGuide = typeof optimusStyleGuide;

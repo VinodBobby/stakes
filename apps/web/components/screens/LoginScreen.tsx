@@ -90,9 +90,7 @@ export function LoginScreen({
       <div className="app-shell">
         <div className="login-surface">
           <header>
-            <div className="eyebrow" style={{ textAlign: "center" }}>
-              Internal Platform
-            </div>
+            <div className="login-kicker">Internal Platform</div>
             <h1>Stakes</h1>
             <p>
               Stock/cash strategy decision platform. Sign in to access your
@@ -169,7 +167,7 @@ export function LoginScreen({
           </form>
 
           <div style={{ textAlign: "center" }}>
-            <p className="body-copy" style={{ fontSize: "12px" }}>
+            <p className="body-copy text-meta">
               {isSupabaseConfigured
                 ? "Google and email accounts use Supabase Auth."
                 : "Supabase Auth is not configured in this environment."}

@@ -3145,9 +3145,7 @@ export default function Home() {
         <div className="app-shell">
           <div className="login-surface">
             <header>
-              <div className="eyebrow" style={{ textAlign: "center" }}>
-                Internal Platform
-              </div>
+              <div className="login-kicker">Internal Platform</div>
               <h1>Stakes</h1>
               <p>Restoring session...</p>
             </header>

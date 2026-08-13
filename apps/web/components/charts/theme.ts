@@ -12,6 +12,31 @@ export function getThemeForeground() {
   );
 }
 
+export function getThemeFontFamily() {
+  if (typeof window === "undefined") {
+    return "Instrument Sans";
+  }
+
+  return getComputedStyle(document.body).fontFamily || "Instrument Sans";
+}
+
+export function getThemeFontSize(token: "xs" | "sm" | "body") {
+  if (typeof window === "undefined") {
+    return 0;
+  }
+
+  const value = getComputedStyle(document.documentElement)
+    .getPropertyValue(`--theme-font-size-${token}`)
+    .trim();
+  const fontSize = Number.parseFloat(value);
+
+  if (Number.isFinite(fontSize)) {
+    return fontSize;
+  }
+
+  return Number.parseFloat(getComputedStyle(document.body).fontSize);
+}
+
 export function colorWithAlpha(color: string, alpha: number) {
   const hex = color.trim().replace("#", "");
   if (/^[0-9a-fA-F]{6}$/.test(hex)) {

@@ -9,6 +9,7 @@ import {
   ColorType,
 } from "lightweight-charts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { getThemeFontFamily, getThemeFontSize } from "./theme";
 
 export interface BaseChartProps {
   height?: number;
@@ -24,9 +25,6 @@ const defaultChartOptions: DeepPartial<ChartOptions> = {
   layout: {
     background: { type: ColorType.Solid, color: "transparent" },
     textColor: "#5e534a",
-    fontFamily:
-      'var(--font-sans, "Instrument Sans", Inter, ui-sans-serif, system-ui)',
-    fontSize: 11,
     attributionLogo: false,
   },
   grid: {
@@ -91,6 +89,12 @@ export function BaseChart({
     const chart = createChart(containerRef.current, {
       ...defaultChartOptions,
       ...options,
+      layout: {
+        ...defaultChartOptions.layout,
+        ...options?.layout,
+        fontFamily: getThemeFontFamily(),
+        fontSize: getThemeFontSize("xs"),
+      },
       width,
       height,
     });
