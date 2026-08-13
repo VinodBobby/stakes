@@ -1,7 +1,7 @@
 export const optimusStyleGuide = {
   source: "https://v0-optimus-delta.vercel.app/",
   intent:
-    "Warm monochrome operational UI with sharp borders, restrained surfaces, serif display headings, mono labels, and pill controls.",
+    "Warm monochrome operational UI with sharp borders, restrained surfaces, sans-serif hierarchy, mono labels, and pill controls.",
   color: {
     background: "#fafaf9",
     foreground: "var(--foreground)",
@@ -14,9 +14,8 @@ export const optimusStyleGuide = {
   },
   typography: {
     body: '"Instrument Sans", Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-    display: '"Cormorant Garamond", Georgia, "Times New Roman", serif',
     mono: '"JetBrains Mono", "SFMono-Regular", Consolas, monospace',
-    headingWeight: 400,
+    headingWeight: 650,
     labelWeight: 650,
     letterSpacing: "0",
   },
@@ -33,7 +32,7 @@ export const optimusStyleGuide = {
   },
   componentRules: [
     "Use bordered white or soft off-white surfaces; avoid decorative card nesting.",
-    "Use serif display type for screen and surface headings.",
+    "Use the sans-serif UI family for navigation, headings, controls, and body copy.",
     "Use mono uppercase labels for contextual eyebrows and service metadata.",
     "Use rounded pill controls for segmented controls, chips, and primary actions.",
     "Keep status color sparse: green only for healthy state, amber for warnings, red for blocked states.",
