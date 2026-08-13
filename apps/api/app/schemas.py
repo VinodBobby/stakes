@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr
 
@@ -1260,6 +1260,28 @@ class AlpacaRequestMetadataResponse(ProviderRequestMetadataResponse):
     provider_environment: Literal["paper", "real"]
 
 
+class PriceHistoryBarResponse(BaseModel):
+    symbol: str
+    timestamp: str
+    open: float
+    high: float
+    low: float
+    close: float
+
+
+class PriceHistoryResponse(BaseModel):
+    platform_account_id: str
+    symbol: str
+    start_date: str
+    end_date: str
+    timeframe: Literal["1Day", "1Hour"]
+    adjustment: Literal["raw", "split", "dividend", "all"]
+    data_status: Literal["fresh", "stale", "incomplete", "missing"]
+    bars: list[PriceHistoryBarResponse]
+    request_metadata: AlpacaRequestMetadataResponse
+    warnings: list[str]
+
+
 class PortfolioSnapshotResponse(BaseModel):
     id: str
     platform_account_id: str
@@ -1478,6 +1500,42 @@ class SingleStockDecisionResponse(BaseModel):
     risk_reason_codes: list[str]
     confidence_snapshot: StrategyConfidenceAssessmentResponse
     evaluated_at: str
+
+
+class TwoStockDecisionResponse(BaseModel):
+    decision_id: str
+    platform_account_id: str
+    strategy_id: str
+    strategy_version_id: str
+    strategy_type: Literal["two_stock_relative_strength_vs_cash"]
+    action: Literal["BUY", "HOLD_STOCK", "SELL", "HOLD_CASH", "REBALANCE", "PAUSE"]
+    current_stock_allocation_pct: float
+    target_stock_allocation_pct: float
+    current_cash_allocation_pct: float
+    target_cash_allocation_pct: float
+    drift_pct: float
+    primary_symbol: str
+    primary_current_allocation_pct: float
+    primary_target_allocation_pct: float
+    primary_drift_pct: float
+    secondary_symbol: str
+    secondary_current_allocation_pct: float
+    secondary_target_allocation_pct: float
+    secondary_drift_pct: float
+    allocation_drift: list[DecisionAllocationResponse]
+    data_freshness_status: Literal["fresh", "stale", "incomplete", "missing"]
+    risk_check_status: Literal["passed", "blocked"]
+    order_intent_allowed: bool
+    reason_codes: list[str]
+    risk_reason_codes: list[str]
+    confidence_snapshot: StrategyConfidenceAssessmentResponse
+    evaluated_at: str
+
+
+DecisionResponse = Annotated[
+    SingleStockDecisionResponse | TwoStockDecisionResponse,
+    Field(discriminator="strategy_type"),
+]
 
 
 class CreateTradeCallRequest(BaseModel):

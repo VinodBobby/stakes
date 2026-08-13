@@ -11,6 +11,7 @@ export interface CandlestickChartProps {
   loading?: boolean;
   error?: string;
   emptyMessage?: string;
+  contextLabel?: string;
   upColor?: string;
   downColor?: string;
   markers?: Array<{
@@ -35,6 +36,7 @@ export function CandlestickChart({
   loading,
   error,
   emptyMessage,
+  contextLabel,
   upColor,
   downColor = "#e40014",
   markers,
@@ -45,6 +47,7 @@ export function CandlestickChart({
   return (
     <BaseChart
       height={height}
+      label={contextLabel}
       loading={loading}
       error={error}
       empty={empty}

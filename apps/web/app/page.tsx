@@ -16,8 +16,10 @@ import type {
   BrokerIntegrationSetup,
   BrokerProvider,
   ConnectedFinancialAccountKind,
+  Decision,
   JobStatus,
   PaperOrder,
+  PriceHistory,
   PortfolioSnapshot,
   PredictionMarketCapability,
   CreatePredictionMarketRealOrderPreviewRequest,
@@ -61,6 +63,7 @@ import type {
   SchwabOAuthAccountDiscoveryResponse,
   SchwabOAuthStartResponse,
   SingleStockDecision,
+  TwoStockDecision,
   StrategyConfidenceAssessment,
   StrategyRule,
   StrategyVersion,
@@ -93,6 +96,7 @@ import {
   LineChart,
   AreaChart,
   CandlestickChart,
+  ChartSymbolSelector,
   HistogramChart,
   type Time,
   generateCandlestickData,
@@ -2249,7 +2253,7 @@ const getStrategyRuleDefinitions = (strategy: Strategy) => {
   ] as const;
 };
 
-const getDecisionTone = (action: SingleStockDecision["action"]) => {
+const getDecisionTone = (action: Decision["action"]) => {
   if (action === "PAUSE" || action === "SELL") {
     return "warn";
   }
@@ -2381,6 +2385,135 @@ const buildSingleStockDecisionSummary = (
   };
 };
 
+const buildTwoStockDecisionSummary = (
+  strategy: Strategy,
+  account?: ConnectedAccount,
+): TwoStockDecision | undefined => {
+  if (strategy.strategyType !== "two_stock_relative_strength_vs_cash" || !account) {
+    return undefined;
+  }
+
+  const [primarySymbol, secondarySymbol] = strategy.universeSymbols;
+  const primaryPosition = account.positions.find(
+    (position) => position.symbol === primarySymbol,
+  );
+  const secondaryPosition = account.positions.find(
+    (position) => position.symbol === secondarySymbol,
+  );
+  const currentPrimaryAllocationPct = primaryPosition
+    ? getAllocationPct(primaryPosition.marketValue, account.equity)
+    : 0;
+  const currentSecondaryAllocationPct = secondaryPosition
+    ? getAllocationPct(secondaryPosition.marketValue, account.equity)
+    : 0;
+  const currentStockAllocationPct = Number(
+    (currentPrimaryAllocationPct + currentSecondaryAllocationPct).toFixed(2),
+  );
+  const targetStockAllocationPct = Number(
+    strategy.targetStockAllocationsPct
+      .reduce((total, value) => total + value, 0)
+      .toFixed(2),
+  );
+  const currentCashAllocationPct = getAllocationPct(account.cash, account.equity);
+  const primaryDriftPct = Number(
+    (strategy.targetStockAllocationsPct[0] - currentPrimaryAllocationPct).toFixed(2),
+  );
+  const secondaryDriftPct = Number(
+    (strategy.targetStockAllocationsPct[1] - currentSecondaryAllocationPct).toFixed(2),
+  );
+  const driftPct = Number(
+    (targetStockAllocationPct - currentStockAllocationPct).toFixed(2),
+  );
+  const cashDriftPct = Number(
+    (strategy.targetCashAllocationPct - currentCashAllocationPct).toFixed(2),
+  );
+  const riskReasonCodes = [
+    ...(account.freshness === "fresh" ? [] : ["PORTFOLIO_DATA_NOT_FRESH"]),
+    ...(account.reconciliationStatus === "reconciled"
+      ? []
+      : ["PORTFOLIO_UNRECONCILED"]),
+  ];
+  const riskCheckStatus = riskReasonCodes.length > 0 ? "blocked" : "passed";
+  const driftThreshold = strategy.rebalanceRule.driftThresholdPct ?? 5;
+  const driftExceedsThreshold =
+    Math.abs(primaryDriftPct) >= driftThreshold ||
+    Math.abs(secondaryDriftPct) >= driftThreshold;
+  const action: TwoStockDecision["action"] =
+    riskReasonCodes.length > 0
+      ? "PAUSE"
+      : driftExceedsThreshold
+        ? "REBALANCE"
+        : "HOLD_STOCK";
+  const reasonCodes =
+    riskReasonCodes.length > 0
+      ? ["DECISION_BLOCKED", ...riskReasonCodes]
+      : driftExceedsThreshold
+        ? [
+            "ALLOCATION_DRIFT_EXCEEDS_THRESHOLD",
+            "MULTI_STOCK_ORDER_PREVIEW_REQUIRED",
+          ]
+        : ["RELATIVE_STRENGTH_SIGNAL_ACTIVE", "DRIFT_WITHIN_THRESHOLD"];
+
+  return {
+    decisionId: `dec-${strategy.strategyVersionId}`,
+    platformAccountId: strategy.platformAccountId,
+    strategyId: strategy.strategyId,
+    strategyVersionId: strategy.strategyVersionId,
+    strategyType: "two_stock_relative_strength_vs_cash",
+    action,
+    currentStockAllocationPct,
+    targetStockAllocationPct,
+    currentCashAllocationPct,
+    targetCashAllocationPct: strategy.targetCashAllocationPct,
+    driftPct,
+    primarySymbol,
+    primaryCurrentAllocationPct: currentPrimaryAllocationPct,
+    primaryTargetAllocationPct: strategy.targetStockAllocationsPct[0],
+    primaryDriftPct,
+    secondarySymbol,
+    secondaryCurrentAllocationPct: currentSecondaryAllocationPct,
+    secondaryTargetAllocationPct: strategy.targetStockAllocationsPct[1],
+    secondaryDriftPct,
+    allocationDrift: [
+      {
+        symbol: primarySymbol,
+        currentAllocationPct: currentPrimaryAllocationPct,
+        targetAllocationPct: strategy.targetStockAllocationsPct[0],
+        driftPct: primaryDriftPct,
+      },
+      {
+        symbol: secondarySymbol,
+        currentAllocationPct: currentSecondaryAllocationPct,
+        targetAllocationPct: strategy.targetStockAllocationsPct[1],
+        driftPct: secondaryDriftPct,
+      },
+      {
+        symbol: "CASH",
+        currentAllocationPct: currentCashAllocationPct,
+        targetAllocationPct: strategy.targetCashAllocationPct,
+        driftPct: cashDriftPct,
+      },
+    ],
+    dataFreshnessStatus: account.freshness,
+    riskCheckStatus,
+    orderIntentAllowed: false,
+    reasonCodes,
+    riskReasonCodes,
+    confidenceSnapshot: strategy.latestConfidence,
+    evaluatedAt: "2026-05-13T15:05:00Z",
+  };
+};
+
+const buildDecisionSummary = (
+  strategy: Strategy,
+  account?: ConnectedAccount,
+): Decision | undefined => {
+  if (strategy.strategyType === "single_stock_vs_cash") {
+    return buildSingleStockDecisionSummary(strategy, account);
+  }
+  return buildTwoStockDecisionSummary(strategy, account);
+};
+
 type DecisionPreviewReadinessItem = {
   id: string;
   label: string;
@@ -2390,7 +2523,7 @@ type DecisionPreviewReadinessItem = {
 };
 
 function buildDecisionPreviewReadinessItems(
-  decision: SingleStockDecision,
+  decision: Decision,
 ): DecisionPreviewReadinessItem[] {
   const dataIsFresh = decision.dataFreshnessStatus === "fresh";
   const riskPassed = decision.riskCheckStatus === "passed";
@@ -2442,6 +2575,8 @@ function buildDecisionPreviewReadinessItems(
       label: "Order intent",
       description: decision.orderIntentAllowed
         ? `${decision.action} action can generate an order preview.`
+        : decision.strategyType === "two_stock_relative_strength_vs_cash"
+          ? "Multi-symbol order preview is not available yet; review allocation drift before execution work."
         : actionableDecision
           ? `${decision.action} action is blocked until readiness items clear.`
           : `${decision.action} decision does not require a paper order preview.`,
@@ -2452,6 +2587,8 @@ function buildDecisionPreviewReadinessItems(
           : "pending",
       statusLabel: decision.orderIntentAllowed
         ? "eligible"
+        : decision.strategyType === "two_stock_relative_strength_vs_cash"
+          ? "not supported"
         : actionableDecision
           ? "blocked"
           : "no trade",
@@ -4528,6 +4665,8 @@ export default function Home() {
                   strategy={accountStrategies[0]}
                   connectedAccount={accountConnectedAccounts[0]}
                   onNavigate={handleNavigate}
+                  strategies={accountStrategies}
+                  token={sessionToken}
                 />
               )}
               {activeScreenId === "trade-call-dashboard" && (
@@ -5058,7 +5197,7 @@ function PortfolioManagementScreen({
       (connectedAccount) => connectedAccount.platformAccountId === account.id,
     ) ?? connectedAccounts[0];
   const portfolioDecision = selectedStrategy
-    ? buildSingleStockDecisionSummary(selectedStrategy, selectedConnectedAccount)
+    ? buildDecisionSummary(selectedStrategy, selectedConnectedAccount)
     : undefined;
   const portfolioDecisionReadinessItems = portfolioDecision
     ? buildDecisionPreviewReadinessItems(portfolioDecision)
@@ -5311,8 +5450,8 @@ function PortfolioManagementScreen({
           ) : (
             <div className="portfolio-decision-empty">
               <p className="body-copy">
-                A single-stock strategy and connected account are required
-                before the dashboard can compute decision readiness.
+                A supported strategy and connected account are required before
+                the dashboard can compute decision readiness.
               </p>
               <div className="action-row">
                 <button
@@ -8129,7 +8268,7 @@ function StrategyRegistryScreen({
   const [twoBuilderError, setTwoBuilderError] = useState("");
   const selectedStrategy = strategies[0];
   const selectedDecision = selectedStrategy
-    ? buildSingleStockDecisionSummary(selectedStrategy, connectedAccount)
+    ? buildDecisionSummary(selectedStrategy, connectedAccount)
     : undefined;
   const strategyCount = strategies.length;
   const unvalidatedStrategyCount = strategies.filter(
@@ -9630,7 +9769,7 @@ function ExecutionManagementScreen({
   const selectedOrder = allOrders[0];
   const decision =
     strategy && connectedAccount
-      ? buildSingleStockDecisionSummary(strategy, connectedAccount)
+      ? buildDecisionSummary(strategy, connectedAccount)
       : undefined;
   const previewApproved =
     selectedDeployment?.previewStatus === "approved" ||
@@ -14058,7 +14197,7 @@ function ResearchManagementScreen({
         strategy.strategyVersionId === selectedStrategyVersionId,
     ) ?? strategies[0];
   const selectedDecision = selectedStrategy
-    ? buildSingleStockDecisionSummary(selectedStrategy, connectedAccount)
+    ? buildDecisionSummary(selectedStrategy, connectedAccount)
     : undefined;
   const confidenceHistory = useMemo(
     () =>
@@ -14187,7 +14326,7 @@ function ResearchManagementScreen({
           : selectedDecision.riskCheckStatus === "blocked"
             ? selectedDecision.riskReasonCodes.join(", ")
             : `${selectedDecision.action} decision has no order intent yet.`
-        : "Select a single-stock strategy and connected account to compute a decision.",
+        : "Select a supported strategy and connected account to compute a decision.",
       status: selectedDecision?.orderIntentAllowed
         ? "complete"
         : selectedDecision?.riskCheckStatus === "blocked"
@@ -15498,7 +15637,7 @@ function StrategyDetailScreen({
     return <EmptyState label="Select a strategy to view details." />;
   }
 
-  const decision = buildSingleStockDecisionSummary(strategy, connectedAccount);
+  const decision = buildDecisionSummary(strategy, connectedAccount);
   const strategyValidationStatus = getStrategyValidationStatus(strategy);
   const detailReadinessItems: WorkflowReadinessItem[] = [
     {
@@ -15548,7 +15687,7 @@ function StrategyDetailScreen({
           : decision.riskCheckStatus === "blocked"
             ? decision.riskReasonCodes.join(", ")
             : `${decision.action} decision is waiting on order intent.`
-        : "Decision preview is available for single-stock strategies with a connected account.",
+        : "Decision details are available for supported strategies with a connected account.",
       status: decision?.orderIntentAllowed
         ? "complete"
         : decision?.riskCheckStatus === "blocked"
@@ -15737,7 +15876,7 @@ function DecisionWorkspaceScreen({
     (s) => s.strategyVersionId === selectedStrategyId,
   );
   const decision = selectedStrategy
-    ? buildSingleStockDecisionSummary(selectedStrategy, connectedAccount)
+    ? buildDecisionSummary(selectedStrategy, connectedAccount)
     : undefined;
   const previewReadinessItems = decision
     ? buildDecisionPreviewReadinessItems(decision)
@@ -15879,6 +16018,8 @@ function DecisionWorkspaceScreen({
                 <dd>
                   {decision.orderIntentAllowed
                     ? "Eligible for preview"
+                    : decision.strategyType === "two_stock_relative_strength_vs_cash"
+                      ? "Multi-symbol preview not available yet"
                     : "Blocked - not generated"}
                 </dd>
               </div>
@@ -15900,16 +16041,41 @@ function DecisionDetailScreen({
   strategy,
   connectedAccount,
   onNavigate,
+  strategies = [],
+  token,
 }: {
   strategy?: Strategy;
   connectedAccount?: ConnectedAccount;
   onNavigate: (screen: ScreenId) => void;
+  strategies?: Strategy[];
+  token?: string | null;
 }) {
-  if (!strategy) {
+  const availableStrategies = strategies.length > 0 ? strategies : strategy ? [strategy] : [];
+  const [selectedStrategyId, setSelectedStrategyId] = useState(
+    strategy?.strategyVersionId ?? availableStrategies[0]?.strategyVersionId ?? "",
+  );
+
+  useEffect(() => {
+    if (
+      availableStrategies.length > 0 &&
+      !availableStrategies.some(
+        (candidate) => candidate.strategyVersionId === selectedStrategyId,
+      )
+    ) {
+      setSelectedStrategyId(availableStrategies[0]?.strategyVersionId ?? "");
+    }
+  }, [availableStrategies, selectedStrategyId]);
+
+  const activeStrategy =
+    availableStrategies.find(
+      (candidate) => candidate.strategyVersionId === selectedStrategyId,
+    ) ?? availableStrategies[0];
+
+  if (!activeStrategy) {
     return <EmptyState label="No decision run selected." />;
   }
 
-  const decision = buildSingleStockDecisionSummary(strategy, connectedAccount);
+  const decision = buildDecisionSummary(activeStrategy, connectedAccount);
   if (!decision) {
     return <EmptyState label="Unable to compute decision for this strategy." />;
   }
@@ -15978,6 +16144,8 @@ function DecisionDetailScreen({
       label: "Order intent",
       description: decision.orderIntentAllowed
         ? `${decision.action} action can generate an order preview.`
+        : decision.strategyType === "two_stock_relative_strength_vs_cash"
+          ? "Multi-symbol order preview is not available yet; review allocation drift before execution work."
         : actionableDecision
           ? `${decision.action} action is blocked until gates clear.`
           : `${decision.action} decision does not need a paper order preview.`,
@@ -15988,6 +16156,8 @@ function DecisionDetailScreen({
           : "pending",
       statusLabel: decision.orderIntentAllowed
         ? "eligible"
+        : decision.strategyType === "two_stock_relative_strength_vs_cash"
+          ? "not supported"
         : actionableDecision
           ? "blocked"
           : "no trade",
@@ -16011,6 +16181,26 @@ function DecisionDetailScreen({
 
   return (
     <div className="stack">
+      {availableStrategies.length > 1 && (
+        <section className="surface">
+          <label>
+            <span>Decision strategy</span>
+            <select
+              value={activeStrategy.strategyVersionId}
+              onChange={(event) => setSelectedStrategyId(event.target.value)}
+            >
+              {availableStrategies.map((candidate) => (
+                <option
+                  key={candidate.strategyVersionId}
+                  value={candidate.strategyVersionId}
+                >
+                  {candidate.name} {candidate.version}
+                </option>
+              ))}
+            </select>
+          </label>
+        </section>
+      )}
       <div className="summary-grid">
         <Metric label="Decision ID" value={decision.decisionId} />
         <Metric
@@ -16092,6 +16282,12 @@ function DecisionDetailScreen({
         </div>
       </section>
 
+      <StrategyPriceChart
+        strategy={activeStrategy}
+        decision={decision}
+        token={token}
+      />
+
       <section className="surface">
         <h3>Lineage</h3>
         <dl className="definition-list">
@@ -16126,18 +16322,158 @@ function DecisionDetailScreen({
           )}
         </dl>
       </section>
-
-      <section className="surface">
-        <h3>Price Chart</h3>
-        <p className="body-copy">
-          Decision-time price chart showing recent price action for the strategy symbol.
-        </p>
-        <CandlestickChart
-          data={generateCandlestickData(60, 150, 0.02)}
-          height={220}
-        />
-      </section>
     </div>
+  );
+}
+
+function StrategyPriceChart({
+  strategy,
+  decision,
+  token,
+}: {
+  strategy: Strategy;
+  decision: Decision;
+  token?: string | null;
+}) {
+  const chartAllocations = useMemo(
+    () =>
+      decision.allocationDrift.filter(
+        (allocation) => allocation.symbol !== "CASH",
+      ),
+    [decision.allocationDrift],
+  );
+  const chartSymbols = chartAllocations.map((allocation) => allocation.symbol);
+  const [selectedChartSymbol, setSelectedChartSymbol] = useState(
+    chartSymbols[0] ?? "",
+  );
+  const activeChartSymbol = chartSymbols.includes(selectedChartSymbol)
+    ? selectedChartSymbol
+    : chartSymbols[0] ?? "";
+  const priceHistoryRange = useMemo(() => {
+    const endDate = new Date();
+    const startDate = new Date(endDate);
+    startDate.setFullYear(startDate.getFullYear() - 2);
+    return {
+      startDate: startDate.toISOString().slice(0, 10),
+      endDate: endDate.toISOString().slice(0, 10),
+    };
+  }, []);
+  const [priceHistory, setPriceHistory] = useState<PriceHistory | null>(null);
+  const [priceHistoryError, setPriceHistoryError] = useState<string | null>(null);
+  const [priceHistoryLoading, setPriceHistoryLoading] = useState(false);
+  const chartData = useMemo(
+    () =>
+      priceHistory?.bars.map((bar) => ({
+        time: bar.timestamp.slice(0, 10) as Time,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+      })) ?? [],
+    [priceHistory],
+  );
+  const selectedAllocation = chartAllocations.find(
+    (allocation) => allocation.symbol === activeChartSymbol,
+  );
+  const chartContextLabel = [
+    `Symbol: ${activeChartSymbol || "Unavailable"}`,
+    `Strategy: ${strategy.name} ${strategy.version}`,
+  ].join(" · ");
+
+  useEffect(() => {
+    if (!chartSymbols.includes(selectedChartSymbol)) {
+      setSelectedChartSymbol(chartSymbols[0] ?? "");
+    }
+  }, [chartSymbols, selectedChartSymbol]);
+
+  useEffect(() => {
+    if (!activeChartSymbol) return;
+
+    let cancelled = false;
+    setPriceHistory(null);
+    setPriceHistoryError(null);
+    setPriceHistoryLoading(true);
+
+    void stakesApi
+      .priceHistory(
+        strategy.platformAccountId,
+        activeChartSymbol,
+        priceHistoryRange.startDate,
+        priceHistoryRange.endDate,
+        token,
+      )
+      .then((history) => {
+        if (!cancelled) setPriceHistory(history);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPriceHistoryError("Price history is unavailable for this symbol.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setPriceHistoryLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeChartSymbol,
+    priceHistoryRange,
+    strategy.platformAccountId,
+    token,
+  ]);
+
+  return (
+    <section className="surface">
+      <h3>Price Chart</h3>
+      <p className="body-copy">
+        Decision-time price action for the selected strategy symbol.
+      </p>
+      <ChartSymbolSelector
+        symbols={chartSymbols}
+        selectedSymbol={activeChartSymbol}
+        onSelect={setSelectedChartSymbol}
+      />
+      {selectedAllocation && (
+        <div
+          className="chart-allocation-context"
+          role="group"
+          aria-label="Selected allocation"
+        >
+          <span>Allocation</span>
+          <strong>
+            Current {formatPercent(selectedAllocation.currentAllocationPct)}
+          </strong>
+          <strong>
+            Target {formatPercent(selectedAllocation.targetAllocationPct)}
+          </strong>
+          <strong>Drift {formatPercent(selectedAllocation.driftPct)}</strong>
+        </div>
+      )}
+      <CandlestickChart
+        data={chartData}
+        height={220}
+        loading={priceHistoryLoading}
+        error={priceHistoryError ?? undefined}
+        emptyMessage="No price history is available for this symbol."
+        contextLabel={chartContextLabel}
+      />
+      <div
+        className="chart-lineage-context"
+        role="group"
+        aria-label="Price chart lineage"
+      >
+        <span>Decision {decision.decisionId}</span>
+        <span>Evaluated {formatDate(decision.evaluatedAt)}</span>
+        <span>
+          Price data {priceHistory?.dataStatus ?? (priceHistoryLoading ? "loading" : "unavailable")}
+        </span>
+        {priceHistory && (
+          <span>Request {priceHistory.requestMetadata.requestId}</span>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -17154,7 +17490,7 @@ function OrderPreviewScreen({
     return <EmptyState label="Select a strategy and account for preview." />;
   }
 
-  const decision = buildSingleStockDecisionSummary(strategy, connectedAccount);
+  const decision = buildDecisionSummary(strategy, connectedAccount);
   if (!decision) {
     return <EmptyState label="No order preview available for this strategy." />;
   }
@@ -17887,6 +18223,7 @@ function PaperOrderDetailScreen({ deployment }: { deployment?: Deployment }) {
         <CandlestickChart
           data={generateCandlestickData(30, 155, 0.015)}
           height={180}
+          contextLabel={`Strategy: ${deployment.strategyName} ${deployment.strategyVersion}`}
         />
       </section>
 

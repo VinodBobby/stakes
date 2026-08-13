@@ -55,15 +55,27 @@ class DecisionTests(unittest.TestCase):
             body["confidence_snapshot"]["limitations"],
         )
 
-    def test_current_decision_endpoint_rejects_two_stock_strategy(self) -> None:
+    def test_current_two_stock_decision_endpoint_returns_each_allocation(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
             "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies/strat-aapl-msft-cash/decision/current"
         )
 
-        self.assertEqual(response.status_code, 422)
-        self.assertEqual(response.json()["detail"], "SINGLE_STOCK_STRATEGY_REQUIRED")
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["strategy_type"], "two_stock_relative_strength_vs_cash")
+        self.assertEqual(body["action"], "REBALANCE")
+        self.assertEqual(body["primary_symbol"], "AAPL")
+        self.assertEqual(body["secondary_symbol"], "MSFT")
+        self.assertEqual(
+            [allocation["symbol"] for allocation in body["allocation_drift"]],
+            ["AAPL", "MSFT", "CASH"],
+        )
+        self.assertEqual(body["primary_target_allocation_pct"], 50)
+        self.assertEqual(body["secondary_target_allocation_pct"], 45)
+        self.assertIn("MULTI_STOCK_ORDER_PREVIEW_REQUIRED", body["reason_codes"])
+        self.assertFalse(body["order_intent_allowed"])
 
     def test_decision_holds_cash_when_entry_signal_is_inactive(self) -> None:
         decision = build_single_stock_decision(

@@ -111,6 +111,9 @@ class AlpacaBarRecord:
     symbol: str
     timestamp: str
     close: float
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
 
 
 @dataclass(frozen=True)
@@ -323,6 +326,23 @@ def _position_from_payload(payload: dict[str, Any]) -> AlpacaPositionRecord:
     )
 
 
+def _bar_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaBarRecord:
+    close = _to_optional_float(payload.get("c"))
+    if close is None:
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "ALPACA_BAR_CLOSE_MISSING", "symbol": symbol},
+        )
+    return AlpacaBarRecord(
+        symbol=symbol,
+        timestamp=str(payload.get("t") or _now_timestamp()),
+        close=close,
+        open=_to_optional_float(payload.get("o")),
+        high=_to_optional_float(payload.get("h")),
+        low=_to_optional_float(payload.get("l")),
+    )
+
+
 def _order_from_payload(payload: dict[str, Any]) -> AlpacaOrderRecord:
     return AlpacaOrderRecord(
         provider_order_id=str(payload.get("id") or ""),
@@ -481,6 +501,84 @@ class AlpacaPaperTradingGateway:
             [_position_from_payload(position) for position in payload],
             _positions_request_metadata(
                 connected_financial_account_id,
+                mode,
+                requested_at=requested_at,
+            ),
+        )
+
+    def fetch_bars(
+        self,
+        *,
+        symbol: str,
+        start_date: str,
+        end_date: str,
+        timeframe: str = "1Day",
+        adjustment: str = "all",
+        mode: AlpacaMode = "paper",
+    ) -> tuple[list[AlpacaBarRecord], AlpacaRequestMetadataResponse]:
+        if mode != "paper":
+            raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
+
+        normalized_symbol = normalize_alpaca_symbol(symbol)
+        start = date.fromisoformat(start_date)
+        end = date.fromisoformat(end_date)
+        if end < start:
+            raise HTTPException(
+                status_code=422,
+                detail="MARKET_DATA_DATE_RANGE_INVALID",
+            )
+
+        requested_at = _now_timestamp()
+        credentials = self._credentials()
+        market_data_credentials = AlpacaCredentials(
+            api_key=credentials.api_key,
+            api_secret=credentials.api_secret,
+            api_url=load_alpaca_settings().market_data_api_url,
+        )
+        try:
+            payload = _alpaca_http_json(
+                market_data_credentials,
+                method="GET",
+                path="/v2/stocks/bars",
+                query={
+                    "symbols": normalized_symbol,
+                    "start": f"{start_date}T00:00:00Z",
+                    "end": f"{end_date}T23:59:59Z",
+                    "timeframe": timeframe,
+                    "adjustment": adjustment,
+                    "feed": "iex",
+                    "limit": "1000",
+                    "sort": "asc",
+                },
+            )
+        except AlpacaRequestError as error:
+            raise _provider_error(error) from error
+
+        if not isinstance(payload, dict) or not isinstance(payload.get("bars"), dict):
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "ALPACA_RESPONSE_INVALID"},
+            )
+
+        raw_bars = payload["bars"].get(normalized_symbol, [])
+        if not isinstance(raw_bars, list):
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "ALPACA_RESPONSE_INVALID"},
+            )
+
+        return (
+            [
+                _bar_from_payload(bar, normalized_symbol)
+                for bar in raw_bars
+                if isinstance(bar, dict)
+            ],
+            _historical_bars_request_metadata(
+                normalized_symbol,
+                start_date,
+                end_date,
+                timeframe,
+                adjustment,
                 mode,
                 requested_at=requested_at,
             ),
@@ -918,6 +1016,14 @@ def default_alpaca_paper_orders_gateway() -> (
     return StaticAlpacaPaperOrdersGateway()
 
 
+def default_alpaca_historical_bars_gateway() -> (
+    StaticAlpacaHistoricalBarsGateway | AlpacaPaperTradingGateway
+):
+    if _use_live_paper_gateway():
+        return AlpacaPaperTradingGateway()
+    return StaticAlpacaHistoricalBarsGateway()
+
+
 def validate_alpaca_assets(
     symbols: list[str],
     *,
@@ -1051,6 +1157,8 @@ def _historical_bars_request_metadata(
     timeframe: str,
     adjustment: str,
     mode: AlpacaMode,
+    *,
+    requested_at: str | None = None,
 ) -> AlpacaRequestMetadataResponse:
     normalized_start = start_date.replace("-", "")
     normalized_end = end_date.replace("-", "")
@@ -1062,7 +1170,7 @@ def _historical_bars_request_metadata(
             f"{timeframe.lower()}-{adjustment}-{normalized_start}-{normalized_end}"
         ),
         endpoint="/v2/stocks/bars",
-        requested_at=_timestamp(),
+        requested_at=requested_at or _timestamp(),
         raw_payload_stored=False,
     )
 

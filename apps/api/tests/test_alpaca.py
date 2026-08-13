@@ -195,6 +195,71 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(positions[0].quantity, 10)
         self.assertEqual(positions_metadata.endpoint, "/v2/positions")
 
+    def test_live_gateway_fetches_symbol_specific_price_history(self) -> None:
+        requests = []
+
+        def fake_request_json(credentials, *, method, path, body=None, query=None):
+            requests.append(
+                {
+                    "api_url": credentials.api_url,
+                    "method": method,
+                    "path": path,
+                    "body": body,
+                    "query": query,
+                }
+            )
+            return {
+                "bars": {
+                    "AAPL": [
+                        {
+                            "t": "2026-08-01T00:00:00Z",
+                            "o": "190.00",
+                            "h": "195.00",
+                            "l": "188.00",
+                            "c": "193.00",
+                        }
+                    ]
+                }
+            }
+
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+                "ALPACA_MARKET_DATA_API_URL": "https://data.example.test",
+            },
+            clear=True,
+        ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
+            bars, metadata = AlpacaPaperTradingGateway().fetch_bars(
+                symbol="aapl",
+                start_date="2026-08-01",
+                end_date="2026-08-13",
+            )
+
+        self.assertEqual(requests[0]["api_url"], "https://data.example.test")
+        self.assertEqual(requests[0]["method"], "GET")
+        self.assertEqual(requests[0]["path"], "/v2/stocks/bars")
+        self.assertEqual(
+            requests[0]["query"],
+            {
+                "symbols": "AAPL",
+                "start": "2026-08-01T00:00:00Z",
+                "end": "2026-08-13T23:59:59Z",
+                "timeframe": "1Day",
+                "adjustment": "all",
+                "feed": "iex",
+                "limit": "1000",
+                "sort": "asc",
+            },
+        )
+        self.assertEqual(bars[0].symbol, "AAPL")
+        self.assertEqual(bars[0].open, 190)
+        self.assertEqual(bars[0].high, 195)
+        self.assertEqual(bars[0].low, 188)
+        self.assertEqual(bars[0].close, 193)
+        self.assertEqual(metadata.endpoint, "/v2/stocks/bars")
+
     def test_validates_supplied_alpaca_account_credentials(self) -> None:
         requests = []
 

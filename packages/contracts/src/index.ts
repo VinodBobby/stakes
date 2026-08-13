@@ -51,6 +51,30 @@ export type AlpacaRequestMetadata = z.infer<
   typeof AlpacaRequestMetadataSchema
 >;
 
+export const PriceHistoryBarSchema = z.object({
+  symbol: z.string().min(1),
+  timestamp: z.string().datetime(),
+  open: z.number().positive(),
+  high: z.number().positive(),
+  low: z.number().positive(),
+  close: z.number().positive(),
+});
+export type PriceHistoryBar = z.infer<typeof PriceHistoryBarSchema>;
+
+export const PriceHistorySchema = z.object({
+  platformAccountId: z.string().min(1),
+  symbol: z.string().min(1),
+  startDate: z.string().date(),
+  endDate: z.string().date(),
+  timeframe: z.enum(["1Day", "1Hour"]),
+  adjustment: z.enum(["raw", "split", "dividend", "all"]),
+  dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
+  bars: z.array(PriceHistoryBarSchema),
+  requestMetadata: AlpacaRequestMetadataSchema,
+  warnings: z.array(z.string()),
+});
+export type PriceHistory = z.infer<typeof PriceHistorySchema>;
+
 export const PortfolioSnapshotSchema = z.object({
   id: z.string().min(1),
   platformAccountId: z.string().min(1),
@@ -1864,6 +1888,43 @@ export const SingleStockDecisionSchema = z.object({
   evaluatedAt: z.string().datetime(),
 });
 export type SingleStockDecision = z.infer<typeof SingleStockDecisionSchema>;
+
+export const TwoStockDecisionSchema = z.object({
+  decisionId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  strategyId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  strategyType: z.literal("two_stock_relative_strength_vs_cash"),
+  action: DecisionActionSchema,
+  currentStockAllocationPct: z.number().min(0).max(100),
+  targetStockAllocationPct: z.number().min(0).max(100),
+  currentCashAllocationPct: z.number().min(0).max(100),
+  targetCashAllocationPct: z.number().min(0).max(100),
+  driftPct: z.number().min(-100).max(100),
+  primarySymbol: z.string().min(1),
+  primaryCurrentAllocationPct: z.number().min(0).max(100),
+  primaryTargetAllocationPct: z.number().min(0).max(100),
+  primaryDriftPct: z.number().min(-100).max(100),
+  secondarySymbol: z.string().min(1),
+  secondaryCurrentAllocationPct: z.number().min(0).max(100),
+  secondaryTargetAllocationPct: z.number().min(0).max(100),
+  secondaryDriftPct: z.number().min(-100).max(100),
+  allocationDrift: z.array(DecisionAllocationSchema),
+  dataFreshnessStatus: PortfolioSnapshotSchema.shape.freshnessStatus,
+  riskCheckStatus: DecisionRiskStatusSchema,
+  orderIntentAllowed: z.boolean(),
+  reasonCodes: z.array(z.string()),
+  riskReasonCodes: z.array(z.string()),
+  confidenceSnapshot: DecisionConfidenceSnapshotSchema,
+  evaluatedAt: z.string().datetime(),
+});
+export type TwoStockDecision = z.infer<typeof TwoStockDecisionSchema>;
+
+export const DecisionSchema = z.discriminatedUnion("strategyType", [
+  SingleStockDecisionSchema,
+  TwoStockDecisionSchema,
+]);
+export type Decision = z.infer<typeof DecisionSchema>;
 
 export const CreateTradeCallRequestSchema = z.object({
   ticker: z.string().min(1).max(10),

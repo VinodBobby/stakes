@@ -13,6 +13,7 @@ import { getThemeFontFamily, getThemeFontSize } from "./theme";
 
 export interface BaseChartProps {
   height?: number;
+  label?: string;
   loading?: boolean;
   error?: string;
   empty?: boolean;
@@ -66,6 +67,7 @@ const defaultChartOptions: DeepPartial<ChartOptions> = {
 
 export function BaseChart({
   height = 300,
+  label,
   loading,
   error,
   empty,
@@ -121,36 +123,57 @@ export function BaseChart({
 
   if (loading) {
     return (
-      <div className="chart-container chart-loading" style={{ height }}>
-        <div className="chart-skeleton" />
+      <div className="chart-wrapper">
+        <ChartContextLabel label={label} />
+        <div className="chart-container chart-loading" style={{ height }}>
+          <div className="chart-skeleton" />
+        </div>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="chart-container chart-error" style={{ height }}>
-        <span>{error}</span>
+      <div className="chart-wrapper">
+        <ChartContextLabel label={label} />
+        <div className="chart-container chart-error" style={{ height }}>
+          <span>{error}</span>
+        </div>
       </div>
     );
   }
 
   if (empty) {
     return (
-      <div className="chart-container chart-empty" style={{ height }}>
-        <span>{emptyMessage}</span>
+      <div className="chart-wrapper">
+        <ChartContextLabel label={label} />
+        <div className="chart-container chart-empty" style={{ height }}>
+          <span>{emptyMessage}</span>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="chart-wrapper">
+      <ChartContextLabel label={label} />
       <div
         ref={containerRef}
         className="chart-container"
         style={{ height }}
       />
       {chartReady && chartRef.current && children?.(chartRef.current)}
+    </div>
+  );
+}
+
+function ChartContextLabel({ label }: { label?: string }) {
+  if (!label) return null;
+
+  return (
+    <div className="chart-context" aria-label={`Chart context: ${label}`}>
+      <span>Chart context</span>
+      <strong>{label}</strong>
     </div>
   );
 }

@@ -32,6 +32,7 @@ import type {
   SchwabOAuthStartResponse,
   PaperOrder,
   PaperOrderPreview,
+  PriceHistory,
   PortfolioSnapshot,
   PredictionMarketComplianceGateResponse,
   PredictionMarketCredentialReadinessResponse,
@@ -59,7 +60,7 @@ import type {
   PredictionMarketStatus,
   PredictionMarketStrategyIdeasResponse,
   PredictionMarketWatchlistResponse,
-  SingleStockDecision,
+  Decision,
   StrategyComparisonItem,
   StrategyVersion,
   TradeCall,
@@ -888,6 +889,19 @@ export const stakesApi = {
     apiFetch<PortfolioSnapshot>(`/accounts/${accountId}/portfolio/current`, {
       token,
     }),
+  priceHistory: (
+    accountId: string,
+    symbol: string,
+    startDate: string,
+    endDate: string,
+    token?: string | null,
+  ) =>
+    apiFetch<PriceHistory>(
+      `/accounts/${accountId}/market-data/price-history?symbol=${encodeURIComponent(
+        symbol,
+      )}&start_date=${startDate}&end_date=${endDate}`,
+      { token },
+    ),
   portfolioSnapshots: (accountId: string, token?: string | null) =>
     apiFetch<PortfolioSnapshot[]>(`/accounts/${accountId}/portfolio/snapshots`, {
       token,
@@ -978,7 +992,7 @@ export const stakesApi = {
       { token },
     ),
   decision: (accountId: string, strategyId: string, token?: string | null) =>
-    apiFetch<SingleStockDecision>(
+    apiFetch<Decision>(
       `/accounts/${accountId}/strategies/${strategyId}/decision/current`,
       { token },
     ),

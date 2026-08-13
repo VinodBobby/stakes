@@ -20,7 +20,7 @@ from app.broker_integrations import list_broker_integration_setups
 from app.comparisons import compare_strategies
 from app.confidence import sample_strategy_confidence_history
 from app.config import settings
-from app.decisions import sample_single_stock_decision
+from app.decisions import sample_strategy_decision
 from app.evaluations import (
     create_evaluation_scorecard,
     get_evaluation_scorecard,
@@ -35,6 +35,7 @@ from app.identity import (
     list_platform_accounts,
     set_active_platform_account,
 )
+from app.market_data import get_price_history
 from app.operations import (
     create_automation_deployment,
     get_account_settings,
@@ -135,6 +136,7 @@ from app.schemas import (
     CreateSchwabBrokerCredentialsRequest,
     CreateStrategyRequest,
     CreateTradeCallRequest,
+    DecisionResponse,
     DeploymentResponse,
     EvaluationScorecardResponse,
     HealthResponse,
@@ -170,6 +172,7 @@ from app.schemas import (
     PredictionMarketSimulatedOrderPreviewsResponse,
     PredictionMarketStrategyIdeasResponse,
     PredictionMarketWatchlistResponse,
+    PriceHistoryResponse,
     ProviderRequestResponse,
     ReadinessResponse,
     RetentionPolicyResponse,
@@ -184,7 +187,6 @@ from app.schemas import (
     SchwabOAuthConnectRequest,
     SchwabOAuthStartRequest,
     SchwabOAuthStartResponse,
-    SingleStockDecisionResponse,
     StrategyComparisonItemResponse,
     StrategyConfidenceAssessmentResponse,
     StrategyVersionResponse,
@@ -1475,6 +1477,29 @@ def backtest_equity_curve(
 
 
 @app.get(
+    "/accounts/{platform_account_id}/market-data/price-history",
+    response_model=PriceHistoryResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def price_history(
+    platform_account_id: str,
+    symbol: str = Query(..., min_length=1, max_length=10),
+    start_date: str = Query(..., min_length=10, max_length=10),
+    end_date: str = Query(..., min_length=10, max_length=10),
+    timeframe: Literal["1Day", "1Hour"] = "1Day",
+    adjustment: Literal["raw", "split", "dividend", "all"] = "all",
+) -> PriceHistoryResponse:
+    return get_price_history(
+        platform_account_id,
+        symbol=symbol,
+        start_date=start_date,
+        end_date=end_date,
+        timeframe=timeframe,
+        adjustment=adjustment,
+    )
+
+
+@app.get(
     "/accounts/{platform_account_id}/strategy-comparisons",
     response_model=list[StrategyComparisonItemResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1550,14 +1575,14 @@ def evaluation_scorecard(
 
 @app.get(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/decision/current",
-    response_model=SingleStockDecisionResponse,
+    response_model=DecisionResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def current_strategy_decision(
     platform_account_id: str,
     strategy_id: str,
-) -> SingleStockDecisionResponse:
-    return sample_single_stock_decision(platform_account_id, strategy_id)
+) -> DecisionResponse:
+    return sample_strategy_decision(platform_account_id, strategy_id)
 
 
 @app.post(
