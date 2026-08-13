@@ -32,7 +32,7 @@ export const optimusStyleGuide = {
     weights: {
       regular: 400,
       semibold: 600,
-      bold: 700,
+      bold: 600,
     },
     letterSpacing: "0",
   },
@@ -51,7 +51,7 @@ export const optimusStyleGuide = {
     "Use bordered white or soft off-white surfaces; avoid decorative card nesting.",
     "Use the sans-serif UI family for navigation, headings, controls, and body copy.",
     "Use the shared 11px–36px scale by role: compact metadata, controls, body copy, section titles, screen titles, and hero metrics.",
-    "Use regular, semibold, and bold weights only: 400, 600, and 700.",
+    "Use regular text at 400 and all emphasized text at 600 for a calmer, more consistent hierarchy.",
     "Use the mono family only for code snippets and fixed-width technical values.",
     "Use rounded pill controls for segmented controls, chips, and primary actions.",
     "Keep status color sparse: green only for healthy state, amber for warnings, red for blocked states.",
