@@ -1989,6 +1989,7 @@ class PaperOrderResponse(BaseModel):
 
 class DeploymentPaperOrderResponse(BaseModel):
     client_order_id: str
+    symbol: str = "UNKNOWN"
     side: Literal["buy", "sell"]
     notional: str
     status: Literal[

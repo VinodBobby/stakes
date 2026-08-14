@@ -586,6 +586,7 @@ def _paper_order_rows(
     return [
         DeploymentPaperOrderResponse(
             client_order_id=order.client_order_id,
+            symbol=order.symbol,
             side=order.side,
             notional=f"${order.notional:,.0f}",
             status=order.status,

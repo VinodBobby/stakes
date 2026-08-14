@@ -9,6 +9,7 @@ from app.alpaca import (
 from app.audit_events import list_audit_events, reset_audit_event_store
 from app.decisions import build_single_stock_decision
 from app.main import app
+from app.operations import _paper_order_rows
 from app.order_previews import build_paper_order_preview
 from app.paper_orders import (
     PaperOrderStore,
@@ -269,6 +270,9 @@ class PaperOrderReconcileTests(unittest.TestCase):
             [order.paper_order_id],
         )
         self.assertEqual(fetched.paper_order_id, order.paper_order_id)
+
+        deployment_rows = _paper_order_rows([order])
+        self.assertEqual(deployment_rows[0].symbol, preview.symbol)
 
     def test_get_paper_order_404_for_unknown_id(self) -> None:
         store = PaperOrderStore()

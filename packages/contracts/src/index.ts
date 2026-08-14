@@ -2150,6 +2150,7 @@ export type AutomationDeploymentCaps = z.infer<
 
 export const AutomationDeploymentPaperOrderSchema = z.object({
   clientOrderId: z.string().min(1),
+  symbol: z.string().min(1).default("UNKNOWN"),
   side: z.enum(["buy", "sell"]),
   notional: z.string().min(1),
   status: z.enum([

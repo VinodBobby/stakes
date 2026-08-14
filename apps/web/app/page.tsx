@@ -354,6 +354,7 @@ type StrategyComparison = {
 
 type PaperOrderRow = {
   clientOrderId: string;
+  symbol: string;
   side: "buy" | "sell";
   notional: string;
   status: "accepted" | "filled" | "partially_filled" | "rejected" | "cancelled";
@@ -1304,6 +1305,7 @@ const deployments: Deployment[] = [
     paperOrders: [
       {
         clientOrderId: "co-op-dec-strat-spy-cash-v1",
+        symbol: "SPY",
         side: "buy",
         notional: "$48,200",
         status: "filled",
@@ -2718,6 +2720,7 @@ function deploymentsFromPaperOrders(orders: PaperOrder[]): Deployment[] {
       rejectionReasons: [],
       paperOrders: orders.map((order) => ({
         clientOrderId: order.clientOrderId,
+        symbol: order.symbol,
         side: order.side,
         notional: formatCurrency(order.notional),
         status: order.status,
@@ -10095,6 +10098,7 @@ function ExecutionManagementScreen({
           <div className="table paper-orders-table">
             <div className="table-row table-head">
               <span>Client order ID</span>
+              <span>Symbol</span>
               <span>Side</span>
               <span>Notional</span>
               <span>Status</span>
@@ -10106,6 +10110,7 @@ function ExecutionManagementScreen({
             {allOrders.map((order) => (
               <div className="table-row" key={order.clientOrderId}>
                 <span>{order.clientOrderId}</span>
+                <span>{order.symbol}</span>
                 <span>{order.side}</span>
                 <span>{order.notional}</span>
                 <span>
@@ -10446,6 +10451,7 @@ function PaperDeploymentsScreen({
           <div className="table paper-orders-table">
             <div className="table-row table-head">
               <span>Client order ID</span>
+              <span>Symbol</span>
               <span>Side</span>
               <span>Notional</span>
               <span>Status</span>
@@ -10461,6 +10467,7 @@ function PaperDeploymentsScreen({
                   key={`${deployment.id}-${order.clientOrderId}`}
                 >
                   <span>{order.clientOrderId}</span>
+                  <span>{order.symbol}</span>
                   <span>{order.side}</span>
                   <span>{order.notional}</span>
                   <span>
@@ -18014,6 +18021,7 @@ function PaperOrdersScreen({
         <div className="table paper-orders-table">
           <div className="table-row table-head">
             <span>Client order ID</span>
+            <span>Symbol</span>
             <span>Side</span>
             <span>Notional</span>
             <span>Status</span>
@@ -18025,6 +18033,7 @@ function PaperOrdersScreen({
           {allOrders.map((order) => (
             <div className="table-row" key={order.clientOrderId}>
               <span>{order.clientOrderId}</span>
+              <span>{order.symbol}</span>
               <span>{order.side}</span>
               <span>{order.notional}</span>
               <span>
@@ -18117,6 +18126,7 @@ function PaperOrderDetailScreen({ deployment }: { deployment?: Deployment }) {
     <div className="stack">
       <div className="summary-grid">
         <Metric label="Client order ID" value={order.clientOrderId} />
+        <Metric label="Symbol" value={order.symbol} />
         <Metric
           label="Status"
           value={
@@ -18205,6 +18215,10 @@ function PaperOrderDetailScreen({ deployment }: { deployment?: Deployment }) {
             </dd>
           </div>
           <div>
+            <dt>Executed symbol</dt>
+            <dd>{order.symbol}</dd>
+          </div>
+          <div>
             <dt>Approver</dt>
             <dd>{order.approverUserId}</dd>
           </div>
@@ -18218,12 +18232,12 @@ function PaperOrderDetailScreen({ deployment }: { deployment?: Deployment }) {
       <section className="surface">
         <h3>Paper Performance</h3>
         <p className="body-copy">
-          Price action with order fill marker for the paper trade.
+          Price action for {order.symbol} with the paper trade fill context.
         </p>
         <CandlestickChart
           data={generateCandlestickData(30, 155, 0.015)}
           height={180}
-          contextLabel={`Strategy: ${deployment.strategyName} ${deployment.strategyVersion}`}
+          contextLabel={`Symbol: ${order.symbol} · Strategy: ${deployment.strategyName} ${deployment.strategyVersion}`}
         />
       </section>
 

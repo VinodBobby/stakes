@@ -2813,8 +2813,8 @@ code {
 }
 
 .paper-orders-table .table-row {
-  grid-template-columns: 1.6fr 0.45fr 0.85fr 0.75fr 0.6fr 0.85fr 1fr 0.85fr;
-  min-width: 880px;
+  grid-template-columns: 1.6fr 0.65fr 0.45fr 0.85fr 0.75fr 0.6fr 0.85fr 1fr 0.85fr;
+  min-width: 960px;
 }
 
 .deployment-table .table-row {

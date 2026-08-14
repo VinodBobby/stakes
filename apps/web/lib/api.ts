@@ -173,6 +173,7 @@ export type DeploymentSummary = {
   rejectionReasons: string[];
   paperOrders: {
     clientOrderId: string;
+    symbol: string;
     side: "buy" | "sell";
     notional: string;
     status: "accepted" | "filled" | "partially_filled" | "rejected" | "cancelled";
