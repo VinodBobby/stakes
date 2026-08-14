@@ -273,6 +273,23 @@ class PaperOrderReconcileTests(unittest.TestCase):
 
         deployment_rows = _paper_order_rows([order])
         self.assertEqual(deployment_rows[0].symbol, preview.symbol)
+        self.assertEqual(deployment_rows[0].paper_order_id, order.paper_order_id)
+        self.assertEqual(deployment_rows[0].strategy_id, order.strategy_id)
+        self.assertEqual(
+            deployment_rows[0].strategy_version_id,
+            order.strategy_version_id,
+        )
+        self.assertEqual(deployment_rows[0].decision_id, order.decision_id)
+        self.assertEqual(deployment_rows[0].preview_id, order.preview_id)
+        self.assertEqual(deployment_rows[0].confidence_id, order.confidence_id)
+        self.assertEqual(
+            deployment_rows[0].connected_financial_account_id,
+            order.connected_financial_account_id,
+        )
+        self.assertEqual(
+            deployment_rows[0].provider_request_metadata,
+            order.provider_request_metadata,
+        )
 
     def test_get_paper_order_404_for_unknown_id(self) -> None:
         store = PaperOrderStore()

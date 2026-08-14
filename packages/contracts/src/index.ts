@@ -2165,6 +2165,14 @@ export const AutomationDeploymentPaperOrderSchema = z.object({
   approverUserId: z.string().min(1),
   submittedAt: z.string().min(1),
   reconciledAt: z.string().nullable(),
+  paperOrderId: z.string().min(1).default("UNKNOWN"),
+  strategyId: z.string().min(1).default("UNKNOWN"),
+  strategyVersionId: z.string().min(1).default("UNKNOWN"),
+  decisionId: z.string().min(1).default("UNKNOWN"),
+  previewId: z.string().min(1).default("UNKNOWN"),
+  confidenceId: z.string().min(1).default("UNKNOWN"),
+  connectedFinancialAccountId: z.string().min(1).default("UNKNOWN"),
+  providerRequestMetadata: z.array(ProviderRequestMetadataSchema).default([]),
 });
 export type AutomationDeploymentPaperOrder = z.infer<
   typeof AutomationDeploymentPaperOrderSchema

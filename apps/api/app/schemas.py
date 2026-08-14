@@ -2004,6 +2004,16 @@ class DeploymentPaperOrderResponse(BaseModel):
     approver_user_id: str
     submitted_at: str
     reconciled_at: str | None
+    paper_order_id: str = "UNKNOWN"
+    strategy_id: str = "UNKNOWN"
+    strategy_version_id: str = "UNKNOWN"
+    decision_id: str = "UNKNOWN"
+    preview_id: str = "UNKNOWN"
+    confidence_id: str = "UNKNOWN"
+    connected_financial_account_id: str = "UNKNOWN"
+    provider_request_metadata: list[ProviderRequestMetadataResponse] = Field(
+        default_factory=list
+    )
 
 
 class DeploymentCapsResponse(BaseModel):

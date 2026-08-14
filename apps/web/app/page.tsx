@@ -99,7 +99,6 @@ import {
   ChartSymbolSelector,
   HistogramChart,
   type Time,
-  generateCandlestickData,
   generateConfidenceHistory,
 } from "../components/charts";
 
@@ -363,6 +362,14 @@ type PaperOrderRow = {
   approverUserId: string;
   submittedAt: string;
   reconciledAt: string | null;
+  paperOrderId: string;
+  strategyId: string;
+  strategyVersionId: string;
+  decisionId: string;
+  previewId: string;
+  confidenceId: string;
+  connectedFinancialAccountId: string;
+  providerRequestMetadata: ProviderRequestMetadata[];
 };
 
 type Deployment = {
@@ -1314,6 +1321,23 @@ const deployments: Deployment[] = [
         approverUserId: "user-admin-operator",
         submittedAt: "2026-05-13 15:35",
         reconciledAt: "2026-05-13 15:36",
+        paperOrderId: "po-op-dec-strat-spy-cash-v1",
+        strategyId: "strat-spy-cash",
+        strategyVersionId: "strat-spy-cash-v2",
+        decisionId: "dec-strat-spy-cash-v1",
+        previewId: "op-dec-strat-spy-cash-v1",
+        confidenceId: "conf-strat-spy-cash-v2",
+        connectedFinancialAccountId: "cfa-paper-lab",
+        providerRequestMetadata: [
+          {
+            provider: "ALPACA",
+            providerEnvironment: "paper",
+            requestId: "req-order-spy-v1",
+            endpoint: "/v2/orders",
+            requestedAt: "2026-05-13T15:35:00Z",
+            rawPayloadStored: false,
+          },
+        ],
       },
     ],
   },
@@ -2731,6 +2755,14 @@ function deploymentsFromPaperOrders(orders: PaperOrder[]): Deployment[] {
         approverUserId: order.approval.approverUserId,
         submittedAt: order.submittedAt,
         reconciledAt: order.reconciledAt,
+        paperOrderId: order.paperOrderId,
+        strategyId: order.strategyId,
+        strategyVersionId: order.strategyVersionId,
+        decisionId: order.decisionId,
+        previewId: order.previewId,
+        confidenceId: order.confidenceId,
+        connectedFinancialAccountId: order.connectedFinancialAccountId,
+        providerRequestMetadata: order.providerRequestMetadata,
       })),
     },
   ];
@@ -4710,7 +4742,11 @@ export default function Home() {
                 />
               )}
               {activeScreenId === "paper-order-detail" && (
-                <PaperOrderDetailScreen deployment={accountDeployments[0]} />
+                <PaperOrderDetailScreen
+                  accountId={activeAccount?.id ?? ""}
+                  deployment={accountDeployments[0]}
+                  token={sessionToken}
+                />
               )}
               {activeScreenId === "risk-guardrails" && (
                 <RiskGuardrailsScreen
@@ -18065,18 +18101,129 @@ function PaperOrdersScreen({
   );
 }
 
+type PaperPerformanceCandle = {
+  time: Time;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+};
+
+function marketDateOnly(value: string) {
+  return value.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? "";
+}
+
+function shiftMarketDate(value: string, days: number) {
+  const date = new Date(`${value}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function priceHistoryToCandles(
+  priceHistory: PriceHistory,
+): PaperPerformanceCandle[] {
+  return priceHistory.bars.map((bar) => ({
+    time: marketDateOnly(bar.timestamp) as Time,
+    open: bar.open,
+    high: bar.high,
+    low: bar.low,
+    close: bar.close,
+  }));
+}
+
 // Paper Order Detail Screen
-function PaperOrderDetailScreen({ deployment }: { deployment?: Deployment }) {
-  if (!deployment || deployment.paperOrders.length === 0) {
+function PaperOrderDetailScreen({
+  accountId,
+  deployment,
+  token,
+}: {
+  accountId: string;
+  deployment?: Deployment;
+  token?: string | null;
+}) {
+  const order = deployment?.paperOrders[0];
+  const [priceHistory, setPriceHistory] = useState<PriceHistory | null>(null);
+  const [isPriceHistoryLoading, setIsPriceHistoryLoading] = useState(false);
+  const [priceHistoryError, setPriceHistoryError] = useState("");
+
+  useEffect(() => {
+    const symbol = order?.symbol;
+    const orderDate = marketDateOnly(order?.submittedAt ?? "");
+    if (!accountId || !symbol || symbol === "UNKNOWN" || !orderDate) {
+      setPriceHistory(null);
+      setPriceHistoryError("");
+      setIsPriceHistoryLoading(false);
+      return;
+    }
+
+    let isCurrent = true;
+    const today = new Date().toISOString().slice(0, 10);
+    const endDate = orderDate > today ? orderDate : today;
+    const startDate = shiftMarketDate(endDate, -365);
+
+    setIsPriceHistoryLoading(true);
+    setPriceHistoryError("");
+    void stakesApi
+      .priceHistory(accountId, symbol, startDate, endDate, token)
+      .then((response) => {
+        if (isCurrent) {
+          setPriceHistory(response);
+        }
+      })
+      .catch((error) => {
+        if (isCurrent) {
+          setPriceHistory(null);
+          setPriceHistoryError(
+            error instanceof Error
+              ? error.message
+              : "Unable to load market data.",
+          );
+        }
+      })
+      .finally(() => {
+        if (isCurrent) {
+          setIsPriceHistoryLoading(false);
+        }
+      });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [accountId, order?.paperOrderId, order?.submittedAt, order?.symbol, token]);
+
+  const performanceData = useMemo(
+    () => (priceHistory ? priceHistoryToCandles(priceHistory) : []),
+    [priceHistory],
+  );
+
+  if (!deployment || !order) {
     return <EmptyState label="No paper order selected." />;
   }
 
-  const order = deployment.paperOrders[0];
   const isTerminalBlocked =
     order.status === "rejected" || order.status === "cancelled";
   const hasFill =
     order.status === "filled" || order.status === "partially_filled";
   const isReconciled = Boolean(order.reconciledAt);
+  const marketDataLabel = priceHistory
+    ? `${priceHistory.dataStatus} · ${priceHistory.bars.length} bars`
+    : isPriceHistoryLoading
+      ? "loading"
+      : priceHistoryError
+        ? "unavailable"
+        : "not loaded";
+  const marketDataTone = priceHistory
+    ? priceHistory.dataStatus === "fresh"
+      ? "good"
+      : priceHistory.dataStatus === "stale"
+        ? "warn"
+        : "neutral"
+    : priceHistoryError
+      ? "warn"
+      : "neutral";
+  const usesStaticMarketData = priceHistory?.warnings.includes(
+    "STATIC_MARKET_DATA_FALLBACK",
+  );
   const lifecycleSteps = [
     {
       id: "submitted",
@@ -18219,26 +18366,88 @@ function PaperOrderDetailScreen({ deployment }: { deployment?: Deployment }) {
             <dd>{order.symbol}</dd>
           </div>
           <div>
+            <dt>Paper order ID</dt>
+            <dd>{order.paperOrderId}</dd>
+          </div>
+          <div>
+            <dt>Strategy ID</dt>
+            <dd>{order.strategyId}</dd>
+          </div>
+          <div>
+            <dt>Strategy version ID</dt>
+            <dd>{order.strategyVersionId}</dd>
+          </div>
+          <div>
+            <dt>Decision ID</dt>
+            <dd>{order.decisionId}</dd>
+          </div>
+          <div>
+            <dt>Preview ID</dt>
+            <dd>{order.previewId}</dd>
+          </div>
+          <div>
+            <dt>Confidence snapshot ID</dt>
+            <dd>{order.confidenceId}</dd>
+          </div>
+          <div>
+            <dt>Provider requests</dt>
+            <dd className="status-stack">
+              {order.providerRequestMetadata.length > 0
+                ? order.providerRequestMetadata.map((request) => (
+                    <span key={request.requestId}>
+                      {request.provider} · {request.requestId} · {request.endpoint}
+                    </span>
+                  ))
+                : "none recorded"}
+            </dd>
+          </div>
+          <div>
             <dt>Approver</dt>
             <dd>{order.approverUserId}</dd>
           </div>
           <div>
             <dt>Connected account</dt>
-            <dd>{deployment.connectedAccountName}</dd>
+            <dd>
+              {deployment.connectedAccountName} ({order.connectedFinancialAccountId})
+            </dd>
           </div>
         </dl>
       </section>
 
       <section className="surface">
-        <h3>Paper Performance</h3>
-        <p className="body-copy">
-          Price action for {order.symbol} with the paper trade fill context.
-        </p>
+        <div className="panel-heading">
+          <div>
+            <h3>Market Context</h3>
+            <p className="body-copy">
+              Real market price history for {order.symbol}. The fill and
+              reconciliation values above remain the source of truth for this
+              paper order.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip label={`Market data: ${marketDataLabel}`} tone={marketDataTone} />
+            {usesStaticMarketData && (
+              <StatusChip label="static fallback" tone="warn" />
+            )}
+          </div>
+        </div>
         <CandlestickChart
-          data={generateCandlestickData(30, 155, 0.015)}
+          data={performanceData}
+          emptyMessage="No market data is available for this symbol and period."
+          error={
+            priceHistoryError
+              ? `Market data unavailable: ${priceHistoryError}`
+              : undefined
+          }
           height={180}
-          contextLabel={`Symbol: ${order.symbol} · Strategy: ${deployment.strategyName} ${deployment.strategyVersion}`}
+          loading={isPriceHistoryLoading}
+          contextLabel={`Symbol: ${order.symbol} · Strategy: ${deployment.strategyName} ${deployment.strategyVersion} · Market data: ${marketDataLabel}`}
         />
+        {priceHistory?.warnings.length ? (
+          <p className="body-copy" style={{ marginTop: 12 }}>
+            Data note: {priceHistory.warnings.join(" · ")}
+          </p>
+        ) : null}
       </section>
 
       <div className="action-row">

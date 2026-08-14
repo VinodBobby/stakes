@@ -599,6 +599,14 @@ def _paper_order_rows(
             approver_user_id=order.approval.approver_user_id,
             submitted_at=order.submitted_at,
             reconciled_at=order.reconciled_at,
+            paper_order_id=order.paper_order_id,
+            strategy_id=order.strategy_id,
+            strategy_version_id=order.strategy_version_id,
+            decision_id=order.decision_id,
+            preview_id=order.preview_id,
+            confidence_id=order.confidence_id,
+            connected_financial_account_id=order.connected_financial_account_id,
+            provider_request_metadata=order.provider_request_metadata,
         )
         for order in orders
     ]

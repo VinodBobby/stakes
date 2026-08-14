@@ -34,6 +34,7 @@ import type {
   PaperOrderPreview,
   PriceHistory,
   PortfolioSnapshot,
+  ProviderRequestMetadata,
   PredictionMarketComplianceGateResponse,
   PredictionMarketCredentialReadinessResponse,
   PredictionMarketDetailResponse,
@@ -182,6 +183,14 @@ export type DeploymentSummary = {
     approverUserId: string;
     submittedAt: string;
     reconciledAt: string | null;
+    paperOrderId: string;
+    strategyId: string;
+    strategyVersionId: string;
+    decisionId: string;
+    previewId: string;
+    confidenceId: string;
+    connectedFinancialAccountId: string;
+    providerRequestMetadata: ProviderRequestMetadata[];
   }[];
 };
 
