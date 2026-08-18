@@ -94,17 +94,25 @@ def run_schwab_read_only_smoke_test(
     replace remain explicit product limitations until live safety gates pass.
     """
 
+    discovered_account_count = 0
+    account_route_verified = False
+    equity = None
+    cash = None
+    position_count = 0
+    warnings: list[str] = []
+
     try:
         discovered_accounts = fetch_schwab_account_numbers(
             access_token=access_token
         )
+        discovered_account_count = len(discovered_accounts)
         route_verified = any(
             account.account_hash == account_hash for account in discovered_accounts
         )
         if not route_verified:
             return SchwabReadOnlySmokeResult(
                 status="failed",
-                discovered_account_count=len(discovered_accounts),
+                discovered_account_count=discovered_account_count,
                 account_route_verified=False,
                 equity=None,
                 cash=None,
@@ -114,12 +122,16 @@ def run_schwab_read_only_smoke_test(
                 error_code="SCHWAB_ACCOUNT_ROUTE_NOT_DISCOVERED",
             )
 
+        account_route_verified = True
         account, positions, _, warnings = (
             SchwabPortfolioGateway().fetch_account_positions(
                 access_token=access_token,
                 account_hash=account_hash,
             )
         )
+        equity = account.equity
+        cash = account.cash
+        position_count = len(positions)
         bars, _ = SchwabMarketDataGateway().fetch_price_history(
             access_token=access_token,
             symbol=symbol,
@@ -128,48 +140,48 @@ def run_schwab_read_only_smoke_test(
         )
         return SchwabReadOnlySmokeResult(
             status="passed",
-            discovered_account_count=len(discovered_accounts),
-            account_route_verified=True,
-            equity=account.equity,
-            cash=account.cash,
-            position_count=len(positions),
+            discovered_account_count=discovered_account_count,
+            account_route_verified=account_route_verified,
+            equity=equity,
+            cash=cash,
+            position_count=position_count,
             price_history_bar_count=len(bars),
             warnings=tuple(warnings),
         )
     except HTTPException as error:
         return SchwabReadOnlySmokeResult(
             status="failed",
-            discovered_account_count=0,
-            account_route_verified=False,
-            equity=None,
-            cash=None,
-            position_count=0,
+            discovered_account_count=discovered_account_count,
+            account_route_verified=account_route_verified,
+            equity=equity,
+            cash=cash,
+            position_count=position_count,
             price_history_bar_count=0,
-            warnings=(),
+            warnings=tuple(warnings),
             error_code=_provider_error_code(error.detail),
         )
     except httpx.TimeoutException:
         return SchwabReadOnlySmokeResult(
             status="failed",
-            discovered_account_count=0,
-            account_route_verified=False,
-            equity=None,
-            cash=None,
-            position_count=0,
+            discovered_account_count=discovered_account_count,
+            account_route_verified=account_route_verified,
+            equity=equity,
+            cash=cash,
+            position_count=position_count,
             price_history_bar_count=0,
-            warnings=(),
+            warnings=tuple(warnings),
             error_code="SCHWAB_SMOKE_TIMEOUT",
         )
     except Exception:
         return SchwabReadOnlySmokeResult(
             status="failed",
-            discovered_account_count=0,
-            account_route_verified=False,
-            equity=None,
-            cash=None,
-            position_count=0,
+            discovered_account_count=discovered_account_count,
+            account_route_verified=account_route_verified,
+            equity=equity,
+            cash=cash,
+            position_count=position_count,
             price_history_bar_count=0,
-            warnings=(),
+            warnings=tuple(warnings),
             error_code="SCHWAB_SMOKE_UNEXPECTED_ERROR",
         )
 

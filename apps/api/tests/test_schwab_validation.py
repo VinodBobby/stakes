@@ -12,6 +12,7 @@ from app.schwab_validation import (
     build_schwab_capability_report,
     run_schwab_read_only_smoke_test,
 )
+from fastapi import HTTPException
 
 
 class SchwabCapabilityReportTests(unittest.TestCase):
@@ -150,3 +151,72 @@ class SchwabCapabilityReportTests(unittest.TestCase):
         self.assertEqual(result.discovered_account_count, 1)
         self.assertFalse(result.account_route_verified)
         self.assertEqual(result.error_code, "SCHWAB_ACCOUNT_ROUTE_NOT_DISCOVERED")
+
+    def test_read_only_smoke_test_preserves_completed_reads_on_later_failure(
+        self,
+    ) -> None:
+        class PortfolioStub:
+            def fetch_account_positions(self, **kwargs: object):
+                return (
+                    SchwabAccountRecord(
+                        account_id="123",
+                        currency="USD",
+                        equity=250000.0,
+                        cash=50000.0,
+                        buying_power=100000.0,
+                        status="ACTIVE",
+                    ),
+                    [
+                        SchwabPositionRecord(
+                            symbol="AAPL",
+                            quantity=10,
+                            market_value=1852.5,
+                        )
+                    ],
+                    None,
+                    ["Non-equity positions are not included."],
+                )
+
+        class FailedMarketDataStub:
+            def fetch_price_history(self, **kwargs: object):
+                raise HTTPException(
+                    status_code=502,
+                    detail={
+                        "code": "SCHWAB_PRICE_HISTORY_FAILED",
+                        "provider_status_code": 429,
+                    },
+                )
+
+        with (
+            patch(
+                "app.schwab_validation.fetch_schwab_account_numbers",
+                return_value=[
+                    SchwabDiscoveredAccountResponse(
+                        account_hash="hash-ira",
+                        account_number_last4="4321",
+                        display_name="Schwab account ****4321",
+                    )
+                ],
+            ),
+            patch("app.schwab_validation.SchwabPortfolioGateway", PortfolioStub),
+            patch(
+                "app.schwab_validation.SchwabMarketDataGateway",
+                FailedMarketDataStub,
+            ),
+        ):
+            result = run_schwab_read_only_smoke_test(
+                access_token="access-token",
+                account_hash="hash-ira",
+                symbol="AAPL",
+                start_date="2026-01-01",
+                end_date="2026-01-31",
+            )
+
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.discovered_account_count, 1)
+        self.assertTrue(result.account_route_verified)
+        self.assertEqual(result.equity, 250000.0)
+        self.assertEqual(result.cash, 50000.0)
+        self.assertEqual(result.position_count, 1)
+        self.assertEqual(result.warnings, ("Non-equity positions are not included.",))
+        self.assertEqual(result.error_code, "SCHWAB_PRICE_HISTORY_FAILED")

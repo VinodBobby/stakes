@@ -412,6 +412,8 @@ class SchwabOAuthTests(unittest.TestCase):
         self,
     ) -> None:
         class SchwabClientStub:
+            calls = 0
+
             def __init__(self, **kwargs: object) -> None:
                 self.kwargs = kwargs
 
@@ -427,6 +429,7 @@ class SchwabOAuthTests(unittest.TestCase):
                 params: dict[str, str],
                 headers: dict[str, str],
             ) -> httpx.Response:
+                self.__class__.calls += 1
                 return httpx.Response(
                     429,
                     headers={"Retry-After": "30"},
@@ -453,6 +456,7 @@ class SchwabOAuthTests(unittest.TestCase):
         )
         self.assertNotIn("Retry-After", str(error.exception.detail))
         self.assertNotIn("access-token", str(error.exception.detail))
+        self.assertEqual(SchwabClientStub.calls, 1)
 
     def test_portfolio_gateway_fetches_account_balances_and_positions(self) -> None:
         class SchwabClientStub:
