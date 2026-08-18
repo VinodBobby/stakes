@@ -408,6 +408,52 @@ class SchwabOAuthTests(unittest.TestCase):
             },
         )
 
+    def test_market_data_gateway_maps_rate_limit_without_retry_or_body_leak(
+        self,
+    ) -> None:
+        class SchwabClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                url: str,
+                params: dict[str, str],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    429,
+                    headers={"Retry-After": "30"},
+                    json={"message": "rate limit; access-token must not leak"},
+                    request=httpx.Request("GET", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            with self.assertRaises(HTTPException) as error:
+                SchwabMarketDataGateway().fetch_price_history(
+                    access_token="access-token",
+                    symbol="AAPL",
+                    start_date="2021-01-01",
+                    end_date="2022-01-04",
+                )
+
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertEqual(
+            error.exception.detail,
+            {
+                "code": "SCHWAB_PRICE_HISTORY_FAILED",
+                "provider_status_code": 429,
+            },
+        )
+        self.assertNotIn("Retry-After", str(error.exception.detail))
+        self.assertNotIn("access-token", str(error.exception.detail))
+
     def test_portfolio_gateway_fetches_account_balances_and_positions(self) -> None:
         class SchwabClientStub:
             gets: list[dict[str, object]] = []
@@ -836,19 +882,20 @@ class SchwabOAuthTests(unittest.TestCase):
             patch("app.main.exchange_schwab_authorization_code", fake_exchange),
             patch("app.main.create_schwab_broker_credentials", fake_create),
         ):
-            response = client.post(
-                f"/accounts/{ACCOUNT_ID}/connected-accounts/schwab/oauth/connect",
-                json={
-                    "nickname": "Schwab OAuth",
-                    "app_key": "schwab-client-id",
-                    "app_secret": "schwab-client-secret",
-                    "code": "oauth-code",
-                    "redirect_uri": "https://stakes.example.com/oauth/schwab",
-                    "state": state,
-                    "accounts": [{"account_hash": "hash-ira"}],
-                    "default_account_hash": "hash-ira",
-                },
-            )
+            with self.assertLogs("stakes-api", level="INFO") as logs:
+                response = client.post(
+                    f"/accounts/{ACCOUNT_ID}/connected-accounts/schwab/oauth/connect",
+                    json={
+                        "nickname": "Schwab OAuth",
+                        "app_key": "schwab-client-id",
+                        "app_secret": "schwab-client-secret",
+                        "code": "oauth-code",
+                        "redirect_uri": "https://stakes.example.com/oauth/schwab",
+                        "state": state,
+                        "accounts": [{"account_hash": "hash-ira"}],
+                        "default_account_hash": "hash-ira",
+                    },
+                )
 
         self.assertEqual(response.status_code, 201)
         self.assertEqual(
@@ -857,6 +904,9 @@ class SchwabOAuthTests(unittest.TestCase):
         )
         self.assertEqual(created_requests[0]["accounts"], ["hash-ira"])
         self.assertNotIn("server-side-refresh-token", response.text)
+        log_output = "\n".join(logs.output)
+        self.assertNotIn("schwab-client-secret", log_output)
+        self.assertNotIn("server-side-refresh-token", log_output)
 
     def test_oauth_discovery_returns_accounts_and_connects_hashes(self) -> None:
         client = TestClient(

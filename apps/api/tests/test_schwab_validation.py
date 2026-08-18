@@ -1,7 +1,17 @@
 import json
 import unittest
+from unittest.mock import patch
 
-from app.schwab_validation import build_schwab_capability_report
+from app.schemas import SchwabDiscoveredAccountResponse
+from app.schwab import (
+    SchwabAccountRecord,
+    SchwabBarRecord,
+    SchwabPositionRecord,
+)
+from app.schwab_validation import (
+    build_schwab_capability_report,
+    run_schwab_read_only_smoke_test,
+)
 
 
 class SchwabCapabilityReportTests(unittest.TestCase):
@@ -17,10 +27,13 @@ class SchwabCapabilityReportTests(unittest.TestCase):
                 "oauth connection and account discovery",
                 "balances and positions",
                 "quotes and market data",
+                "real-time quotes",
+                "paper trading",
                 "order submission",
                 "order status and fills",
                 "cancel and replace",
-                "rate and error behavior",
+                "provider error mapping",
+                "rate-limit handling",
             },
         )
 
@@ -35,9 +48,13 @@ class SchwabCapabilityReportTests(unittest.TestCase):
             "supported",
         )
         self.assertEqual(findings["balances and positions"].status, "supported")
-        self.assertEqual(findings["order submission"].status, "partial")
-        self.assertEqual(findings["order status and fills"].status, "partial")
-        self.assertEqual(findings["cancel and replace"].status, "partial")
+        self.assertEqual(findings["real-time quotes"].status, "unsupported")
+        self.assertEqual(findings["paper trading"].status, "unsupported")
+        self.assertEqual(findings["order submission"].status, "unsupported")
+        self.assertEqual(findings["order status and fills"].status, "unsupported")
+        self.assertEqual(findings["cancel and replace"].status, "unsupported")
+        self.assertEqual(findings["provider error mapping"].status, "supported")
+        self.assertEqual(findings["rate-limit handling"].status, "unsupported")
         self.assertIn(
             "Schwab provides no paper-trading",
             " ".join(build_schwab_capability_report().limitations),
@@ -48,3 +65,88 @@ class SchwabCapabilityReportTests(unittest.TestCase):
 
         for secret in ("access-token", "refresh-token", "app-secret", "client-secret"):
             self.assertNotIn(secret, serialized)
+
+    def test_read_only_smoke_test_covers_target_read_paths(self) -> None:
+        class PortfolioStub:
+            def fetch_account_positions(self, **kwargs: object):
+                return (
+                    SchwabAccountRecord(
+                        account_id="123",
+                        currency="USD",
+                        equity=250000.0,
+                        cash=50000.0,
+                        buying_power=100000.0,
+                        status="ACTIVE",
+                    ),
+                    [
+                        SchwabPositionRecord(
+                            symbol="AAPL",
+                            quantity=10,
+                            market_value=1852.5,
+                        )
+                    ],
+                    None,
+                    ["Non-equity positions are not included."],
+                )
+
+        class MarketDataStub:
+            def fetch_price_history(self, **kwargs: object):
+                return (
+                    [SchwabBarRecord("AAPL", "2026-01-02T00:00:00Z", 185.25)],
+                    None,
+                )
+
+        with (
+            patch(
+                "app.schwab_validation.fetch_schwab_account_numbers",
+                return_value=[
+                    SchwabDiscoveredAccountResponse(
+                        account_hash="hash-ira",
+                        account_number_last4="4321",
+                        display_name="Schwab account ****4321",
+                    )
+                ],
+            ),
+            patch("app.schwab_validation.SchwabPortfolioGateway", PortfolioStub),
+            patch("app.schwab_validation.SchwabMarketDataGateway", MarketDataStub),
+        ):
+            result = run_schwab_read_only_smoke_test(
+                access_token="access-token",
+                account_hash="hash-ira",
+                symbol="AAPL",
+                start_date="2026-01-01",
+                end_date="2026-01-31",
+            )
+
+        self.assertEqual(result.status, "passed")
+        self.assertEqual(result.discovered_account_count, 1)
+        self.assertTrue(result.account_route_verified)
+        self.assertEqual(result.equity, 250000.0)
+        self.assertEqual(result.cash, 50000.0)
+        self.assertEqual(result.position_count, 1)
+        self.assertEqual(result.price_history_bar_count, 1)
+        self.assertNotIn("access-token", json.dumps(result.as_dict()))
+
+    def test_read_only_smoke_test_requires_discovered_account_route(self) -> None:
+        with patch(
+            "app.schwab_validation.fetch_schwab_account_numbers",
+            return_value=[
+                SchwabDiscoveredAccountResponse(
+                    account_hash="other-account",
+                    account_number_last4="4321",
+                    display_name="Schwab account ****4321",
+                )
+            ],
+        ):
+            result = run_schwab_read_only_smoke_test(
+                access_token="access-token",
+                account_hash="hash-ira",
+                symbol="AAPL",
+                start_date="2026-01-01",
+                end_date="2026-01-31",
+            )
+
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.discovered_account_count, 1)
+        self.assertFalse(result.account_route_verified)
+        self.assertEqual(result.error_code, "SCHWAB_ACCOUNT_ROUTE_NOT_DISCOVERED")

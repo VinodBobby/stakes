@@ -16,7 +16,7 @@ Alpaca remains the fallback provider. Robinhood is not a fallback for this lane.
 
 ## Repeatable smoke test
 
-The provider smoke tests use deterministic mocked HTTP responses. They do not
+The default validation uses deterministic mocked HTTP responses. It does not
 contact Schwab, use credentials, or place orders.
 
 ```sh
@@ -40,6 +40,21 @@ The deterministic capability result is exposed by
 `apps/api/app/schwab_validation.py` and tested by
 `apps/api/tests/test_schwab_validation.py`.
 
+For an operator-run target check, provide an access token and the account hash
+that must be present in Schwab account discovery. Target mode only reads account
+discovery, balances, positions, and price history. It never submits, replaces,
+cancels, or changes an order.
+
+```sh
+cd apps/api
+SCHWAB_SMOKE_ACCESS_TOKEN='set-in-your-shell' \
+SCHWAB_SMOKE_ACCOUNT_HASH='set-in-your-shell' \
+  ../../.venv/bin/python -m scripts.schwab_capability_smoke --target
+```
+
+The target command was not run for this change because it requires operator
+credentials. Do not place credentials in the repository, logs, or Plane.
+
 ## Capability matrix
 
 | Operation | Result | Evidence | Pilot limitation |
@@ -47,10 +62,13 @@ The deterministic capability result is exposed by
 | OAuth connection and account discovery | Supported | `SchwabOAuth*`, accountNumbers adapter, and route tests | Requires a real Schwab production app and account. |
 | Balances and positions | Supported | `SchwabPortfolioGateway` and portfolio tests | Non-equity positions are reported as warnings. |
 | Quotes and market data | Partial | Price-history adapter and tests | Real-time quotes are not a registered product capability. |
-| Order submission | Partial | Mocked `SchwabTradingGateway.submit_order` test | Not exposed to UI or strategy execution. |
-| Order status and fills | Partial | Mocked order normalization test | No live persistence or reconciliation workflow. |
-| Cancel and replace | Partial | Mocked gateway tests | Not exposed as live product actions. |
-| Rate and error behavior | Partial | Safe non-success error mapping tests | No provider-specific retry, backoff, telemetry, or circuit breaker. |
+| Real-time quotes | Unsupported | Capability registry and read-only target scope | The first stock slice cannot claim current quote support. |
+| Paper trading | Unsupported | Broker limitations and target scope | Schwab access is live-only, so validation must remain read-only. |
+| Order submission | Unsupported | Mocked adapter payload test only | Not exposed to UI or strategy execution. |
+| Order status and fills | Unsupported | Mocked normalization test only | No live persistence or reconciliation workflow. |
+| Cancel and replace | Unsupported | Mocked gateway tests only | Not exposed as live product actions. |
+| Provider error mapping | Supported | Safe non-success error mapping tests | Response bodies and provider secrets are not retained. |
+| Rate-limit handling | Unsupported | Mocked 429 mapping test | No retry, backoff, `Retry-After` handling, telemetry, or circuit breaker. |
 
 ## Required operational controls before a live go decision
 
