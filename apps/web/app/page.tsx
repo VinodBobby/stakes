@@ -66,6 +66,7 @@ import type {
   SingleStockDecision,
   TwoStockDecision,
   StrategyConfidenceAssessment,
+  StrategyPolicy,
   StrategyRule,
   StrategyVersion,
   TradeCall,
@@ -2922,6 +2923,7 @@ export default function Home() {
   const [expandedNavigationGroup, setExpandedNavigationGroup] =
     useState<NavigationGroup | null>("Portfolio");
   const [strategies, setStrategies] = useState<Strategy[]>([]);
+  const [strategyPolicies, setStrategyPolicies] = useState<StrategyPolicy[]>([]);
 
   async function loadAccountResources(accountId: string, token?: string | null) {
     setIsAccountDataLoading(true);
@@ -3079,6 +3081,16 @@ export default function Home() {
       setAccountBrokerCredentialsState(brokerCredentialRows);
       setAccountPortfolioSnapshotsState(portfolioSnapshotRows);
       setStrategies(strategyRows as Strategy[]);
+      const policyRows = await Promise.all(
+        strategyRows.map((strategy) =>
+          stakesApi
+            .strategyPolicy(accountId, strategy.strategyId, token)
+            .catch(() => null),
+        ),
+      );
+      setStrategyPolicies(
+        policyRows.filter((policy): policy is StrategyPolicy => policy !== null),
+      );
       setAccountBacktestsState(backtestRows.map(backtestFromApi));
       setAccountTradeCallsState(tradeCallRows);
       setAccountDeploymentsState(
@@ -3121,6 +3133,7 @@ export default function Home() {
       setAccountBrokerCredentialsState([]);
       setAccountPortfolioSnapshotsState([]);
       setStrategies([]);
+      setStrategyPolicies([]);
       setAccountBacktestsState([]);
       setAccountTradeCallsState([]);
       setAccountDeploymentsState([]);
@@ -3413,6 +3426,9 @@ export default function Home() {
   );
   const accountStrategies = strategies.filter(
     (strategy) => strategy.platformAccountId === activeAccount?.id,
+  );
+  const accountStrategyPolicies = strategyPolicies.filter(
+    (policy) => policy.platformAccountId === activeAccount?.id,
   );
   const accountBacktests = accountBacktestsState.filter(
     (backtest) => backtest.platformAccountId === activeAccount?.id,
@@ -4665,6 +4681,7 @@ export default function Home() {
                   onCreateSingleStockStrategy={createSingleStockStrategy}
                   onCreateTwoStockStrategy={createTwoStockStrategy}
                   onNavigate={handleNavigate}
+                  policies={accountStrategyPolicies}
                   strategies={accountStrategies}
                 />
               )}
@@ -8926,12 +8943,14 @@ function StrategyRegistryScreen({
   onCreateSingleStockStrategy,
   onCreateTwoStockStrategy,
   onNavigate,
+  policies,
   strategies,
 }: {
   connectedAccount?: ConnectedAccount;
   onCreateSingleStockStrategy: (input: SingleStockBuilderInput) => void;
   onCreateTwoStockStrategy: (input: TwoStockBuilderInput) => void;
   onNavigate: (screen: ScreenId) => void;
+  policies: StrategyPolicy[];
   strategies: Strategy[];
 }) {
   const [singleBuilder, setSingleBuilder] = useState({
@@ -8960,6 +8979,9 @@ function StrategyRegistryScreen({
   const [singleBuilderError, setSingleBuilderError] = useState("");
   const [twoBuilderError, setTwoBuilderError] = useState("");
   const selectedStrategy = strategies[0];
+  const selectedPolicy = selectedStrategy
+    ? policies.find((policy) => policy.strategyId === selectedStrategy.strategyId)
+    : undefined;
   const selectedDecision = selectedStrategy
     ? buildDecisionSummary(selectedStrategy, connectedAccount)
     : undefined;
@@ -9518,6 +9540,30 @@ function StrategyRegistryScreen({
         <section className="surface">
           <h3>Version Definition</h3>
           <dl className="definition-list">
+            {selectedPolicy && (
+              <>
+                <div>
+                  <dt>Policy lifecycle</dt>
+                  <dd>{selectedPolicy.lifecycle}</dd>
+                </div>
+                <div>
+                  <dt>Policy version</dt>
+                  <dd>{selectedPolicy.policyVersion}</dd>
+                </div>
+                <div>
+                  <dt>Position cap</dt>
+                  <dd>
+                    {selectedPolicy.positionSizePct === null
+                      ? "Not set"
+                      : formatPercent(selectedPolicy.positionSizePct)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Exit plan</dt>
+                  <dd>{selectedPolicy.exitPlan.join(" · ") || "Not set"}</dd>
+                </div>
+              </>
+            )}
             <div>
               <dt>Source</dt>
               <dd>{formatSource(selectedStrategy.source)}</dd>

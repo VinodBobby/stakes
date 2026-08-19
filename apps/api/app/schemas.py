@@ -1490,6 +1490,7 @@ class StrategyLifecycleEventResponse(BaseModel):
 class StrategyPolicyResponse(BaseModel):
     strategy_id: str
     strategy_version_id: str
+    execution_version_id: str
     platform_account_id: str
     name: str
     strategy_type: Literal[
@@ -1504,6 +1505,7 @@ class StrategyPolicyResponse(BaseModel):
     review_date: str | None
     triggers: StrategyTriggersResponse
     position_size_pct: float | None
+    position_size_by_symbol: dict[str, float]
     exit_plan: list[str]
     owner_user_id: str
     policy_version: int
@@ -2019,6 +2021,9 @@ class PaperOrderPreviewResponse(BaseModel):
     platform_account_id: str
     strategy_id: str
     strategy_version_id: str
+    strategy_policy_version: int | None = None
+    policy_target: StrategyTargetResponse | None = None
+    policy_exit_plan: list[str] = Field(default_factory=list)
     decision_id: str
     connected_financial_account_id: str
     symbol: str
@@ -2181,6 +2186,7 @@ class DeploymentResponse(BaseModel):
     id: str
     platform_account_id: str
     strategy_version_id: str
+    strategy_policy_version: int | None = None
     strategy_name: str
     strategy_version: str
     connected_account_name: str
@@ -2205,6 +2211,7 @@ class DeploymentResponse(BaseModel):
 
 class CreateDeploymentRequest(BaseModel):
     strategy_version_id: str
+    strategy_policy_version: int | None = Field(default=None, ge=1)
     strategy_name: str
     strategy_version: str = "v1"
     connected_account_name: str = "Lab Alpaca Paper"

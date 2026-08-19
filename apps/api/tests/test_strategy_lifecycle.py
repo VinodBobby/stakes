@@ -24,7 +24,7 @@ class StrategyLifecycleTests(unittest.TestCase):
                 "name": "AAPL Core Thesis",
                 "symbol": "AAPL",
                 "cash_buffer_pct": 5,
-                "max_stock_allocation_pct": 50,
+                "max_stock_allocation_pct": 80,
                 "thesis": "Hold the core position while the trend remains intact.",
                 "cadence": "long_term",
                 "review_date": "2026-12-31",
@@ -32,8 +32,9 @@ class StrategyLifecycleTests(unittest.TestCase):
                 "target_range_max": 220,
                 "sentiment_triggers": ["thesis_invalidated"],
                 "condition_triggers": ["price_below_exit_average"],
-                "position_size_pct": 50,
+                "position_size_pct": 25,
                 "exit_plan": ["Exit when the thesis is invalidated."],
+                "owner_user_id": "spoofed-owner",
             },
         )
         self.assertEqual(response.status_code, 201)
@@ -50,6 +51,8 @@ class StrategyLifecycleTests(unittest.TestCase):
         body = response.json()
         self.assertEqual(body["lifecycle"], "draft")
         self.assertEqual(body["symbols"], ["AAPL"])
+        self.assertNotEqual(body["owner_user_id"], "spoofed-owner")
+        self.assertEqual(body["position_size_by_symbol"], {"AAPL": 25})
         self.assertEqual(body["cadence"], "long_term")
         self.assertEqual(
             body["target"],
@@ -111,6 +114,15 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(approved.status_code, 200)
         self.assertEqual(approved.json()["lifecycle"], "approved")
 
+        preview = self.client.post(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/order-preview"
+        )
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.json()["strategy_policy_version"], 1)
+        self.assertEqual(
+            preview.json()["projected_allocation"]["target_allocation_pct"], 25
+        )
+
     def test_target_and_exit_revisions_create_auditable_review_version(self) -> None:
         strategy = self._create_strategy()
         strategy_id = strategy["strategy_id"]
@@ -129,7 +141,7 @@ class StrategyLifecycleTests(unittest.TestCase):
             json={
                 "target_range_min": 190,
                 "target_range_max": 230,
-                "exit_plan": ["Exit on thesis break or hard stop."],
+                "exit_plan": None,
                 "reason": "Updated target range after review",
             },
         )
@@ -139,7 +151,13 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(body["policy_version"], 2)
         self.assertEqual(body["lifecycle"], "review")
         self.assertEqual(body["target"]["range_min"], 190)
-        self.assertEqual(body["exit_plan"], ["Exit on thesis break or hard stop."])
+        self.assertEqual(body["exit_plan"], [])
+        self.assertTrue(
+            all(
+                event["event_id"]
+                for event in body["approval_history"]
+            )
+        )
 
         history = self.client.get(
             f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/policy/history"
@@ -181,6 +199,61 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(policy.status_code, 200)
         self.assertEqual(policy.json()["symbols"], ["AAPL", "MSFT"])
         self.assertEqual(policy.json()["cadence"], "weekly")
+        self.assertEqual(
+            policy.json()["position_size_by_symbol"], {"AAPL": 50, "MSFT": 45}
+        )
+
+    def test_running_deployment_requires_exact_policy_version(self) -> None:
+        strategy = self._create_strategy()
+        strategy_id = strategy["strategy_id"]
+        lifecycle_url = (
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle"
+        )
+        self.client.patch(
+            lifecycle_url,
+            json={"lifecycle": "review", "reason": "Submit for review"},
+        )
+        self.client.patch(
+            lifecycle_url,
+            json={"lifecycle": "approved", "reason": "Approved"},
+        )
+        revised = self.client.patch(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/policy",
+            json={
+                "target_value": 200,
+                "reason": "Target update requires re-approval",
+            },
+        )
+        self.assertEqual(revised.status_code, 200)
+        self.client.patch(
+            lifecycle_url,
+            json={"lifecycle": "approved", "reason": "Re-approved"},
+        )
+
+        stale = self.client.post(
+            f"/accounts/{ACCOUNT_ID}/deployments",
+            json={
+                "strategy_version_id": f"{strategy_id}-v1",
+                "strategy_name": "AAPL Core Thesis",
+                "mode": "automatic",
+                "status": "running",
+            },
+        )
+        self.assertEqual(stale.status_code, 422)
+        self.assertEqual(stale.json()["detail"]["code"], "STRATEGY_VERSION_MISMATCH")
+
+        current = self.client.post(
+            f"/accounts/{ACCOUNT_ID}/deployments",
+            json={
+                "strategy_version_id": revised.json()["execution_version_id"],
+                "strategy_policy_version": 2,
+                "strategy_name": "AAPL Core Thesis",
+                "mode": "automatic",
+                "status": "running",
+            },
+        )
+        self.assertEqual(current.status_code, 201)
+        self.assertEqual(current.json()["strategy_policy_version"], 2)
 
 
 if __name__ == "__main__":

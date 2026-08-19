@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import re
+import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Protocol
@@ -36,7 +38,7 @@ _TRANSITIONS: dict[str, frozenset[str]] = {
 
 
 def _timestamp() -> str:
-    return datetime(2026, 8, 19, 7, 30, tzinfo=UTC).isoformat().replace(
+    return datetime.now(UTC).isoformat().replace(
         "+00:00", "Z"
     )
 
@@ -57,6 +59,12 @@ class StrategyPolicyRepository(Protocol):
     ) -> list[StrategyLifecycleEventResponse]: ...
 
     def append_event(self, event: StrategyLifecycleEventResponse) -> None: ...
+
+    def save(
+        self,
+        policy: StrategyPolicyResponse,
+        event: StrategyLifecycleEventResponse,
+    ) -> None: ...
 
 
 class MemoryStrategyPolicyRepository:
@@ -93,6 +101,14 @@ class MemoryStrategyPolicyRepository:
 
     def append_event(self, event: StrategyLifecycleEventResponse) -> None:
         self._events.setdefault(event.event_id, event)
+
+    def save(
+        self,
+        policy: StrategyPolicyResponse,
+        event: StrategyLifecycleEventResponse,
+    ) -> None:
+        self.upsert(policy)
+        self._events[event.event_id] = event
 
     def clear(self) -> None:
         self._policies.clear()
@@ -208,6 +224,57 @@ class PostgresStrategyPolicyRepository:
                     ),
                 )
 
+    def save(
+        self,
+        policy: StrategyPolicyResponse,
+        event: StrategyLifecycleEventResponse,
+    ) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into strategy_policy_versions (
+                      id, platform_account_id, strategy_id, strategy_version_id,
+                      policy_version, lifecycle_status, policy, owner_user_id
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s, %s)
+                    on conflict (id) do update
+                    set lifecycle_status = excluded.lifecycle_status,
+                        policy = excluded.policy,
+                        owner_user_id = excluded.owner_user_id,
+                        updated_at = now()
+                    """,
+                    (
+                        _policy_row_id(policy),
+                        policy.platform_account_id,
+                        policy.strategy_id,
+                        policy.strategy_version_id,
+                        policy.policy_version,
+                        policy.lifecycle,
+                        Jsonb(policy.model_dump(mode="json")),
+                        policy.owner_user_id,
+                    ),
+                )
+                cursor.execute(
+                    """
+                    insert into strategy_policy_events (
+                      id, platform_account_id, strategy_id, strategy_version_id,
+                      policy_version, event_type, event_payload
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s)
+                    on conflict (id) do nothing
+                    """,
+                    (
+                        event.event_id,
+                        event.platform_account_id,
+                        event.strategy_id,
+                        event.strategy_version_id,
+                        event.policy_version,
+                        event.event_type,
+                        Jsonb(event.model_dump(mode="json")),
+                    ),
+                )
+
     def _connect(self) -> psycopg.Connection:
         return psycopg.connect(self.database_url, connect_timeout=2)
 
@@ -249,15 +316,8 @@ def _event_id(
     policy_version: int,
     reason: str,
 ) -> str:
-    return "spe-" + _stable_key(
-        [
-            policy.platform_account_id,
-            policy.strategy_id,
-            event_type,
-            str(policy_version),
-            reason,
-        ]
-    )
+    del policy, event_type, policy_version, reason
+    return "spe-" + uuid.uuid4().hex
 
 
 def _validate_target_range(
@@ -291,7 +351,6 @@ def _record_event(
     reason: str,
     evidence: list[str],
     actor_user_id: str,
-    repository: StrategyPolicyRepository,
 ) -> StrategyLifecycleEventResponse:
     event = StrategyLifecycleEventResponse(
         event_id=_event_id(
@@ -313,30 +372,38 @@ def _record_event(
         actor_user_id=actor_user_id,
         created_at=_timestamp(),
     )
-    repository.append_event(event)
-    if event_type == "lifecycle_changed":
+    return event
+
+
+def _save_event(
+    *,
+    repository: StrategyPolicyRepository,
+    policy: StrategyPolicyResponse,
+    event: StrategyLifecycleEventResponse,
+) -> None:
+    repository.save(policy, event)
+    if event.event_type == "lifecycle_changed":
         record_audit_event(
             platform_account_id=policy.platform_account_id,
             actor_type="user",
-            actor_id=actor_user_id,
+            actor_id=event.actor_user_id,
             action="strategy.lifecycle_changed",
             object_type="strategy",
             object_id=event.event_id,
-            reason_codes=[f"STRATEGY_LIFECYCLE_{to_lifecycle.upper()}"],
+            reason_codes=[f"STRATEGY_LIFECYCLE_{event.to_lifecycle.upper()}"],
             occurred_at=event.created_at,
         )
-    elif event_type == "policy_revised":
+    elif event.event_type == "policy_revised":
         record_audit_event(
             platform_account_id=policy.platform_account_id,
             actor_type="user",
-            actor_id=actor_user_id,
+            actor_id=event.actor_user_id,
             action="strategy.policy_revised",
             object_type="strategy",
             object_id=event.event_id,
-            reason_codes=["STRATEGY_POLICY_VERSION_CREATED", *changed_fields],
+            reason_codes=["STRATEGY_POLICY_VERSION_CREATED", *event.changed_fields],
             occurred_at=event.created_at,
         )
-    return event
 
 
 def _policy_from_version(
@@ -376,10 +443,17 @@ def _policy_from_version(
         exit_plan = (
             [version.exit_rule.condition] if hasattr(version, "exit_rule") else []
         )
+    if version.strategy_type == "single_stock_vs_cash":
+        position_size_by_symbol = {symbols[0]: position_size_pct}
+    else:
+        position_size_by_symbol = dict(
+            zip(symbols, version.target_stock_allocations_pct, strict=True)
+        )
 
     return StrategyPolicyResponse(
         strategy_id=version.strategy_id,
         strategy_version_id=version.strategy_version_id,
+        execution_version_id=version.strategy_version_id,
         platform_account_id=platform_account_id,
         name=version.name,
         strategy_type=version.strategy_type,
@@ -398,6 +472,7 @@ def _policy_from_version(
             conditions=condition_triggers,
         ),
         position_size_pct=position_size_pct,
+        position_size_by_symbol=position_size_by_symbol,
         exit_plan=exit_plan,
         owner_user_id=owner_user_id,
         policy_version=1,
@@ -433,7 +508,7 @@ def register_strategy_policy(
         condition_triggers=request.condition_triggers,
         position_size_pct=request.position_size_pct,
         exit_plan=request.exit_plan,
-        owner_user_id=request.owner_user_id or owner_user_id,
+        owner_user_id=owner_user_id,
         lifecycle="draft",
     )
     event = _record_event(
@@ -446,10 +521,9 @@ def register_strategy_policy(
         reason="STRATEGY_POLICY_CREATED",
         evidence=[],
         actor_user_id=owner_user_id,
-        repository=active_repository,
     )
     policy = policy.model_copy(update={"approval_history": [event]})
-    active_repository.upsert(policy)
+    _save_event(repository=active_repository, policy=policy, event=event)
     return policy
 
 
@@ -496,10 +570,9 @@ def _sample_policy(
         reason="APPROVED_SAMPLE_STRATEGY",
         evidence=[],
         actor_user_id="system",
-        repository=repository,
     )
     policy = policy.model_copy(update={"approval_history": [event]})
-    repository.upsert(policy)
+    _save_event(repository=repository, policy=policy, event=event)
     return policy
 
 
@@ -517,6 +590,70 @@ def get_strategy_policy(
     if policy is None:
         raise HTTPException(status_code=404, detail="STRATEGY_NOT_FOUND")
     return policy
+
+
+def strategy_id_from_version_id(strategy_version_id: str) -> str:
+    normalized = re.sub(r"-policy-v\d+$", "", strategy_version_id)
+    if "-v" not in normalized:
+        raise HTTPException(status_code=422, detail="INVALID_STRATEGY_VERSION_ID")
+    return normalized.rsplit("-v", maxsplit=1)[0]
+
+
+def strategy_for_execution(
+    policy: StrategyPolicyResponse,
+) -> StrategyVersionResponse:
+    from app.strategies import sample_strategy_versions
+
+    strategy = next(
+        (
+            version
+            for version in sample_strategy_versions(policy.platform_account_id)
+            if version.strategy_id == policy.strategy_id
+            and version.strategy_version_id == policy.strategy_version_id
+        ),
+        None,
+    )
+    if strategy is None:
+        raise HTTPException(status_code=422, detail="STRATEGY_VERSION_NOT_FOUND")
+    if strategy.strategy_type == "single_stock_vs_cash":
+        position_size = policy.position_size_by_symbol.get(
+            policy.symbols[0],
+            policy.position_size_pct or strategy.target_stock_allocation_pct,
+        )
+        return strategy.model_copy(
+            update={
+                "strategy_version_id": policy.execution_version_id,
+                "version": policy.execution_version_id.rsplit("-", maxsplit=1)[-1],
+                "max_stock_allocation_pct": min(
+                    strategy.max_stock_allocation_pct,
+                    position_size,
+                ),
+                "target_stock_allocation_pct": position_size,
+                "target_cash_allocation_pct": round(100 - position_size, 2),
+                "risk_rules": [*strategy.risk_rules, "POLICY_POSITION_SIZE_CAP"],
+                "latest_confidence": strategy.latest_confidence.model_copy(
+                    update={
+                        "strategy_version_id": policy.execution_version_id,
+                        "confidence_id": f"conf-{policy.execution_version_id}",
+                    }
+                ),
+            }
+        )
+    allocations = [
+        policy.position_size_by_symbol[symbol]
+        for symbol in policy.symbols
+        if symbol in policy.position_size_by_symbol
+    ]
+    if len(allocations) == len(policy.symbols):
+        return strategy.model_copy(
+            update={
+                "strategy_version_id": policy.execution_version_id,
+                "version": policy.execution_version_id.rsplit("-", maxsplit=1)[-1],
+                "target_stock_allocations_pct": allocations,
+                "target_cash_allocation_pct": round(100 - sum(allocations), 2),
+            }
+        )
+    return strategy
 
 
 def list_strategy_policy_events(
@@ -574,7 +711,6 @@ def transition_strategy_lifecycle(
         reason=request.reason,
         evidence=request.evidence,
         actor_user_id=actor_user_id,
-        repository=active_repository,
     )
     updated = policy.model_copy(
         update={
@@ -583,7 +719,7 @@ def transition_strategy_lifecycle(
             "updated_at": event.created_at,
         }
     )
-    active_repository.upsert(updated)
+    _save_event(repository=active_repository, policy=updated, event=event)
     return updated
 
 
@@ -663,9 +799,12 @@ def revise_strategy_policy(
                 range_max=target_range_max,
             ),
             "exit_plan": (
-                request.exit_plan
+                request.exit_plan or []
                 if "exit_plan" in request.model_fields_set
                 else policy.exit_plan
+            ),
+            "execution_version_id": (
+                f"{policy.strategy_version_id}-policy-v{next_version}"
             ),
             "policy_version": next_version,
             "updated_at": _timestamp(),
@@ -681,12 +820,11 @@ def revise_strategy_policy(
         reason=request.reason,
         evidence=[],
         actor_user_id=actor_user_id,
-        repository=active_repository,
     )
     updated = updated_base.model_copy(
         update={"approval_history": [*policy.approval_history, event]}
     )
-    active_repository.upsert(updated)
+    _save_event(repository=active_repository, policy=updated, event=event)
     return updated
 
 
@@ -694,6 +832,8 @@ def ensure_strategy_can_execute(
     platform_account_id: str,
     strategy_id: str,
     *,
+    strategy_version_id: str | None = None,
+    policy_version: int | None = None,
     repository: StrategyPolicyRepository | None = None,
 ) -> StrategyPolicyResponse:
     policy = get_strategy_policy(
@@ -707,6 +847,29 @@ def ensure_strategy_can_execute(
             detail={
                 "code": "STRATEGY_APPROVAL_REQUIRED",
                 "lifecycle": policy.lifecycle,
+            },
+        )
+    if (
+        strategy_version_id is not None
+        and strategy_version_id != policy.execution_version_id
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "STRATEGY_VERSION_MISMATCH",
+                "expected": policy.execution_version_id,
+                "received": strategy_version_id,
+            },
+        )
+    if policy.policy_version > 1 and policy_version is None:
+        raise HTTPException(status_code=422, detail="STRATEGY_POLICY_VERSION_REQUIRED")
+    if policy_version is not None and policy_version != policy.policy_version:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "STRATEGY_POLICY_VERSION_MISMATCH",
+                "expected": policy.policy_version,
+                "received": policy_version,
             },
         )
     return policy

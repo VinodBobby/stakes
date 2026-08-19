@@ -5,7 +5,7 @@ from typing import Literal
 
 from fastapi import HTTPException
 
-from app.decisions import sample_single_stock_decision
+from app.decisions import build_single_stock_decision
 from app.kill_switch import kill_switch_reason_codes
 from app.portfolio import get_current_portfolio
 from app.schemas import (
@@ -15,9 +15,10 @@ from app.schemas import (
     PortfolioSnapshotResponse,
     SingleStockDecisionResponse,
     SingleStockStrategyVersionResponse,
+    StrategyPolicyResponse,
 )
 from app.strategies import sample_strategy_versions
-from app.strategy_lifecycle import ensure_strategy_can_execute
+from app.strategy_lifecycle import ensure_strategy_can_execute, strategy_for_execution
 
 MIN_PREVIEW_CONFIDENCE_SCORE = 40
 
@@ -78,6 +79,7 @@ def build_paper_order_preview(
     strategy: SingleStockStrategyVersionResponse,
     decision: SingleStockDecisionResponse,
     portfolio: PortfolioSnapshotResponse,
+    policy: StrategyPolicyResponse | None = None,
 ) -> PaperOrderPreviewResponse:
     symbol = strategy.universe_symbols[0]
     current_market_value = _holding_market_value(portfolio, symbol)
@@ -165,10 +167,17 @@ def build_paper_order_preview(
         rejection_reasons.append("NO_ORDER_NEEDED")
 
     return PaperOrderPreviewResponse(
-        preview_id=f"op-{decision.decision_id}",
+        preview_id=(
+            f"op-{decision.decision_id}"
+            if policy is None or policy.policy_version == 1
+            else f"op-{decision.decision_id}-p{policy.policy_version}"
+        ),
         platform_account_id=platform_account_id,
         strategy_id=strategy.strategy_id,
         strategy_version_id=strategy.strategy_version_id,
+        strategy_policy_version=policy.policy_version if policy else None,
+        policy_target=policy.target if policy else None,
+        policy_exit_plan=policy.exit_plan if policy else [],
         decision_id=decision.decision_id,
         connected_financial_account_id=connected_financial_account_id,
         symbol=symbol,
@@ -199,16 +208,18 @@ def sample_paper_order_preview(
     strategy_id: str,
     connected_financial_account_id: str | None = None,
 ) -> PaperOrderPreviewResponse:
-    strategy = _strategy_for(platform_account_id, strategy_id)
-    ensure_strategy_can_execute(platform_account_id, strategy_id)
+    policy = ensure_strategy_can_execute(platform_account_id, strategy_id)
+    strategy = strategy_for_execution(policy)
+    if strategy.strategy_type != "single_stock_vs_cash":
+        raise HTTPException(status_code=422, detail="SINGLE_STOCK_STRATEGY_REQUIRED")
     portfolio = get_current_portfolio(
         platform_account_id,
         connected_financial_account_id,
     )
-    decision = sample_single_stock_decision(
-        platform_account_id,
-        strategy_id,
-        connected_financial_account_id=portfolio.connected_financial_account_id,
+    decision = build_single_stock_decision(
+        platform_account_id=platform_account_id,
+        strategy=strategy,
+        portfolio=portfolio,
     )
     return build_paper_order_preview(
         platform_account_id=platform_account_id,
@@ -216,4 +227,5 @@ def sample_paper_order_preview(
         strategy=strategy,
         decision=decision,
         portfolio=portfolio,
+        policy=policy,
     )

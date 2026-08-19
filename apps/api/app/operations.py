@@ -41,7 +41,10 @@ from app.schemas import (
     SupportedStrategySymbolsResponse,
     SupportedStrategySymbolsUpdateRequest,
 )
-from app.strategy_lifecycle import ensure_strategy_can_execute
+from app.strategy_lifecycle import (
+    ensure_strategy_can_execute,
+    strategy_id_from_version_id,
+)
 
 
 def _timestamp() -> str:
@@ -576,9 +579,17 @@ def _deployment_id(
     environment: str,
     mode: str,
     schedule: str,
+    policy_version: int | None = None,
 ) -> str:
     key = ":".join(
-        (platform_account_id, strategy_version_id, environment, mode, schedule)
+        (
+            platform_account_id,
+            strategy_version_id,
+            str(policy_version or ""),
+            environment,
+            mode,
+            schedule,
+        )
     )
     digest = hashlib.sha256(key.encode()).hexdigest()[:12]
     return f"dep-{platform_account_id[:8]}-{digest}"
@@ -709,9 +720,16 @@ def create_automation_deployment(
     approved_by_user_id: str | None = None,
     store: OperationsRepository | None = None,
 ) -> DeploymentResponse:
+    strategy_policy_version = request.strategy_policy_version
     if request.status == "running":
-        strategy_id = request.strategy_version_id.rsplit("-v", maxsplit=1)[0]
-        ensure_strategy_can_execute(platform_account_id, strategy_id)
+        strategy_id = strategy_id_from_version_id(request.strategy_version_id)
+        policy = ensure_strategy_can_execute(
+            platform_account_id,
+            strategy_id,
+            strategy_version_id=request.strategy_version_id,
+            policy_version=request.strategy_policy_version,
+        )
+        strategy_policy_version = policy.policy_version
     account = get_platform_account(platform_account_id)
     deployment = DeploymentResponse(
         id=_deployment_id(
@@ -720,9 +738,11 @@ def create_automation_deployment(
             request.environment,
             request.mode,
             request.schedule,
+            strategy_policy_version,
         ),
         platform_account_id=platform_account_id,
         strategy_version_id=request.strategy_version_id,
+        strategy_policy_version=strategy_policy_version,
         strategy_name=request.strategy_name,
         strategy_version=request.strategy_version,
         connected_account_name=request.connected_account_name,

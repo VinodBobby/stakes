@@ -1975,6 +1975,7 @@ export type StrategyLifecycleStatus = z.infer<
 export const StrategyPolicySchema = z.object({
   strategyId: z.string().min(1),
   strategyVersionId: z.string().min(1),
+  executionVersionId: z.string().min(1),
   platformAccountId: z.string().min(1),
   name: z.string().min(1),
   strategyType: z.enum([
@@ -1996,6 +1997,7 @@ export const StrategyPolicySchema = z.object({
     conditions: z.array(z.string()),
   }),
   positionSizePct: z.number().gt(0).max(100).nullable(),
+  positionSizeBySymbol: z.record(z.string().min(1), z.number().gt(0).max(100)),
   exitPlan: z.array(z.string()),
   ownerUserId: z.string().min(1),
   policyVersion: z.number().int().positive(),
@@ -2381,6 +2383,7 @@ export type AutomationDeploymentPaperOrder = z.infer<
 >;
 
 export const CreateAutomationDeploymentRequestSchema = z.object({
+  strategyPolicyVersion: z.number().int().positive().nullable().optional(),
   strategyVersionId: z.string().min(1),
   strategyName: z.string().min(1),
   strategyVersion: z.string().min(1).default("v1"),
@@ -2404,6 +2407,7 @@ export const AutomationDeploymentSummarySchema = z.object({
   id: z.string().min(1),
   platformAccountId: z.string().min(1),
   strategyVersionId: z.string().min(1),
+  strategyPolicyVersion: z.number().int().positive().nullable().default(null),
   strategyName: z.string().min(1),
   strategyVersion: z.string().min(1),
   connectedAccountName: z.string().min(1),
@@ -2628,6 +2632,16 @@ export const PaperOrderPreviewSchema = z.object({
   platformAccountId: z.string().min(1),
   strategyId: z.string().min(1),
   strategyVersionId: z.string().min(1),
+  strategyPolicyVersion: z.number().int().positive().nullable().optional(),
+  policyTarget: z
+    .object({
+      value: z.number().nonnegative().nullable(),
+      rangeMin: z.number().nonnegative().nullable(),
+      rangeMax: z.number().nonnegative().nullable(),
+    })
+    .nullable()
+    .optional(),
+  policyExitPlan: z.array(z.string()).default([]),
   decisionId: z.string().min(1),
   connectedFinancialAccountId: z.string().min(1),
   symbol: z.string().min(1),

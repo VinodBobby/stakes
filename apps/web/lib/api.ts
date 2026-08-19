@@ -157,6 +157,7 @@ export type DeploymentSummary = {
   id: string;
   platformAccountId: string;
   strategyVersionId: string;
+  strategyPolicyVersion: number | null;
   strategyName: string;
   strategyVersion: string;
   connectedAccountName: string;
