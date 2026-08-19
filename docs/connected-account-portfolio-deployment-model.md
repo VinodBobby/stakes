@@ -98,7 +98,7 @@ limits from leaking from one broker account into another.
 - `allocation_policy`: an object with `mode` (`percent_of_equity` or `notional`),
   `value`, and `currency` (required for notional mode). Percentage values must
   be greater than 0 and at most 100. Notional values must be greater than 0.
-- `status`: `draft`, `paper`, `paused`, `reconciling`, `failed`, or `disabled`.
+- `status`: `ready`, `running`, or `paused`, matching the current API contract.
 - `risk_limits`: account-specific limits such as maximum position allocation,
   maximum order notional, daily loss limit, and cash buffer.
 - `permissions`: the allowed actions for this deployment. A deployment cannot
@@ -106,25 +106,27 @@ limits from leaking from one broker account into another.
   support.
 
 `risk_limits` is a bounded object with `max_position_allocation_pct`,
-`max_order_notional`, `daily_loss_limit`, and `cash_buffer_pct`. Percentage
-values are in the inclusive range 0–100; notional values are non-negative and
-use the deployment currency. The effective limit is the most restrictive value
-of the platform-account, strategy, and deployment limits. A missing stricter
-limit does not widen a broader limit. A proposed order that exceeds an effective
-limit is rejected, recorded with the failed limit check, and leaves the
-deployment unchanged. Repeated sync or reconciliation failures pause the
-deployment rather than bypassing the limit.
+`max_order_notional`, `max_daily_notional`, `max_daily_orders`,
+`daily_loss_limit`, and `cash_buffer_pct`. Percentage values are in the
+inclusive range 0–100; notional values are non-negative and use the deployment
+currency; order counts are positive integers. The effective limit is the most
+restrictive value of the platform-account, strategy, and deployment limits. A
+missing stricter limit does not widen a broader limit. A proposed order that
+exceeds an effective limit is rejected, recorded with the failed limit check,
+and leaves the deployment unchanged. Repeated sync or reconciliation failures
+pause the deployment rather than bypassing the limit.
 
 The deployment must remain paused when the account is disabled, the kill switch
 is armed, credentials are invalid, required capabilities are missing, or the
 portfolio snapshot is stale beyond the configured freshness policy. Paper mode
-is the default. No deployment model change enables live-money trading.
+is the only supported deployment environment in this story. A live environment,
+live order permission, or live execution route must be rejected as out of scope;
+this model does not enable live-money trading.
 
 ### Compatibility with the current API
 
 The current API uses `/accounts/{platform_account_id}` as its account-scoped
-route prefix. The canonical implementation should retain that prefix and use
-these resource shapes:
+route prefix. These are the current canonical routes:
 
 ```text
 GET  /accounts/{platform_account_id}/connected-accounts
@@ -133,11 +135,24 @@ GET  /accounts/{platform_account_id}/deployments
 POST /accounts/{platform_account_id}/deployments
 ```
 
-Existing deployment payloads may expose a display-only `connected_account_name`
-for compatibility. The canonical write and persistence field is
-`connected_financial_account_id`; the API should resolve the name from that ID
-and reject a name-only deployment when the migration is implemented. This
-keeps current clients usable while making account identity unambiguous.
+Existing deployment payloads expose `connected_account_name`, string
+`allocation`, and a `caps` object. They remain read-compatible during migration.
+The canonical write and persistence fields are
+`connected_financial_account_id`, `allocation_policy`, and `risk_limits`; the
+API should resolve the display name from the ID and reject a name-only
+deployment once the migration is implemented.
+
+The `caps` migration is deterministic:
+
+```text
+caps.max_notional_per_order -> risk_limits.max_order_notional
+caps.max_daily_notional     -> risk_limits.max_daily_notional
+caps.max_daily_orders       -> risk_limits.max_daily_orders
+```
+
+The migration preserves values and rejects conflicting values rather than
+choosing one silently. New writes use `risk_limits`; reads may include `caps`
+until all clients use the canonical shape.
 
 There is no separate `/deployments/paper`, pause/resume, or rebalance route in
 the current contract. `environment`, `status`, `caps`, and `allocation_policy`
@@ -176,8 +191,11 @@ GET  /accounts/{platform_account_id}/connected-accounts
 GET  /accounts/{platform_account_id}/portfolio/snapshots
 GET  /accounts/{platform_account_id}/deployments
 POST /accounts/{platform_account_id}/deployments
-PATCH /accounts/{platform_account_id}/deployments/{deployment_id}
 ```
+
+An update route is a planned extension, not a current route. If added, it must
+use `PATCH /accounts/{platform_account_id}/deployments/{deployment_id}` and the
+same canonical contract.
 
 Deployment responses should include the strategy version, connected account
 identity, allocation, status, risk limits, capability gaps, freshness status,
@@ -204,6 +222,8 @@ The implementation contract is:
   "risk_limits": {
     "max_position_allocation_pct": 25.0,
     "max_order_notional": 50000.0,
+    "max_daily_notional": 50000.0,
+    "max_daily_orders": 1,
     "daily_loss_limit": 1000.0,
     "cash_buffer_pct": 10.0
   },
@@ -219,10 +239,9 @@ The implementation contract is:
 
 `allocation_policy.mode` is `percent_of_equity` or `notional`. Its `value` is a
 finite positive number; percentage values are at most 100, and notional values
-require a three-letter `currency`. `environment` is `paper` or `live`, while
-`mode` is `supervised` or `automatic`. Deployment status is `ready`, `running`,
-or `paused` in the current API; future `reconciling`, `failed`, or `disabled`
-states must remain backward-compatible additions.
+require a three-letter `currency`. `environment` is the literal `paper` in this
+story; `live` is rejected. `mode` is `supervised` or `automatic`. Deployment
+status is `ready`, `running`, or `paused`.
 
 The response adds `connected_financial_account_id`, the resolved provider and
 environment, `freshness_status`, `reconciliation_status`, a list of
@@ -234,15 +253,15 @@ stable codes: `401 AUTH_REQUIRED`, `403 ACCOUNT_ACCESS_DENIED` or
 DEPLOYMENT_VALIDATION_FAILED` or `RISK_LIMIT_EXCEEDED`. Errors never include
 credentials or raw provider payloads.
 
-`permissions` is an allow-list requested by the deployment. Each requested
-permission must be supported by the connected account capability set and by the
-environment: `submit_live_orders` is always false for paper accounts and for
-accounts without `orders_write`; `submit_paper_orders` requires paper
-environment plus paper-order capability. Read permissions do not grant write
-permissions. The effective permissions are the intersection of deployment
-permissions, provider capabilities, platform-account policy, and the kill-switch
-state. A failed intersection pauses or rejects the deployment with a capability
-gap; it never silently downgrades to another account.
+`permissions` is an allow-list requested by the deployment. In this story,
+`submit_live_orders` must be false and any request that sets it true is rejected.
+Each remaining requested permission must be supported by the connected account
+capability set: `submit_paper_orders` requires paper-order capability, while
+read permissions do not grant write permissions. The effective permissions are
+the intersection of deployment permissions, provider capabilities,
+platform-account policy, and kill-switch state. A failed intersection pauses or
+rejects the deployment with a capability gap; it never silently downgrades to
+another account.
 
 The UI should present these concepts in separate surfaces:
 
