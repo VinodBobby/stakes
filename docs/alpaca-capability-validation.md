@@ -38,6 +38,12 @@ repeat run does not create a second order. Fill validation polls up to five
 times at one-second intervals and fails if the order is not filled. The check
 does not submit a live order.
 
+The default target run is read-only. The optional paper-order check validates
+the authenticated provider boundary only. The application paper-order flow
+still owns preview approval, risk limits, kill-switch enforcement, persistence,
+and audit events; its tests must pass separately before paper execution is
+enabled.
+
 ## Capability matrix
 
 | Operation | Status | Current evidence and boundary |
@@ -47,7 +53,7 @@ does not submit a live order.
 | Quotes and market data | Supported in paper | The gateway validates symbols, fetches the current IEX quote through `/v2/stocks/quotes/latest`, and fetches historical bars. Feed entitlement and freshness still need operational validation. |
 | Order submission | Partial | The gateway submits paper market orders only. The product has no live execution path. |
 | Status and fills | Partial | The optional smoke order must return a verified filled quantity and average fill price through client-order lookup. This is not live reconciliation. |
-| Cancel and replace | Unsupported in Stakes | The gateway has no cancel or replace operation, so the fallback cannot claim a complete order lifecycle. |
+| Cancel and replace | Unsupported in Stakes | The gateway has no cancel or replace operation. This is an explicit fallback limitation, so the live pilot remains `no_go`. |
 | Idempotency | Supported in paper | The gateway looks up `client_order_id` before submitting a paper order. The API paper-order store also deduplicates the same key. |
 | Paper/live separation | Supported | Paper and real credentials and URLs are separate. The paper gateway rejects `real` mode. |
 | Rate limits | Partial | Provider status codes such as `429` are preserved in safe errors. Retry-After, backoff, circuit breaking, and provider rate telemetry are not implemented. |

@@ -446,6 +446,64 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(record.status, "accepted")
         self.assertEqual(metadata.endpoint, "/v2/orders")
 
+    def test_live_gateway_recovers_existing_order_after_duplicate_submit(self) -> None:
+        requests = []
+        existing_payload = {
+            "id": "alpaca-order-id",
+            "client_order_id": "co-race",
+            "symbol": "AAPL",
+            "side": "buy",
+            "notional": "1000",
+            "qty": None,
+            "filled_qty": "0",
+            "filled_avg_price": None,
+            "status": "accepted",
+            "submitted_at": "2026-05-17T15:00:00Z",
+            "filled_at": None,
+        }
+
+        def fake_request_json(credentials, *, method, path, body=None, query=None):
+            requests.append({"method": method, "path": path, "body": body})
+            if method == "GET" and len(requests) == 1:
+                from app.alpaca import AlpacaRequestError
+
+                raise AlpacaRequestError(
+                    status_code=502,
+                    detail="ALPACA_REQUEST_FAILED",
+                    provider_status_code=404,
+                )
+            if method == "POST":
+                from app.alpaca import AlpacaRequestError
+
+                raise AlpacaRequestError(
+                    status_code=502,
+                    detail="ALPACA_REQUEST_FAILED",
+                    provider_status_code=409,
+                )
+            return existing_payload
+
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+                "ALPACA_PAPER_API_URL": "https://paper.example.test",
+            },
+            clear=True,
+        ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
+            record, metadata = AlpacaPaperTradingGateway().submit_order(
+                client_order_id="co-race",
+                symbol="AAPL",
+                side="buy",
+                notional=1000,
+            )
+
+        self.assertEqual(
+            [request["method"] for request in requests], ["GET", "POST", "GET"]
+        )
+        self.assertEqual(record.provider_order_id, "alpaca-order-id")
+        self.assertEqual(metadata.endpoint, "/v2/orders/by_client_order_id/co-race")
+
     def test_validate_alpaca_assets_endpoint(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 

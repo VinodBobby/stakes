@@ -194,7 +194,13 @@ def run_alpaca_paper_smoke_test(
             connected_financial_account_id,
             mode="paper",
         )
-        account_connected = bool(account.account_id)
+        account_connected = (
+            bool(account.account_id)
+            and account.status.upper() == "ACTIVE"
+            and not account.trading_blocked
+            and not account.transfers_blocked
+            and not account.account_blocked
+        )
         balances_verified = (
             account.currency == "USD"
             and account.equity >= 0

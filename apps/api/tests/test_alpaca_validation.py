@@ -40,6 +40,8 @@ class _SmokeGateway:
     account_connected: bool = True
     balances_valid: bool = True
     positions_valid: bool = True
+    account_status: str = "ACTIVE"
+    account_blocked: bool = False
     fill_after_fetches: int = 1
     fetch_order_calls: int = 0
 
@@ -52,7 +54,8 @@ class _SmokeGateway:
                 equity=1000 if self.balances_valid else -1,
                 cash=800 if self.balances_valid else -1,
                 buying_power=900 if self.balances_valid else -1,
-                status="ACTIVE",
+                status=self.account_status,
+                account_blocked=self.account_blocked,
             ),
             _metadata("/v2/account"),
         )
@@ -262,6 +265,14 @@ class AlpacaValidationTests(unittest.TestCase):
             (
                 _SmokeGateway(positions_valid=False),
                 "ALPACA_SMOKE_POSITIONS_NOT_VERIFIED",
+            ),
+            (
+                _SmokeGateway(account_status="INACTIVE"),
+                "ALPACA_SMOKE_ACCOUNT_NOT_VERIFIED",
+            ),
+            (
+                _SmokeGateway(account_blocked=True),
+                "ALPACA_SMOKE_ACCOUNT_NOT_VERIFIED",
             ),
         ):
             with self.subTest(expected_error=expected_error):

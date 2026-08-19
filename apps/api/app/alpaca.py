@@ -706,24 +706,14 @@ class AlpacaPaperTradingGateway:
 
         requested_at = _now_timestamp()
         credentials = self._credentials()
-        try:
-            existing = _alpaca_http_json(
-                credentials,
-                method="GET",
-                path=f"/v2/orders/by_client_order_id/{quote(client_order_id)}",
-            )
-            if isinstance(existing, dict):
-                return (
-                    _order_from_payload(existing),
-                    _orders_fetch_request_metadata(
-                        client_order_id,
-                        mode,
-                        requested_at=requested_at,
-                    ),
-                )
-        except AlpacaRequestError as error:
-            if error.provider_status_code != 404:
-                raise _provider_error(error) from error
+        existing = self._existing_order(
+            credentials,
+            client_order_id,
+            mode,
+            requested_at=requested_at,
+        )
+        if existing is not None:
+            return existing
 
         try:
             payload = _alpaca_http_json(
@@ -740,6 +730,15 @@ class AlpacaPaperTradingGateway:
                 },
             )
         except AlpacaRequestError as error:
+            if error.provider_status_code in {409, 422}:
+                existing = self._existing_order(
+                    credentials,
+                    client_order_id,
+                    mode,
+                    requested_at=requested_at,
+                )
+                if existing is not None:
+                    return existing
             raise _provider_error(error) from error
         if not isinstance(payload, dict):
             raise HTTPException(
@@ -749,6 +748,35 @@ class AlpacaPaperTradingGateway:
         return (
             _order_from_payload(payload),
             _orders_submit_request_metadata(
+                client_order_id,
+                mode,
+                requested_at=requested_at,
+            ),
+        )
+
+    def _existing_order(
+        self,
+        credentials: AlpacaCredentials,
+        client_order_id: str,
+        mode: AlpacaMode,
+        *,
+        requested_at: str,
+    ) -> tuple[AlpacaOrderRecord, AlpacaRequestMetadataResponse] | None:
+        try:
+            payload = _alpaca_http_json(
+                credentials,
+                method="GET",
+                path=f"/v2/orders/by_client_order_id/{quote(client_order_id)}",
+            )
+        except AlpacaRequestError as error:
+            if error.provider_status_code == 404:
+                return None
+            raise _provider_error(error) from error
+        if not isinstance(payload, dict):
+            return None
+        return (
+            _order_from_payload(payload),
+            _orders_fetch_request_metadata(
                 client_order_id,
                 mode,
                 requested_at=requested_at,
