@@ -455,6 +455,9 @@ class SchwabBrokerPortfolioSyncAdapter:
 
 
 class AlpacaBrokerPortfolioSyncAdapter:
+    def __init__(self, *, store: PortfolioSnapshotRepository | None = None) -> None:
+        self.store = store
+
     def refresh(
         self,
         *,
@@ -470,6 +473,7 @@ class AlpacaBrokerPortfolioSyncAdapter:
             platform_account_id,
             material.connected_broker_account_id,
             gateway=build_alpaca_portfolio_gateway(material),
+            store=self.store,
             expected_provider_account_id=material.provider_account_id,
         )
 
@@ -952,10 +956,12 @@ def refresh_broker_credential_portfolio(
         platform_account_id,
         broker_credential_id=broker_credential_id,
     )
+    active_store = store or default_portfolio_snapshot_store()
     adapter = _broker_portfolio_sync_adapter(
         material,
         sync_adapters=sync_adapters,
         schwab_gateway=schwab_gateway,
+        store=active_store,
     )
     if adapter is None:
         raise HTTPException(
@@ -963,7 +969,6 @@ def refresh_broker_credential_portfolio(
             detail="BROKER_CREDENTIAL_SYNC_NOT_SUPPORTED",
         )
 
-    active_store = store or default_portfolio_snapshot_store()
     snapshot = adapter.refresh(
         material=material,
         platform_account_id=platform_account_id,
@@ -982,9 +987,10 @@ def _broker_portfolio_sync_adapter(
     *,
     sync_adapters: BrokerPortfolioSyncRegistry | None = None,
     schwab_gateway: SchwabPortfolioGateway | None = None,
+    store: PortfolioSnapshotRepository | None = None,
 ) -> BrokerPortfolioSyncAdapter | None:
     adapters = sync_adapters or {
-        ("alpaca", "paper"): AlpacaBrokerPortfolioSyncAdapter(),
+        ("alpaca", "paper"): AlpacaBrokerPortfolioSyncAdapter(store=store),
         ("schwab", "live"): SchwabBrokerPortfolioSyncAdapter(
             gateway=schwab_gateway,
         )
