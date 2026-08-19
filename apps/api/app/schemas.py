@@ -1317,6 +1317,18 @@ class PriceHistoryResponse(BaseModel):
     warnings: list[str]
 
 
+class PortfolioPerformanceResponse(BaseModel):
+    day_change: float | None = None
+    day_change_pct: float | None = None
+    day_period: str | None = None
+    day_source: Literal["provider_account", "unavailable"] = "unavailable"
+    period_change: float | None = None
+    period_change_pct: float | None = None
+    period_start: str | None = None
+    period_end: str | None = None
+    period_source: Literal["snapshot_history", "unavailable"] = "unavailable"
+
+
 class PortfolioSnapshotResponse(BaseModel):
     id: str
     platform_account_id: str
@@ -1333,6 +1345,9 @@ class PortfolioSnapshotResponse(BaseModel):
     reconciliation_status: Literal["reconciled", "unreconciled"]
     as_of: str
     sync_started_at: str | None = None
+    performance: PortfolioPerformanceResponse = Field(
+        default_factory=PortfolioPerformanceResponse
+    )
     source: Literal[
         "alpaca_account_sync",
         "schwab_account_sync",

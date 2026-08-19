@@ -59,6 +59,19 @@ export const PortfolioOrderSchema = z.object({
 });
 export type PortfolioOrder = z.infer<typeof PortfolioOrderSchema>;
 
+export const PortfolioPerformanceSchema = z.object({
+  dayChange: z.number().nullable(),
+  dayChangePct: z.number().nullable(),
+  dayPeriod: z.string().nullable(),
+  daySource: z.enum(["provider_account", "unavailable"]),
+  periodChange: z.number().nullable(),
+  periodChangePct: z.number().nullable(),
+  periodStart: z.string().datetime().nullable(),
+  periodEnd: z.string().datetime().nullable(),
+  periodSource: z.enum(["snapshot_history", "unavailable"]),
+});
+export type PortfolioPerformance = z.infer<typeof PortfolioPerformanceSchema>;
+
 export const ProviderRequestMetadataSchema = z.object({
   provider: z.enum(["ALPACA", "SCHWAB", "ROBINHOOD", "POLYMARKET"]),
   providerEnvironment: z.enum(["paper", "live", "real"]),
@@ -124,6 +137,7 @@ export const PortfolioSnapshotSchema = z.object({
   reconciliationStatus: z.enum(["reconciled", "unreconciled"]),
   asOf: z.string().datetime(),
   syncStartedAt: z.string().datetime().nullable().default(null),
+  performance: PortfolioPerformanceSchema,
   source: z.enum([
     "alpaca_account_sync",
     "schwab_account_sync",

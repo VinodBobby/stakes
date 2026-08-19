@@ -56,6 +56,7 @@ import type {
   PredictionMarketWatchlistResponse,
   ProviderRequestMetadata,
   PortfolioHolding,
+  PortfolioOrder,
   ProfileType,
   RobinhoodCryptoAccountDiscoveryResponse,
   RobinhoodCryptoDiscoveredAccount,
@@ -71,6 +72,13 @@ import type {
   UpdatePredictionMarketWatchlistItemRequest,
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
+import {
+  getAllocationPct,
+  getTradeDeskAllocationBySymbol,
+  getTradeDeskEnvironmentLabel,
+  getTradeDeskOrderSource,
+  getTradeDeskSnapshotCoverage,
+} from "../lib/tradeDesk";
 import {
   WorkflowReadinessStepper,
   type WorkflowReadinessStepperItem,
@@ -2150,13 +2158,6 @@ const getStockMarketValue = (account: ConnectedAccount) =>
     (total, position) => total + position.marketValue,
     0,
   );
-
-const getAllocationPct = (marketValue: number, totalEquity: number) => {
-  if (totalEquity <= 0) {
-    return 0;
-  }
-  return (marketValue / totalEquity) * 100;
-};
 
 const getNormalizedHoldings = (
   account: ConnectedAccount,
@@ -5201,6 +5202,585 @@ function RegularProfileScreen({
   );
 }
 
+type TradeDeskOrderRow = {
+  id: string;
+  symbol: string;
+  side: "buy" | "sell";
+  status: PortfolioOrder["status"];
+  notional: string;
+  filledQuantity: string;
+  averageFillPrice: string;
+  submittedAt: string;
+  environment: "paper" | "live_read_only" | "manual";
+  source: string;
+  dataStatus: PortfolioOrder["dataStatus"];
+};
+
+function getTradeDeskOrderTone(
+  status: TradeDeskOrderRow["status"],
+): "neutral" | "good" | "warn" {
+  if (status === "filled") {
+    return "good";
+  }
+  if (status === "rejected" || status === "cancelled") {
+    return "warn";
+  }
+  return "neutral";
+}
+
+function UnifiedStockTradeDesk({
+  account,
+  connectedAccounts,
+  deployments,
+  snapshots,
+  strategies,
+}: {
+  account: PlatformAccountView;
+  connectedAccounts: ConnectedAccount[];
+  deployments: Deployment[];
+  snapshots: PortfolioSnapshot[];
+  strategies: Strategy[];
+}) {
+  const {
+    currentSnapshots,
+    incomplete: snapshotCoverageIncomplete,
+    complete: snapshotCoverageComplete,
+  } = getTradeDeskSnapshotCoverage(connectedAccounts, snapshots);
+  const snapshotHoldings =
+    currentSnapshots.length > 0
+      ? currentSnapshots.flatMap((snapshot) => snapshot.holdings)
+      : connectedAccounts.flatMap(getNormalizedHoldings);
+  const latestSnapshot = [...currentSnapshots].sort(
+    (left, right) =>
+      new Date(right.asOf).getTime() - new Date(left.asOf).getTime(),
+  )[0];
+  const currentEquity = connectedAccounts.reduce(
+    (total, connectedAccount) => total + connectedAccount.equity,
+    0,
+  );
+  const currentCash = connectedAccounts.reduce(
+    (total, connectedAccount) => total + connectedAccount.cash,
+    0,
+  );
+  const currentBuyingPower = connectedAccounts.reduce(
+    (total, connectedAccount) => total + connectedAccount.buyingPower,
+    0,
+  );
+  const staleAccounts = connectedAccounts.filter(
+    (connectedAccount) =>
+      connectedAccount.freshness !== "fresh" ||
+      connectedAccount.syncStatus !== "synced",
+  );
+  const staleHoldings = snapshotHoldings.filter(
+    (holding) => holding.dataStatus !== "fresh",
+  );
+  const unreconciledSnapshots = currentSnapshots.filter(
+    (snapshot) => snapshot.reconciliationStatus !== "reconciled",
+  );
+  const snapshotHealthWarnings = currentSnapshots.flatMap((snapshot) => [
+    ...snapshot.warnings,
+    ...snapshot.syncErrors,
+    ...(snapshot.syncStatus === "succeeded"
+      ? []
+      : [`${snapshot.connectedFinancialAccountId}: ${snapshot.syncStatus}`]),
+  ]);
+  const currentAllocationBySymbol = getTradeDeskAllocationBySymbol(
+    snapshotHoldings,
+    currentEquity,
+    snapshotCoverageComplete,
+  );
+
+  const connectedAccountNameById = new Map(
+    connectedAccounts.map((connectedAccount) => [
+      connectedAccount.id,
+      connectedAccount.nickname,
+    ]),
+  );
+
+  const allocationRows = strategies.flatMap((strategy) => {
+    const allocations: Array<[string, number]> =
+      strategy.strategyType === "single_stock_vs_cash"
+        ? [
+            [
+              strategy.assetValidation.symbol,
+              strategy.targetStockAllocationPct,
+            ],
+            ["CASH", strategy.targetCashAllocationPct],
+          ]
+        : [
+            [
+              strategy.universeSymbols[0],
+              strategy.targetStockAllocationsPct[0],
+            ],
+            [
+              strategy.universeSymbols[1],
+              strategy.targetStockAllocationsPct[1],
+            ],
+            ["CASH", strategy.targetCashAllocationPct],
+          ];
+    return allocations.map(([symbol, targetAllocation]) => ({
+      strategy: strategy.name,
+      version: strategy.version,
+      symbol,
+      currentAllocation: snapshotCoverageIncomplete
+        ? null
+        : (currentAllocationBySymbol.get(symbol) ?? 0),
+      targetAllocation,
+      deployments: deployments.filter(
+        (deployment) =>
+          deployment.strategyVersionId === strategy.strategyVersionId,
+      ),
+    }));
+  });
+
+  const providerOrders: TradeDeskOrderRow[] = currentSnapshots.flatMap((snapshot) =>
+    snapshot.orders.map((order) => ({
+      id: `${snapshot.id}-${order.providerOrderId}`,
+      symbol: order.symbol,
+      side: order.side,
+      status: order.status,
+      notional: formatCurrency(order.notional),
+      filledQuantity: String(order.filled.filledQuantity),
+      averageFillPrice: formatNullableCurrency(order.filled.averageFillPrice),
+      submittedAt: order.submittedAt,
+      environment: snapshot.providerEnvironment,
+      source: getTradeDeskOrderSource(
+        snapshot.provider,
+        snapshot.connectedFinancialAccountId,
+        connectedAccountNameById,
+      ),
+      dataStatus: order.dataStatus,
+    })),
+  );
+  const paperOrders: TradeDeskOrderRow[] = deployments.flatMap((deployment) =>
+    deployment.paperOrders.map((order) => ({
+      id: order.paperOrderId,
+      symbol: order.symbol,
+      side: order.side,
+      status: order.status,
+      notional: order.notional,
+      filledQuantity: order.filledQuantity,
+      averageFillPrice: order.averageFillPrice,
+      submittedAt: order.submittedAt,
+      environment:
+        deployment.environment === "paper" ? "paper" : "live_read_only",
+      source: `Paper execution record · ${deployment.connectedAccountName}`,
+      dataStatus: "fresh" as const,
+    })),
+  );
+  const orderRows = [...providerOrders, ...paperOrders];
+  const openOrders = orderRows.filter(
+    (order) =>
+      order.status === "accepted" || order.status === "partially_filled",
+  );
+  const filledOrders = orderRows.filter(
+    (order) => Number(order.filledQuantity) > 0 || order.status === "filled",
+  );
+  const staleOrders = orderRows.filter((order) => order.dataStatus !== "fresh");
+  const dataWarningCount = new Set([
+    ...staleAccounts.map((connectedAccount) => `account:${connectedAccount.id}`),
+    ...staleHoldings.map((holding) => `holding:${holding.symbol}`),
+    ...staleOrders.map((order) => `order:${order.id}`),
+    ...unreconciledSnapshots.map((snapshot) => `reconciliation:${snapshot.id}`),
+    ...snapshotHealthWarnings,
+    ...(snapshotCoverageIncomplete ? ["SNAPSHOT_COVERAGE_INCOMPLETE"] : []),
+  ]).size;
+
+  const hasCompleteDayPerformance =
+    snapshotCoverageComplete &&
+    currentSnapshots.every((snapshot) => snapshot.performance.dayChange !== null);
+  const dayPnl = hasCompleteDayPerformance
+    ? currentSnapshots.reduce(
+        (total, snapshot) => total + (snapshot.performance.dayChange ?? 0),
+        0,
+      )
+    : null;
+  const dayPnlPct =
+    dayPnl !== null && currentEquity - dayPnl !== 0
+      ? (dayPnl / (currentEquity - dayPnl)) * 100
+      : null;
+  const hasCompletePeriodPerformance =
+    snapshotCoverageComplete &&
+    currentSnapshots.every(
+      (snapshot) => snapshot.performance.periodChange !== null,
+    );
+  const snapshotPeriodPnl = hasCompletePeriodPerformance
+    ? currentSnapshots.reduce(
+        (total, snapshot) =>
+          total + (snapshot.performance.periodChange ?? 0),
+        0,
+      )
+    : null;
+  const fixturePeriodPnl =
+    currentSnapshots.length === 0
+      ? connectedAccounts.reduce(
+          (total, connectedAccount) => total + connectedAccount.pnl,
+          0,
+        )
+      : 0;
+  const periodPnl =
+    snapshotPeriodPnl !== null
+      ? snapshotPeriodPnl
+      : fixturePeriodPnl !== 0
+        ? fixturePeriodPnl
+        : null;
+  const periodPnlPct =
+    periodPnl !== null && currentEquity - periodPnl !== 0
+      ? (periodPnl / (currentEquity - periodPnl)) * 100
+      : null;
+  const dayPerformanceSource =
+    dayPnl === null
+      ? "Provider day baseline unavailable"
+      : currentSnapshots.every(
+          (snapshot) => snapshot.performance.daySource === "provider_account",
+        )
+        ? "Provider account"
+        : "Performance source unavailable";
+  const periodPerformanceSource =
+    snapshotPeriodPnl !== null
+      ? currentSnapshots.every(
+          (snapshot) =>
+            snapshot.performance.periodSource === "snapshot_history",
+        )
+        ? "Portfolio snapshot history"
+        : "Performance source unavailable"
+      : fixturePeriodPnl !== 0
+        ? "Local demo account fixture"
+        : "Snapshot history baseline unavailable";
+  const dayPerformancePeriod =
+    dayPnl === null
+      ? "Previous close → latest sync"
+      : currentSnapshots.find((snapshot) => snapshot.performance.dayPeriod)
+          ?.performance.dayPeriod ?? "Previous provider close → current snapshot";
+  const periodPerformancePeriod =
+    periodPnl === null
+      ? "Requires a prior snapshot"
+      : periodPerformanceSource === "Local demo account fixture"
+        ? "Seeded demo baseline"
+        : currentSnapshots[0]?.performance.periodStart &&
+            currentSnapshots[0].performance.periodEnd
+          ? `${formatDate(currentSnapshots[0].performance.periodStart)} → ${formatDate(currentSnapshots[0].performance.periodEnd)}`
+          : "Previous snapshot → latest snapshot";
+  const latestSnapshotLabel = latestSnapshot
+    ? `${latestSnapshot.provider} · ${getTradeDeskEnvironmentLabel(
+        latestSnapshot.providerEnvironment,
+      )} · ${formatDate(latestSnapshot.asOf)}`
+    : "No portfolio snapshot loaded";
+
+  return (
+    <section
+      className="surface trade-desk-panel"
+      aria-label="Unified stock trade desk"
+    >
+      <div className="panel-heading trade-desk-heading">
+        <div>
+          <div className="eyebrow">Unified stock trade desk</div>
+          <h3>{account.name}</h3>
+          <p className="body-copy">
+            Read-only account, portfolio, strategy, and order state for the
+            selected stock lane.
+          </p>
+        </div>
+        <div className="status-stack">
+          <StatusChip
+            label={
+              connectedAccounts.some(
+                (connectedAccount) => connectedAccount.kind === "paper",
+              )
+                ? "Paper route available"
+                : "No paper route"
+            }
+            tone={
+              connectedAccounts.some(
+                (connectedAccount) => connectedAccount.kind === "paper",
+              )
+                ? "good"
+                : "warn"
+            }
+          />
+          <StatusChip
+            label={
+              dataWarningCount === 0
+                ? "Data current"
+                : `${dataWarningCount} data warning${dataWarningCount === 1 ? "" : "s"}`
+            }
+            tone={dataWarningCount === 0 ? "good" : "warn"}
+          />
+        </div>
+      </div>
+
+      <div className="summary-grid trade-desk-account-summary">
+        <Metric label="Account status" value={account.status} />
+        <Metric label="Currency" value={account.defaultCurrency} />
+        <Metric
+          label="Broker routes"
+          value={String(connectedAccounts.length)}
+        />
+        <Metric label="Kill switch" value={account.killSwitch} />
+      </div>
+
+      <div className="trade-desk-grid">
+        <section className="trade-desk-card">
+          <div className="panel-heading">
+            <div>
+              <h4>Portfolio state</h4>
+              <p className="body-copy">Latest account and holding snapshot.</p>
+            </div>
+            <StatusChip
+              label={latestSnapshotLabel}
+              tone={dataWarningCount === 0 ? "good" : "warn"}
+            />
+          </div>
+          <div className="summary-grid trade-desk-metrics">
+            <Metric
+              label="Total equity"
+              value={formatCurrency(currentEquity)}
+            />
+            <Metric label="Cash" value={formatCurrency(currentCash)} />
+            <Metric
+              label="Invested"
+              value={formatCurrency(currentEquity - currentCash)}
+            />
+            <Metric
+              label="Buying power"
+              value={formatCurrency(currentBuyingPower)}
+            />
+          </div>
+          <div className="trade-desk-performance-grid">
+            <div className="trade-desk-performance-card">
+              <span>Day performance</span>
+              <strong>
+                {dayPnl === null ? "Not available" : formatCurrency(dayPnl)}
+              </strong>
+              <small>
+                Source: {dayPerformanceSource} · Period: {dayPerformancePeriod}
+                {dayPnlPct === null ? "" : ` · ${formatPercent(dayPnlPct)}`}
+              </small>
+            </div>
+            <div className="trade-desk-performance-card">
+              <span>Period performance</span>
+              <strong>
+                {periodPnl === null
+                  ? "Not available"
+                  : formatCurrency(periodPnl)}
+              </strong>
+              <small>
+                Source: {periodPerformanceSource} · Period:{" "}
+                {periodPerformancePeriod}
+                {periodPnlPct === null
+                  ? ""
+                  : ` · ${formatPercent(periodPnlPct)}`}
+              </small>
+            </div>
+          </div>
+        </section>
+
+        <section className="trade-desk-card">
+          <div className="panel-heading">
+            <div>
+              <h4>Account routes</h4>
+              <p className="body-copy">
+                Environment and sync state stay visible.
+              </p>
+            </div>
+          </div>
+          <div className="trade-desk-route-list">
+            {connectedAccounts.length === 0 ? (
+              <EmptyState label="No connected account routes." />
+            ) : (
+              connectedAccounts.map((connectedAccount) => (
+                <div className="trade-desk-route" key={connectedAccount.id}>
+                  <div>
+                    <strong>{connectedAccount.nickname}</strong>
+                    <span>
+                      {connectedAccount.provider} ·{" "}
+                      {getTradeDeskEnvironmentLabel(connectedAccount.kind)}
+                    </span>
+                  </div>
+                  <div className="status-stack">
+                    <StatusChip
+                      label={getTradeDeskEnvironmentLabel(
+                        connectedAccount.kind,
+                      )}
+                      tone={connectedAccount.kind === "paper" ? "good" : "warn"}
+                    />
+                    <StatusChip
+                      label={connectedAccount.freshness}
+                      tone={
+                        connectedAccount.freshness === "fresh" ? "good" : "warn"
+                      }
+                    />
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <p className="trade-desk-source">
+            Portfolio source: {latestSnapshotLabel}. No live order action is
+            available from this view.
+          </p>
+        </section>
+      </div>
+
+      <section className="trade-desk-card">
+        <div className="panel-heading">
+          <div>
+            <h4>Strategy allocations</h4>
+            <p className="body-copy">
+              Current allocation comes from the latest portfolio snapshot.
+              Target allocation comes from the immutable strategy version.
+            </p>
+          </div>
+          <StatusChip
+            label={`${strategies.length} version${strategies.length === 1 ? "" : "s"}`}
+          />
+        </div>
+        {allocationRows.length === 0 ? (
+          <EmptyState label="No strategy allocation targets are loaded." />
+        ) : (
+          <div className="table trade-desk-strategy-table">
+            <div className="table-row table-head">
+              <span>Strategy</span>
+              <span>Symbol</span>
+              <span>Current</span>
+              <span>Target</span>
+              <span>Environment</span>
+            </div>
+            {allocationRows.map((row) => (
+              <div
+                className="table-row"
+                key={`${row.strategy}-${row.version}-${row.symbol}`}
+              >
+                <span>
+                  {row.strategy} {row.version}
+                </span>
+                <span>{row.symbol}</span>
+                        <span>
+                          {row.currentAllocation === null
+                            ? "Not available"
+                            : formatPercent(row.currentAllocation)}
+                        </span>
+                <span>{formatPercent(row.targetAllocation)}</span>
+                <span>
+                  <StatusChip
+                    label={
+                      row.deployments.length > 0
+                        ? row.deployments
+                            .map(
+                              (deployment) =>
+                                `${getTradeDeskEnvironmentLabel(deployment.environment)} · ${deployment.connectedAccountName}`,
+                            )
+                            .join(", ")
+                        : "Not deployed"
+                    }
+                    tone={
+                      row.deployments.some(
+                        (deployment) => deployment.environment === "paper",
+                      )
+                        ? "good"
+                        : row.deployments.length > 0
+                          ? "warn"
+                          : "neutral"
+                    }
+                  />
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="trade-desk-card">
+        <div className="panel-heading">
+          <div>
+            <h4>Orders and fills</h4>
+            <p className="body-copy">
+              Provider orders and paper execution records are shown together
+              with their source and environment.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={`${openOrders.length} open`}
+              tone={openOrders.length ? "warn" : "good"}
+            />
+            <StatusChip
+              label={`${filledOrders.length} with fills`}
+              tone="neutral"
+            />
+          </div>
+        </div>
+        {orderRows.length === 0 ? (
+          <EmptyState label="No open orders or fills are available." />
+        ) : (
+          <div className="table trade-desk-order-table">
+            <div className="table-row table-head">
+              <span>Source</span>
+              <span>Symbol</span>
+              <span>Side</span>
+              <span>Notional</span>
+              <span>Status</span>
+              <span>Fill</span>
+              <span>Environment</span>
+              <span>As of</span>
+            </div>
+            {orderRows.map((order) => (
+              <div className="table-row" key={order.id}>
+                <span>{order.source}</span>
+                <span>{order.symbol}</span>
+                <span>{order.side}</span>
+                <span>{order.notional}</span>
+                <span>
+                  <StatusChip
+                    label={order.status}
+                    tone={getTradeDeskOrderTone(order.status)}
+                  />
+                </span>
+                <span>
+                  {order.filledQuantity} @ {order.averageFillPrice}
+                </span>
+                <span>
+                  <StatusChip
+                    label={getTradeDeskEnvironmentLabel(order.environment)}
+                    tone={
+                      order.environment === "paper"
+                        ? "good"
+                        : order.environment === "manual"
+                          ? "neutral"
+                          : "warn"
+                    }
+                  />
+                </span>
+                <span>{formatDate(order.submittedAt)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section
+        className="trade-desk-freshness"
+        aria-label="Trade desk data freshness"
+      >
+        <div>
+          <strong>Data freshness and partial state</strong>
+          <span>
+            {dataWarningCount === 0
+              ? "All visible account, holding, and order records are fresh."
+              : `${staleAccounts.length} account route${staleAccounts.length === 1 ? "" : "s"}, ${staleHoldings.length} holding row${staleHoldings.length === 1 ? "" : "s"}, ${staleOrders.length} order row${staleOrders.length === 1 ? "" : "s"}, ${unreconciledSnapshots.length} unreconciled snapshot${unreconciledSnapshots.length === 1 ? "" : "s"}, and ${snapshotHealthWarnings.length + (snapshotCoverageIncomplete ? 1 : 0)} sync warning${snapshotHealthWarnings.length + (snapshotCoverageIncomplete ? 1 : 0) === 1 ? "" : "s"} need attention.`}
+          </span>
+        </div>
+        <StatusChip
+          label={
+            dataWarningCount === 0 ? "Fresh" : "Review before relying on totals"
+          }
+          tone={dataWarningCount === 0 ? "good" : "warn"}
+        />
+      </section>
+    </section>
+  );
+}
+
 function PortfolioManagementScreen({
   account,
   alerts,
@@ -5343,6 +5923,13 @@ function PortfolioManagementScreen({
         totalCash={totalCash}
         totalEquity={totalEquity}
         totalStockMarketValue={totalStockMarketValue}
+      />
+      <UnifiedStockTradeDesk
+        account={account}
+        connectedAccounts={connectedAccounts}
+        deployments={deployments}
+        snapshots={apiSnapshots}
+        strategies={strategies}
       />
       <TaskViewTabs
         activeId={activePortfolioView}
