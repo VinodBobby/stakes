@@ -15,7 +15,6 @@ from app.alpaca import (
 )
 from app.audit_events import record_audit_event
 from app.config import settings
-from app.decisions import sample_single_stock_decision
 from app.kill_switch import require_kill_switch_inactive
 from app.order_previews import sample_paper_order_preview
 from app.schemas import (
@@ -350,12 +349,6 @@ def submit_paper_order(
         notional=preview.estimated_notional,
     )
 
-    decision = sample_single_stock_decision(
-        platform_account_id,
-        strategy_id,
-        connected_financial_account_id=preview.connected_financial_account_id,
-    )
-
     order = PaperOrderResponse(
         paper_order_id=f"po-{preview.preview_id}",
         client_order_id=client_order_id,
@@ -365,7 +358,7 @@ def submit_paper_order(
         strategy_version_id=preview.strategy_version_id,
         decision_id=preview.decision_id,
         preview_id=preview.preview_id,
-        confidence_id=decision.confidence_snapshot.confidence_id,
+        confidence_id=preview.confidence_id,
         connected_financial_account_id=preview.connected_financial_account_id,
         symbol=preview.symbol,
         side=preview.side,

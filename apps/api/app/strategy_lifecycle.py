@@ -50,6 +50,11 @@ class StrategyPolicyRepository(Protocol):
         strategy_id: str,
     ) -> StrategyPolicyResponse | None: ...
 
+    def list_policies(
+        self,
+        platform_account_id: str,
+    ) -> list[StrategyPolicyResponse]: ...
+
     def upsert(self, policy: StrategyPolicyResponse) -> None: ...
 
     def list_events(
@@ -80,6 +85,19 @@ class MemoryStrategyPolicyRepository:
         strategy_id: str,
     ) -> StrategyPolicyResponse | None:
         return self._policies.get((platform_account_id, strategy_id))
+
+    def list_policies(
+        self,
+        platform_account_id: str,
+    ) -> list[StrategyPolicyResponse]:
+        return sorted(
+            (
+                policy
+                for (account_id, _), policy in self._policies.items()
+                if account_id == platform_account_id
+            ),
+            key=lambda policy: policy.strategy_id,
+        )
 
     def upsert(self, policy: StrategyPolicyResponse) -> None:
         self._policies[(policy.platform_account_id, policy.strategy_id)] = policy
@@ -141,6 +159,24 @@ class PostgresStrategyPolicyRepository:
                 )
                 row = cursor.fetchone()
         return StrategyPolicyResponse.model_validate(row[0]) if row else None
+
+    def list_policies(
+        self,
+        platform_account_id: str,
+    ) -> list[StrategyPolicyResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select distinct on (strategy_id) policy
+                    from strategy_policy_versions
+                    where platform_account_id = %s
+                    order by strategy_id, policy_version desc
+                    """,
+                    (platform_account_id,),
+                )
+                rows = cursor.fetchall()
+        return [StrategyPolicyResponse.model_validate(row[0]) for row in rows]
 
     def upsert(self, policy: StrategyPolicyResponse) -> None:
         with self._connect() as connection:
@@ -340,6 +376,62 @@ def _validate_target_range(
         )
 
 
+def _risk_policy(platform_account_id: str):
+    from app.operations import get_risk_policy
+
+    return get_risk_policy(platform_account_id)
+
+
+def _policy_risk_violations(policy: StrategyPolicyResponse) -> list[str]:
+    risk_policy = _risk_policy(policy.platform_account_id)
+    allocations = policy.position_size_by_symbol
+    violations = [
+        f"POLICY_POSITION_EXCEEDS_SINGLE_POSITION_LIMIT:{symbol}"
+        for symbol, allocation in allocations.items()
+        if allocation > risk_policy.max_single_position_pct
+    ]
+    if sum(allocations.values()) > risk_policy.max_strategy_allocation_pct:
+        violations.append("POLICY_ALLOCATION_EXCEEDS_STRATEGY_LIMIT")
+    if 100 - sum(allocations.values()) < risk_policy.cash_buffer_pct:
+        violations.append("POLICY_CASH_BUFFER_BELOW_ACCOUNT_LIMIT")
+    return violations
+
+
+def _enforce_policy_risk_limits(policy: StrategyPolicyResponse) -> None:
+    violations = _policy_risk_violations(policy)
+    if violations:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "STRATEGY_RISK_LIMITS_EXCEEDED",
+                "reason_codes": violations,
+            },
+        )
+
+
+def _cap_legacy_policy_to_risk_limits(
+    policy: StrategyPolicyResponse,
+) -> StrategyPolicyResponse:
+    risk_policy = _risk_policy(policy.platform_account_id)
+    allocations = {
+        symbol: min(allocation, risk_policy.max_single_position_pct)
+        for symbol, allocation in policy.position_size_by_symbol.items()
+    }
+    total = sum(allocations.values())
+    if total > risk_policy.max_strategy_allocation_pct:
+        scale = risk_policy.max_strategy_allocation_pct / total
+        allocations = {
+            symbol: round(allocation * scale, 2)
+            for symbol, allocation in allocations.items()
+        }
+    return policy.model_copy(
+        update={
+            "position_size_pct": round(sum(allocations.values()), 2),
+            "position_size_by_symbol": allocations,
+        }
+    )
+
+
 def _record_event(
     *,
     policy: StrategyPolicyResponse,
@@ -493,6 +585,15 @@ def register_strategy_policy(
     active_repository = repository or default_strategy_policy_repository()
     existing = active_repository.get(platform_account_id, version.strategy_id)
     if existing is not None:
+        if (
+            existing.name != version.name
+            or existing.thesis != request.thesis
+            or existing.owner_user_id != owner_user_id
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="STRATEGY_ID_ALREADY_EXISTS_WITH_DIFFERENT_POLICY",
+            )
         return existing
 
     policy = _policy_from_version(
@@ -511,6 +612,12 @@ def register_strategy_policy(
         owner_user_id=owner_user_id,
         lifecycle="draft",
     )
+    policy = (
+        _cap_legacy_policy_to_risk_limits(policy)
+        if request.position_size_pct is None
+        else policy
+    )
+    _enforce_policy_risk_limits(policy)
     event = _record_event(
         policy=policy,
         event_type="created",
@@ -560,6 +667,7 @@ def _sample_policy(
         owner_user_id="system",
         lifecycle="approved",
     )
+    policy = _cap_legacy_policy_to_risk_limits(policy)
     event = _record_event(
         policy=policy,
         event_type="created",
@@ -602,58 +710,111 @@ def strategy_id_from_version_id(strategy_version_id: str) -> str:
 def strategy_for_execution(
     policy: StrategyPolicyResponse,
 ) -> StrategyVersionResponse:
-    from app.strategies import sample_strategy_versions
-
-    strategy = next(
-        (
-            version
-            for version in sample_strategy_versions(policy.platform_account_id)
-            if version.strategy_id == policy.strategy_id
-            and version.strategy_version_id == policy.strategy_version_id
-        ),
-        None,
+    from app.schemas import (
+        CreateSingleStockStrategyRequest,
+        CreateTwoStockStrategyRequest,
     )
-    if strategy is None:
-        raise HTTPException(status_code=422, detail="STRATEGY_VERSION_NOT_FOUND")
-    if strategy.strategy_type == "single_stock_vs_cash":
-        position_size = policy.position_size_by_symbol.get(
-            policy.symbols[0],
-            policy.position_size_pct or strategy.target_stock_allocation_pct,
+    from app.strategies import (
+        build_single_stock_strategy_version,
+        build_two_stock_strategy_version,
+    )
+
+    risk_policy = _risk_policy(policy.platform_account_id)
+    use_configured_symbols = policy.owner_user_id != "system"
+    if policy.strategy_type == "single_stock_vs_cash":
+        position_size = policy.position_size_by_symbol[policy.symbols[0]]
+        strategy = build_single_stock_strategy_version(
+            policy.platform_account_id,
+            CreateSingleStockStrategyRequest(
+                name=policy.name,
+                symbol=policy.symbols[0],
+                ai_generated=policy.owner_user_id == "system",
+                cash_buffer_pct=risk_policy.cash_buffer_pct,
+                max_stock_allocation_pct=position_size,
+            ),
+            use_configured_symbols=use_configured_symbols,
+            lifecycle=policy.lifecycle,
         )
         return strategy.model_copy(
             update={
+                "strategy_id": policy.strategy_id,
                 "strategy_version_id": policy.execution_version_id,
                 "version": policy.execution_version_id.rsplit("-", maxsplit=1)[-1],
-                "max_stock_allocation_pct": min(
-                    strategy.max_stock_allocation_pct,
-                    position_size,
-                ),
                 "target_stock_allocation_pct": position_size,
                 "target_cash_allocation_pct": round(100 - position_size, 2),
-                "risk_rules": [*strategy.risk_rules, "POLICY_POSITION_SIZE_CAP"],
+                "policy_exit_plan": policy.exit_plan,
+                "risk_rules": [
+                    *strategy.risk_rules,
+                    "POLICY_POSITION_SIZE_CAP",
+                    "POLICY_EXIT_PLAN_REQUIRED",
+                ],
                 "latest_confidence": strategy.latest_confidence.model_copy(
                     update={
+                        "strategy_id": policy.strategy_id,
                         "strategy_version_id": policy.execution_version_id,
                         "confidence_id": f"conf-{policy.execution_version_id}",
                     }
                 ),
             }
         )
-    allocations = [
-        policy.position_size_by_symbol[symbol]
-        for symbol in policy.symbols
-        if symbol in policy.position_size_by_symbol
-    ]
-    if len(allocations) == len(policy.symbols):
-        return strategy.model_copy(
-            update={
-                "strategy_version_id": policy.execution_version_id,
-                "version": policy.execution_version_id.rsplit("-", maxsplit=1)[-1],
-                "target_stock_allocations_pct": allocations,
-                "target_cash_allocation_pct": round(100 - sum(allocations), 2),
-            }
-        )
-    return strategy
+
+    allocations = [policy.position_size_by_symbol[symbol] for symbol in policy.symbols]
+    strategy = build_two_stock_strategy_version(
+        policy.platform_account_id,
+        CreateTwoStockStrategyRequest(
+            name=policy.name,
+            symbols=policy.symbols,
+            cash_buffer_pct=risk_policy.cash_buffer_pct,
+            target_stock_allocations_pct=allocations,
+            target_cash_allocation_pct=round(100 - sum(allocations), 2),
+        ),
+        use_configured_symbols=use_configured_symbols,
+        lifecycle=policy.lifecycle,
+    )
+    return strategy.model_copy(
+        update={
+            "strategy_id": policy.strategy_id,
+            "strategy_version_id": policy.execution_version_id,
+            "version": policy.execution_version_id.rsplit("-", maxsplit=1)[-1],
+            "policy_exit_plan": policy.exit_plan,
+            "latest_confidence": strategy.latest_confidence.model_copy(
+                update={
+                    "strategy_id": policy.strategy_id,
+                    "strategy_version_id": policy.execution_version_id,
+                    "confidence_id": f"conf-{policy.execution_version_id}",
+                }
+            ),
+        }
+    )
+
+
+def list_strategy_versions(
+    platform_account_id: str,
+    *,
+    repository: StrategyPolicyRepository | None = None,
+) -> list[StrategyVersionResponse]:
+    active_repository = repository or default_strategy_policy_repository()
+    persisted_by_id = {
+        policy.strategy_id: policy
+        for policy in active_repository.list_policies(platform_account_id)
+    }
+    from app.strategies import sample_strategy_versions
+
+    ordered_policies: list[StrategyPolicyResponse] = []
+    for sample in sample_strategy_versions(platform_account_id):
+        policy = persisted_by_id.pop(sample.strategy_id, None)
+        if policy is None:
+            policy = _sample_policy(
+                platform_account_id,
+                sample.strategy_id,
+                active_repository,
+            )
+        if policy is not None:
+            ordered_policies.append(policy)
+    ordered_policies.extend(
+        sorted(persisted_by_id.values(), key=lambda policy: policy.strategy_id)
+    )
+    return [strategy_for_execution(policy) for policy in ordered_policies]
 
 
 def list_strategy_policy_events(
@@ -701,6 +862,8 @@ def transition_strategy_lifecycle(
         )
     if target == "approved" and current != "review":
         raise HTTPException(status_code=422, detail="STRATEGY_REVIEW_REQUIRED")
+    if target in APPROVED_LIFECYCLES:
+        _enforce_policy_risk_limits(policy)
     event = _record_event(
         policy=policy,
         event_type="lifecycle_changed",
@@ -810,6 +973,7 @@ def revise_strategy_policy(
             "updated_at": _timestamp(),
         }
     )
+    _enforce_policy_risk_limits(updated_base)
     event = _record_event(
         policy=updated_base,
         event_type="policy_revised",
@@ -849,6 +1013,7 @@ def ensure_strategy_can_execute(
                 "lifecycle": policy.lifecycle,
             },
         )
+    _enforce_policy_risk_limits(policy)
     if (
         strategy_version_id is not None
         and strategy_version_id != policy.execution_version_id

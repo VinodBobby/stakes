@@ -1858,7 +1858,7 @@ export const ConfidenceEvidenceSchema = z.object({
 export type ConfidenceEvidence = z.infer<typeof ConfidenceEvidenceSchema>;
 
 export const StrategyConfidenceAssessmentSchema = z.object({
-  confidenceId: z.string().min(1),
+  confidenceId: z.string().min(1).default("UNKNOWN"),
   platformAccountId: z.string().min(1),
   strategyId: z.string().min(1),
   strategyVersionId: z.string().min(1),
@@ -2394,8 +2394,8 @@ export const CreateAutomationDeploymentRequestSchema = z.object({
   schedule: z.string().min(1).default("manual"),
   status: AutomationDeploymentStatusSchema.default("ready"),
   caps: AutomationDeploymentCapsSchema.default({
-    maxNotionalPerOrder: 50_000,
-    maxDailyNotional: 50_000,
+    maxNotionalPerOrder: 20_000,
+    maxDailyNotional: 20_000,
     maxDailyOrders: 1,
   }),
 });
@@ -2643,6 +2643,7 @@ export const PaperOrderPreviewSchema = z.object({
     .optional(),
   policyExitPlan: z.array(z.string()).default([]),
   decisionId: z.string().min(1),
+  confidenceId: z.string().min(1),
   connectedFinancialAccountId: z.string().min(1),
   symbol: z.string().min(1),
   side: OrderPreviewSideSchema.nullable(),

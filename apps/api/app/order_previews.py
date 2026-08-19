@@ -42,6 +42,39 @@ def _allocation_pct(market_value: float, total_equity: float) -> float:
     return round((market_value / total_equity) * 100, 2)
 
 
+def _apply_policy_target(
+    strategy: SingleStockStrategyVersionResponse,
+    policy: StrategyPolicyResponse,
+    portfolio: PortfolioSnapshotResponse,
+) -> SingleStockStrategyVersionResponse:
+    target = policy.target
+    if portfolio.total_equity <= 0 or (
+        target.value is None
+        and target.range_min is None
+        and target.range_max is None
+    ):
+        return strategy
+    target_value = target.value
+    if target_value is None:
+        target_value = (
+            target.range_min
+            if target.range_max is None
+            else target.range_max
+            if target.range_min is None
+            else (target.range_min + target.range_max) / 2
+        )
+    target_allocation = min(
+        max(0, round(target_value / portfolio.total_equity * 100, 2)),
+        policy.position_size_by_symbol[strategy.universe_symbols[0]],
+    )
+    return strategy.model_copy(
+        update={
+            "target_stock_allocation_pct": target_allocation,
+            "target_cash_allocation_pct": round(100 - target_allocation, 2),
+        }
+    )
+
+
 def _gate(
     gate: Literal["decision", "confidence", "portfolio", "account", "cash", "asset"],
     reason_codes: list[str],
@@ -179,6 +212,7 @@ def build_paper_order_preview(
         policy_target=policy.target if policy else None,
         policy_exit_plan=policy.exit_plan if policy else [],
         decision_id=decision.decision_id,
+        confidence_id=decision.confidence_snapshot.confidence_id,
         connected_financial_account_id=connected_financial_account_id,
         symbol=symbol,
         side=side,
@@ -216,6 +250,7 @@ def sample_paper_order_preview(
         platform_account_id,
         connected_financial_account_id,
     )
+    strategy = _apply_policy_target(strategy, policy, portfolio)
     decision = build_single_stock_decision(
         platform_account_id=platform_account_id,
         strategy=strategy,

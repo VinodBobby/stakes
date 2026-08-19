@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -315,8 +316,25 @@ def build_strategy_version(
     request: CreateStrategyRequest,
 ) -> StrategyVersionResponse:
     if isinstance(request, CreateTwoStockStrategyRequest):
-        return build_two_stock_strategy_version(platform_account_id, request)
-    return build_single_stock_strategy_version(platform_account_id, request)
+        version = build_two_stock_strategy_version(platform_account_id, request)
+    else:
+        version = build_single_stock_strategy_version(platform_account_id, request)
+    slug = re.sub(r"[^a-z0-9]+", "-", request.name.lower()).strip("-")[:40]
+    strategy_id = f"{version.strategy_id}-{slug or 'strategy'}"
+    strategy_version_id = f"{strategy_id}-v1"
+    return version.model_copy(
+        update={
+            "strategy_id": strategy_id,
+            "strategy_version_id": strategy_version_id,
+            "latest_confidence": version.latest_confidence.model_copy(
+                update={
+                    "strategy_id": strategy_id,
+                    "strategy_version_id": strategy_version_id,
+                    "confidence_id": f"conf-{strategy_version_id}",
+                }
+            ),
+        }
+    )
 
 
 def sample_strategy_versions(

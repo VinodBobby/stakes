@@ -1547,7 +1547,7 @@ class ConfidenceEvidenceResponse(BaseModel):
 
 
 class StrategyConfidenceAssessmentResponse(BaseModel):
-    confidence_id: str
+    confidence_id: str = "UNKNOWN"
     platform_account_id: str
     strategy_id: str
     strategy_version_id: str
@@ -1589,6 +1589,7 @@ class SingleStockStrategyVersionResponse(BaseModel):
     max_stock_allocation_pct: float
     target_stock_allocation_pct: float
     target_cash_allocation_pct: float
+    policy_exit_plan: list[str] = Field(default_factory=list)
     entry_rule: StrategyRuleResponse
     exit_rule: StrategyRuleResponse
     rebalance_rule: StrategyRuleResponse
@@ -1612,6 +1613,7 @@ class TwoStockStrategyVersionResponse(BaseModel):
     cash_buffer_pct: float
     target_stock_allocations_pct: list[float]
     target_cash_allocation_pct: float
+    policy_exit_plan: list[str] = Field(default_factory=list)
     switch_rule: StrategyRuleResponse
     cash_defense_rule: StrategyRuleResponse
     rebalance_rule: StrategyRuleResponse
@@ -2025,6 +2027,7 @@ class PaperOrderPreviewResponse(BaseModel):
     policy_target: StrategyTargetResponse | None = None
     policy_exit_plan: list[str] = Field(default_factory=list)
     decision_id: str
+    confidence_id: str
     connected_financial_account_id: str
     symbol: str
     side: Literal["buy", "sell"] | None
@@ -2222,8 +2225,8 @@ class CreateDeploymentRequest(BaseModel):
     status: Literal["ready", "running", "paused"] = "ready"
     caps: DeploymentCapsResponse = Field(
         default_factory=lambda: DeploymentCapsResponse(
-            max_notional_per_order=50_000,
-            max_daily_notional=50_000,
+            max_notional_per_order=20_000,
+            max_daily_notional=20_000,
             max_daily_orders=1,
         )
     )

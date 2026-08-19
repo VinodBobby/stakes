@@ -48,6 +48,18 @@ class AutomationDeploymentRepository(Protocol):
 
     def record_tick_enqueued(self, tick: AutomationTick) -> None: ...
 
+    def strategy_execution_allowed(
+        self,
+        deployment: AutomationDeploymentRecord,
+    ) -> tuple[bool, str]: ...
+
+    def record_tick_blocked(
+        self,
+        deployment: AutomationDeploymentRecord,
+        now: datetime,
+        reason: str,
+    ) -> None: ...
+
 
 class RedisPushClient(Protocol):
     def rpush(self, name: str, value: str) -> object: ...
@@ -60,6 +72,7 @@ class MemoryAutomationDeploymentRepository:
     ) -> None:
         self.deployments = deployments or []
         self.events: dict[str, AutomationTick] = {}
+        self.blocked_events: list[dict[str, object]] = []
 
     def list_due_deployments(
         self,
@@ -76,6 +89,36 @@ class MemoryAutomationDeploymentRepository:
 
     def record_tick_enqueued(self, tick: AutomationTick) -> None:
         self.events[tick.event_id] = tick
+
+    def strategy_execution_allowed(
+        self,
+        deployment: AutomationDeploymentRecord,
+    ) -> tuple[bool, str]:
+        lifecycle = deployment.deployment_config.get("strategy_lifecycle")
+        execution_version = deployment.deployment_config.get(
+            "strategy_execution_version_id"
+        )
+        if lifecycle is None and execution_version is None:
+            return True, "LEGACY_DEPLOYMENT_POLICY_CONTEXT_UNAVAILABLE"
+        if lifecycle not in {"approved", "pilot", "active"}:
+            return False, "STRATEGY_LIFECYCLE_NOT_EXECUTABLE"
+        if execution_version != deployment.strategy_version_id:
+            return False, "STRATEGY_EXECUTION_VERSION_STALE"
+        return True, ""
+
+    def record_tick_blocked(
+        self,
+        deployment: AutomationDeploymentRecord,
+        now: datetime,
+        reason: str,
+    ) -> None:
+        self.blocked_events.append(
+            {
+                "deployment_id": deployment.id,
+                "reason": reason,
+                "blocked_at": now.astimezone(UTC).isoformat(),
+            }
+        )
 
 
 class PostgresAutomationDeploymentRepository:
@@ -161,6 +204,75 @@ class PostgresAutomationDeploymentRepository:
                     ),
                 )
 
+    def strategy_execution_allowed(
+        self,
+        deployment: AutomationDeploymentRecord,
+    ) -> tuple[bool, str]:
+        policy_version = deployment.deployment_config.get("strategy_policy_version")
+        if not isinstance(policy_version, int):
+            return False, "STRATEGY_POLICY_VERSION_REQUIRED"
+        strategy_id = _strategy_id_from_version_id(deployment.strategy_version_id)
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select lifecycle_status, policy->>'execution_version_id'
+                    from strategy_policy_versions
+                    where platform_account_id = %s
+                      and strategy_id = %s
+                      and policy_version = %s
+                    limit 1
+                    """,
+                    (deployment.platform_account_id, strategy_id, policy_version),
+                )
+                row = cursor.fetchone()
+        if row is None:
+            return False, "STRATEGY_POLICY_VERSION_NOT_FOUND"
+        lifecycle_status, execution_version_id = row
+        if lifecycle_status not in {"approved", "pilot", "active"}:
+            return False, "STRATEGY_LIFECYCLE_NOT_EXECUTABLE"
+        if execution_version_id != deployment.strategy_version_id:
+            return False, "STRATEGY_EXECUTION_VERSION_STALE"
+        return True, ""
+
+    def record_tick_blocked(
+        self,
+        deployment: AutomationDeploymentRecord,
+        now: datetime,
+        reason: str,
+    ) -> None:
+        tick_window = _tick_window(deployment.schedule, now)
+        event_id = f"evt-{_digest(f'{deployment.id}:{tick_window}:{reason}')}"
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into automation_events (
+                      id, platform_account_id, supabase_user_id,
+                      supabase_profile_id, automation_deployment_id,
+                      event_type, severity, payload
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s, %s)
+                    on conflict (id) do nothing
+                    """,
+                    (
+                        event_id,
+                        deployment.platform_account_id,
+                        deployment.supabase_user_id,
+                        deployment.supabase_profile_id,
+                        deployment.id,
+                        "automation_tick_blocked",
+                        "warning",
+                        Jsonb(
+                            {
+                                "strategy_version_id": deployment.strategy_version_id,
+                                "reason": reason,
+                                "blocked_at": now.astimezone(UTC).isoformat(),
+                            }
+                        ),
+                    ),
+                )
+
     def _connect(self) -> psycopg.Connection:
         return psycopg.connect(self.database_url, connect_timeout=2)
 
@@ -181,6 +293,10 @@ class AutomationScheduler:
         now = now or datetime.now(UTC)
         enqueued = 0
         for deployment in self.repository.list_due_deployments(now):
+            allowed, reason = self.repository.strategy_execution_allowed(deployment)
+            if not allowed:
+                self.repository.record_tick_blocked(deployment, now, reason)
+                continue
             tick = build_automation_tick(deployment, now, self.queue_name)
             if self.repository.tick_was_enqueued(tick.event_id):
                 continue
@@ -218,6 +334,9 @@ def build_automation_tick(
         "tick_window": tick_window,
         "trigger": "automation_scheduler",
     }
+    policy_version = deployment.deployment_config.get("strategy_policy_version")
+    if policy_version is not None:
+        payload["strategy_policy_version"] = policy_version
     job_payload = {
         "job_id": job_id,
         "job_name": "paper_execution",
@@ -277,6 +396,13 @@ def _schedule_slug(schedule: str) -> str:
 
 def _digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:16]
+
+
+def _strategy_id_from_version_id(strategy_version_id: str) -> str:
+    base_version = re.sub(r"-policy-v\d+$", "", strategy_version_id)
+    if "-v" not in base_version:
+        return base_version
+    return base_version.rsplit("-v", maxsplit=1)[0]
 
 
 def _optional_str(value: object) -> str | None:

@@ -32,7 +32,7 @@ class StrategyLifecycleTests(unittest.TestCase):
                 "target_range_max": 220,
                 "sentiment_triggers": ["thesis_invalidated"],
                 "condition_triggers": ["price_below_exit_average"],
-                "position_size_pct": 25,
+                "position_size_pct": 8,
                 "exit_plan": ["Exit when the thesis is invalidated."],
                 "owner_user_id": "spoofed-owner",
             },
@@ -52,7 +52,7 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(body["lifecycle"], "draft")
         self.assertEqual(body["symbols"], ["AAPL"])
         self.assertNotEqual(body["owner_user_id"], "spoofed-owner")
-        self.assertEqual(body["position_size_by_symbol"], {"AAPL": 25})
+        self.assertEqual(body["position_size_by_symbol"], {"AAPL": 8})
         self.assertEqual(body["cadence"], "long_term")
         self.assertEqual(
             body["target"],
@@ -120,7 +120,7 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(preview.status_code, 200)
         self.assertEqual(preview.json()["strategy_policy_version"], 1)
         self.assertEqual(
-            preview.json()["projected_allocation"]["target_allocation_pct"], 25
+            preview.json()["projected_allocation"]["target_allocation_pct"], 0.08
         )
 
     def test_target_and_exit_revisions_create_auditable_review_version(self) -> None:
@@ -200,7 +200,7 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(policy.json()["symbols"], ["AAPL", "MSFT"])
         self.assertEqual(policy.json()["cadence"], "weekly")
         self.assertEqual(
-            policy.json()["position_size_by_symbol"], {"AAPL": 50, "MSFT": 45}
+            policy.json()["position_size_by_symbol"], {"AAPL": 10, "MSFT": 10}
         )
 
     def test_running_deployment_requires_exact_policy_version(self) -> None:

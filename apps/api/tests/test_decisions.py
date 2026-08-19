@@ -43,8 +43,8 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(body["strategy_type"], "single_stock_vs_cash")
         self.assertEqual(body["action"], "BUY")
         self.assertEqual(body["current_stock_allocation_pct"], 0)
-        self.assertEqual(body["target_stock_allocation_pct"], 95)
-        self.assertEqual(body["drift_pct"], 95)
+        self.assertEqual(body["target_stock_allocation_pct"], 10)
+        self.assertEqual(body["drift_pct"], 10)
         self.assertEqual(body["risk_check_status"], "passed")
         self.assertTrue(body["order_intent_allowed"])
         self.assertIn("ENTRY_SIGNAL_ACTIVE", body["reason_codes"])
@@ -72,8 +72,8 @@ class DecisionTests(unittest.TestCase):
             [allocation["symbol"] for allocation in body["allocation_drift"]],
             ["AAPL", "MSFT", "CASH"],
         )
-        self.assertEqual(body["primary_target_allocation_pct"], 50)
-        self.assertEqual(body["secondary_target_allocation_pct"], 45)
+        self.assertEqual(body["primary_target_allocation_pct"], 10)
+        self.assertEqual(body["secondary_target_allocation_pct"], 10)
         self.assertIn("MULTI_STOCK_ORDER_PREVIEW_REQUIRED", body["reason_codes"])
         self.assertFalse(body["order_intent_allowed"])
 

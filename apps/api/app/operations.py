@@ -729,6 +729,24 @@ def create_automation_deployment(
             strategy_version_id=request.strategy_version_id,
             policy_version=request.strategy_policy_version,
         )
+        risk_policy = get_risk_policy(platform_account_id, store=store)
+        portfolio = get_current_portfolio(platform_account_id)
+        single_position_limit = (
+            portfolio.total_equity * risk_policy.max_single_position_pct / 100
+        )
+        strategy_allocation_limit = (
+            portfolio.total_equity * risk_policy.max_strategy_allocation_pct / 100
+        )
+        if request.caps.max_notional_per_order > single_position_limit:
+            raise HTTPException(
+                status_code=422,
+                detail="DEPLOYMENT_ORDER_CAP_EXCEEDS_ACCOUNT_POSITION_LIMIT",
+            )
+        if request.caps.max_daily_notional > strategy_allocation_limit:
+            raise HTTPException(
+                status_code=422,
+                detail="DEPLOYMENT_DAILY_CAP_EXCEEDS_ACCOUNT_ALLOCATION_LIMIT",
+            )
         strategy_policy_version = policy.policy_version
     account = get_platform_account(platform_account_id)
     deployment = DeploymentResponse(

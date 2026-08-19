@@ -52,7 +52,7 @@ class OrderPreviewTests(unittest.TestCase):
         self.assertFalse(preview.submitted)
         self.assertTrue(all(gate.status == "passed" for gate in preview.gates))
 
-    def test_endpoint_rejects_preview_when_cash_buffer_would_be_breached(
+    def test_endpoint_caps_sample_preview_to_account_risk_limits(
         self,
     ) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
@@ -63,9 +63,9 @@ class OrderPreviewTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
-        self.assertEqual(body["status"], "rejected")
+        self.assertEqual(body["status"], "approved")
         self.assertEqual(body["side"], "buy")
-        self.assertIn("INSUFFICIENT_CASH_AFTER_BUFFER", body["rejection_reasons"])
+        self.assertEqual(body["projected_allocation"]["target_allocation_pct"], 10)
         self.assertFalse(body["submitted"])
 
     def test_endpoint_rejects_preview_when_kill_switch_is_armed(self) -> None:

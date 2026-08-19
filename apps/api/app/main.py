@@ -227,12 +227,12 @@ from app.schwab import (
 )
 from app.strategies import (
     build_strategy_version,
-    sample_strategy_versions,
     validate_strategy_assets,
 )
 from app.strategy_lifecycle import (
     get_strategy_policy,
     list_strategy_policy_events,
+    list_strategy_versions,
     register_strategy_policy,
     revise_strategy_policy,
     transition_strategy_lifecycle,
@@ -1278,7 +1278,7 @@ def sync_connected_account(
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def strategies(platform_account_id: str) -> list[StrategyVersionResponse]:
-    return sample_strategy_versions(platform_account_id)
+    return list_strategy_versions(platform_account_id)
 
 
 @app.post(
