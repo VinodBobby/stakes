@@ -957,7 +957,7 @@ def backtest_strategy_definition(
         "strategy_version_id": policy.execution_version_id,
         "strategy_type": policy.strategy_type,
         "symbols": list(policy.symbols),
-        "execution_rules_applied": policy.owner_user_id != "system",
+        "execution_rules_applied": True,
         "position_size_by_symbol": dict(policy.position_size_by_symbol),
         "target_stock_allocation_pct": policy.position_size_by_symbol[
             policy.symbols[0]

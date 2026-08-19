@@ -309,6 +309,10 @@ def _portfolio_trade_notionals(
     return stock_notional, quantity, exit_notional
 
 
+def _primary_prices_are_invalid(bars: list[AlpacaBarRecord]) -> bool:
+    return any(not math.isfinite(bar.close) or bar.close <= 0 for bar in bars)
+
+
 def _turnover_pct(
     *,
     initial_capital: float,
@@ -384,9 +388,7 @@ def _strategy_trade_indices(
     bars: list[AlpacaBarRecord],
     strategy_definition: dict[str, object],
 ) -> tuple[int, int]:
-    if not strategy_definition or not strategy_definition.get(
-        "execution_rules_applied", True
-    ):
+    if not strategy_definition:
         return 0, len(bars) - 1
 
     closes = [bar.close for bar in bars]
@@ -504,6 +506,8 @@ def build_backtest_trades(
     *,
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
 ) -> list[BacktestTradeResponse]:
+    if "PRIMARY_PRICES_INVALID" in result.failure_cases:
+        return []
     bars = _bars_for_backtest(result, gateway=gateway)
     entry_index, exit_index = _strategy_trade_indices(
         bars,
@@ -572,6 +576,8 @@ def build_backtest_equity_curve(
     *,
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
 ) -> list[BacktestEquityCurvePointResponse]:
+    if "PRIMARY_PRICES_INVALID" in result.failure_cases:
+        return []
     bars = _bars_for_backtest(result, gateway=gateway)
     entry_index, exit_index = _strategy_trade_indices(
         bars,
@@ -646,6 +652,9 @@ def run_single_stock_backtest(
     )
     if len(bars) < 2:
         raise HTTPException(status_code=422, detail="BACKTEST_BARS_INSUFFICIENT")
+    primary_failure = (
+        "PRIMARY_PRICES_INVALID" if _primary_prices_are_invalid(bars) else None
+    )
     active_strategy_definition = strategy_definition or {}
     if (
         active_strategy_definition
@@ -674,7 +683,7 @@ def run_single_stock_backtest(
     benchmark_failure: str | None = None
     if len(benchmark_bars) < 2:
         benchmark_failure = "BENCHMARK_BARS_INSUFFICIENT"
-    elif any(bar.close <= 0 for bar in benchmark_bars):
+    elif any(not math.isfinite(bar.close) or bar.close <= 0 for bar in benchmark_bars):
         benchmark_failure = "BENCHMARK_PRICES_INVALID"
     elif {bar.timestamp for bar in bars} - {
         bar.timestamp for bar in benchmark_bars
@@ -691,39 +700,57 @@ def run_single_stock_backtest(
         )
     )
 
-    decision_counts, entry_index, exit_index = _decision_counts(
-        bars=bars,
-        strategy_definition=active_strategy_definition,
-    )
-    turnover_pct = _turnover_pct(
-        initial_capital=request.initial_capital,
-        bars=bars,
-        stock_allocation_pct=target_stock_allocation_pct,
-        entry_index=entry_index,
-        exit_index=exit_index,
-    )
-    portfolio_snapshots = _portfolio_equity_snapshots(
-        initial_capital=request.initial_capital,
-        bars=bars,
-        fees_pct=request.fees_pct,
-        slippage_pct=request.slippage_pct,
-        stock_allocation_pct=target_stock_allocation_pct,
-        entry_index=entry_index,
-        exit_index=exit_index,
-    )
-    portfolio_equity_values = [request.initial_capital]
-    portfolio_equity_values.extend(
-        equity for equity, _stock_value, _cash_value in portfolio_snapshots
-    )
-    total_return_pct = round(
-        ((portfolio_equity_values[-1] - request.initial_capital)
-         / request.initial_capital)
-        * 100,
-        2,
-    )
-    non_positive_equity = any(equity <= 0 for equity in portfolio_equity_values)
-    time_in_cash_pct = round((decision_counts.hold_cash / len(bars)) * 100, 2)
-    time_in_stock_pct = round(100 - time_in_cash_pct, 2)
+    if primary_failure:
+        decision_counts = BacktestDecisionCountsResponse(
+            buy=0,
+            hold_stock=0,
+            sell=0,
+            hold_cash=len(bars),
+            rebalance=0,
+            pause=0,
+        )
+        entry_index = 0
+        exit_index = len(bars) - 1
+        turnover_pct = 0.0
+        portfolio_equity_values = [request.initial_capital]
+        total_return_pct = 0.0
+        non_positive_equity = False
+        time_in_cash_pct = 100.0
+        time_in_stock_pct = 0.0
+    else:
+        decision_counts, entry_index, exit_index = _decision_counts(
+            bars=bars,
+            strategy_definition=active_strategy_definition,
+        )
+        turnover_pct = _turnover_pct(
+            initial_capital=request.initial_capital,
+            bars=bars,
+            stock_allocation_pct=target_stock_allocation_pct,
+            entry_index=entry_index,
+            exit_index=exit_index,
+        )
+        portfolio_snapshots = _portfolio_equity_snapshots(
+            initial_capital=request.initial_capital,
+            bars=bars,
+            fees_pct=request.fees_pct,
+            slippage_pct=request.slippage_pct,
+            stock_allocation_pct=target_stock_allocation_pct,
+            entry_index=entry_index,
+            exit_index=exit_index,
+        )
+        portfolio_equity_values = [request.initial_capital]
+        portfolio_equity_values.extend(
+            equity for equity, _stock_value, _cash_value in portfolio_snapshots
+        )
+        total_return_pct = round(
+            ((portfolio_equity_values[-1] - request.initial_capital)
+             / request.initial_capital)
+            * 100,
+            2,
+        )
+        non_positive_equity = any(equity <= 0 for equity in portfolio_equity_values)
+        time_in_cash_pct = round((decision_counts.hold_cash / len(bars)) * 100, 2)
+        time_in_stock_pct = round(100 - time_in_cash_pct, 2)
     strategy_metadata = (
         {
             "strategy_id": strategy_id,
@@ -733,10 +760,14 @@ def run_single_stock_backtest(
         else _strategy_metadata(request.strategy_version_id, symbol)
     )
     input_hash = _input_hash(platform_account_id, request)
-    failure_cases = [benchmark_failure] if benchmark_failure else []
+    failure_cases = [
+        failure for failure in (primary_failure, benchmark_failure) if failure
+    ]
     if non_positive_equity:
         failure_cases.append("PORTFOLIO_EQUITY_NON_POSITIVE")
-    missing_data_flags = [benchmark_failure] if benchmark_failure else []
+    missing_data_flags = [
+        failure for failure in (primary_failure, benchmark_failure) if failure
+    ]
     status = "failed" if failure_cases else "completed"
     entry_moving_average_days = active_strategy_definition.get(
         "entry_moving_average_days"

@@ -367,6 +367,9 @@ type Backtest = {
   limitations: string[];
   failureCases: string[];
   benchmarkDelta: string;
+  benchmarkReturnPct?: number | null;
+  targetStockAllocationPct?: number;
+  strategyDefinition?: Record<string, unknown>;
   timeInCash: string;
   decisionCounts: string;
   barCount: number;
@@ -2776,6 +2779,9 @@ function backtestFromApi(backtest: BacktestResult): Backtest {
     limitations: backtest.limitations,
     failureCases: backtest.failureCases,
     benchmarkDelta: "n/a",
+    benchmarkReturnPct: backtest.benchmarkReturnPct,
+    targetStockAllocationPct: backtest.targetStockAllocationPct,
+    strategyDefinition: backtest.strategyDefinition,
     timeInCash: formatPercent(backtest.timeInCashPct),
     decisionCounts: `${backtest.decisionCounts.buy} buy, ${backtest.decisionCounts.holdStock} hold, ${backtest.decisionCounts.sell} sell, ${backtest.decisionCounts.holdCash} cash`,
     barCount: backtest.barCount,
@@ -18483,6 +18489,14 @@ function BacktestDetailScreen({
               <dt>Benchmark delta</dt>
               <dd>{backtest.benchmarkDelta}</dd>
             </div>
+            <div>
+              <dt>Benchmark return</dt>
+              <dd>
+                {backtest.benchmarkReturnPct == null
+                  ? "n/a"
+                  : formatPercent(backtest.benchmarkReturnPct)}
+              </dd>
+            </div>
           </dl>
         </section>
 
@@ -18500,6 +18514,14 @@ function BacktestDetailScreen({
             <div>
               <dt>Bar count</dt>
               <dd>{backtest.barCount}</dd>
+            </div>
+            <div>
+              <dt>Target stock allocation</dt>
+              <dd>
+                {backtest.targetStockAllocationPct == null
+                  ? "n/a"
+                  : formatPercent(backtest.targetStockAllocationPct)}
+              </dd>
             </div>
             <div>
               <dt>Warning</dt>
@@ -18597,6 +18619,14 @@ function BacktestDetailScreen({
           <div>
             <dt>Request ID</dt>
             <dd>{backtest.requestId}</dd>
+          </div>
+          <div>
+            <dt>Bound strategy definition</dt>
+            <dd>
+              {backtest.strategyDefinition
+                ? JSON.stringify(backtest.strategyDefinition)
+                : "Not available"}
+            </dd>
           </div>
           <div>
             <dt>Missing data flags</dt>

@@ -56,6 +56,10 @@ class EvaluationScorecardTests(unittest.TestCase):
         )
         self.backtest = persisted_backtest.model_copy(
             update={
+                # Keep the approval fixture positive after system policies
+                # begin applying their stored moving-average rules.
+                "total_return_pct": 12.5,
+                "annualized_return_pct": 4.2,
                 "max_drawdown_pct": -8.4,
                 "benchmark_return_pct": 7.0,
                 # Keep the approval fixture within the configured turnover limit.
@@ -189,7 +193,7 @@ class EvaluationScorecardTests(unittest.TestCase):
             bars={
                 "AAPL": [
                     AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
-                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 80),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 100),
                     AlpacaBarRecord("AAPL", "2024-01-04T21:00:00Z", 1000),
                 ],
                 "SPY": [

@@ -12,6 +12,7 @@ from app.backtests import (
 )
 from app.main import app
 from app.schemas import CreateBacktestRequest
+from app.strategy_lifecycle import backtest_strategy_definition, get_strategy_policy
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
@@ -109,6 +110,44 @@ class BacktestTests(unittest.TestCase):
         )
         self.assertLess(result.turnover_pct, default_result.turnover_pct)
 
+    def test_system_policy_applies_stored_moving_average_rules(self) -> None:
+        policy = get_strategy_policy(self.platform_account_id, "strat-aapl-cash")
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 90),
+                    AlpacaBarRecord("AAPL", "2024-01-04T21:00:00Z", 95),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-03T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-04T21:00:00Z", 100),
+                ],
+            }
+        )
+
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id=policy.execution_version_id,
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-05",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+            strategy_id=policy.strategy_id,
+            strategy_name=policy.name,
+            strategy_definition=backtest_strategy_definition(policy),
+        )
+
+        trades = build_backtest_trades(result, gateway=gateway)
+
+        self.assertTrue(result.strategy_definition["execution_rules_applied"])
+        self.assertEqual(trades[1].executed_at, "2024-01-03T21:00:00Z")
+
     def test_list_prefers_persisted_result_over_matching_demo_fixture(self) -> None:
         store = MemoryBacktestStore()
         persisted_result = run_single_stock_backtest(
@@ -164,6 +203,40 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(result.completed_at, None)
         self.assertEqual(result.missing_data_flags, ["BENCHMARK_BARS_INSUFFICIENT"])
         self.assertEqual(result.failure_cases, ["BENCHMARK_BARS_INSUFFICIENT"])
+
+    def test_invalid_primary_prices_are_failed_without_trade_calculation(self) -> None:
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 0),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 105),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-03T21:00:00Z", 101),
+                ],
+            }
+        )
+
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-04",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+
+        self.assertEqual(result.status, "failed")
+        self.assertIsNone(result.completed_at)
+        self.assertEqual(result.failure_cases, ["PRIMARY_PRICES_INVALID"])
+        self.assertEqual(result.missing_data_flags, ["PRIMARY_PRICES_INVALID"])
+        self.assertEqual(build_backtest_trades(result, gateway=gateway), [])
+        self.assertEqual(build_backtest_equity_curve(result, gateway=gateway), [])
 
     def test_benchmark_must_cover_every_primary_bar(self) -> None:
         gateway = StaticAlpacaHistoricalBarsGateway(
