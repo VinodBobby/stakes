@@ -2920,6 +2920,10 @@ export default function Home() {
     setIsAccountDataLoading(true);
     setDataError("");
     try {
+      const connectedAccountRows = await stakesApi
+        .connectedAccounts(accountId, token)
+        .catch(() => [] as ConnectedAccountSummary[]);
+      const selectedConnectedAccountId = connectedAccountRows[0]?.id ?? null;
       const brokerIntegrationsRequest = stakesApi
         .brokerIntegrations(token)
         .catch(() => defaultBrokerIntegrationSetups);
@@ -2968,7 +2972,6 @@ export default function Home() {
       const [
         account,
         users,
-        connectedAccountRows,
         brokerIntegrationRows,
         predictionMarketIntegrationRows,
         predictionMarketSearchRows,
@@ -3002,7 +3005,6 @@ export default function Home() {
       ] = await Promise.all([
         stakesApi.platformAccount(accountId, token),
         stakesApi.platformAccountUsers(accountId, token),
-        stakesApi.connectedAccounts(accountId, token),
         brokerIntegrationsRequest,
         predictionMarketIntegrationsRequest,
         predictionMarketSearchRequest,
@@ -3017,7 +3019,11 @@ export default function Home() {
         predictionMarketSimulationRequest,
         predictionMarketWatchlistRequest,
         brokerCredentialsRequest,
-        stakesApi.currentPortfolio(accountId, token),
+        stakesApi.currentPortfolio(
+          accountId,
+          token,
+          selectedConnectedAccountId,
+        ),
         stakesApi.portfolioSnapshots(accountId, token),
         stakesApi.strategies(accountId, token),
         stakesApi.backtests(accountId, token),
@@ -3026,7 +3032,7 @@ export default function Home() {
         stakesApi.jobs(accountId, token),
         stakesApi.alerts(accountId, token),
         stakesApi.riskPolicy(accountId, token),
-        stakesApi.riskChecks(accountId, token),
+        stakesApi.riskChecks(accountId, token, selectedConnectedAccountId),
         stakesApi.providerRequests(accountId, token),
         stakesApi.settings(accountId, token),
         stakesApi.supportedStrategySymbols(accountId, token),

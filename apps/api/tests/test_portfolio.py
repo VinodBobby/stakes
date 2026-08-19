@@ -13,6 +13,7 @@ from app.main import app
 from app.portfolio import (
     MemoryPortfolioSnapshotStore,
     PortfolioPosition,
+    PostgresPortfolioSnapshotStore,
     build_portfolio_snapshot,
     get_current_portfolio,
     refresh_alpaca_portfolio,
@@ -328,6 +329,60 @@ class PortfolioTests(unittest.TestCase):
                 "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
                 "connected-account",
             )
+        )
+
+    def test_postgres_upsert_uses_sync_start_for_conflict_ordering(self) -> None:
+        class CursorStub:
+            def __init__(self) -> None:
+                self.executions: list[tuple[str, object]] = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def execute(self, statement: str, parameters: object) -> None:
+                self.executions.append((statement, parameters))
+
+        class ConnectionStub:
+            def __init__(self, cursor: CursorStub) -> None:
+                self.cursor_stub = cursor
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def cursor(self) -> CursorStub:
+                return self.cursor_stub
+
+        cursor = CursorStub()
+        connection = ConnectionStub(cursor)
+
+        class Store(PostgresPortfolioSnapshotStore):
+            def _connect(self):
+                return connection
+
+        snapshot = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-postgres-ordering",
+        )
+        Store("postgres://unused").upsert(
+            snapshot,
+            nickname="Alpaca Paper",
+            last_attempted_refresh_at=snapshot.sync_started_at or snapshot.as_of,
+            sync_error=None,
+        )
+
+        snapshot_statement, snapshot_parameters = cursor.executions[1]
+        self.assertIn("sync_started_at", snapshot_statement)
+        self.assertIn("portfolio_snapshots.sync_started_at", snapshot_statement)
+        self.assertIn("excluded.sync_started_at", snapshot_statement)
+        self.assertEqual(
+            snapshot_parameters["sync_started_at"],
+            datetime.fromisoformat(snapshot.sync_started_at.replace("Z", "+00:00")),
         )
 
     def test_slower_refresh_cannot_overwrite_newer_started_refresh(self) -> None:
@@ -770,6 +825,161 @@ class PortfolioTests(unittest.TestCase):
 
         build_gateway.assert_called_once_with(material)
         self.assertEqual(snapshot.provider_account_id, "provider-account-a")
+
+    def test_refresh_broker_credential_portfolio_preserves_alpaca_stale_data(
+        self,
+    ) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        material = BrokerCredentialSecretMaterial(
+            broker_credential_id="11111111-1111-1111-1111-111111111111",
+            connected_broker_account_id="cfa-scoped-alpaca",
+            provider="alpaca",
+            environment="paper",
+            provider_account_id="provider-account-a",
+            status="active",
+            is_default=True,
+            primary_key="paper-key",
+            secondary_secret="paper-secret",
+        )
+        seed_gateway = StaticAlpacaPortfolioGateway(
+            accounts={
+                "cfa-scoped-alpaca": AlpacaAccountRecord(
+                    account_id="provider-account-a",
+                    currency="USD",
+                    equity=100,
+                    cash=50,
+                    buying_power=50,
+                    status="ACTIVE",
+                )
+            },
+            positions={
+                "cfa-scoped-alpaca": [
+                    AlpacaPositionRecord(
+                        symbol="SPY",
+                        quantity=1,
+                        market_value=50,
+                        average_entry_price=50,
+                    )
+                ]
+            },
+        )
+        refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            material.connected_broker_account_id,
+            gateway=seed_gateway,
+            store=store,
+        )
+
+        class PartialGateway(StaticAlpacaPortfolioGateway):
+            def fetch_positions(
+                self,
+                connected_financial_account_id: str,
+                mode="paper",
+            ):
+                raise HTTPException(
+                    status_code=502,
+                    detail={"code": "ALPACA_POSITIONS_UNAVAILABLE"},
+                )
+
+            def fetch_orders(self, connected_financial_account_id: str, mode="paper"):
+                raise HTTPException(
+                    status_code=502,
+                    detail={"code": "ALPACA_ORDERS_UNAVAILABLE"},
+                )
+
+        with (
+            patch(
+                "app.portfolio.get_broker_credential_secret_material",
+                return_value=material,
+            ),
+            patch(
+                "app.portfolio.build_alpaca_portfolio_gateway",
+                return_value=PartialGateway(accounts=seed_gateway.accounts),
+            ),
+        ):
+            snapshot = refresh_broker_credential_portfolio(
+                PROFILE,
+                PROFILE.accessible_platform_account_ids[0],
+                material.broker_credential_id,
+                store=store,
+            )
+
+        self.assertEqual(snapshot.sync_status, "partial")
+        self.assertEqual(snapshot.holdings[0].data_status, "stale")
+        self.assertEqual(snapshot.sync_errors[0], "ALPACA_POSITIONS_UNAVAILABLE")
+
+    def test_schwab_sync_failure_persists_stale_snapshot(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+
+        class SuccessfulSchwabGateway:
+            def fetch_account_positions(self, *, access_token: str, account_hash: str):
+                return (
+                    SchwabAccountRecord(
+                        account_id="123456789",
+                        currency="USD",
+                        equity=100,
+                        cash=50,
+                        buying_power=50,
+                        status="MARGIN",
+                    ),
+                    [
+                        SchwabPositionRecord(
+                            symbol="SPY",
+                            quantity=1,
+                            market_value=50,
+                            average_entry_price=50,
+                        )
+                    ],
+                    ProviderRequestMetadataResponse(
+                        provider="SCHWAB",
+                        provider_environment="live",
+                        request_id="schwab-account-live-hash-ira",
+                        endpoint="/accounts/hash-ira",
+                        requested_at="2026-08-19T05:00:00Z",
+                        raw_payload_stored=False,
+                    ),
+                    [],
+                )
+
+        previous = refresh_schwab_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-schwab",
+            access_token="access-token",
+            account_hash="hash-ira",
+            gateway=SuccessfulSchwabGateway(),
+            store=store,
+        )
+
+        class FailedSchwabGateway:
+            def fetch_account_positions(self, *, access_token: str, account_hash: str):
+                raise HTTPException(
+                    status_code=502,
+                    detail={"code": "SCHWAB_PORTFOLIO_UNAVAILABLE"},
+                )
+
+        snapshot = refresh_schwab_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-schwab",
+            access_token="access-token",
+            account_hash="hash-ira",
+            gateway=FailedSchwabGateway(),
+            store=store,
+        )
+
+        self.assertEqual(snapshot.sync_status, "failed")
+        self.assertEqual(snapshot.freshness_status, "stale")
+        self.assertEqual(snapshot.sync_errors, ["SCHWAB_PORTFOLIO_UNAVAILABLE"])
+        self.assertEqual(
+            snapshot.last_successful_refresh_at,
+            previous.last_successful_refresh_at,
+        )
+        self.assertEqual(
+            store.get_snapshot(
+                PROFILE.accessible_platform_account_ids[0],
+                "cfa-schwab",
+            ).sync_status,
+            "failed",
+        )
 
     def test_refresh_broker_credential_rejects_provider_without_sync_adapter(
         self,

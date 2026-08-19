@@ -425,8 +425,14 @@ def default_portfolio_snapshot_store() -> PortfolioSnapshotRepository:
 
 
 class SchwabBrokerPortfolioSyncAdapter:
-    def __init__(self, *, gateway: SchwabPortfolioGateway | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        gateway: SchwabPortfolioGateway | None = None,
+        store: PortfolioSnapshotRepository | None = None,
+    ) -> None:
         self.gateway = gateway
+        self.store = store
 
     def refresh(
         self,
@@ -451,6 +457,7 @@ class SchwabBrokerPortfolioSyncAdapter:
             access_token=tokens.access_token,
             account_hash=material.provider_account_id,
             gateway=self.gateway,
+            store=self.store,
         )
 
 
@@ -706,14 +713,19 @@ def _orders_from_snapshot(
     ]
 
 
-def _sync_error_code(section: str, error: Exception) -> str:
+def _sync_error_code(
+    section: str,
+    error: Exception,
+    *,
+    provider: str = "ALPACA",
+) -> str:
     if isinstance(error, HTTPException):
         detail = error.detail
         if isinstance(detail, str) and detail.isupper():
             return detail
         if isinstance(detail, dict) and isinstance(detail.get("code"), str):
             return detail["code"]
-    return f"ALPACA_{section.upper()}_SYNC_FAILED"
+    return f"{provider}_{section.upper()}_SYNC_FAILED"
 
 
 def refresh_alpaca_portfolio(
@@ -897,11 +909,54 @@ def refresh_schwab_portfolio(
     store: PortfolioSnapshotRepository | None = None,
 ) -> PortfolioSnapshotResponse:
     sync_started_at = datetime.now(UTC)
-    adapter = gateway or SchwabPortfolioGateway()
-    account, positions, metadata, warnings = adapter.fetch_account_positions(
-        access_token=access_token,
-        account_hash=account_hash,
+    previous = (
+        store.get_snapshot(platform_account_id, connected_financial_account_id)
+        if store is not None
+        else None
     )
+    adapter = gateway or SchwabPortfolioGateway()
+    try:
+        account, positions, metadata, warnings = adapter.fetch_account_positions(
+            access_token=access_token,
+            account_hash=account_hash,
+        )
+    except Exception as error:
+        sync_error = _sync_error_code("portfolio", error, provider="SCHWAB")
+        snapshot = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id=connected_financial_account_id,
+            provider="Charles Schwab",
+            provider_environment="live_read_only",
+            total_equity=previous.total_equity if previous else 0,
+            cash_balance=previous.cash_balance if previous else 0,
+            currency=previous.currency if previous else "USD",
+            positions=_positions_from_snapshot(previous) if previous else [],
+            as_of=datetime.now(UTC),
+            sync_started_at=sync_started_at,
+            request_metadata=previous.request_metadata if previous else [],
+            extra_warnings=[sync_error],
+            source="schwab_account_sync",
+            provider_account_id=previous.provider_account_id if previous else None,
+            buying_power=previous.buying_power if previous else 0,
+            broker_capabilities=_portfolio_capabilities(
+                "Charles Schwab", "live_read_only"
+            ),
+            orders=_orders_from_snapshot(previous) if previous else [],
+            cash_data_status="stale" if previous else "missing",
+            sync_status="failed",
+            last_successful_refresh_at=(
+                previous.last_successful_refresh_at if previous else None
+            ),
+            sync_errors=[sync_error],
+        )
+        if store is not None:
+            store.upsert(
+                snapshot,
+                nickname="Charles Schwab",
+                last_attempted_refresh_at=snapshot.sync_started_at or snapshot.as_of,
+                sync_error=sync_error,
+            )
+        return snapshot
 
     snapshot = build_portfolio_snapshot(
         platform_account_id=platform_account_id,
@@ -993,6 +1048,7 @@ def _broker_portfolio_sync_adapter(
         ("alpaca", "paper"): AlpacaBrokerPortfolioSyncAdapter(store=store),
         ("schwab", "live"): SchwabBrokerPortfolioSyncAdapter(
             gateway=schwab_gateway,
+            store=store,
         )
     }
     return adapters.get((material.provider, material.environment))
