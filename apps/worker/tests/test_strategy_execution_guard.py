@@ -1,0 +1,94 @@
+import unittest
+from unittest.mock import patch
+
+from app.jobs import WorkerJobEnvelope
+from app.strategy_execution_guard import (
+    PostgresStrategyExecutionGuard,
+    StrategyExecutionBlockedError,
+)
+
+
+class StrategyExecutionGuardTests(unittest.TestCase):
+    def test_allows_current_active_paper_deployment_and_policy(self) -> None:
+        connection = FakeConnection(
+            [
+                ("strat-aapl-cash-v1", "paper", "active"),
+                (1, "approved", "strat-aapl-cash-v1"),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _envelope()
+            )
+
+        self.assertEqual(len(connection.cursor_instance.queries), 2)
+
+    def test_blocks_paused_deployment_before_policy_lookup(self) -> None:
+        connection = FakeConnection([("strat-aapl-cash-v1", "paper", "paused")])
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "AUTOMATION_DEPLOYMENT_NOT_EXECUTABLE",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _envelope()
+                )
+
+        self.assertEqual(len(connection.cursor_instance.queries), 1)
+
+
+def _envelope() -> WorkerJobEnvelope:
+    return WorkerJobEnvelope(
+        job_id="job-1",
+        job_name="paper_execution",
+        queue_name="stakes:paper_execution",
+        platform_account_id="platform-account-id",
+        requested_by_user_id="user-id",
+        trace_id="trace-id",
+        request_key="request-key",
+        payload={
+            "automation_deployment_id": "dep-1",
+            "strategy_version_id": "strat-aapl-cash-v1",
+            "strategy_policy_version": 1,
+        },
+    )
+
+
+class FakeConnection:
+    def __init__(self, rows: list[tuple[object, ...]]) -> None:
+        self.cursor_instance = FakeCursor(rows)
+
+    def __enter__(self) -> "FakeConnection":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def cursor(self) -> "FakeCursor":
+        return self.cursor_instance
+
+
+class FakeCursor:
+    def __init__(self, rows: list[tuple[object, ...]]) -> None:
+        self.rows = rows
+        self.queries: list[tuple[str, object]] = []
+
+    def __enter__(self) -> "FakeCursor":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def execute(self, query: str, params: object) -> None:
+        self.queries.append((query, params))
+
+    def fetchone(self) -> tuple[object, ...] | None:
+        return self.rows.pop(0) if self.rows else None

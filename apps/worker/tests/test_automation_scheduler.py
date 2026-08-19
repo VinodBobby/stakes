@@ -43,6 +43,7 @@ class AutomationSchedulerTests(unittest.TestCase):
                 "schedule": "daily market open",
                 "tick_window": "daily-market-open:2026-05-27",
                 "trigger": "automation_scheduler",
+                "strategy_policy_version": 1,
             },
         )
         self.assertEqual(len(repository.events), 1)
@@ -148,5 +149,11 @@ def _deployment(
             "max_daily_notional": 50_000,
             "max_daily_orders": 2,
         },
-        deployment_config=deployment_config or {},
+        deployment_config=deployment_config
+        if deployment_config is not None
+        else {
+            "strategy_lifecycle": "approved",
+            "strategy_execution_version_id": "strat-aapl-cash-v1",
+            "strategy_policy_version": 1,
+        },
     )

@@ -11,10 +11,12 @@ import psycopg
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
-from app.audit_events import record_audit_event
+from app.audit_events import _audit_event_row, _build_audit_event, record_audit_event
 from app.config import settings
 from app.schemas import (
+    AuditEventResponse,
     CreateStrategyRequest,
+    StrategyExecutionRulesResponse,
     StrategyLifecycleEventResponse,
     StrategyLifecycleStatus,
     StrategyLifecycleTransitionRequest,
@@ -69,6 +71,7 @@ class StrategyPolicyRepository(Protocol):
         self,
         policy: StrategyPolicyResponse,
         event: StrategyLifecycleEventResponse,
+        audit_event: AuditEventResponse | None = None,
     ) -> None: ...
 
 
@@ -124,6 +127,7 @@ class MemoryStrategyPolicyRepository:
         self,
         policy: StrategyPolicyResponse,
         event: StrategyLifecycleEventResponse,
+        audit_event: AuditEventResponse | None = None,
     ) -> None:
         self.upsert(policy)
         self._events[event.event_id] = event
@@ -264,6 +268,7 @@ class PostgresStrategyPolicyRepository:
         self,
         policy: StrategyPolicyResponse,
         event: StrategyLifecycleEventResponse,
+        audit_event: AuditEventResponse | None = None,
     ) -> None:
         with self._connect() as connection:
             with connection.cursor() as cursor:
@@ -291,6 +296,28 @@ class PostgresStrategyPolicyRepository:
                         policy.owner_user_id,
                     ),
                 )
+                if audit_event is not None:
+                    cursor.execute(
+                        """
+                        insert into audit_events (
+                          id, platform_account_id, supabase_user_id,
+                          supabase_profile_id, connected_broker_account_id,
+                          broker_credential_id, credential_source, event_type,
+                          actor_user_id, action, resource_type, resource_id,
+                          metadata, created_at
+                        )
+                        values (
+                          %(id)s, %(platform_account_id)s, %(supabase_user_id)s,
+                          %(supabase_profile_id)s, %(connected_broker_account_id)s,
+                          %(broker_credential_id)s, %(credential_source)s,
+                          %(event_type)s, %(actor_user_id)s, %(action)s,
+                          %(resource_type)s, %(resource_id)s, %(metadata)s,
+                          %(created_at)s
+                        )
+                        on conflict (id) do nothing
+                        """,
+                        _audit_event_row(audit_event),
+                    )
                 cursor.execute(
                     """
                     insert into strategy_policy_events (
@@ -374,6 +401,42 @@ def _validate_target_range(
             status_code=422,
             detail="TARGET_RANGE_MIN_EXCEEDS_MAX",
         )
+
+
+def _canonical_exit_plan(
+    strategy_type: str,
+    exit_plan: list[str],
+    default_exit_plan: list[str],
+) -> list[str]:
+    if not exit_plan:
+        return default_exit_plan
+    allowed = (
+        {"price_below_moving_average"}
+        if strategy_type == "single_stock_vs_cash"
+        else {"cash_defense_price_below_moving_average"}
+    )
+    if len(exit_plan) != 1 or exit_plan[0] not in allowed:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "EXIT_PLAN_NOT_COMPILABLE",
+                "allowed_conditions": sorted(allowed),
+            },
+        )
+    return [exit_plan[0]]
+
+
+def _policy_identity(policy: StrategyPolicyResponse) -> dict[str, object]:
+    return policy.model_dump(
+        mode="json",
+        exclude={
+            "lifecycle",
+            "execution_version_id",
+            "policy_version",
+            "approval_history",
+            "updated_at",
+        },
+    )
 
 
 def _risk_policy(platform_account_id: str):
@@ -473,29 +536,41 @@ def _save_event(
     policy: StrategyPolicyResponse,
     event: StrategyLifecycleEventResponse,
 ) -> None:
+    action_by_event = {
+        "created": "strategy.created",
+        "lifecycle_changed": "strategy.lifecycle_changed",
+        "policy_revised": "strategy.policy_revised",
+    }
+    reason_codes_by_event = {
+        "created": ["STRATEGY_VERSION_CREATED"],
+        "lifecycle_changed": [f"STRATEGY_LIFECYCLE_{event.to_lifecycle.upper()}"],
+        "policy_revised": ["STRATEGY_POLICY_VERSION_CREATED", *event.changed_fields],
+    }
+    action = action_by_event[event.event_type]
+    audit_event = _build_audit_event(
+        platform_account_id=policy.platform_account_id,
+        actor_type="system" if event.actor_user_id == "system" else "user",
+        actor_id=event.actor_user_id,
+        action=action,  # type: ignore[arg-type]
+        object_type="strategy",
+        object_id=event.event_id,
+        reason_codes=reason_codes_by_event[event.event_type],
+        occurred_at=event.created_at,
+    )
+    if isinstance(repository, PostgresStrategyPolicyRepository):
+        repository.save(policy, event, audit_event=audit_event)
+        return
     repository.save(policy, event)
-    if event.event_type == "lifecycle_changed":
-        record_audit_event(
-            platform_account_id=policy.platform_account_id,
-            actor_type="user",
-            actor_id=event.actor_user_id,
-            action="strategy.lifecycle_changed",
-            object_type="strategy",
-            object_id=event.event_id,
-            reason_codes=[f"STRATEGY_LIFECYCLE_{event.to_lifecycle.upper()}"],
-            occurred_at=event.created_at,
-        )
-    elif event.event_type == "policy_revised":
-        record_audit_event(
-            platform_account_id=policy.platform_account_id,
-            actor_type="user",
-            actor_id=event.actor_user_id,
-            action="strategy.policy_revised",
-            object_type="strategy",
-            object_id=event.event_id,
-            reason_codes=["STRATEGY_POLICY_VERSION_CREATED", *event.changed_fields],
-            occurred_at=event.created_at,
-        )
+    record_audit_event(
+        platform_account_id=policy.platform_account_id,
+        actor_type=audit_event.actor_type,
+        actor_id=audit_event.actor_id,
+        action=action,  # type: ignore[arg-type]
+        object_type="strategy",
+        object_id=event.event_id,
+        reason_codes=audit_event.reason_codes,
+        occurred_at=event.created_at,
+    )
 
 
 def _policy_from_version(
@@ -505,6 +580,7 @@ def _policy_from_version(
     thesis: str,
     cadence: str,
     review_date: str | None,
+    target_unit: str,
     target_value: float | None,
     target_range_min: float | None,
     target_range_max: float | None,
@@ -531,10 +607,13 @@ def _policy_from_version(
             position_size_pct = version.target_stock_allocation_pct
         else:
             position_size_pct = sum(version.target_stock_allocations_pct)
-    if not exit_plan:
-        exit_plan = (
-            [version.exit_rule.condition] if hasattr(version, "exit_rule") else []
-        )
+    if version.strategy_type == "single_stock_vs_cash":
+        default_exit_plan = [version.exit_rule.condition]
+    else:
+        default_exit_plan = [version.cash_defense_rule.condition]
+    exit_plan = _canonical_exit_plan(
+        version.strategy_type, exit_plan, default_exit_plan
+    )
     if version.strategy_type == "single_stock_vs_cash":
         position_size_by_symbol = {symbols[0]: position_size_pct}
     else:
@@ -554,9 +633,23 @@ def _policy_from_version(
         thesis=thesis,
         symbols=symbols,
         target=StrategyTargetResponse(
+            unit=target_unit,  # type: ignore[arg-type]
             value=target_value,
             range_min=target_range_min,
             range_max=target_range_max,
+        ),
+        execution_rules=(
+            StrategyExecutionRulesResponse(
+                entry=version.entry_rule,
+                exit=version.exit_rule,
+                rebalance=version.rebalance_rule,
+            )
+            if version.strategy_type == "single_stock_vs_cash"
+            else StrategyExecutionRulesResponse(
+                rebalance=version.rebalance_rule,
+                switch=version.switch_rule,
+                cash_defense=version.cash_defense_rule,
+            )
         ),
         review_date=review_date,
         triggers=StrategyTriggersResponse(
@@ -583,25 +676,13 @@ def register_strategy_policy(
     repository: StrategyPolicyRepository | None = None,
 ) -> StrategyPolicyResponse:
     active_repository = repository or default_strategy_policy_repository()
-    existing = active_repository.get(platform_account_id, version.strategy_id)
-    if existing is not None:
-        if (
-            existing.name != version.name
-            or existing.thesis != request.thesis
-            or existing.owner_user_id != owner_user_id
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="STRATEGY_ID_ALREADY_EXISTS_WITH_DIFFERENT_POLICY",
-            )
-        return existing
-
     policy = _policy_from_version(
         version,
         platform_account_id=platform_account_id,
         thesis=request.thesis,
         cadence=request.cadence,
         review_date=request.review_date,
+        target_unit=request.target_unit,
         target_value=request.target_value,
         target_range_min=request.target_range_min,
         target_range_max=request.target_range_max,
@@ -618,6 +699,14 @@ def register_strategy_policy(
         else policy
     )
     _enforce_policy_risk_limits(policy)
+    existing = active_repository.get(platform_account_id, version.strategy_id)
+    if existing is not None:
+        if _policy_identity(existing) != _policy_identity(policy):
+            raise HTTPException(
+                status_code=409,
+                detail="STRATEGY_ID_ALREADY_EXISTS_WITH_DIFFERENT_POLICY",
+            )
+        return existing
     event = _record_event(
         policy=policy,
         event_type="created",
@@ -657,6 +746,7 @@ def _sample_policy(
         thesis="Approved sample strategy for paper-only workflow.",
         cadence="long_term",
         review_date=None,
+        target_unit="price",
         target_value=None,
         target_range_min=None,
         target_range_max=None,
@@ -723,6 +813,9 @@ def strategy_for_execution(
     use_configured_symbols = policy.owner_user_id != "system"
     if policy.strategy_type == "single_stock_vs_cash":
         position_size = policy.position_size_by_symbol[policy.symbols[0]]
+        entry_rule = policy.execution_rules.entry
+        exit_rule = policy.execution_rules.exit
+        rebalance_rule = policy.execution_rules.rebalance
         strategy = build_single_stock_strategy_version(
             policy.platform_account_id,
             CreateSingleStockStrategyRequest(
@@ -731,6 +824,15 @@ def strategy_for_execution(
                 ai_generated=policy.owner_user_id == "system",
                 cash_buffer_pct=risk_policy.cash_buffer_pct,
                 max_stock_allocation_pct=position_size,
+                entry_moving_average_days=(
+                    entry_rule.moving_average_days if entry_rule else 50
+                ),
+                exit_moving_average_days=(
+                    exit_rule.moving_average_days if exit_rule else 50
+                ),
+                rebalance_drift_threshold_pct=(
+                    rebalance_rule.drift_threshold_pct or 5
+                ),
             ),
             use_configured_symbols=use_configured_symbols,
             lifecycle=policy.lifecycle,
@@ -743,6 +845,9 @@ def strategy_for_execution(
                 "target_stock_allocation_pct": position_size,
                 "target_cash_allocation_pct": round(100 - position_size, 2),
                 "policy_exit_plan": policy.exit_plan,
+                "entry_rule": entry_rule or strategy.entry_rule,
+                "exit_rule": exit_rule or strategy.exit_rule,
+                "rebalance_rule": rebalance_rule,
                 "risk_rules": [
                     *strategy.risk_rules,
                     "POLICY_POSITION_SIZE_CAP",
@@ -759,6 +864,9 @@ def strategy_for_execution(
         )
 
     allocations = [policy.position_size_by_symbol[symbol] for symbol in policy.symbols]
+    switch_rule = policy.execution_rules.switch
+    cash_defense_rule = policy.execution_rules.cash_defense
+    rebalance_rule = policy.execution_rules.rebalance
     strategy = build_two_stock_strategy_version(
         policy.platform_account_id,
         CreateTwoStockStrategyRequest(
@@ -767,6 +875,15 @@ def strategy_for_execution(
             cash_buffer_pct=risk_policy.cash_buffer_pct,
             target_stock_allocations_pct=allocations,
             target_cash_allocation_pct=round(100 - sum(allocations), 2),
+            relative_strength_lookback_days=(
+                switch_rule.lookback_days if switch_rule else 63
+            ),
+            cash_defense_moving_average_days=(
+                cash_defense_rule.moving_average_days
+                if cash_defense_rule
+                else 100
+            ),
+            rebalance_drift_threshold_pct=rebalance_rule.drift_threshold_pct or 5,
         ),
         use_configured_symbols=use_configured_symbols,
         lifecycle=policy.lifecycle,
@@ -777,6 +894,9 @@ def strategy_for_execution(
             "strategy_version_id": policy.execution_version_id,
             "version": policy.execution_version_id.rsplit("-", maxsplit=1)[-1],
             "policy_exit_plan": policy.exit_plan,
+            "switch_rule": switch_rule or strategy.switch_rule,
+            "cash_defense_rule": cash_defense_rule or strategy.cash_defense_rule,
+            "rebalance_rule": rebalance_rule,
             "latest_confidence": strategy.latest_confidence.model_copy(
                 update={
                     "strategy_id": policy.strategy_id,
@@ -903,6 +1023,7 @@ def revise_strategy_policy(
     changed_fields = [
         field
         for field in (
+            "target_unit",
             "target_value",
             "target_range_min",
             "target_range_max",
@@ -920,6 +1041,11 @@ def revise_strategy_policy(
         request.target_value
         if "target_value" in request.model_fields_set
         else policy.target.value
+    )
+    target_unit = (
+        request.target_unit
+        if "target_unit" in request.model_fields_set
+        else policy.target.unit
     )
     target_range_min = (
         request.target_range_min
@@ -953,19 +1079,34 @@ def revise_strategy_policy(
         else policy.lifecycle
     )
     next_version = policy.policy_version + 1
+    default_exit_plan = (
+        [policy.execution_rules.exit.condition]
+        if policy.strategy_type == "single_stock_vs_cash"
+        and policy.execution_rules.exit is not None
+        else [policy.execution_rules.cash_defense.condition]
+        if policy.execution_rules.cash_defense is not None
+        else []
+    )
+    requested_exit_plan = (
+        request.exit_plan
+        if "exit_plan" in request.model_fields_set and request.exit_plan
+        else []
+    )
+    next_exit_plan = _canonical_exit_plan(
+        policy.strategy_type, requested_exit_plan, default_exit_plan
+    )
     updated_base = policy.model_copy(
         update={
             "lifecycle": new_lifecycle,
             "target": StrategyTargetResponse(
+                unit=target_unit,  # type: ignore[arg-type]
                 value=target_value,
                 range_min=target_range_min,
                 range_max=target_range_max,
             ),
-            "exit_plan": (
-                request.exit_plan or []
-                if "exit_plan" in request.model_fields_set
-                else policy.exit_plan
-            ),
+            "exit_plan": next_exit_plan
+            if "exit_plan" in request.model_fields_set
+            else policy.exit_plan,
             "execution_version_id": (
                 f"{policy.strategy_version_id}-policy-v{next_version}"
             ),

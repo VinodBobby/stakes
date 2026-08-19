@@ -194,6 +194,7 @@ export const CreateSingleStockStrategyRequestSchema = z.object({
   thesis: z.string().min(1).max(2000).default("Strategy thesis pending."),
   cadence: z.enum(["long_term", "daily", "weekly"]).default("long_term"),
   reviewDate: z.string().max(32).nullable().optional(),
+  targetUnit: z.enum(["price", "portfolio_value"]).default("price"),
   targetValue: z.number().nonnegative().nullable().optional(),
   targetRangeMin: z.number().nonnegative().nullable().optional(),
   targetRangeMax: z.number().nonnegative().nullable().optional(),
@@ -224,6 +225,7 @@ export const CreateTwoStockStrategyRequestSchema = z
     thesis: z.string().min(1).max(2000).default("Strategy thesis pending."),
     cadence: z.enum(["long_term", "daily", "weekly"]).default("long_term"),
     reviewDate: z.string().max(32).nullable().optional(),
+    targetUnit: z.enum(["price", "portfolio_value"]).default("price"),
     targetValue: z.number().nonnegative().nullable().optional(),
     targetRangeMin: z.number().nonnegative().nullable().optional(),
     targetRangeMax: z.number().nonnegative().nullable().optional(),
@@ -1987,9 +1989,17 @@ export const StrategyPolicySchema = z.object({
   thesis: z.string().min(1),
   symbols: z.array(z.string().min(1)).min(1).max(2),
   target: z.object({
+    unit: z.enum(["price", "portfolio_value"]),
     value: z.number().nonnegative().nullable(),
     rangeMin: z.number().nonnegative().nullable(),
     rangeMax: z.number().nonnegative().nullable(),
+  }),
+  executionRules: z.object({
+    entry: StrategyRuleSchema.nullable(),
+    exit: StrategyRuleSchema.nullable(),
+    rebalance: StrategyRuleSchema,
+    switch: StrategyRuleSchema.nullable(),
+    cashDefense: StrategyRuleSchema.nullable(),
   }),
   reviewDate: z.string().nullable(),
   triggers: z.object({
@@ -2024,6 +2034,7 @@ export const StrategyPolicySchema = z.object({
 export type StrategyPolicy = z.infer<typeof StrategyPolicySchema>;
 
 export const StrategyPolicyRevisionRequestSchema = z.object({
+  targetUnit: z.enum(["price", "portfolio_value"]).nullable().optional(),
   targetValue: z.number().nonnegative().nullable().optional(),
   targetRangeMin: z.number().nonnegative().nullable().optional(),
   targetRangeMax: z.number().nonnegative().nullable().optional(),

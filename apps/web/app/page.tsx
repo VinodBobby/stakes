@@ -314,6 +314,7 @@ type SingleStockBuilderInput = {
   thesis: string;
   cadence: "long_term" | "daily" | "weekly";
   reviewDate: string | null;
+  targetUnit: "price" | "portfolio_value";
   targetRangeMin: number | null;
   targetRangeMax: number | null;
   sentimentTriggers: string[];
@@ -337,6 +338,7 @@ type TwoStockBuilderInput = {
   thesis: string;
   cadence: "long_term" | "daily" | "weekly";
   reviewDate: string | null;
+  targetUnit: "price" | "portfolio_value";
   targetRangeMin: number | null;
   targetRangeMax: number | null;
   sentimentTriggers: string[];
@@ -3970,6 +3972,7 @@ export default function Home() {
           thesis: input.thesis,
           cadence: input.cadence,
           reviewDate: input.reviewDate,
+          targetUnit: input.targetUnit,
           targetRangeMin: input.targetRangeMin,
           targetRangeMax: input.targetRangeMax,
           sentimentTriggers: input.sentimentTriggers,
@@ -4014,6 +4017,7 @@ export default function Home() {
           thesis: input.thesis,
           cadence: input.cadence,
           reviewDate: input.reviewDate,
+          targetUnit: input.targetUnit,
           targetRangeMin: input.targetRangeMin,
           targetRangeMax: input.targetRangeMax,
           sentimentTriggers: input.sentimentTriggers,
@@ -9036,6 +9040,7 @@ function StrategyRegistryScreen({
     thesis: "Hold the core position while the trend remains intact.",
     cadence: "long_term" as const,
     reviewDate: "2026-12-31",
+    targetUnit: "price" as const,
     targetRangeMin: "180",
     targetRangeMax: "220",
     sentimentTriggers: "thesis_invalidated",
@@ -9058,6 +9063,7 @@ function StrategyRegistryScreen({
     thesis: "Rotate between the stronger stock while cash defense remains intact.",
     cadence: "weekly" as const,
     reviewDate: "2026-12-31",
+    targetUnit: "price" as const,
     targetRangeMin: "180",
     targetRangeMax: "220",
     sentimentTriggers: "relative_strength_invalidated",
@@ -9255,6 +9261,7 @@ function StrategyRegistryScreen({
       thesis: singleBuilder.thesis,
       cadence: singleBuilder.cadence,
       reviewDate: singleBuilder.reviewDate || null,
+      targetUnit: singleBuilder.targetUnit,
       targetRangeMin: Number(singleBuilder.targetRangeMin),
       targetRangeMax: Number(singleBuilder.targetRangeMax),
       sentimentTriggers: singleBuilder.sentimentTriggers.split(",").map((value) => value.trim()).filter(Boolean),
@@ -9331,6 +9338,7 @@ function StrategyRegistryScreen({
       thesis: twoBuilder.thesis,
       cadence: twoBuilder.cadence,
       reviewDate: twoBuilder.reviewDate || null,
+      targetUnit: twoBuilder.targetUnit,
       targetRangeMin: Number(twoBuilder.targetRangeMin),
       targetRangeMax: Number(twoBuilder.targetRangeMax),
       sentimentTriggers: twoBuilder.sentimentTriggers.split(",").map((value) => value.trim()).filter(Boolean),
@@ -9425,6 +9433,16 @@ function StrategyRegistryScreen({
               onChange={(event) => updateSingleBuilder("reviewDate", event.target.value)}
               value={singleBuilder.reviewDate}
             />
+          </label>
+          <label>
+            <span>Target unit</span>
+            <select
+              onChange={(event) => updateSingleBuilder("targetUnit", event.target.value)}
+              value={singleBuilder.targetUnit}
+            >
+              <option value="price">Share price</option>
+              <option value="portfolio_value">Portfolio value</option>
+            </select>
           </label>
           <label>
             <span>Position size %</span>
@@ -9750,6 +9768,10 @@ function StrategyRegistryScreen({
                       ? "Not set"
                       : formatPercent(selectedPolicy.positionSizePct)}
                   </dd>
+                </div>
+                <div>
+                  <dt>Target unit</dt>
+                  <dd>{selectedPolicy.target.unit}</dd>
                 </div>
                 <div>
                   <dt>Exit plan</dt>
@@ -15118,6 +15140,7 @@ function ResearchManagementScreen({
     thesis: "Hold the core position while the trend remains intact.",
     cadence: "long_term" as const,
     reviewDate: "2026-12-31",
+    targetUnit: "price" as const,
     targetRangeMin: "180",
     targetRangeMax: "220",
     sentimentTriggers: "thesis_invalidated",
@@ -15140,6 +15163,7 @@ function ResearchManagementScreen({
     thesis: "Rotate between the stronger stock while cash defense remains intact.",
     cadence: "weekly" as const,
     reviewDate: "2026-12-31",
+    targetUnit: "price" as const,
     targetRangeMin: "180",
     targetRangeMax: "220",
     sentimentTriggers: "relative_strength_invalidated",
@@ -15416,6 +15440,7 @@ function ResearchManagementScreen({
       thesis: singleBuilder.thesis,
       cadence: singleBuilder.cadence,
       reviewDate: singleBuilder.reviewDate || null,
+      targetUnit: singleBuilder.targetUnit,
       targetRangeMin: Number(singleBuilder.targetRangeMin),
       targetRangeMax: Number(singleBuilder.targetRangeMax),
       sentimentTriggers: singleBuilder.sentimentTriggers
@@ -15494,6 +15519,7 @@ function ResearchManagementScreen({
       thesis: twoBuilder.thesis,
       cadence: twoBuilder.cadence,
       reviewDate: twoBuilder.reviewDate || null,
+      targetUnit: twoBuilder.targetUnit,
       targetRangeMin: Number(twoBuilder.targetRangeMin),
       targetRangeMax: Number(twoBuilder.targetRangeMax),
       sentimentTriggers: twoBuilder.sentimentTriggers
@@ -16170,6 +16196,7 @@ function StrategyBuilderScreen({
     thesis: "Hold the core position while the trend remains intact.",
     cadence: "long_term" as const,
     reviewDate: "2026-12-31",
+    targetUnit: "price" as const,
     targetRangeMin: "180",
     targetRangeMax: "220",
     sentimentTriggers: "thesis_invalidated",
@@ -16192,6 +16219,7 @@ function StrategyBuilderScreen({
     thesis: "Rotate between the stronger stock while cash defense remains intact.",
     cadence: "weekly" as const,
     reviewDate: "2026-12-31",
+    targetUnit: "price" as const,
     targetRangeMin: "180",
     targetRangeMax: "220",
     sentimentTriggers: "relative_strength_invalidated",
@@ -16403,6 +16431,7 @@ function StrategyBuilderScreen({
       thesis: singleBuilder.thesis,
       cadence: singleBuilder.cadence,
       reviewDate: singleBuilder.reviewDate || null,
+      targetUnit: singleBuilder.targetUnit,
       targetRangeMin: Number(singleBuilder.targetRangeMin),
       targetRangeMax: Number(singleBuilder.targetRangeMax),
       sentimentTriggers: singleBuilder.sentimentTriggers
@@ -16468,6 +16497,7 @@ function StrategyBuilderScreen({
       thesis: twoBuilder.thesis,
       cadence: twoBuilder.cadence,
       reviewDate: twoBuilder.reviewDate || null,
+      targetUnit: twoBuilder.targetUnit,
       targetRangeMin: Number(twoBuilder.targetRangeMin),
       targetRangeMax: Number(twoBuilder.targetRangeMax),
       sentimentTriggers: twoBuilder.sentimentTriggers

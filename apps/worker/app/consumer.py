@@ -17,6 +17,10 @@ from app.jobs import (
     worker_job_retry_payload,
 )
 from app.kill_switch import KillSwitchActiveError, KillSwitchGuard
+from app.strategy_execution_guard import (
+    StrategyExecutionBlockedError,
+    StrategyExecutionGuard,
+)
 from app.trade_calls import (
     VerifiedTradeCallPayloadError,
     build_verified_trade_call_job_result,
@@ -59,6 +63,7 @@ class RedisQueueConsumer:
         lock_ttl_seconds: int = 300,
         job_store: WorkerJobStore | None = None,
         kill_switch_guard: KillSwitchGuard | None = None,
+        strategy_execution_guard: StrategyExecutionGuard | None = None,
         dead_letter_queue: str = "stakes:dead_letter",
         logger: logging.Logger | None = None,
     ) -> None:
@@ -73,6 +78,7 @@ class RedisQueueConsumer:
         self.lock_ttl_seconds = lock_ttl_seconds
         self.job_store = job_store
         self.kill_switch_guard = kill_switch_guard
+        self.strategy_execution_guard = strategy_execution_guard
         self.dead_letter_queue = dead_letter_queue
         self.logger = logger or logging.getLogger(__name__)
 
@@ -139,6 +145,7 @@ class RedisQueueConsumer:
                 attempt,
             )
             self._enforce_kill_switch(envelope)
+            self._enforce_strategy_execution(envelope)
             result = handler(envelope)
             if self.job_store is not None:
                 self.job_store.succeed(envelope, result=result)
@@ -237,6 +244,7 @@ class RedisQueueConsumer:
         attempts = envelope.attempts + 1
         final = (
             isinstance(error, KillSwitchActiveError)
+            or isinstance(error, StrategyExecutionBlockedError)
             or isinstance(error, VerifiedTradeCallPayloadError)
             or attempts >= self.max_attempts
         )
@@ -290,6 +298,13 @@ class RedisQueueConsumer:
         if envelope.job_name != "paper_execution" or self.kill_switch_guard is None:
             return
         self.kill_switch_guard.ensure_not_armed(envelope.platform_account_id)
+
+    def _enforce_strategy_execution(self, envelope: WorkerJobEnvelope) -> None:
+        if envelope.job_name != "paper_execution":
+            return
+        if self.strategy_execution_guard is None:
+            raise StrategyExecutionBlockedError("STRATEGY_EXECUTION_GUARD_REQUIRED")
+        self.strategy_execution_guard.ensure_allowed(envelope)
 
 
 def default_job_handlers(logger: logging.Logger) -> dict[JobName, JobHandler]:

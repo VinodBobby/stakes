@@ -98,8 +98,8 @@ class MemoryAutomationDeploymentRepository:
         execution_version = deployment.deployment_config.get(
             "strategy_execution_version_id"
         )
-        if lifecycle is None and execution_version is None:
-            return True, "LEGACY_DEPLOYMENT_POLICY_CONTEXT_UNAVAILABLE"
+        if lifecycle is None or execution_version is None:
+            return False, "STRATEGY_POLICY_CONTEXT_REQUIRED"
         if lifecycle not in {"approved", "pilot", "active"}:
             return False, "STRATEGY_LIFECYCLE_NOT_EXECUTABLE"
         if execution_version != deployment.strategy_version_id:
@@ -216,19 +216,22 @@ class PostgresAutomationDeploymentRepository:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    select lifecycle_status, policy->>'execution_version_id'
+                    select policy_version, lifecycle_status,
+                           policy->>'execution_version_id'
                     from strategy_policy_versions
                     where platform_account_id = %s
                       and strategy_id = %s
-                      and policy_version = %s
+                    order by policy_version desc
                     limit 1
                     """,
-                    (deployment.platform_account_id, strategy_id, policy_version),
+                    (deployment.platform_account_id, strategy_id),
                 )
                 row = cursor.fetchone()
         if row is None:
             return False, "STRATEGY_POLICY_VERSION_NOT_FOUND"
-        lifecycle_status, execution_version_id = row
+        latest_policy_version, lifecycle_status, execution_version_id = row
+        if latest_policy_version != policy_version:
+            return False, "STRATEGY_POLICY_VERSION_STALE"
         if lifecycle_status not in {"approved", "pilot", "active"}:
             return False, "STRATEGY_LIFECYCLE_NOT_EXECUTABLE"
         if execution_version_id != deployment.strategy_version_id:

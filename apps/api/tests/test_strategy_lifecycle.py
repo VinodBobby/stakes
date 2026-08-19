@@ -30,10 +30,13 @@ class StrategyLifecycleTests(unittest.TestCase):
                 "review_date": "2026-12-31",
                 "target_range_min": 180,
                 "target_range_max": 220,
+                "entry_moving_average_days": 21,
+                "exit_moving_average_days": 34,
+                "rebalance_drift_threshold_pct": 7,
                 "sentiment_triggers": ["thesis_invalidated"],
                 "condition_triggers": ["price_below_exit_average"],
                 "position_size_pct": 8,
-                "exit_plan": ["Exit when the thesis is invalidated."],
+                "exit_plan": ["price_below_moving_average"],
                 "owner_user_id": "spoofed-owner",
             },
         )
@@ -56,9 +59,20 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(body["cadence"], "long_term")
         self.assertEqual(
             body["target"],
-            {"value": None, "range_min": 180, "range_max": 220},
+            {"unit": "price", "value": None, "range_min": 180, "range_max": 220},
+        )
+        self.assertEqual(body["execution_rules"]["entry"]["moving_average_days"], 21)
+        self.assertEqual(body["execution_rules"]["exit"]["moving_average_days"], 34)
+        self.assertEqual(
+            body["execution_rules"]["rebalance"]["drift_threshold_pct"], 7
         )
         self.assertEqual(body["approval_history"][0]["event_type"], "created")
+        audit = self.client.get(
+            f"/accounts/{ACCOUNT_ID}/audit-events",
+            params={"action": "strategy.created"},
+        )
+        self.assertEqual(audit.status_code, 200)
+        self.assertEqual(len(audit.json()), 1)
 
     def test_execution_is_blocked_until_review_and_approval(self) -> None:
         strategy = self._create_strategy()
@@ -120,7 +134,7 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(preview.status_code, 200)
         self.assertEqual(preview.json()["strategy_policy_version"], 1)
         self.assertEqual(
-            preview.json()["projected_allocation"]["target_allocation_pct"], 0.08
+            preview.json()["projected_allocation"]["target_allocation_pct"], 8
         )
 
     def test_target_and_exit_revisions_create_auditable_review_version(self) -> None:
@@ -151,7 +165,7 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(body["policy_version"], 2)
         self.assertEqual(body["lifecycle"], "review")
         self.assertEqual(body["target"]["range_min"], 190)
-        self.assertEqual(body["exit_plan"], [])
+        self.assertEqual(body["exit_plan"], ["price_below_moving_average"])
         self.assertTrue(
             all(
                 event["event_id"]
@@ -201,6 +215,41 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(policy.json()["cadence"], "weekly")
         self.assertEqual(
             policy.json()["position_size_by_symbol"], {"AAPL": 10, "MSFT": 10}
+        )
+
+    def test_unknown_exit_plan_is_rejected(self) -> None:
+        response = self.client.post(
+            f"/accounts/{ACCOUNT_ID}/strategies",
+            json={
+                "name": "AAPL Unknown Exit",
+                "symbol": "AAPL",
+                "cash_buffer_pct": 5,
+                "max_stock_allocation_pct": 80,
+                "exit_plan": ["Exit when the thesis is invalidated."],
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"]["code"], "EXIT_PLAN_NOT_COMPILABLE")
+
+    def test_duplicate_strategy_id_rejects_different_policy(self) -> None:
+        self._create_strategy()
+        response = self.client.post(
+            f"/accounts/{ACCOUNT_ID}/strategies",
+            json={
+                "name": "AAPL Core Thesis",
+                "symbol": "AAPL",
+                "cash_buffer_pct": 5,
+                "max_stock_allocation_pct": 80,
+                "entry_moving_average_days": 22,
+                "exit_plan": ["price_below_moving_average"],
+            },
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.json()["detail"],
+            "STRATEGY_ID_ALREADY_EXISTS_WITH_DIFFERENT_POLICY",
         )
 
     def test_running_deployment_requires_exact_policy_version(self) -> None:

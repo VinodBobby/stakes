@@ -38,10 +38,12 @@ def _policy_exit_signal_enabled(
 ) -> bool:
     if not policy_exit_plan:
         return True
-    plan_text = " ".join(policy_exit_plan).lower()
-    if two_stock:
-        return "cash_defense" in plan_text or "price_below" in plan_text
-    return "moving_average" in plan_text or "price_below" in plan_text
+    expected = (
+        "cash_defense_price_below_moving_average"
+        if two_stock
+        else "price_below_moving_average"
+    )
+    return policy_exit_plan == [expected]
 
 
 def _timestamp() -> str:

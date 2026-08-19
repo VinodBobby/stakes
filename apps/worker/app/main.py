@@ -14,6 +14,7 @@ from app.health import check_worker_readiness
 from app.job_store import PostgresWorkerJobStore
 from app.jobs import supported_queue_names
 from app.kill_switch import SupabaseKillSwitchGuard
+from app.strategy_execution_guard import PostgresStrategyExecutionGuard
 
 logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger(settings.app_name)
@@ -45,6 +46,9 @@ def main() -> None:
             supabase_url=settings.supabase_url,
             service_role_key=settings.supabase_service_role_key,
             timeout_seconds=settings.supabase_timeout_seconds,
+        ),
+        strategy_execution_guard=PostgresStrategyExecutionGuard(
+            settings.database_url,
         ),
         logger=logger,
     )

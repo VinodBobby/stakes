@@ -1384,6 +1384,7 @@ class StrategyPolicyFields(BaseModel):
     )
     cadence: Literal["long_term", "daily", "weekly"] = "long_term"
     review_date: str | None = Field(default=None, max_length=32)
+    target_unit: Literal["price", "portfolio_value"] = "price"
     target_value: float | None = Field(default=None, ge=0)
     target_range_min: float | None = Field(default=None, ge=0)
     target_range_max: float | None = Field(default=None, ge=0)
@@ -1460,7 +1461,16 @@ class StrategyRuleResponse(BaseModel):
     drift_threshold_pct: float | None = None
 
 
+class StrategyExecutionRulesResponse(BaseModel):
+    entry: StrategyRuleResponse | None = None
+    exit: StrategyRuleResponse | None = None
+    rebalance: StrategyRuleResponse
+    switch: StrategyRuleResponse | None = None
+    cash_defense: StrategyRuleResponse | None = None
+
+
 class StrategyTargetResponse(BaseModel):
+    unit: Literal["price", "portfolio_value"]
     value: float | None
     range_min: float | None
     range_max: float | None
@@ -1502,6 +1512,7 @@ class StrategyPolicyResponse(BaseModel):
     thesis: str
     symbols: list[str] = Field(min_length=1, max_length=2)
     target: StrategyTargetResponse
+    execution_rules: StrategyExecutionRulesResponse
     review_date: str | None
     triggers: StrategyTriggersResponse
     position_size_pct: float | None
@@ -1518,6 +1529,7 @@ class StrategyPolicyRevisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     target_value: float | None = Field(default=None, ge=0)
+    target_unit: Literal["price", "portfolio_value"] | None = None
     target_range_min: float | None = Field(default=None, ge=0)
     target_range_max: float | None = Field(default=None, ge=0)
     exit_plan: list[str] | None = Field(default=None, max_length=12)

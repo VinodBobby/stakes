@@ -48,6 +48,8 @@ def _apply_policy_target(
     portfolio: PortfolioSnapshotResponse,
 ) -> SingleStockStrategyVersionResponse:
     target = policy.target
+    if target.unit != "portfolio_value":
+        return strategy
     if portfolio.total_equity <= 0 or (
         target.value is None
         and target.range_min is None
