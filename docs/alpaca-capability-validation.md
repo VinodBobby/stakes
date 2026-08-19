@@ -29,11 +29,14 @@ cd apps/api
 
 The target command requires `ALPACA_PAPER_API_KEY` and
 `ALPACA_PAPER_API_SECRET`, and it only permits the official
-`https://paper-api.alpaca.markets` endpoint. A configured live endpoint is
-rejected before any request is made. Add `--paper-order` only when an operator
-intentionally wants one idempotent `$1` paper market-order check. Reusing the
-same `--client-order-id` checks that a repeat run does not create a second
-order. The check does not submit a live order.
+`https://paper-api.alpaca.markets` endpoint and the official
+`https://data.alpaca.markets` market-data endpoint. Configured live or
+third-party endpoints are rejected before any request is made. Add
+`--paper-order` only when an operator intentionally wants one idempotent `$1`
+paper market-order check. Reusing the same `--client-order-id` checks that a
+repeat run does not create a second order. Fill validation polls up to five
+times at one-second intervals and fails if the order is not filled. The check
+does not submit a live order.
 
 ## Capability matrix
 
@@ -53,8 +56,9 @@ order. The check does not submit a live order.
 
 - Paper buying power, fills, and order behavior can differ from live behavior.
 - Alpaca market-data feed access can affect quote freshness and availability.
-- An accepted but unfilled paper order fails the optional order check. Reuse the
-  same client order ID to reconcile or retry safely.
+- An accepted but unfilled paper order fails the optional order check after its
+  bounded polling window. Reuse the same client order ID to reconcile or retry
+  safely.
 - Provider order updates are asynchronous. Polling an order is not a complete
   execution audit trail.
 - A live pilot still needs explicit account and portfolio truth, risk-limit

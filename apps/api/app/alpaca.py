@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 from fastapi import HTTPException
@@ -20,6 +20,7 @@ AlpacaMode = Literal["paper", "real"]
 ALPACA_PAPER_API_URL_DEFAULT = "https://paper-api.alpaca.markets"
 ALPACA_REAL_API_URL_DEFAULT = "https://api.alpaca.markets"
 ALPACA_MARKET_DATA_API_URL_DEFAULT = "https://data.alpaca.markets"
+ALPACA_ALLOWED_MARKET_DATA_HOSTS = frozenset({"data.alpaca.markets"})
 SUPPORTED_US_SYMBOL_PATTERN = re.compile(r"^[A-Z]{1,5}$")
 
 
@@ -67,6 +68,25 @@ def load_alpaca_settings() -> AlpacaSettings:
             "ALPACA_MARKET_DATA_API_URL", ALPACA_MARKET_DATA_API_URL_DEFAULT
         ),
     )
+
+
+def is_allowed_alpaca_market_data_url(api_url: str) -> bool:
+    """Return whether a market-data URL is safe to use with trading credentials."""
+
+    try:
+        parsed = urlparse(api_url)
+        return (
+            parsed.scheme == "https"
+            and parsed.hostname in ALPACA_ALLOWED_MARKET_DATA_HOSTS
+            and parsed.port is None
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.path in {"", "/"}
+            and not parsed.query
+            and not parsed.fragment
+        )
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -312,7 +332,7 @@ def _asset_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaAssetReco
 
 def _account_from_payload(payload: dict[str, Any]) -> AlpacaAccountRecord:
     return AlpacaAccountRecord(
-        account_id=str(payload.get("id") or payload.get("account_number") or "alpaca"),
+        account_id=str(payload.get("id") or payload.get("account_number") or ""),
         currency=str(payload.get("currency") or "USD"),
         equity=_to_float(payload.get("equity") or payload.get("portfolio_value")),
         cash=_to_float(payload.get("cash")),
@@ -554,10 +574,16 @@ class AlpacaPaperTradingGateway:
 
         requested_at = _now_timestamp()
         credentials = self._credentials()
+        market_data_api_url = load_alpaca_settings().market_data_api_url
+        if not is_allowed_alpaca_market_data_url(market_data_api_url):
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "ALPACA_MARKET_DATA_ENDPOINT_INVALID"},
+            )
         market_data_credentials = AlpacaCredentials(
             api_key=credentials.api_key,
             api_secret=credentials.api_secret,
-            api_url=load_alpaca_settings().market_data_api_url,
+            api_url=market_data_api_url,
         )
         try:
             payload = _alpaca_http_json(
@@ -619,10 +645,16 @@ class AlpacaPaperTradingGateway:
         normalized_symbol = normalize_alpaca_symbol(symbol)
         requested_at = _now_timestamp()
         credentials = self._credentials()
+        market_data_api_url = load_alpaca_settings().market_data_api_url
+        if not is_allowed_alpaca_market_data_url(market_data_api_url):
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "ALPACA_MARKET_DATA_ENDPOINT_INVALID"},
+            )
         market_data_credentials = AlpacaCredentials(
             api_key=credentials.api_key,
             api_secret=credentials.api_secret,
-            api_url=load_alpaca_settings().market_data_api_url,
+            api_url=market_data_api_url,
         )
         try:
             payload = _alpaca_http_json(

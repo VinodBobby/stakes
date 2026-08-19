@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -18,6 +20,8 @@ from app.schemas import AlpacaRequestMetadataResponse, AssetValidationResponse
 AlpacaCapabilityStatus = Literal["supported", "partial", "unsupported"]
 AlpacaPilotDecision = Literal["go", "no_go"]
 AlpacaSmokeStatus = Literal["passed", "failed"]
+DEFAULT_PAPER_FILL_POLL_ATTEMPTS = 5
+DEFAULT_PAPER_FILL_POLL_INTERVAL_SECONDS = 1.0
 
 
 class AlpacaPaperSmokeGateway(Protocol):
@@ -151,6 +155,9 @@ def run_alpaca_paper_smoke_test(
     end_date: str,
     include_paper_order: bool = False,
     client_order_id: str = "stakes-alpaca-paper-smoke-aapl",
+    fill_poll_attempts: int = DEFAULT_PAPER_FILL_POLL_ATTEMPTS,
+    fill_poll_interval_seconds: float = DEFAULT_PAPER_FILL_POLL_INTERVAL_SECONDS,
+    sleep_fn: Callable[[float], None] = time.sleep,
     gateway: AlpacaPaperSmokeGateway | None = None,
 ) -> AlpacaPaperSmokeResult:
     """Run repeatable paper checks without ever selecting the real gateway mode.
@@ -170,6 +177,17 @@ def run_alpaca_paper_smoke_test(
     paper_order_status_verified = False
     paper_fill_data_verified = False
     idempotency_verified = False
+
+    if fill_poll_attempts < 1 or fill_poll_interval_seconds < 0:
+        return _failed_result(
+            account_connected=account_connected,
+            balances_verified=balances_verified,
+            positions_verified=positions_verified,
+            symbol_verified=symbol_verified,
+            latest_quote_verified=latest_quote_verified,
+            price_history_bar_count=price_history_bar_count,
+            error_code="ALPACA_SMOKE_FILL_POLL_CONFIG_INVALID",
+        )
 
     try:
         account, _ = adapter.fetch_account(
@@ -191,6 +209,26 @@ def run_alpaca_paper_smoke_test(
         positions_verified = all(
             position.symbol and position.quantity >= 0 for position in positions
         )
+        if not account_connected or not balances_verified:
+            return _failed_result(
+                account_connected=account_connected,
+                balances_verified=balances_verified,
+                positions_verified=positions_verified,
+                symbol_verified=symbol_verified,
+                latest_quote_verified=latest_quote_verified,
+                price_history_bar_count=price_history_bar_count,
+                error_code="ALPACA_SMOKE_ACCOUNT_NOT_VERIFIED",
+            )
+        if not positions_verified:
+            return _failed_result(
+                account_connected=account_connected,
+                balances_verified=balances_verified,
+                positions_verified=positions_verified,
+                symbol_verified=symbol_verified,
+                latest_quote_verified=latest_quote_verified,
+                price_history_bar_count=price_history_bar_count,
+                error_code="ALPACA_SMOKE_POSITIONS_NOT_VERIFIED",
+            )
 
         validation = adapter.validate_symbol(symbol, mode="paper")
         symbol_verified = validation.status == "validated"
@@ -261,23 +299,32 @@ def run_alpaca_paper_smoke_test(
                 submitted.provider_order_id == repeated.provider_order_id
                 and submitted.client_order_id == client_order_id
             )
-            fetched, _ = adapter.fetch_order(client_order_id, mode="paper")
-            paper_order_status_verified = (
-                fetched.provider_order_id == submitted.provider_order_id
-                and fetched.status
-                in {
-                    "accepted",
+            for attempt in range(fill_poll_attempts):
+                fetched, _ = adapter.fetch_order(client_order_id, mode="paper")
+                paper_order_status_verified = (
+                    fetched.provider_order_id == submitted.provider_order_id
+                    and fetched.status
+                    in {
+                        "accepted",
+                        "filled",
+                        "partially_filled",
+                        "rejected",
+                        "cancelled",
+                    }
+                )
+                paper_fill_data_verified = fetched.filled_quantity >= 0 and (
+                    fetched.status == "filled"
+                    and fetched.filled_quantity > 0
+                    and fetched.filled_average_price is not None
+                )
+                if paper_fill_data_verified or fetched.status in {
                     "filled",
-                    "partially_filled",
                     "rejected",
                     "cancelled",
-                }
-            )
-            paper_fill_data_verified = fetched.filled_quantity >= 0 and (
-                fetched.status == "filled"
-                and fetched.filled_quantity > 0
-                and fetched.filled_average_price is not None
-            )
+                }:
+                    break
+                if attempt + 1 < fill_poll_attempts and fill_poll_interval_seconds:
+                    sleep_fn(fill_poll_interval_seconds)
             if not (
                 paper_order_submitted
                 and idempotency_verified

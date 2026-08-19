@@ -15,6 +15,7 @@ from app.alpaca import (
     validate_alpaca_assets,
 )
 from app.main import app
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 
@@ -41,7 +42,7 @@ class AlpacaSettingsTests(unittest.TestCase):
             "ALPACA_REAL_API_KEY": "real-key",
             "ALPACA_REAL_API_SECRET": "real-secret",
             "ALPACA_REAL_API_URL": "https://real.example.test",
-            "ALPACA_MARKET_DATA_API_URL": "https://data.example.test",
+            "ALPACA_MARKET_DATA_API_URL": "https://data.alpaca.markets",
         }
 
         with patch.dict(os.environ, env, clear=True):
@@ -53,7 +54,7 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(settings.real.api_key, "real-key")
         self.assertEqual(settings.real.api_secret, "real-secret")
         self.assertEqual(settings.real.api_url, "https://real.example.test")
-        self.assertEqual(settings.market_data_api_url, "https://data.example.test")
+        self.assertEqual(settings.market_data_api_url, "https://data.alpaca.markets")
 
     def test_uses_alpaca_default_urls(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
@@ -227,7 +228,7 @@ class AlpacaSettingsTests(unittest.TestCase):
             {
                 "ALPACA_PAPER_API_KEY": "paper-key",
                 "ALPACA_PAPER_API_SECRET": "paper-secret",
-                "ALPACA_MARKET_DATA_API_URL": "https://data.example.test",
+                "ALPACA_MARKET_DATA_API_URL": "https://data.alpaca.markets",
             },
             clear=True,
         ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
@@ -237,7 +238,7 @@ class AlpacaSettingsTests(unittest.TestCase):
                 end_date="2026-08-13",
             )
 
-        self.assertEqual(requests[0]["api_url"], "https://data.example.test")
+        self.assertEqual(requests[0]["api_url"], "https://data.alpaca.markets")
         self.assertEqual(requests[0]["method"], "GET")
         self.assertEqual(requests[0]["path"], "/v2/stocks/bars")
         self.assertEqual(
@@ -288,7 +289,7 @@ class AlpacaSettingsTests(unittest.TestCase):
             {
                 "ALPACA_PAPER_API_KEY": "paper-key",
                 "ALPACA_PAPER_API_SECRET": "paper-secret",
-                "ALPACA_MARKET_DATA_API_URL": "https://data.example.test",
+                "ALPACA_MARKET_DATA_API_URL": "https://data.alpaca.markets",
             },
             clear=True,
         ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
@@ -297,7 +298,7 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(
             requests[0],
             {
-                "api_url": "https://data.example.test",
+                "api_url": "https://data.alpaca.markets",
                 "method": "GET",
                 "path": "/v2/stocks/quotes/latest",
                 "body": None,
@@ -309,6 +310,25 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(quote.ask_price, 193.20)
         self.assertEqual(quote.timestamp, "2026-08-13T15:59:59Z")
         self.assertEqual(metadata.endpoint, "/v2/stocks/quotes/latest")
+
+    def test_rejects_unallowlisted_market_data_endpoint_before_request(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+                "ALPACA_MARKET_DATA_API_URL": "https://data.example.test",
+            },
+            clear=True,
+        ), patch("app.alpaca._alpaca_http_json") as request:
+            with self.assertRaises(HTTPException) as context:
+                AlpacaPaperTradingGateway().fetch_latest_quote("aapl")
+
+        self.assertEqual(
+            context.exception.detail,
+            {"code": "ALPACA_MARKET_DATA_ENDPOINT_INVALID"},
+        )
+        request.assert_not_called()
 
     def test_validates_supplied_alpaca_account_credentials(self) -> None:
         requests = []

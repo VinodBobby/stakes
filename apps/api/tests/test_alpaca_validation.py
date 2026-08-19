@@ -37,16 +37,21 @@ def _metadata(endpoint: str) -> AlpacaRequestMetadataResponse:
 class _SmokeGateway:
     submit_calls: int = 0
     filled_order: bool = True
+    account_connected: bool = True
+    balances_valid: bool = True
+    positions_valid: bool = True
+    fill_after_fetches: int = 1
+    fetch_order_calls: int = 0
 
     def fetch_account(self, _account_id: str, mode: Literal["paper", "real"] = "paper"):
         assert mode == "paper"
         return (
             AlpacaAccountRecord(
-                account_id="paper-account",
-                currency="USD",
-                equity=1000,
-                cash=800,
-                buying_power=900,
+                account_id="paper-account" if self.account_connected else "",
+                currency="USD" if self.balances_valid else "EUR",
+                equity=1000 if self.balances_valid else -1,
+                cash=800 if self.balances_valid else -1,
+                buying_power=900 if self.balances_valid else -1,
                 status="ACTIVE",
             ),
             _metadata("/v2/account"),
@@ -57,7 +62,14 @@ class _SmokeGateway:
     ):
         assert mode == "paper"
         return (
-            [AlpacaPositionRecord("AAPL", 1, 100, 100)],
+            [
+                AlpacaPositionRecord(
+                    "AAPL" if self.positions_valid else "",
+                    1 if self.positions_valid else -1,
+                    100,
+                    100,
+                )
+            ],
             _metadata("/v2/positions"),
         )
 
@@ -142,6 +154,8 @@ class _SmokeGateway:
         self, client_order_id: str, mode: Literal["paper", "real"] = "paper"
     ):
         assert mode == "paper"
+        self.fetch_order_calls += 1
+        filled = self.filled_order and self.fetch_order_calls >= self.fill_after_fetches
         return (
             AlpacaOrderRecord(
                 provider_order_id="provider-order-1",
@@ -150,11 +164,11 @@ class _SmokeGateway:
                 side="buy",
                 notional=1,
                 quantity=None,
-                filled_quantity=0.01 if self.filled_order else 0,
-                filled_average_price=100 if self.filled_order else None,
-                status="filled" if self.filled_order else "accepted",
+                filled_quantity=0.01 if filled else 0,
+                filled_average_price=100 if filled else None,
+                status="filled" if filled else "accepted",
                 submitted_at="2026-08-19T00:00:00Z",
-                filled_at="2026-08-19T00:00:01Z" if self.filled_order else None,
+                filled_at="2026-08-19T00:00:01Z" if filled else None,
             ),
             _metadata(f"/v2/orders/by_client_order_id/{client_order_id}"),
         )
@@ -223,6 +237,7 @@ class AlpacaValidationTests(unittest.TestCase):
             end_date="2026-01-31",
             include_paper_order=True,
             client_order_id="smoke-order-1",
+            fill_poll_interval_seconds=0,
             gateway=gateway,
         )
 
@@ -234,6 +249,50 @@ class AlpacaValidationTests(unittest.TestCase):
         self.assertTrue(result.latest_quote_verified)
         self.assertEqual(gateway.submit_calls, 2)
 
+    def test_alpaca_paper_smoke_requires_account_balances_and_positions(self) -> None:
+        for gateway, expected_error in (
+            (
+                _SmokeGateway(account_connected=False),
+                "ALPACA_SMOKE_ACCOUNT_NOT_VERIFIED",
+            ),
+            (
+                _SmokeGateway(balances_valid=False),
+                "ALPACA_SMOKE_ACCOUNT_NOT_VERIFIED",
+            ),
+            (
+                _SmokeGateway(positions_valid=False),
+                "ALPACA_SMOKE_POSITIONS_NOT_VERIFIED",
+            ),
+        ):
+            with self.subTest(expected_error=expected_error):
+                result = run_alpaca_paper_smoke_test(
+                    connected_financial_account_id="paper-account",
+                    symbol="AAPL",
+                    start_date="2026-01-01",
+                    end_date="2026-01-31",
+                    gateway=gateway,
+                )
+
+                self.assertEqual(result.status, "failed")
+                self.assertEqual(result.error_code, expected_error)
+
+    def test_alpaca_paper_smoke_polls_until_paper_fill(self) -> None:
+        gateway = _SmokeGateway(fill_after_fetches=3)
+
+        result = run_alpaca_paper_smoke_test(
+            connected_financial_account_id="paper-account",
+            symbol="AAPL",
+            start_date="2026-01-01",
+            end_date="2026-01-31",
+            include_paper_order=True,
+            fill_poll_interval_seconds=0,
+            gateway=gateway,
+        )
+
+        self.assertEqual(result.status, "passed")
+        self.assertTrue(result.paper_fill_data_verified)
+        self.assertEqual(gateway.fetch_order_calls, 3)
+
     def test_alpaca_paper_smoke_rejects_unfilled_order_check(self) -> None:
         result = run_alpaca_paper_smoke_test(
             connected_financial_account_id="paper-account",
@@ -241,6 +300,7 @@ class AlpacaValidationTests(unittest.TestCase):
             start_date="2026-01-01",
             end_date="2026-01-31",
             include_paper_order=True,
+            fill_poll_interval_seconds=0,
             gateway=_SmokeGateway(filled_order=False),
         )
 

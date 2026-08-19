@@ -5,7 +5,11 @@ import json
 import os
 from urllib.parse import urlparse
 
-from app.alpaca import ALPACA_PAPER_API_URL_DEFAULT
+from app.alpaca import (
+    ALPACA_MARKET_DATA_API_URL_DEFAULT,
+    ALPACA_PAPER_API_URL_DEFAULT,
+    is_allowed_alpaca_market_data_url,
+)
 from app.alpaca_validation import (
     build_alpaca_capability_report,
     run_alpaca_paper_smoke_test,
@@ -67,6 +71,26 @@ def main() -> int:
                         "Target mode requires the official Alpaca paper endpoint "
                         "https://paper-api.alpaca.markets; live endpoint values "
                         "are rejected."
+                    ),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 2
+
+    market_data_api_url = os.getenv(
+        "ALPACA_MARKET_DATA_API_URL", ALPACA_MARKET_DATA_API_URL_DEFAULT
+    )
+    if not is_allowed_alpaca_market_data_url(market_data_api_url):
+        print(
+            json.dumps(
+                {
+                    "error_code": "ALPACA_SMOKE_MARKET_DATA_ENDPOINT_INVALID",
+                    "message": (
+                        "Target mode requires the official Alpaca market-data "
+                        "endpoint https://data.alpaca.markets; arbitrary URLs "
+                        "are rejected before any request is made."
                     ),
                 },
                 indent=2,
