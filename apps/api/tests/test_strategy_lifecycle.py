@@ -397,9 +397,9 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(policy.json()["symbols"], ["AAPL", "MSFT"])
         self.assertEqual(policy.json()["cadence"], "weekly")
         self.assertEqual(
-            policy.json()["position_size_by_symbol"], {"AAPL": 10, "MSFT": 10}
+            policy.json()["position_size_by_symbol"], {"AAPL": 5, "MSFT": 5}
         )
-        self.assertEqual(policy.json()["position_size_pct"], 20)
+        self.assertEqual(policy.json()["position_size_pct"], 10)
 
     def test_two_stock_position_size_field_is_not_accepted(self) -> None:
         response = self.client.post(
@@ -540,6 +540,7 @@ class StrategyLifecycleTests(unittest.TestCase):
                 "strategy_version_id": revised.json()["execution_version_id"],
                 "strategy_policy_version": 2,
                 "strategy_name": "AAPL Core Thesis",
+                "allocation": "$20,000",
                 "mode": "automatic",
                 "status": "running",
             },

@@ -423,6 +423,7 @@ type Deployment = {
   strategyName: string;
   strategyVersion: string;
   connectedAccountName: string;
+  connectedFinancialAccountId: string | null;
   allocation: string;
   environment: "paper" | "live";
   mode: "supervised" | "automatic";
@@ -691,7 +692,7 @@ const platformAccounts: PlatformAccountView[] = [
     allowedAssetClasses: ["US equities", "ETFs", "cash"],
     featureFlags: ["AI proposals", "Backtesting", "Paper deployment"],
     riskLimits: {
-      maxStrategyAllocation: "25%",
+      maxStrategyAllocation: "10%",
       maxSinglePosition: "10%",
       minCashBuffer: "5%",
     },
@@ -707,7 +708,7 @@ const platformAccounts: PlatformAccountView[] = [
     allowedAssetClasses: ["ETFs", "treasury ETFs", "cash"],
     featureFlags: ["AI proposals", "Backtesting"],
     riskLimits: {
-      maxStrategyAllocation: "20%",
+      maxStrategyAllocation: "10%",
       maxSinglePosition: "15%",
       minCashBuffer: "8%",
     },
@@ -1356,6 +1357,7 @@ const deployments: Deployment[] = [
     strategyName: "SPY Cash Defense",
     strategyVersion: "v2",
     connectedAccountName: "Lab Alpaca Paper",
+    connectedFinancialAccountId: "cfa-paper-lab",
     allocation: "$50,000",
     environment: "paper",
     mode: "supervised",
@@ -2821,6 +2823,8 @@ function deploymentsFromPaperOrders(orders: PaperOrder[]): Deployment[] {
       strategyName: "API paper orders",
       strategyVersion: "current",
       connectedAccountName: orders[0]?.connectedFinancialAccountId ?? "paper",
+      connectedFinancialAccountId:
+        orders[0]?.connectedFinancialAccountId ?? null,
       allocation: "API managed",
       environment: "paper",
       mode: "supervised",
@@ -2994,6 +2998,14 @@ export default function Home() {
         .connectedAccounts(accountId, token)
         .catch(() => [] as ConnectedAccountSummary[]);
       const selectedConnectedAccountId = connectedAccountRows[0]?.id ?? null;
+      const riskChecksRequest = Promise.all([
+        stakesApi.riskChecks(accountId, token),
+        ...connectedAccountRows.map((connectedAccount) =>
+          stakesApi.riskChecks(accountId, token, connectedAccount.id),
+        ),
+      ])
+        .then((riskCheckRows) => riskCheckRows.flat())
+        .catch(() => [] as RiskCheck[]);
       const brokerIntegrationsRequest = stakesApi
         .brokerIntegrations(token)
         .catch(() => defaultBrokerIntegrationSetups);
@@ -3102,7 +3114,7 @@ export default function Home() {
         stakesApi.jobs(accountId, token),
         stakesApi.alerts(accountId, token),
         stakesApi.riskPolicy(accountId, token),
-        stakesApi.riskChecks(accountId, token, selectedConnectedAccountId),
+        riskChecksRequest,
         stakesApi.providerRequests(accountId, token),
         stakesApi.settings(accountId, token),
         stakesApi.supportedStrategySymbols(accountId, token),
@@ -19707,6 +19719,7 @@ function OperationsManagementScreen({
         ? [
             {
               id: "risk-definition-cash",
+              scope: "account",
               gate: "cash",
               status: "blocked",
               objectType: "order_preview",
@@ -19975,7 +19988,11 @@ function OperationsManagementScreen({
             </div>
             {visibleRiskChecks.map((riskCheck) => (
               <div className="table-row" key={riskCheck.id}>
-                <span>{riskCheck.gate}</span>
+                <span>
+                  {riskCheck.scope === "aggregate"
+                    ? "Aggregate"
+                    : `Account ${riskCheck.connectedFinancialAccountId ?? "unknown"}`} · {riskCheck.gate}
+                </span>
                 <span>
                   <StatusChip
                     label={riskCheck.status}
@@ -20270,6 +20287,7 @@ function RiskGuardrailsScreen({
       : [
           {
             id: "risk-definition-cash",
+            scope: "account",
             gate: "cash",
             status: "blocked",
             objectType: "order_preview",
@@ -20299,7 +20317,7 @@ function RiskGuardrailsScreen({
     {
       id: "allocation",
       label: "Allocation limits",
-      description: `Max strategy ${riskPolicy ? formatPercent(riskPolicy.maxStrategyAllocationPct) : account.riskLimits.maxStrategyAllocation}; max position ${riskPolicy ? formatPercent(riskPolicy.maxSinglePositionPct) : account.riskLimits.maxSinglePosition}.`,
+      description: `Max strategy ${riskPolicy ? formatPercent(riskPolicy.maxStrategyAllocationPct) : account.riskLimits.maxStrategyAllocation}; max position ${riskPolicy ? formatPercent(riskPolicy.maxSinglePositionPct) : account.riskLimits.maxSinglePosition}; max drawdown ${riskPolicy ? formatPercent(riskPolicy.maxStrategyDrawdownPct) : "30%"}.`,
       status: "complete",
       statusLabel: "configured",
     },
@@ -20383,6 +20401,14 @@ function RiskGuardrailsScreen({
             </dd>
           </div>
           <div>
+            <dt>Max strategy drawdown</dt>
+            <dd>
+              {riskPolicy
+                ? formatPercent(riskPolicy.maxStrategyDrawdownPct)
+                : "30%"}
+            </dd>
+          </div>
+          <div>
             <dt>Minimum cash buffer</dt>
             <dd>
               {riskPolicy
@@ -20412,20 +20438,36 @@ function RiskGuardrailsScreen({
             <span>Gate</span>
             <span>Status</span>
             <span>Object</span>
+            <span>Current / limit / remaining</span>
             <span>Reason code</span>
           </div>
           {visibleRiskChecks.map((riskCheck) => (
             <div className="table-row" key={riskCheck.id}>
-              <span>{riskCheck.gate}</span>
+              <span>
+                {riskCheck.scope === "aggregate"
+                  ? "Aggregate"
+                  : `Account ${riskCheck.connectedFinancialAccountId ?? "unknown"}`} · {riskCheck.gate}
+              </span>
               <span>
                 <StatusChip
                   label={riskCheck.status}
                   tone={riskCheck.status === "passed" ? "good" : "warn"}
                 />
               </span>
-              <span>
-                {riskCheck.objectType}: {riskCheck.objectId}
-              </span>
+                <span>
+                  {riskCheck.objectType}: {riskCheck.objectId}
+                </span>
+                <span>
+                  {riskCheck.currentValue == null
+                    ? "n/a"
+                    : `${riskCheck.currentValue}${riskCheck.unit === "percent" ? "%" : ""}`}
+                  {riskCheck.limitValue == null
+                    ? " / n/a"
+                    : ` / ${riskCheck.limitValue}${riskCheck.unit === "percent" ? "%" : ""}`}
+                  {riskCheck.remainingBudget == null
+                    ? " / n/a"
+                    : ` / ${riskCheck.remainingBudget}${riskCheck.unit === "percent" ? "%" : ""}`}
+                </span>
               <span>
                 {riskCheck.reasonCodes.length > 0
                   ? riskCheck.reasonCodes.join(", ")

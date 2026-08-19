@@ -9,6 +9,9 @@ import psycopg
 
 from app.jobs import WorkerJobEnvelope
 
+MAX_STRATEGY_ALLOCATION_PCT = 10.0
+MAX_STRATEGY_DRAWDOWN_PCT = 30.0
+
 
 class StrategyExecutionBlockedError(RuntimeError):
     """Raised when a queued paper job no longer matches an approved policy."""
@@ -46,7 +49,8 @@ class PostgresStrategyExecutionGuard:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    select strategy_version_id, environment, status
+                    select strategy_version_id, environment, status,
+                           connected_broker_account_id, deployment_config
                     from automation_deployments
                     where id = %s
                       and platform_account_id = %s
@@ -59,7 +63,13 @@ class PostgresStrategyExecutionGuard:
                     raise StrategyExecutionBlockedError(
                         "AUTOMATION_DEPLOYMENT_NOT_FOUND"
                     )
-                deployed_version_id, environment, deployment_status = deployment_row
+                (
+                    deployed_version_id,
+                    environment,
+                    deployment_status,
+                    connected_financial_account_id,
+                    deployment_config,
+                ) = deployment_row
                 if deployed_version_id != strategy_version_id:
                     raise StrategyExecutionBlockedError(
                         "AUTOMATION_DEPLOYMENT_STRATEGY_MISMATCH"
@@ -99,15 +109,26 @@ class PostgresStrategyExecutionGuard:
                 _ensure_current_risk_limits(
                     cursor,
                     envelope.platform_account_id,
+                    strategy_id,
+                    connected_financial_account_id,
                     policy,
+                    deployment_config,
                 )
 
 
 def _ensure_current_risk_limits(
     cursor: _Cursor,
     platform_account_id: str,
+    strategy_id: str,
+    connected_financial_account_id: object,
     policy: object,
+    deployment_config: object,
 ) -> None:
+    if (
+        not isinstance(connected_financial_account_id, str)
+        or not connected_financial_account_id
+    ):
+        raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_REQUIRED")
     cursor.execute(
         """
         select policy
@@ -141,6 +162,23 @@ def _ensure_current_risk_limits(
             raise StrategyExecutionBlockedError("RISK_POLICY_CONTEXT_INVALID")
         limits[field] = float(value)
 
+    drawdown_limit = risk_policy.get(
+        "max_strategy_drawdown_pct",
+        MAX_STRATEGY_DRAWDOWN_PCT,
+    )
+    if (
+        isinstance(drawdown_limit, bool)
+        or not isinstance(drawdown_limit, int | float)
+        or not math.isfinite(float(drawdown_limit))
+        or drawdown_limit < 0
+        or drawdown_limit > MAX_STRATEGY_DRAWDOWN_PCT
+    ):
+        raise StrategyExecutionBlockedError("RISK_POLICY_CONTEXT_INVALID")
+    limits["max_strategy_allocation_pct"] = min(
+        limits["max_strategy_allocation_pct"],
+        MAX_STRATEGY_ALLOCATION_PCT,
+    )
+
     if not isinstance(policy, Mapping):
         raise StrategyExecutionBlockedError("STRATEGY_POLICY_CONTEXT_INVALID")
     allocations = policy.get("position_size_by_symbol")
@@ -167,6 +205,259 @@ def _ensure_current_risk_limits(
         raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
     if 100 - total_allocation < limits["cash_buffer_pct"]:
         raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
+
+    cursor.execute(
+        """
+        select snapshot_payload
+        from portfolio_snapshots
+        where platform_account_id = %s
+          and connected_financial_account_id = %s
+        order by sync_started_at desc nulls last, as_of desc, id
+        limit 1
+        """,
+        (platform_account_id, connected_financial_account_id),
+    )
+    snapshot_row = cursor.fetchone()
+    if snapshot_row is None or not isinstance(snapshot_row[0], Mapping):
+        raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_REQUIRED")
+    snapshot = snapshot_row[0]
+    if (
+        snapshot.get("freshness_status") != "fresh"
+        or snapshot.get("reconciliation_status") != "reconciled"
+        or snapshot.get("sync_status") != "succeeded"
+    ):
+        raise StrategyExecutionBlockedError("PORTFOLIO_RISK_DATA_NOT_ELIGIBLE")
+    cursor.execute(
+        """
+        select coalesce(
+                 jsonb_agg(snapshot_payload order by sync_started_at desc nulls last,
+                           as_of desc, id),
+                 '[]'::jsonb
+               )
+        from portfolio_snapshots
+        where platform_account_id = %s
+        """,
+        (platform_account_id,),
+    )
+    aggregate_row = cursor.fetchone()
+    if aggregate_row is None or not isinstance(aggregate_row[0], list):
+        raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_REQUIRED")
+    aggregate_snapshots = aggregate_row[0]
+    if not aggregate_snapshots or any(
+        not isinstance(aggregate_snapshot, Mapping)
+        for aggregate_snapshot in aggregate_snapshots
+    ):
+        raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_REQUIRED")
+    for aggregate_snapshot in aggregate_snapshots:
+        if (
+            aggregate_snapshot.get("freshness_status") != "fresh"
+            or aggregate_snapshot.get("reconciliation_status") != "reconciled"
+            or aggregate_snapshot.get("sync_status") != "succeeded"
+        ):
+            raise StrategyExecutionBlockedError("PORTFOLIO_RISK_DATA_NOT_ELIGIBLE")
+    total_equity = snapshot.get("total_equity")
+    holdings = snapshot.get("holdings")
+    if (
+        isinstance(total_equity, bool)
+        or not isinstance(total_equity, int | float)
+        or not math.isfinite(float(total_equity))
+        or total_equity <= 0
+        or not isinstance(holdings, list)
+    ):
+        raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+    strategy_symbols = {symbol.upper() for symbol in allocations}
+    current_strategy_value = 0.0
+    for holding in holdings:
+        if not isinstance(holding, Mapping):
+            raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+        symbol = holding.get("symbol")
+        market_value = holding.get("market_value")
+        if not isinstance(symbol, str):
+            raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+        if symbol.upper() in strategy_symbols:
+            if (
+                not isinstance(market_value, int | float)
+                or isinstance(market_value, bool)
+                or not math.isfinite(float(market_value))
+                or market_value < 0
+            ):
+                raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+            current_strategy_value += float(market_value)
+    current_allocation_pct = current_strategy_value / float(total_equity) * 100
+
+    aggregate_total_equity = 0.0
+    aggregate_strategy_value = 0.0
+    aggregate_holdings: list[object] = []
+    for aggregate_snapshot in aggregate_snapshots:
+        aggregate_equity = aggregate_snapshot.get("total_equity")
+        aggregate_snapshot_holdings = aggregate_snapshot.get("holdings")
+        if (
+            isinstance(aggregate_equity, bool)
+            or not isinstance(aggregate_equity, int | float)
+            or not math.isfinite(float(aggregate_equity))
+            or aggregate_equity <= 0
+            or not isinstance(aggregate_snapshot_holdings, list)
+        ):
+            raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+        aggregate_total_equity += float(aggregate_equity)
+        aggregate_holdings.extend(aggregate_snapshot_holdings)
+        for holding in aggregate_snapshot_holdings:
+            if not isinstance(holding, Mapping):
+                raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+            symbol = holding.get("symbol")
+            market_value = holding.get("market_value")
+            if not isinstance(symbol, str):
+                raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+            if symbol.upper() in strategy_symbols:
+                if (
+                    not isinstance(market_value, int | float)
+                    or isinstance(market_value, bool)
+                    or not math.isfinite(float(market_value))
+                    or market_value < 0
+                ):
+                    raise StrategyExecutionBlockedError(
+                        "PORTFOLIO_RISK_CONTEXT_INVALID"
+                    )
+                aggregate_strategy_value += float(market_value)
+    if aggregate_total_equity <= 0:
+        raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+    aggregate_allocation_pct = (
+        aggregate_strategy_value / aggregate_total_equity * 100
+    )
+
+    drawdown_pct = _live_strategy_drawdown_pct(holdings, strategy_symbols)
+    if drawdown_pct is None:
+        raise StrategyExecutionBlockedError("STRATEGY_DRAWDOWN_CONTEXT_REQUIRED")
+    aggregate_drawdown_pct = _live_strategy_drawdown_pct(
+        aggregate_holdings,
+        strategy_symbols,
+    )
+    if aggregate_drawdown_pct is None:
+        raise StrategyExecutionBlockedError("STRATEGY_DRAWDOWN_CONTEXT_REQUIRED")
+
+    cursor.execute(
+        """
+        select
+          exists(
+            select 1
+            from risk_limit_overrides
+            where platform_account_id = %s
+              and strategy_id = %s
+              and scope in ('allocation', 'both')
+              and expires_at > now()
+              and connected_financial_account_id is null
+          ),
+          exists(
+            select 1
+            from risk_limit_overrides
+            where platform_account_id = %s
+              and strategy_id = %s
+              and scope in ('drawdown', 'both')
+              and expires_at > now()
+              and connected_financial_account_id is null
+          ),
+          exists(
+            select 1
+            from risk_limit_overrides
+            where platform_account_id = %s
+              and strategy_id = %s
+              and scope in ('allocation', 'both')
+              and expires_at > now()
+              and connected_financial_account_id = %s
+          ),
+          exists(
+            select 1
+            from risk_limit_overrides
+            where platform_account_id = %s
+              and strategy_id = %s
+              and scope in ('drawdown', 'both')
+              and expires_at > now()
+              and connected_financial_account_id = %s
+          )
+        """,
+        (
+            platform_account_id,
+            strategy_id,
+            platform_account_id,
+            strategy_id,
+            platform_account_id,
+            strategy_id,
+            connected_financial_account_id,
+            platform_account_id,
+            strategy_id,
+            connected_financial_account_id,
+        ),
+    )
+    override_row = cursor.fetchone()
+    global_allocation_override = bool(override_row and override_row[0])
+    global_drawdown_override = bool(override_row and override_row[1])
+    account_allocation_override = bool(
+        override_row and len(override_row) > 2 and override_row[2]
+    )
+    account_drawdown_override = bool(
+        override_row and len(override_row) > 3 and override_row[3]
+    )
+    allocation_override = global_allocation_override or account_allocation_override
+    drawdown_override = global_drawdown_override or account_drawdown_override
+    if (
+        current_allocation_pct > limits["max_strategy_allocation_pct"]
+        and not allocation_override
+    ):
+        raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
+    if float(drawdown_pct) > float(drawdown_limit) and not drawdown_override:
+        raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
+    if (
+        aggregate_allocation_pct > limits["max_strategy_allocation_pct"]
+        and not global_allocation_override
+    ):
+        raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
+    if (
+        float(aggregate_drawdown_pct) > float(drawdown_limit)
+        and not global_drawdown_override
+    ):
+        raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
+
+
+def _live_strategy_drawdown_pct(
+    holdings: list[object],
+    strategy_symbols: set[str],
+) -> float | None:
+    """Use the current portfolio snapshot as the worker's drawdown source."""
+    cost_basis = 0.0
+    market_value = 0.0
+    matched_holding = False
+    for holding in holdings:
+        if not isinstance(holding, Mapping):
+            raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+        symbol = holding.get("symbol")
+        if not isinstance(symbol, str) or symbol.upper() not in strategy_symbols:
+            continue
+        matched_holding = True
+        quantity = holding.get("quantity")
+        average_entry_price = holding.get("average_entry_price")
+        current_market_value = holding.get("market_value")
+        if (
+            isinstance(quantity, bool)
+            or not isinstance(quantity, int | float)
+            or not math.isfinite(float(quantity))
+            or quantity <= 0
+            or isinstance(average_entry_price, bool)
+            or not isinstance(average_entry_price, int | float)
+            or not math.isfinite(float(average_entry_price))
+            or average_entry_price <= 0
+            or isinstance(current_market_value, bool)
+            or not isinstance(current_market_value, int | float)
+            or not math.isfinite(float(current_market_value))
+            or current_market_value < 0
+        ):
+            return None
+        cost_basis += float(quantity) * float(average_entry_price)
+        market_value += float(current_market_value)
+    if not matched_holding:
+        return 0.0
+    if cost_basis <= 0:
+        return None
+    return round(max(0.0, (cost_basis - market_value) / cost_basis * 100), 2)
 
 
 def _strategy_id_from_version_id(strategy_version_id: str) -> str:

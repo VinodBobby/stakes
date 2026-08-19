@@ -32,6 +32,10 @@ PORTFOLIO_SYNC_ORDERING_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608190002_add_portfolio_sync_ordering.py"
 )
+RISK_LIMIT_OVERRIDES_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202608190005_add_risk_limit_overrides.py"
+)
 
 
 class PersistenceSchemaTests(unittest.TestCase):
@@ -64,6 +68,22 @@ class PersistenceSchemaTests(unittest.TestCase):
         for table_name in expected_tables:
             with self.subTest(table_name=table_name):
                 self.assertIn(f'"{table_name}"', migration)
+
+    def test_risk_limit_overrides_migration_persists_auditable_expiry_fields(
+        self,
+    ) -> None:
+        migration = RISK_LIMIT_OVERRIDES_MIGRATION.read_text()
+
+        for expected in (
+            '"risk_limit_overrides"',
+            '"actor_user_id"',
+            '"reason"',
+            '"expires_at"',
+            '"override_payload"',
+            "risk_limit_overrides_expires_at_idx",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
 
     def test_local_migration_keeps_broker_secrets_out(self) -> None:
         migration = ALEMBIC_MIGRATION.read_text().lower()

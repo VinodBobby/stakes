@@ -1211,10 +1211,13 @@ def list_portfolio_snapshots(
     platform_account_id: str,
     *,
     store: PortfolioSnapshotRepository | None = None,
+    include_sample: bool = True,
 ) -> list[PortfolioSnapshotResponse]:
     active_store = store or default_portfolio_snapshot_store()
     snapshots = active_store.list_snapshots(platform_account_id)
-    return snapshots or [sample_current_portfolio(platform_account_id)]
+    return snapshots or (
+        [sample_current_portfolio(platform_account_id)] if include_sample else []
+    )
 
 
 def list_connected_account_summaries(

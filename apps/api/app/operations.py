@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -15,19 +16,32 @@ from app.alpaca import (
     normalize_alpaca_symbol,
     validate_tradable_alpaca_asset,
 )
-from app.audit_events import list_audit_events
+from app.audit_events import list_audit_events, record_audit_event
 from app.backtests import list_backtest_results
 from app.config import settings
 from app.identity import get_platform_account
 from app.kill_switch import KILL_SWITCH_REASON_CODE
 from app.paper_orders import list_paper_orders
-from app.portfolio import get_current_portfolio
+from app.portfolio import (
+    get_current_portfolio,
+    list_connected_account_summaries,
+    list_portfolio_snapshots,
+)
+from app.risk import (
+    MAX_STRATEGY_ALLOCATION_PCT,
+    MAX_STRATEGY_DRAWDOWN_PCT,
+    effective_strategy_allocation_limit_pct,
+    effective_strategy_drawdown_limit_pct,
+    evaluate_strategy_limits,
+    live_strategy_drawdown_pct,
+)
 from app.schemas import (
     AccountSettingsResponse,
     AccountSettingsUpdateRequest,
     AlertResponse,
     ConnectedAccountPositionResponse,
     CreateDeploymentRequest,
+    CreateRiskOverrideRequest,
     DeploymentCapsResponse,
     DeploymentPaperOrderResponse,
     DeploymentResponse,
@@ -37,12 +51,14 @@ from app.schemas import (
     RetentionPolicyResponse,
     RetentionPolicyUpdateRequest,
     RiskCheckResponse,
+    RiskOverrideResponse,
     RiskPolicyResponse,
     SupportedStrategySymbolsResponse,
     SupportedStrategySymbolsUpdateRequest,
 )
 from app.strategy_lifecycle import (
     ensure_strategy_can_execute,
+    get_strategy_policy,
     require_persisted_backtest_for_execution,
     strategy_id_from_version_id,
 )
@@ -52,6 +68,10 @@ def _timestamp() -> str:
     return datetime(2026, 5, 13, 15, 45, tzinfo=UTC).isoformat().replace(
         "+00:00", "Z"
     )
+
+
+def _parse_timestamp(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 def _expires_at(minutes: int = 15) -> str:
@@ -139,6 +159,13 @@ class OperationsRepository(Protocol):
 
     def upsert_risk_policy(self, policy: RiskPolicyResponse) -> None: ...
 
+    def list_risk_overrides(
+        self,
+        platform_account_id: str,
+    ) -> list[RiskOverrideResponse]: ...
+
+    def upsert_risk_override(self, override: RiskOverrideResponse) -> None: ...
+
     def get_retention_policy(
         self,
         platform_account_id: str,
@@ -153,6 +180,7 @@ class MemoryOperationsStore:
         self.account_settings: dict[str, AccountSettingsResponse] = {}
         self.risk_policies: dict[str, RiskPolicyResponse] = {}
         self.retention_policies: dict[str, RetentionPolicyResponse] = {}
+        self.risk_overrides: dict[str, RiskOverrideResponse] = {}
 
     def list_deployments(self, platform_account_id: str) -> list[DeploymentResponse]:
         return sorted(
@@ -191,6 +219,22 @@ class MemoryOperationsStore:
     def upsert_retention_policy(self, policy: RetentionPolicyResponse) -> None:
         self.retention_policies[policy.platform_account_id] = policy
 
+    def list_risk_overrides(
+        self,
+        platform_account_id: str,
+    ) -> list[RiskOverrideResponse]:
+        return sorted(
+            (
+                override
+                for override in self.risk_overrides.values()
+                if override.platform_account_id == platform_account_id
+            ),
+            key=lambda override: (override.expires_at, override.id),
+        )
+
+    def upsert_risk_override(self, override: RiskOverrideResponse) -> None:
+        self.risk_overrides.setdefault(override.id, override)
+
 
 class PostgresOperationsStore:
     def __init__(self, database_url: str) -> None:
@@ -201,7 +245,7 @@ class PostgresOperationsStore:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    select deployment_config
+                    select connected_broker_account_id, deployment_config
                     from automation_deployments
                     where platform_account_id = %s
                     order by created_at, id
@@ -209,7 +253,18 @@ class PostgresOperationsStore:
                     (platform_account_id,),
                 )
                 rows = cursor.fetchall()
-        return [DeploymentResponse.model_validate(row[0]) for row in rows]
+        return [
+            DeploymentResponse.model_validate(
+                {
+                    **row[1],
+                    "connected_financial_account_id": row[1].get(
+                        "connected_financial_account_id"
+                    )
+                    or row[0],
+                }
+            )
+            for row in rows
+        ]
 
     def upsert_deployment(self, deployment: DeploymentResponse) -> None:
         with self._connect() as connection:
@@ -361,6 +416,51 @@ class PostgresOperationsStore:
                         1,
                         "active",
                         Jsonb(policy.model_dump(mode="json")),
+                    ),
+                )
+
+    def list_risk_overrides(
+        self,
+        platform_account_id: str,
+    ) -> list[RiskOverrideResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select override_payload
+                    from risk_limit_overrides
+                    where platform_account_id = %s
+                    order by expires_at, id
+                    """,
+                    (platform_account_id,),
+                )
+                rows = cursor.fetchall()
+        return [RiskOverrideResponse.model_validate(row[0]) for row in rows]
+
+    def upsert_risk_override(self, override: RiskOverrideResponse) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into risk_limit_overrides (
+                      id, platform_account_id, strategy_id,
+                      connected_financial_account_id, scope, actor_user_id,
+                      reason, expires_at, created_at, override_payload
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    on conflict (id) do nothing
+                    """,
+                    (
+                        override.id,
+                        override.platform_account_id,
+                        override.strategy_id,
+                        override.connected_financial_account_id,
+                        override.scope,
+                        override.actor_user_id,
+                        override.reason,
+                        _parse_timestamp(override.expires_at),
+                        _parse_timestamp(override.created_at),
+                        Jsonb(override.model_dump(mode="json")),
                     ),
                 )
 
@@ -542,6 +642,26 @@ def list_alerts(platform_account_id: str) -> list[AlertResponse]:
                 acknowledged=False,
             )
         )
+    for check in list_risk_checks(platform_account_id):
+        if check.status != "blocked":
+            continue
+        if check.gate not in {"strategy_allocation", "strategy_drawdown"}:
+            continue
+        alerts.append(
+            AlertResponse(
+                id=f"alert-{check.id}",
+                platform_account_id=platform_account_id,
+                severity="critical",
+                title=(
+                    "Strategy allocation limit breached"
+                    if check.gate == "strategy_allocation"
+                    else "Strategy drawdown limit breached"
+                ),
+                reason_codes=check.reason_codes,
+                created_at=check.evaluated_at,
+                acknowledged=False,
+            )
+        )
     return alerts
 
 
@@ -660,6 +780,7 @@ def _default_deployment(platform_account_id: str) -> DeploymentResponse:
         strategy_name="AAPL vs Cash Momentum",
         strategy_version="v1",
         connected_account_name="Lab Alpaca Paper",
+        connected_financial_account_id="cfa-paper-lab",
         allocation="$50,000",
         environment="paper",
         mode="supervised",
@@ -680,6 +801,7 @@ def _default_deployment(platform_account_id: str) -> DeploymentResponse:
         gate_summary="5 passed, 1 blocked",
         rejection_reasons=rejection_reasons,
         paper_orders=_paper_order_rows(orders),
+        strategy_drawdown_pct=0,
     )
 
 
@@ -697,7 +819,7 @@ def _deployment_row(deployment: DeploymentResponse) -> dict[str, object]:
         "platform_account_id": deployment.platform_account_id,
         "supabase_user_id": None,
         "supabase_profile_id": None,
-        "connected_broker_account_id": None,
+        "connected_broker_account_id": deployment.connected_financial_account_id,
         "broker_credential_id": None,
         "credential_source": "none",
         "strategy_version_id": deployment.strategy_version_id,
@@ -721,6 +843,17 @@ def create_automation_deployment(
     approved_by_user_id: str | None = None,
     store: OperationsRepository | None = None,
 ) -> DeploymentResponse:
+    connected_financial_account_id = request.connected_financial_account_id
+    if connected_financial_account_id is None:
+        connected_accounts = list_connected_account_summaries(platform_account_id)
+        connected_financial_account_id = next(
+            (
+                account.id
+                for account in connected_accounts
+                if account.nickname == request.connected_account_name
+            ),
+            connected_accounts[0].id if connected_accounts else None,
+        )
     strategy_policy_version = request.strategy_policy_version
     if request.status == "running":
         strategy_id = strategy_id_from_version_id(request.strategy_version_id)
@@ -735,12 +868,19 @@ def create_automation_deployment(
             strategy_version_id=policy.execution_version_id,
         )
         risk_policy = get_risk_policy(platform_account_id, store=store)
-        portfolio = get_current_portfolio(platform_account_id)
+        portfolio = get_current_portfolio(
+            platform_account_id,
+            connected_financial_account_id,
+        )
         single_position_limit = (
             portfolio.total_equity * risk_policy.max_single_position_pct / 100
         )
         strategy_allocation_limit = (
-            portfolio.total_equity * risk_policy.max_strategy_allocation_pct / 100
+            portfolio.total_equity
+            * effective_strategy_allocation_limit_pct(
+                risk_policy.max_strategy_allocation_pct
+            )
+            / 100
         )
         if request.caps.max_notional_per_order > single_position_limit:
             raise HTTPException(
@@ -751,6 +891,20 @@ def create_automation_deployment(
             raise HTTPException(
                 status_code=422,
                 detail="DEPLOYMENT_DAILY_CAP_EXCEEDS_ACCOUNT_ALLOCATION_LIMIT",
+            )
+        requested_allocation = _allocation_value(
+            request.allocation,
+            portfolio.total_equity,
+        )
+        if requested_allocation is None:
+            raise HTTPException(
+                status_code=422,
+                detail="DEPLOYMENT_ALLOCATION_VALUE_INVALID",
+            )
+        if requested_allocation > strategy_allocation_limit:
+            raise HTTPException(
+                status_code=422,
+                detail="DEPLOYMENT_ALLOCATION_EXCEEDS_ACCOUNT_ALLOCATION_LIMIT",
             )
         strategy_policy_version = policy.policy_version
     account = get_platform_account(platform_account_id)
@@ -769,6 +923,7 @@ def create_automation_deployment(
         strategy_name=request.strategy_name,
         strategy_version=request.strategy_version,
         connected_account_name=request.connected_account_name,
+        connected_financial_account_id=connected_financial_account_id,
         allocation=request.allocation,
         environment=request.environment,
         mode=request.mode,
@@ -826,7 +981,11 @@ def _default_risk_policy(platform_account_id: str) -> RiskPolicyResponse:
         ),
         max_strategy_allocation_pct=_pct_value(
             account.risk_limits.get("maxStrategyAllocation", ""),
-            25,
+            MAX_STRATEGY_ALLOCATION_PCT,
+        ),
+        max_strategy_drawdown_pct=_pct_value(
+            account.risk_limits.get("maxStrategyDrawdown", ""),
+            MAX_STRATEGY_DRAWDOWN_PCT,
         ),
         data_freshness_tolerance_minutes=15,
         confidence_threshold=40,
@@ -840,39 +999,209 @@ def get_risk_policy(
 ) -> RiskPolicyResponse:
     get_platform_account(platform_account_id)
     persisted = _active_store(store).get_risk_policy(platform_account_id)
-    return persisted or _default_risk_policy(platform_account_id)
+    policy = persisted or _default_risk_policy(platform_account_id)
+    return policy.model_copy(
+        update={
+            "max_strategy_allocation_pct": effective_strategy_allocation_limit_pct(
+                policy.max_strategy_allocation_pct
+            ),
+            "max_strategy_drawdown_pct": effective_strategy_drawdown_limit_pct(
+                policy.max_strategy_drawdown_pct
+            ),
+        }
+    )
+
+
+def active_risk_overrides(
+    platform_account_id: str,
+    *,
+    strategy_id: str | None = None,
+    connected_financial_account_id: str | None = None,
+    store: OperationsRepository | None = None,
+) -> list[RiskOverrideResponse]:
+    now = datetime.now(UTC)
+    get_platform_account(platform_account_id)
+    return [
+        override
+        for override in _active_store(store).list_risk_overrides(platform_account_id)
+        if _parse_timestamp(override.expires_at) > now
+        and (strategy_id is None or override.strategy_id == strategy_id)
+        and (
+            connected_financial_account_id is None
+            or override.connected_financial_account_id is None
+            or override.connected_financial_account_id
+            == connected_financial_account_id
+        )
+    ]
+
+
+def create_risk_override(
+    platform_account_id: str,
+    request: CreateRiskOverrideRequest,
+    *,
+    actor_user_id: str,
+    store: OperationsRepository | None = None,
+) -> RiskOverrideResponse:
+    get_platform_account(platform_account_id)
+    try:
+        expires_at = _parse_timestamp(request.expires_at)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "RISK_OVERRIDE_EXPIRY_INVALID",
+                "message": "expires_at must be an ISO-8601 timestamp with timezone",
+            },
+        ) from error
+    if expires_at.tzinfo is None or expires_at <= datetime.now(UTC):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "RISK_OVERRIDE_EXPIRY_INVALID",
+                "message": "Risk overrides must expire in the future",
+            },
+        )
+
+    created_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    override_key = ":".join(
+        (
+            platform_account_id,
+            request.strategy_id,
+            request.connected_financial_account_id or "all",
+            request.scope,
+            actor_user_id,
+            request.reason,
+            request.expires_at,
+        )
+    )
+    override = RiskOverrideResponse(
+        id=f"risk-override-{hashlib.sha256(override_key.encode()).hexdigest()[:16]}",
+        platform_account_id=platform_account_id,
+        strategy_id=request.strategy_id,
+        connected_financial_account_id=request.connected_financial_account_id,
+        scope=request.scope,
+        actor_user_id=actor_user_id,
+        reason=request.reason.strip(),
+        expires_at=expires_at.isoformat().replace("+00:00", "Z"),
+        created_at=created_at,
+        status="active",
+    )
+    active_store = _active_store(store)
+    active_store.upsert_risk_override(override)
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        actor_type="user",
+        actor_id=actor_user_id,
+        action="risk.override_created",
+        object_type="risk_override",
+        object_id=override.id,
+        reason_codes=[
+            "RISK_OVERRIDE_CREATED",
+            f"RISK_OVERRIDE_SCOPE_{request.scope.upper()}",
+        ],
+        occurred_at=created_at,
+    )
+    return override
+
+
+def _allocation_value(allocation: str, total_equity: float) -> float | None:
+    normalized = allocation.strip().replace("$", "").replace(",", "")
+    try:
+        value = float(normalized.rstrip("%"))
+    except ValueError:
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return total_equity * value / 100 if normalized.endswith("%") else value
+
+
+def _strategy_market_value(
+    snapshots: list[object],
+    symbols: set[str],
+) -> float | None:
+    if not snapshots or not symbols:
+        return None
+    total = 0.0
+    for snapshot in snapshots:
+        for holding in snapshot.holdings:  # type: ignore[union-attr]
+            if holding.holding_type != "stock" or holding.symbol not in symbols:
+                continue
+            if not math.isfinite(holding.market_value) or holding.market_value < 0:
+                return None
+            total += holding.market_value
+    return round(total, 2)
 
 
 def list_risk_checks(
     platform_account_id: str,
     connected_financial_account_id: str | None = None,
+    *,
+    store: OperationsRepository | None = None,
 ) -> list[RiskCheckResponse]:
     get_platform_account(platform_account_id)
-    portfolio = get_current_portfolio(
+    risk_scope = "account" if connected_financial_account_id else "aggregate"
+    risk_scope_key = connected_financial_account_id or "all"
+    snapshots = list_portfolio_snapshots(
         platform_account_id,
-        connected_financial_account_id,
+        include_sample=False,
     )
+    if connected_financial_account_id is not None:
+        snapshots = [
+            snapshot
+            for snapshot in snapshots
+            if snapshot.connected_financial_account_id == connected_financial_account_id
+        ]
+    try:
+        portfolio = (
+            snapshots[0]
+            if snapshots
+            else get_current_portfolio(
+                platform_account_id,
+                connected_financial_account_id,
+            )
+        )
+    except HTTPException:
+        portfolio = None
+    if not snapshots and portfolio is not None and settings.auth_mode == "local":
+        snapshots = [portfolio]
+
     portfolio_reason_codes: list[str] = []
-    if portfolio.freshness_status != "fresh":
-        portfolio_reason_codes.append("PORTFOLIO_DATA_NOT_FRESH")
-    if portfolio.reconciliation_status != "reconciled":
-        portfolio_reason_codes.append("PORTFOLIO_UNRECONCILED")
-    if portfolio.sync_status != "succeeded":
-        portfolio_reason_codes.append("PORTFOLIO_SYNC_NOT_COMPLETE")
-    return [
+    if not snapshots:
+        portfolio_reason_codes.append("PORTFOLIO_DATA_UNAVAILABLE")
+    for snapshot in snapshots:
+        if snapshot.freshness_status != "fresh":
+            portfolio_reason_codes.append("PORTFOLIO_DATA_NOT_FRESH")
+        if snapshot.reconciliation_status != "reconciled":
+            portfolio_reason_codes.append("PORTFOLIO_UNRECONCILED")
+        if snapshot.sync_status != "succeeded":
+            portfolio_reason_codes.append("PORTFOLIO_SYNC_NOT_COMPLETE")
+    portfolio_reason_codes = list(dict.fromkeys(portfolio_reason_codes))
+    checks = [
         RiskCheckResponse(
-            id=f"risk-portfolio-{platform_account_id[:8]}",
+            id=(
+                f"risk-portfolio-{platform_account_id[:8]}"
+                f"-{risk_scope}-{risk_scope_key}"
+            ),
             platform_account_id=platform_account_id,
+            scope=risk_scope,
             gate="portfolio",
             status="blocked" if portfolio_reason_codes else "passed",
             object_type="portfolio_snapshot",
-            object_id=portfolio.id,
+            object_id=(
+                portfolio.id
+                if portfolio is not None
+                else f"portfolio-unavailable-{platform_account_id[:8]}"
+            ),
             reason_codes=portfolio_reason_codes,
             evaluated_at=_timestamp(),
         ),
         RiskCheckResponse(
-            id=f"risk-cash-{platform_account_id[:8]}",
+            id=(
+                f"risk-cash-{platform_account_id[:8]}"
+                f"-{risk_scope}-{risk_scope_key}"
+            ),
             platform_account_id=platform_account_id,
+            scope=risk_scope,
             gate="cash",
             status="blocked",
             object_type="order_preview",
@@ -881,6 +1210,183 @@ def list_risk_checks(
             evaluated_at=_timestamp(),
         ),
     ]
+    risk_policy = get_risk_policy(platform_account_id, store=store)
+    total_equity = round(sum(snapshot.total_equity for snapshot in snapshots), 2)
+    portfolio_data_usable = (
+        bool(snapshots)
+        and total_equity > 0
+        and not portfolio_reason_codes
+    )
+    deployments = list_deployments(platform_account_id, store=store)
+    for deployment in deployments:
+        deployment_account_id = deployment.connected_financial_account_id
+        if (
+            connected_financial_account_id is not None
+            and deployment_account_id != connected_financial_account_id
+        ):
+            continue
+        strategy_id = strategy_id_from_version_id(deployment.strategy_version_id)
+        try:
+            strategy_policy = get_strategy_policy(platform_account_id, strategy_id)
+            strategy_symbols = {
+                symbol.upper() for symbol in strategy_policy.position_size_by_symbol
+            }
+        except HTTPException:
+            strategy_symbols = set()
+
+        strategy_value = _strategy_market_value(snapshots, strategy_symbols)
+        strategy_drawdown = live_strategy_drawdown_pct(
+            (
+                holding.model_dump(mode="python")
+                for snapshot in snapshots
+                for holding in snapshot.holdings
+            ),
+            strategy_symbols,
+        )
+        allocation_data_unavailable = (
+            not portfolio_data_usable or strategy_value is None
+        )
+        evaluation = None
+        if not allocation_data_unavailable:
+            try:
+                evaluation = evaluate_strategy_limits(
+                    total_equity=total_equity,
+                    current_strategy_value=strategy_value,
+                    proposed_strategy_value=strategy_value,
+                    policy_max_allocation_pct=risk_policy.max_strategy_allocation_pct,
+                    policy_max_drawdown_pct=risk_policy.max_strategy_drawdown_pct,
+                    drawdown_pct=strategy_drawdown,
+                )
+            except ValueError:
+                allocation_data_unavailable = True
+
+        overrides = active_risk_overrides(
+            platform_account_id,
+            strategy_id=strategy_id,
+            connected_financial_account_id=connected_financial_account_id,
+            store=store,
+        )
+        if connected_financial_account_id is None:
+            overrides = [
+                override
+                for override in overrides
+                if override.connected_financial_account_id is None
+            ]
+        allocation_override = next(
+            (
+                override
+                for override in overrides
+                if override.scope in {"allocation", "both"}
+            ),
+            None,
+        )
+        drawdown_override = next(
+            (
+                override
+                for override in overrides
+                if override.scope in {"drawdown", "both"}
+            ),
+            None,
+        )
+        allocation_breached = bool(
+            evaluation
+            and "STRATEGY_ALLOCATION_LIMIT_EXCEEDED" in evaluation.reason_codes
+        )
+        drawdown_limit = effective_strategy_drawdown_limit_pct(
+            risk_policy.max_strategy_drawdown_pct
+        )
+        drawdown_value = strategy_drawdown
+        drawdown_breached = bool(
+            drawdown_value is not None and drawdown_value > drawdown_limit
+        )
+        drawdown_data_unavailable = strategy_drawdown is None
+        allocation_reasons = (
+            ["STRATEGY_ALLOCATION_DATA_UNAVAILABLE"]
+            if allocation_data_unavailable
+            else ["RISK_OVERRIDE_ACTIVE"]
+            if allocation_breached and allocation_override
+            else ["STRATEGY_ALLOCATION_LIMIT_EXCEEDED"]
+            if allocation_breached
+            else []
+        )
+        drawdown_reasons = (
+            ["STRATEGY_DRAWDOWN_DATA_UNAVAILABLE"]
+            if drawdown_data_unavailable
+            else ["RISK_OVERRIDE_ACTIVE"]
+            if drawdown_breached and drawdown_override
+            else ["STRATEGY_DRAWDOWN_LIMIT_EXCEEDED"]
+            if drawdown_breached
+            else []
+        )
+        checks.extend(
+            [
+                RiskCheckResponse(
+                    id=(
+                        f"risk-allocation-{deployment.id}"
+                        f"-{risk_scope}-{risk_scope_key}"
+                    ),
+                    platform_account_id=platform_account_id,
+                    scope=risk_scope,
+                    gate="strategy_allocation",
+                    status=(
+                        "passed"
+                        if not allocation_data_unavailable
+                        and (not allocation_breached or allocation_override)
+                        else "blocked"
+                    ),
+                    object_type="automation_deployment",
+                    object_id=deployment.id,
+                    reason_codes=allocation_reasons,
+                    evaluated_at=_timestamp(),
+                    strategy_id=strategy_id,
+                    connected_financial_account_id=connected_financial_account_id,
+                    current_value=(
+                        evaluation.current_allocation_pct if evaluation else None
+                    ),
+                    limit_value=(
+                        evaluation.allocation_limit_pct if evaluation else None
+                    ),
+                    remaining_budget=(
+                        evaluation.remaining_budget_pct if evaluation else None
+                    ),
+                    unit="percent",
+                    override_id=(
+                        allocation_override.id if allocation_override else None
+                    ),
+                ),
+                RiskCheckResponse(
+                    id=(
+                        f"risk-drawdown-{deployment.id}"
+                        f"-{risk_scope}-{risk_scope_key}"
+                    ),
+                    platform_account_id=platform_account_id,
+                    scope=risk_scope,
+                    gate="strategy_drawdown",
+                    status=(
+                        "passed"
+                        if not drawdown_data_unavailable
+                        and (not drawdown_breached or drawdown_override)
+                        else "blocked"
+                    ),
+                    object_type="automation_deployment",
+                    object_id=deployment.id,
+                    reason_codes=drawdown_reasons,
+                    evaluated_at=_timestamp(),
+                    strategy_id=strategy_id,
+                    connected_financial_account_id=connected_financial_account_id,
+                    current_value=drawdown_value,
+                    limit_value=drawdown_limit,
+                    remaining_budget=(
+                        round(max(0.0, drawdown_limit - drawdown_value), 2)
+                        if drawdown_value is not None
+                        else None
+                    ),
+                    unit="percent",
+                    override_id=drawdown_override.id if drawdown_override else None,
+                ),
+            ]
+        )
+    return checks
 
 
 def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResponse]:
@@ -1077,6 +1583,7 @@ def _settings_from_risk_policy(policy: RiskPolicyResponse) -> AccountSettingsRes
         },
         risk_settings={
             "maxStrategyAllocation": f"{policy.max_strategy_allocation_pct:g}%",
+            "maxStrategyDrawdown": f"{policy.max_strategy_drawdown_pct:g}%",
             "maxSinglePosition": f"{policy.max_single_position_pct:g}%",
             "minCashBuffer": f"{policy.cash_buffer_pct:g}%",
         },
@@ -1134,9 +1641,17 @@ def _risk_policy_from_settings(
                 risk_settings.get("maxSinglePosition", ""),
                 current.max_single_position_pct,
             ),
-            "max_strategy_allocation_pct": _pct_value(
-                risk_settings.get("maxStrategyAllocation", ""),
-                current.max_strategy_allocation_pct,
+            "max_strategy_allocation_pct": effective_strategy_allocation_limit_pct(
+                _pct_value(
+                    risk_settings.get("maxStrategyAllocation", ""),
+                    current.max_strategy_allocation_pct,
+                )
+            ),
+            "max_strategy_drawdown_pct": effective_strategy_drawdown_limit_pct(
+                _pct_value(
+                    risk_settings.get("maxStrategyDrawdown", ""),
+                    current.max_strategy_drawdown_pct,
+                )
             ),
             "data_freshness_tolerance_minutes": _minutes_value(
                 decision_settings.get("freshnessTolerance", ""),
@@ -1194,6 +1709,19 @@ def update_account_settings(
     updated_policy = _risk_policy_from_settings(
         get_risk_policy(platform_account_id, store=active_store),
         updated,
+    )
+    updated = updated.model_copy(
+        update={
+            "risk_settings": {
+                **updated.risk_settings,
+                "maxStrategyAllocation": (
+                    f"{updated_policy.max_strategy_allocation_pct:g}%"
+                ),
+                "maxStrategyDrawdown": (
+                    f"{updated_policy.max_strategy_drawdown_pct:g}%"
+                ),
+            }
+        }
     )
     active_store.upsert_account_settings(updated)
     active_store.upsert_risk_policy(updated_policy)
