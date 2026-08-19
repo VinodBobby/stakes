@@ -34,6 +34,10 @@ class Settings:
             "STAKES_TRADE_CALL_STORE",
             "memory" if self.auth_mode == "local" else "postgres",
         ).lower()
+        self.portfolio_store = os.getenv(
+            "STAKES_PORTFOLIO_STORE",
+            "memory" if self.auth_mode == "local" else "postgres",
+        ).lower()
         self.trade_call_create_mode = os.getenv(
             "STAKES_TRADE_CALL_CREATE_MODE",
             "sync",

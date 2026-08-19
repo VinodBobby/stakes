@@ -4,11 +4,13 @@ from unittest.mock import patch
 
 from app.alpaca import (
     AlpacaAccountRecord,
+    AlpacaOrderRecord,
     AlpacaPositionRecord,
     StaticAlpacaPortfolioGateway,
 )
 from app.main import app
 from app.portfolio import (
+    MemoryPortfolioSnapshotStore,
     PortfolioPosition,
     build_portfolio_snapshot,
     refresh_alpaca_portfolio,
@@ -53,7 +55,7 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(body["reconciliation_status"], "reconciled")
         self.assertEqual(
             [metadata["endpoint"] for metadata in body["request_metadata"]],
-            ["/v2/account", "/v2/positions"],
+            ["/v2/account", "/v2/positions", "/v2/orders"],
         )
         self.assertFalse(body["request_metadata"][0]["raw_payload_stored"])
         self.assertIn(
@@ -106,6 +108,7 @@ class PortfolioTests(unittest.TestCase):
             [
                 "alpaca-account-paper-cfa-paper-lab",
                 "alpaca-positions-paper-cfa-paper-lab",
+                "alpaca-orders-paper-cfa-paper-lab",
             ],
         )
         self.assertNotIn("secret", snapshot.model_dump_json().lower())
@@ -172,6 +175,140 @@ class PortfolioTests(unittest.TestCase):
             snapshot.warnings,
             ["PORTFOLIO_TOTAL_UNRECONCILED", "PORTFOLIO_DATA_NOT_FRESH"],
         )
+
+    def test_refresh_persists_orders_and_is_idempotent(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        order = AlpacaOrderRecord(
+            provider_order_id="order-001",
+            client_order_id="client-001",
+            symbol="SPY",
+            side="buy",
+            notional=2500,
+            quantity=4,
+            filled_quantity=4,
+            filled_average_price=625,
+            status="filled",
+            submitted_at="2026-08-18T15:00:00Z",
+            filled_at="2026-08-18T15:00:02Z",
+        )
+        gateway = StaticAlpacaPortfolioGateway(
+            accounts={
+                "cfa-durable": AlpacaAccountRecord(
+                    account_id="cfa-durable",
+                    currency="USD",
+                    equity=248620,
+                    cash=53400,
+                    buying_power=106800,
+                    status="ACTIVE",
+                )
+            },
+            orders={"cfa-durable": [order]},
+        )
+
+        first = refresh_alpaca_portfolio(
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            "cfa-durable",
+            gateway=gateway,
+            store=store,
+        )
+        second = refresh_alpaca_portfolio(
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            "cfa-durable",
+            gateway=gateway,
+            store=store,
+        )
+
+        self.assertEqual(first.id, second.id)
+        self.assertEqual(len(store.list_snapshots(first.platform_account_id)), 1)
+        self.assertEqual(second.orders[0].provider_order_id, "order-001")
+        self.assertEqual(second.orders[0].filled.filled_quantity, 4)
+        account = store.list_connected_accounts(first.platform_account_id)[0]
+        self.assertEqual(account.provider_account_id, "cfa-durable")
+        self.assertIn("orders_read", account.capabilities)
+        self.assertIsNotNone(account.last_successful_refresh_at)
+
+    def test_refresh_exposes_partial_failures_and_preserves_stale_state(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        order = AlpacaOrderRecord(
+            provider_order_id="order-stale",
+            client_order_id="client-stale",
+            symbol="QQQ",
+            side="sell",
+            notional=1000,
+            quantity=2,
+            filled_quantity=0,
+            filled_average_price=None,
+            status="accepted",
+            submitted_at="2026-08-18T15:00:00Z",
+            filled_at=None,
+        )
+        seed_gateway = StaticAlpacaPortfolioGateway(
+            accounts={
+                "cfa-partial": AlpacaAccountRecord(
+                    account_id="cfa-partial",
+                    currency="USD",
+                    equity=248620,
+                    cash=53400,
+                    buying_power=106800,
+                    status="ACTIVE",
+                )
+            },
+            positions={
+                "cfa-partial": [
+                    AlpacaPositionRecord(
+                        symbol="SPY",
+                        quantity=4,
+                        market_value=2500,
+                        average_entry_price=625,
+                    )
+                ]
+            },
+            orders={"cfa-partial": [order]},
+        )
+        previous = refresh_alpaca_portfolio(
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            "cfa-partial",
+            gateway=seed_gateway,
+            store=store,
+        )
+
+        class PartialGateway(StaticAlpacaPortfolioGateway):
+            def fetch_positions(
+                self,
+                connected_financial_account_id: str,
+                mode="paper",
+            ):
+                raise HTTPException(
+                    status_code=502,
+                    detail={"code": "ALPACA_POSITIONS_UNAVAILABLE"},
+                )
+
+            def fetch_orders(self, connected_financial_account_id: str, mode="paper"):
+                raise HTTPException(
+                    status_code=502,
+                    detail={"code": "ALPACA_ORDERS_UNAVAILABLE"},
+                )
+
+        partial = refresh_alpaca_portfolio(
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            "cfa-partial",
+            gateway=PartialGateway(accounts=seed_gateway.accounts),
+            store=store,
+        )
+
+        self.assertEqual(partial.sync_status, "partial")
+        self.assertEqual(
+            partial.last_successful_refresh_at,
+            previous.last_successful_refresh_at,
+        )
+        self.assertEqual(
+            partial.sync_errors,
+            ["ALPACA_POSITIONS_UNAVAILABLE", "ALPACA_ORDERS_UNAVAILABLE"],
+        )
+        self.assertEqual(partial.holdings[0].data_status, "stale")
+        self.assertEqual(partial.orders[0].data_status, "stale")
+        self.assertIn("ALPACA_POSITIONS_UNAVAILABLE", partial.warnings)
+        self.assertIn("ALPACA_ORDERS_UNAVAILABLE", partial.warnings)
 
     def test_refresh_schwab_portfolio_normalizes_live_read_only_account(self) -> None:
         class SchwabGatewayStub:

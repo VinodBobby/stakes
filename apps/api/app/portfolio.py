@@ -6,15 +6,22 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
+import psycopg
 from fastapi import HTTPException
+from psycopg.types.json import Jsonb
 
 from app.alpaca import (
+    AlpacaOrderRecord,
     AlpacaPaperTradingGateway,
     StaticAlpacaPortfolioGateway,
     default_alpaca_portfolio_gateway,
 )
+from app.config import settings
 from app.schemas import (
+    ConnectedAccountResponse,
     PortfolioHoldingResponse,
+    PortfolioOrderFillResponse,
+    PortfolioOrderResponse,
     PortfolioSnapshotResponse,
     ProviderRequestMetadataResponse,
     UserProfileResponse,
@@ -45,6 +52,348 @@ class BrokerPortfolioSyncAdapter(Protocol):
         material: BrokerCredentialSecretMaterial,
         platform_account_id: str,
     ) -> PortfolioSnapshotResponse: ...
+
+
+class PortfolioSnapshotRepository(Protocol):
+    def get_snapshot(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str,
+    ) -> PortfolioSnapshotResponse | None: ...
+
+    def list_snapshots(
+        self,
+        platform_account_id: str,
+    ) -> list[PortfolioSnapshotResponse]: ...
+
+    def list_connected_accounts(
+        self,
+        platform_account_id: str,
+    ) -> list[ConnectedAccountResponse]: ...
+
+    def upsert(
+        self,
+        snapshot: PortfolioSnapshotResponse,
+        *,
+        nickname: str,
+        last_attempted_refresh_at: str,
+        sync_error: str | None,
+    ) -> None: ...
+
+
+def _database_timestamp(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+class MemoryPortfolioSnapshotStore:
+    def __init__(self) -> None:
+        self.snapshots: dict[tuple[str, str], PortfolioSnapshotResponse] = {}
+        self.connected_accounts: dict[
+            tuple[str, str], ConnectedAccountResponse
+        ] = {}
+
+    def get_snapshot(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str,
+    ) -> PortfolioSnapshotResponse | None:
+        return self.snapshots.get((platform_account_id, connected_financial_account_id))
+
+    def list_snapshots(
+        self,
+        platform_account_id: str,
+    ) -> list[PortfolioSnapshotResponse]:
+        return sorted(
+            (
+                snapshot
+                for (account_id, _), snapshot in self.snapshots.items()
+                if account_id == platform_account_id
+            ),
+            key=lambda snapshot: snapshot.as_of,
+            reverse=True,
+        )
+
+    def list_connected_accounts(
+        self,
+        platform_account_id: str,
+    ) -> list[ConnectedAccountResponse]:
+        return sorted(
+            (
+                account
+                for (account_id, _), account in self.connected_accounts.items()
+                if account_id == platform_account_id
+            ),
+            key=lambda account: account.id,
+        )
+
+    def upsert(
+        self,
+        snapshot: PortfolioSnapshotResponse,
+        *,
+        nickname: str,
+        last_attempted_refresh_at: str,
+        sync_error: str | None,
+    ) -> None:
+        key = (snapshot.platform_account_id, snapshot.connected_financial_account_id)
+        self.snapshots[key] = snapshot
+        self.connected_accounts[key] = _connected_account_from_snapshot(
+            snapshot,
+            nickname=nickname,
+            last_attempted_refresh_at=last_attempted_refresh_at,
+            sync_error=sync_error,
+        )
+
+
+class PostgresPortfolioSnapshotStore:
+    def __init__(self, database_url: str) -> None:
+        self.database_url = database_url
+
+    def _connect(self):
+        return psycopg.connect(self.database_url, connect_timeout=2)
+
+    def get_snapshot(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str,
+    ) -> PortfolioSnapshotResponse | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select snapshot_payload
+                    from portfolio_snapshots
+                    where platform_account_id = %s
+                      and connected_financial_account_id = %s
+                    """,
+                    (platform_account_id, connected_financial_account_id),
+                )
+                row = cursor.fetchone()
+        return PortfolioSnapshotResponse.model_validate(row[0]) if row else None
+
+    def list_snapshots(
+        self,
+        platform_account_id: str,
+    ) -> list[PortfolioSnapshotResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select snapshot_payload
+                    from portfolio_snapshots
+                    where platform_account_id = %s
+                    order by as_of desc, id
+                    """,
+                    (platform_account_id,),
+                )
+                rows = cursor.fetchall()
+        return [PortfolioSnapshotResponse.model_validate(row[0]) for row in rows]
+
+    def list_connected_accounts(
+        self,
+        platform_account_id: str,
+    ) -> list[ConnectedAccountResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select account_payload
+                    from connected_financial_accounts
+                    where platform_account_id = %s
+                    order by id
+                    """,
+                    (platform_account_id,),
+                )
+                rows = cursor.fetchall()
+        return [ConnectedAccountResponse.model_validate(row[0]) for row in rows]
+
+    def upsert(
+        self,
+        snapshot: PortfolioSnapshotResponse,
+        *,
+        nickname: str,
+        last_attempted_refresh_at: str,
+        sync_error: str | None,
+    ) -> None:
+        account = _connected_account_from_snapshot(
+            snapshot,
+            nickname=nickname,
+            last_attempted_refresh_at=last_attempted_refresh_at,
+            sync_error=sync_error,
+        )
+        account_payload = account.model_dump(mode="json")
+        snapshot_payload = snapshot.model_dump(mode="json")
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into connected_financial_accounts (
+                      id, platform_account_id, connected_financial_account_id,
+                      provider, provider_environment, provider_account_id,
+                      nickname, kind, capabilities, status, sync_status,
+                      freshness_status, reconciliation_status, equity, cash,
+                      buying_power, last_attempted_refresh_at,
+                      last_successful_refresh_at, sync_error, account_payload
+                    )
+                    values (
+                      %(id)s, %(platform_account_id)s,
+                      %(connected_financial_account_id)s, %(provider)s,
+                      %(provider_environment)s, %(provider_account_id)s,
+                      %(nickname)s, %(kind)s, %(capabilities)s, %(status)s,
+                      %(sync_status)s, %(freshness_status)s,
+                      %(reconciliation_status)s, %(equity)s, %(cash)s,
+                      %(buying_power)s, %(last_attempted_refresh_at)s,
+                      %(last_successful_refresh_at)s, %(sync_error)s,
+                      %(account_payload)s
+                    )
+                    on conflict (platform_account_id, connected_financial_account_id)
+                    do update set
+                      id = excluded.id,
+                      provider = excluded.provider,
+                      provider_environment = excluded.provider_environment,
+                      provider_account_id = excluded.provider_account_id,
+                      nickname = excluded.nickname,
+                      kind = excluded.kind,
+                      capabilities = excluded.capabilities,
+                      status = excluded.status,
+                      sync_status = excluded.sync_status,
+                      freshness_status = excluded.freshness_status,
+                      reconciliation_status = excluded.reconciliation_status,
+                      equity = excluded.equity,
+                      cash = excluded.cash,
+                      buying_power = excluded.buying_power,
+                      last_attempted_refresh_at = excluded.last_attempted_refresh_at,
+                      last_successful_refresh_at = excluded.last_successful_refresh_at,
+                      sync_error = excluded.sync_error,
+                      account_payload = excluded.account_payload,
+                      updated_at = now()
+                    """,
+                    {
+                        "id": account.id,
+                        "platform_account_id": account.platform_account_id,
+                        "connected_financial_account_id": account.id,
+                        "provider": account.provider,
+                        "provider_environment": snapshot.provider_environment,
+                        "provider_account_id": account.provider_account_id,
+                        "nickname": account.nickname,
+                        "kind": account.kind,
+                        "capabilities": Jsonb(account.capabilities),
+                        "status": "active",
+                        "sync_status": account.sync_status,
+                        "freshness_status": account.freshness,
+                        "reconciliation_status": account.reconciliation_status,
+                        "equity": account.equity,
+                        "cash": account.cash,
+                        "buying_power": account.buying_power,
+                        "last_attempted_refresh_at": _database_timestamp(
+                            account.last_attempted_refresh_at
+                        ),
+                        "last_successful_refresh_at": (
+                            _database_timestamp(account.last_successful_refresh_at)
+                        ),
+                        "sync_error": account.sync_error,
+                        "account_payload": Jsonb(account_payload),
+                    },
+                )
+                cursor.execute(
+                    """
+                    insert into portfolio_snapshots (
+                      id, platform_account_id, connected_financial_account_id,
+                      provider, provider_environment, provider_account_id,
+                      source, currency, total_equity, stock_market_value,
+                      cash_balance, buying_power, cash_allocation_pct,
+                      freshness_status, reconciliation_status, sync_status,
+                      as_of, last_successful_refresh_at, warnings, sync_errors,
+                      request_metadata, snapshot_payload
+                    )
+                    values (
+                      %(id)s, %(platform_account_id)s,
+                      %(connected_financial_account_id)s, %(provider)s,
+                      %(provider_environment)s, %(provider_account_id)s,
+                      %(source)s, %(currency)s, %(total_equity)s,
+                      %(stock_market_value)s, %(cash_balance)s,
+                      %(buying_power)s, %(cash_allocation_pct)s,
+                      %(freshness_status)s, %(reconciliation_status)s,
+                      %(sync_status)s, %(as_of)s, %(last_successful_refresh_at)s,
+                      %(warnings)s, %(sync_errors)s, %(request_metadata)s,
+                      %(snapshot_payload)s
+                    )
+                    on conflict (platform_account_id, connected_financial_account_id)
+                    do update set
+                      id = excluded.id,
+                      provider = excluded.provider,
+                      provider_environment = excluded.provider_environment,
+                      provider_account_id = excluded.provider_account_id,
+                      source = excluded.source,
+                      currency = excluded.currency,
+                      total_equity = excluded.total_equity,
+                      stock_market_value = excluded.stock_market_value,
+                      cash_balance = excluded.cash_balance,
+                      buying_power = excluded.buying_power,
+                      cash_allocation_pct = excluded.cash_allocation_pct,
+                      freshness_status = excluded.freshness_status,
+                      reconciliation_status = excluded.reconciliation_status,
+                      sync_status = excluded.sync_status,
+                      as_of = excluded.as_of,
+                      last_successful_refresh_at = excluded.last_successful_refresh_at,
+                      warnings = excluded.warnings,
+                      sync_errors = excluded.sync_errors,
+                      request_metadata = excluded.request_metadata,
+                      snapshot_payload = excluded.snapshot_payload,
+                      updated_at = now()
+                    """,
+                    {
+                        "id": snapshot.id,
+                        "platform_account_id": snapshot.platform_account_id,
+                        "connected_financial_account_id": (
+                            snapshot.connected_financial_account_id
+                        ),
+                        "provider": snapshot.provider,
+                        "provider_environment": snapshot.provider_environment,
+                        "provider_account_id": snapshot.provider_account_id,
+                        "source": snapshot.source,
+                        "currency": snapshot.currency,
+                        "total_equity": snapshot.total_equity,
+                        "stock_market_value": snapshot.stock_market_value,
+                        "cash_balance": snapshot.cash_balance,
+                        "buying_power": snapshot.buying_power,
+                        "cash_allocation_pct": snapshot.cash_allocation_pct,
+                        "freshness_status": snapshot.freshness_status,
+                        "reconciliation_status": snapshot.reconciliation_status,
+                        "sync_status": snapshot.sync_status,
+                        "as_of": _database_timestamp(snapshot.as_of),
+                        "last_successful_refresh_at": (
+                            _database_timestamp(snapshot.last_successful_refresh_at)
+                        ),
+                        "warnings": Jsonb(snapshot.warnings),
+                        "sync_errors": Jsonb(snapshot.sync_errors),
+                        "request_metadata": Jsonb(
+                            [
+                                item.model_dump(mode="json")
+                                for item in snapshot.request_metadata
+                            ]
+                        ),
+                        "snapshot_payload": Jsonb(snapshot_payload),
+                    },
+                )
+
+
+_memory_portfolio_store = MemoryPortfolioSnapshotStore()
+_postgres_portfolio_store: PostgresPortfolioSnapshotStore | None = None
+
+
+def default_portfolio_snapshot_store() -> PortfolioSnapshotRepository:
+    global _postgres_portfolio_store
+    if settings.portfolio_store == "memory":
+        return _memory_portfolio_store
+    if settings.portfolio_store != "postgres":
+        raise RuntimeError("STAKES_PORTFOLIO_STORE must be memory or postgres")
+    if _postgres_portfolio_store is None:
+        _postgres_portfolio_store = PostgresPortfolioSnapshotStore(
+            settings.database_url
+        )
+    return _postgres_portfolio_store
 
 
 class SchwabBrokerPortfolioSyncAdapter:
@@ -113,6 +462,14 @@ def build_portfolio_snapshot(
     provider: str = "Alpaca",
     currency: str = "USD",
     source: str = "alpaca_account_sync",
+    provider_account_id: str | None = None,
+    buying_power: float = 0,
+    broker_capabilities: list[str] | None = None,
+    orders: list[PortfolioOrderResponse] | None = None,
+    cash_data_status: str = "fresh",
+    sync_status: str = "succeeded",
+    last_successful_refresh_at: str | None = None,
+    sync_errors: list[str] | None = None,
 ) -> PortfolioSnapshotResponse:
     stock_market_value = round(sum(position.market_value for position in positions), 2)
     reconciled_total = round(stock_market_value + cash_balance, 2)
@@ -140,12 +497,22 @@ def build_portfolio_snapshot(
             quantity=None,
             market_value=cash_balance,
             allocation_pct=_allocation_pct(cash_balance, total_equity),
-            data_status="fresh",
+            data_status=cash_data_status,  # type: ignore[arg-type]
         )
     )
     freshness_status = _freshness_status(holdings)
     if freshness_status != "fresh":
         warnings.append("PORTFOLIO_DATA_NOT_FRESH")
+    order_data_statuses = {order.data_status for order in orders or []}
+    if "stale" in order_data_statuses and freshness_status == "fresh":
+        freshness_status = "stale"
+        warnings.append("PORTFOLIO_ORDERS_NOT_FRESH")
+    elif "incomplete" in order_data_statuses and freshness_status == "fresh":
+        freshness_status = "incomplete"
+        warnings.append("PORTFOLIO_ORDERS_INCOMPLETE")
+    elif "missing" in order_data_statuses and freshness_status == "fresh":
+        freshness_status = "missing"
+        warnings.append("PORTFOLIO_ORDERS_MISSING")
 
     return PortfolioSnapshotResponse(
         id=f"ps-{platform_account_id[:8]}-{connected_financial_account_id}",
@@ -165,7 +532,124 @@ def build_portfolio_snapshot(
         source=source,  # type: ignore[arg-type]
         request_metadata=request_metadata or [],
         warnings=warnings,
+        provider_account_id=provider_account_id,
+        buying_power=buying_power,
+        broker_capabilities=broker_capabilities or [],
+        orders=orders or [],
+        sync_status=sync_status,  # type: ignore[arg-type]
+        last_successful_refresh_at=last_successful_refresh_at,
+        sync_errors=sync_errors or [],
     )
+
+
+def _connected_account_from_snapshot(
+    snapshot: PortfolioSnapshotResponse,
+    *,
+    nickname: str,
+    last_attempted_refresh_at: str,
+    sync_error: str | None,
+) -> ConnectedAccountResponse:
+    kind = {
+        "paper": "paper",
+        "live_read_only": "live_read_only",
+        "manual": "live_read_only",
+    }[snapshot.provider_environment]
+    return ConnectedAccountResponse(
+        id=snapshot.connected_financial_account_id,
+        platform_account_id=snapshot.platform_account_id,
+        provider=snapshot.provider,
+        nickname=nickname,
+        kind=kind,  # type: ignore[arg-type]
+        equity=snapshot.total_equity,
+        cash=snapshot.cash_balance,
+        buying_power=snapshot.buying_power,
+        freshness=snapshot.freshness_status,
+        reconciliation_status=snapshot.reconciliation_status,
+        sync_status=(
+            "synced" if snapshot.sync_status == "succeeded" else "needs_sync"
+        ),
+        request_metadata=snapshot.request_metadata,
+        provider_account_id=snapshot.provider_account_id,
+        capabilities=snapshot.broker_capabilities,
+        last_attempted_refresh_at=last_attempted_refresh_at,
+        last_successful_refresh_at=snapshot.last_successful_refresh_at,
+        sync_error=sync_error,
+    )
+
+
+def _portfolio_capabilities(provider: str, environment: str) -> list[str]:
+    capabilities = [
+        "credential_storage",
+        "credential_validation",
+        "account_read",
+        "portfolio_sync",
+        "positions_read",
+        "orders_read",
+        "fills_read",
+    ]
+    if provider == "Alpaca" and environment == "paper":
+        capabilities.extend(["order_submit", "paper_trading"])
+    if provider == "Charles Schwab":
+        capabilities.extend(["account_discovery", "market_data"])
+    return capabilities
+
+
+def _order_response(
+    order: AlpacaOrderRecord,
+    *,
+    data_status: str = "fresh",
+) -> PortfolioOrderResponse:
+    return PortfolioOrderResponse(
+        provider_order_id=order.provider_order_id,
+        client_order_id=order.client_order_id,
+        symbol=order.symbol,
+        side=order.side,
+        notional=order.notional,
+        quantity=order.quantity,
+        status=order.status,
+        filled=PortfolioOrderFillResponse(
+            filled_quantity=order.filled_quantity,
+            average_fill_price=order.filled_average_price,
+            filled_at=order.filled_at,
+        ),
+        submitted_at=order.submitted_at,
+        data_status=data_status,  # type: ignore[arg-type]
+    )
+
+
+def _positions_from_snapshot(
+    snapshot: PortfolioSnapshotResponse,
+) -> list[PortfolioPosition]:
+    return [
+        PortfolioPosition(
+            symbol=holding.symbol,
+            quantity=holding.quantity or 0,
+            market_value=holding.market_value,
+            average_entry_price=holding.average_entry_price,
+            data_status="stale",
+        )
+        for holding in snapshot.holdings
+        if holding.holding_type == "stock"
+    ]
+
+
+def _orders_from_snapshot(
+    snapshot: PortfolioSnapshotResponse,
+) -> list[PortfolioOrderResponse]:
+    return [
+        order.model_copy(update={"data_status": "stale"})
+        for order in snapshot.orders
+    ]
+
+
+def _sync_error_code(section: str, error: Exception) -> str:
+    if isinstance(error, HTTPException):
+        detail = error.detail
+        if isinstance(detail, str) and detail.isupper():
+            return detail
+        if isinstance(detail, dict) and isinstance(detail.get("code"), str):
+            return detail["code"]
+    return f"ALPACA_{section.upper()}_SYNC_FAILED"
 
 
 def refresh_alpaca_portfolio(
@@ -173,31 +657,89 @@ def refresh_alpaca_portfolio(
     connected_financial_account_id: str,
     *,
     gateway: StaticAlpacaPortfolioGateway | AlpacaPaperTradingGateway | None = None,
+    store: PortfolioSnapshotRepository | None = None,
 ) -> PortfolioSnapshotResponse:
     adapter = gateway or default_alpaca_portfolio_gateway()
-    account, account_metadata = adapter.fetch_account(connected_financial_account_id)
-    positions, positions_metadata = adapter.fetch_positions(
-        connected_financial_account_id
+    previous = (
+        store.get_snapshot(platform_account_id, connected_financial_account_id)
+        if store is not None
+        else None
     )
+    metadata_by_request_id = {
+        item.request_id: item
+        for item in (previous.request_metadata if previous else [])
+    }
+    sync_errors: list[str] = []
     warnings: list[str] = []
+    account = None
+    account_metadata = None
+    try:
+        account, account_metadata = adapter.fetch_account(
+            connected_financial_account_id
+        )
+        metadata_by_request_id[account_metadata.request_id] = account_metadata
+    except Exception as error:
+        if previous is None:
+            raise
+        sync_errors.append(_sync_error_code("account", error))
+        warnings.append(sync_errors[-1])
 
-    if account.status != "ACTIVE":
+    positions = []
+    positions_metadata = None
+    try:
+        positions, positions_metadata = adapter.fetch_positions(
+            connected_financial_account_id
+        )
+        metadata_by_request_id[positions_metadata.request_id] = positions_metadata
+    except Exception as error:
+        sync_errors.append(_sync_error_code("positions", error))
+        warnings.append(sync_errors[-1])
+
+    orders: list[AlpacaOrderRecord] = []
+    orders_metadata = None
+    fetch_orders = getattr(adapter, "fetch_orders", None)
+    if fetch_orders is None:
+        sync_errors.append("ALPACA_ORDERS_NOT_SUPPORTED")
+        warnings.append(sync_errors[-1])
+    else:
+        try:
+            orders, orders_metadata = fetch_orders(connected_financial_account_id)
+            metadata_by_request_id[orders_metadata.request_id] = orders_metadata
+        except Exception as error:
+            sync_errors.append(_sync_error_code("orders", error))
+            warnings.append(sync_errors[-1])
+
+    if account is None:
+        if previous is None:
+            raise RuntimeError("Alpaca account sync did not return account data")
+        total_equity = previous.total_equity
+        cash_balance = previous.cash_balance
+        buying_power = previous.buying_power
+        currency = previous.currency
+        provider_account_id = previous.provider_account_id
+        cash_data_status = "stale"
+        warnings.append("ALPACA_ACCOUNT_DATA_STALE")
+    else:
+        total_equity = account.equity
+        cash_balance = account.cash
+        buying_power = account.buying_power
+        currency = account.currency
+        provider_account_id = account.account_id
+        cash_data_status = "fresh"
+
+    if account is not None and account.status != "ACTIVE":
         warnings.append("ALPACA_ACCOUNT_NOT_ACTIVE")
-    if account.trading_blocked:
+    if account is not None and account.trading_blocked:
         warnings.append("ALPACA_TRADING_BLOCKED")
-    if account.transfers_blocked:
+    if account is not None and account.transfers_blocked:
         warnings.append("ALPACA_TRANSFERS_BLOCKED")
-    if account.account_blocked:
+    if account is not None and account.account_blocked:
         warnings.append("ALPACA_ACCOUNT_BLOCKED")
 
-    return build_portfolio_snapshot(
-        platform_account_id=platform_account_id,
-        connected_financial_account_id=connected_financial_account_id,
-        provider_environment="paper",
-        total_equity=account.equity,
-        cash_balance=account.cash,
-        currency=account.currency,
-        positions=[
+    if positions_metadata is None and previous is not None:
+        portfolio_positions = _positions_from_snapshot(previous)
+    else:
+        portfolio_positions = [
             PortfolioPosition(
                 symbol=position.symbol,
                 quantity=position.quantity,
@@ -206,13 +748,48 @@ def refresh_alpaca_portfolio(
                 data_status=position.data_status,
             )
             for position in positions
-        ],
-        as_of=datetime.now(UTC)
+        ]
+    if orders_metadata is None and previous is not None:
+        portfolio_orders = _orders_from_snapshot(previous)
+    else:
+        portfolio_orders = [_order_response(order) for order in orders]
+
+    as_of = datetime.now(UTC)
+    last_successful_refresh_at = (
+        as_of.isoformat().replace("+00:00", "Z")
+        if not sync_errors
+        else (previous.last_successful_refresh_at if previous else None)
+    )
+    snapshot = build_portfolio_snapshot(
+        platform_account_id=platform_account_id,
+        connected_financial_account_id=connected_financial_account_id,
+        provider_environment="paper",
+        total_equity=total_equity,
+        cash_balance=cash_balance,
+        currency=currency,
+        positions=portfolio_positions,
+        as_of=as_of
         if isinstance(adapter, AlpacaPaperTradingGateway)
         else datetime(2026, 5, 13, 15, 20, tzinfo=UTC),
-        request_metadata=[account_metadata, positions_metadata],
+        request_metadata=list(metadata_by_request_id.values()),
         extra_warnings=warnings,
+        provider_account_id=provider_account_id,
+        buying_power=buying_power,
+        broker_capabilities=_portfolio_capabilities("Alpaca", "paper"),
+        orders=portfolio_orders,
+        cash_data_status=cash_data_status,
+        sync_status="partial" if sync_errors else "succeeded",
+        last_successful_refresh_at=last_successful_refresh_at,
+        sync_errors=sync_errors,
     )
+    if store is not None:
+        store.upsert(
+            snapshot,
+            nickname="Alpaca Paper",
+            last_attempted_refresh_at=as_of.isoformat().replace("+00:00", "Z"),
+            sync_error=sync_errors[0] if sync_errors else None,
+        )
+    return snapshot
 
 
 def refresh_schwab_portfolio(
@@ -222,6 +799,7 @@ def refresh_schwab_portfolio(
     access_token: str,
     account_hash: str,
     gateway: SchwabPortfolioGateway | None = None,
+    store: PortfolioSnapshotRepository | None = None,
 ) -> PortfolioSnapshotResponse:
     adapter = gateway or SchwabPortfolioGateway()
     account, positions, metadata, warnings = adapter.fetch_account_positions(
@@ -229,7 +807,7 @@ def refresh_schwab_portfolio(
         account_hash=account_hash,
     )
 
-    return build_portfolio_snapshot(
+    snapshot = build_portfolio_snapshot(
         platform_account_id=platform_account_id,
         connected_financial_account_id=connected_financial_account_id,
         provider="Charles Schwab",
@@ -251,7 +829,20 @@ def refresh_schwab_portfolio(
         request_metadata=[metadata],
         extra_warnings=warnings,
         source="schwab_account_sync",
+        provider_account_id=account.account_id,
+        buying_power=account.buying_power,
+        broker_capabilities=_portfolio_capabilities(
+            "Charles Schwab", "live_read_only"
+        ),
     )
+    if store is not None:
+        store.upsert(
+            snapshot,
+            nickname="Charles Schwab",
+            last_attempted_refresh_at=snapshot.as_of,
+            sync_error=None,
+        )
+    return snapshot
 
 
 def refresh_broker_credential_portfolio(
@@ -261,6 +852,7 @@ def refresh_broker_credential_portfolio(
     *,
     schwab_gateway: SchwabPortfolioGateway | None = None,
     sync_adapters: BrokerPortfolioSyncRegistry | None = None,
+    store: PortfolioSnapshotRepository | None = None,
 ) -> PortfolioSnapshotResponse:
     material = get_broker_credential_secret_material(
         profile,
@@ -278,10 +870,18 @@ def refresh_broker_credential_portfolio(
             detail="BROKER_CREDENTIAL_SYNC_NOT_SUPPORTED",
         )
 
-    return adapter.refresh(
+    active_store = store or default_portfolio_snapshot_store()
+    snapshot = adapter.refresh(
         material=material,
         platform_account_id=platform_account_id,
     )
+    active_store.upsert(
+        snapshot,
+        nickname=material.provider.title(),
+        last_attempted_refresh_at=snapshot.as_of,
+        sync_error=snapshot.sync_errors[0] if snapshot.sync_errors else None,
+    )
+    return snapshot
 
 
 def _broker_portfolio_sync_adapter(
@@ -318,9 +918,59 @@ def _schwab_oauth_secret_values(
     return app_secret, refresh_token
 
 
-def sample_current_portfolio(platform_account_id: str) -> PortfolioSnapshotResponse:
+def get_current_portfolio(
+    platform_account_id: str,
+    connected_financial_account_id: str = "cfa-paper-lab",
+    *,
+    store: PortfolioSnapshotRepository | None = None,
+) -> PortfolioSnapshotResponse:
+    active_store = store or default_portfolio_snapshot_store()
+    snapshot = active_store.get_snapshot(
+        platform_account_id,
+        connected_financial_account_id,
+    )
+    return snapshot or sample_current_portfolio(
+        platform_account_id,
+        connected_financial_account_id,
+    )
+
+
+def list_portfolio_snapshots(
+    platform_account_id: str,
+    *,
+    store: PortfolioSnapshotRepository | None = None,
+) -> list[PortfolioSnapshotResponse]:
+    active_store = store or default_portfolio_snapshot_store()
+    snapshots = active_store.list_snapshots(platform_account_id)
+    return snapshots or [sample_current_portfolio(platform_account_id)]
+
+
+def list_connected_account_summaries(
+    platform_account_id: str,
+    *,
+    store: PortfolioSnapshotRepository | None = None,
+) -> list[ConnectedAccountResponse]:
+    active_store = store or default_portfolio_snapshot_store()
+    accounts = active_store.list_connected_accounts(platform_account_id)
+    if accounts:
+        return accounts
+    snapshot = sample_current_portfolio(platform_account_id)
+    return [
+        _connected_account_from_snapshot(
+            snapshot,
+            nickname="Lab Alpaca Paper",
+            last_attempted_refresh_at=snapshot.as_of,
+            sync_error=None,
+        )
+    ]
+
+
+def sample_current_portfolio(
+    platform_account_id: str,
+    connected_financial_account_id: str = "cfa-paper-lab",
+) -> PortfolioSnapshotResponse:
     return refresh_alpaca_portfolio(
         platform_account_id,
-        "cfa-paper-lab",
+        connected_financial_account_id,
         gateway=StaticAlpacaPortfolioGateway(),
     )

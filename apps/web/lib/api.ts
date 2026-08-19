@@ -143,6 +143,11 @@ export type ConnectedAccountSummary = {
   reconciliationStatus: "reconciled" | "unreconciled";
   syncStatus: "synced" | "needs_sync";
   requestMetadata: PortfolioSnapshot["requestMetadata"];
+  providerAccountId?: string | null;
+  capabilities?: string[];
+  lastAttemptedRefreshAt?: string | null;
+  lastSuccessfulRefreshAt?: string | null;
+  syncError?: string | null;
 };
 
 export type DeploymentSummary = {

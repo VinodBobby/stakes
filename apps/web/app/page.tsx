@@ -1536,7 +1536,11 @@ const brokerCapabilityLabels: Record<BrokerCapability, string> = {
   credential_storage: "Credential storage",
   credential_validation: "Credential validation",
   account_discovery: "Account discovery",
+  account_read: "Account read",
   portfolio_sync: "Portfolio sync",
+  positions_read: "Positions read",
+  orders_read: "Orders read",
+  fills_read: "Fills read",
   market_data: "Market data",
   order_preview: "Order preview",
   order_submit: "Order submit",
@@ -1763,9 +1767,25 @@ const brokerCapabilityAvailabilityCopy: Record<
     available: "Discover accounts",
     pending: "Account discovery",
   },
+  account_read: {
+    available: "Read account balances",
+    pending: "Account balance read",
+  },
   portfolio_sync: {
     available: "Sync balances",
     pending: "Balance sync",
+  },
+  positions_read: {
+    available: "Read positions",
+    pending: "Position read",
+  },
+  orders_read: {
+    available: "Read orders",
+    pending: "Order read",
+  },
+  fills_read: {
+    available: "Read fills",
+    pending: "Fill read",
   },
   market_data: {
     available: "Market data",

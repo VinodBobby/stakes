@@ -203,24 +203,6 @@ def list_platform_account_users(platform_account_id: str) -> list[UserProfileRes
 def list_connected_accounts(
     platform_account_id: str,
 ) -> list[ConnectedAccountResponse]:
-    from app.portfolio import sample_current_portfolio
+    from app.portfolio import list_connected_account_summaries
 
-    snapshot = sample_current_portfolio(platform_account_id)
-    return [
-        ConnectedAccountResponse(
-            id=snapshot.connected_financial_account_id,
-            platform_account_id=snapshot.platform_account_id,
-            provider=snapshot.provider,
-            nickname="Lab Alpaca Paper",
-            kind="paper",
-            equity=snapshot.total_equity,
-            cash=snapshot.cash_balance,
-            buying_power=round(snapshot.cash_balance * 2, 2),
-            freshness=snapshot.freshness_status,
-            reconciliation_status=snapshot.reconciliation_status,
-            sync_status="synced"
-            if snapshot.freshness_status == "fresh"
-            else "needs_sync",
-            request_metadata=snapshot.request_metadata,
-        )
-    ]
+    return list_connected_account_summaries(platform_account_id)

@@ -21,7 +21,7 @@ from app.config import settings
 from app.identity import get_platform_account
 from app.kill_switch import KILL_SWITCH_REASON_CODE
 from app.paper_orders import list_paper_orders
-from app.portfolio import sample_current_portfolio
+from app.portfolio import get_current_portfolio
 from app.schemas import (
     AccountSettingsResponse,
     AccountSettingsUpdateRequest,
@@ -544,7 +544,10 @@ def list_connected_account_positions(
     platform_account_id: str,
     connected_financial_account_id: str,
 ) -> list[ConnectedAccountPositionResponse]:
-    snapshot = sample_current_portfolio(platform_account_id)
+    snapshot = get_current_portfolio(
+        platform_account_id,
+        connected_financial_account_id,
+    )
     if snapshot.connected_financial_account_id != connected_financial_account_id:
         raise HTTPException(status_code=404, detail="CONNECTED_ACCOUNT_NOT_FOUND")
 
@@ -802,7 +805,7 @@ def list_risk_checks(platform_account_id: str) -> list[RiskCheckResponse]:
             gate="portfolio",
             status="passed",
             object_type="portfolio_snapshot",
-            object_id=sample_current_portfolio(platform_account_id).id,
+            object_id=get_current_portfolio(platform_account_id).id,
             reason_codes=[],
             evaluated_at=_timestamp(),
         ),
@@ -821,7 +824,7 @@ def list_risk_checks(platform_account_id: str) -> list[RiskCheckResponse]:
 
 def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResponse]:
     get_platform_account(platform_account_id)
-    snapshot = sample_current_portfolio(platform_account_id)
+    snapshot = get_current_portfolio(platform_account_id)
     backtests = sample_backtest_results(platform_account_id)
     audits = list_audit_events(platform_account_id)
     requests: list[ProviderRequestResponse] = []

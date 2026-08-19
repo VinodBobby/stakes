@@ -66,9 +66,11 @@ from app.paper_orders import (
     submit_paper_order,
 )
 from app.portfolio import (
+    default_portfolio_snapshot_store,
+    get_current_portfolio,
+    list_portfolio_snapshots,
     refresh_alpaca_portfolio,
     refresh_broker_credential_portfolio,
-    sample_current_portfolio,
 )
 from app.prediction_market_integrations import (
     list_prediction_market_integration_setups,
@@ -1174,7 +1176,7 @@ def connected_account_positions(
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def current_portfolio(platform_account_id: str) -> PortfolioSnapshotResponse:
-    return sample_current_portfolio(platform_account_id)
+    return get_current_portfolio(platform_account_id)
 
 
 @app.get(
@@ -1183,7 +1185,7 @@ def current_portfolio(platform_account_id: str) -> PortfolioSnapshotResponse:
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def portfolio_snapshots(platform_account_id: str) -> list[PortfolioSnapshotResponse]:
-    return [sample_current_portfolio(platform_account_id)]
+    return list_portfolio_snapshots(platform_account_id)
 
 
 @app.post(
@@ -1199,6 +1201,7 @@ def sync_connected_account(
     return refresh_alpaca_portfolio(
         platform_account_id,
         connected_financial_account_id,
+        store=default_portfolio_snapshot_store(),
     )
 
 

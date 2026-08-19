@@ -31,6 +31,33 @@ export const PortfolioHoldingSchema = z.object({
 });
 export type PortfolioHolding = z.infer<typeof PortfolioHoldingSchema>;
 
+export const PortfolioOrderFillSchema = z.object({
+  filledQuantity: z.number().nonnegative(),
+  averageFillPrice: z.number().nonnegative().nullable(),
+  filledAt: z.string().datetime().nullable(),
+});
+export type PortfolioOrderFill = z.infer<typeof PortfolioOrderFillSchema>;
+
+export const PortfolioOrderSchema = z.object({
+  providerOrderId: z.string().min(1),
+  clientOrderId: z.string().min(1).nullable(),
+  symbol: z.string().min(1),
+  side: z.enum(["buy", "sell"]),
+  notional: z.number().nonnegative(),
+  quantity: z.number().nonnegative().nullable(),
+  status: z.enum([
+    "accepted",
+    "filled",
+    "partially_filled",
+    "rejected",
+    "cancelled",
+  ]),
+  filled: PortfolioOrderFillSchema,
+  submittedAt: z.string().datetime(),
+  dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]).default("fresh"),
+});
+export type PortfolioOrder = z.infer<typeof PortfolioOrderSchema>;
+
 export const ProviderRequestMetadataSchema = z.object({
   provider: z.enum(["ALPACA", "SCHWAB", "ROBINHOOD", "POLYMARKET"]),
   providerEnvironment: z.enum(["paper", "live", "real"]),
@@ -103,8 +130,41 @@ export const PortfolioSnapshotSchema = z.object({
   ]),
   requestMetadata: z.array(ProviderRequestMetadataSchema),
   warnings: z.array(z.string()),
+  providerAccountId: z.string().nullable().default(null),
+  buyingPower: z.number().nonnegative().default(0),
+  brokerCapabilities: z.array(z.string()).default([]),
+  orders: z.array(PortfolioOrderSchema).default([]),
+  syncStatus: z.enum(["succeeded", "partial", "failed"]).default("succeeded"),
+  lastSuccessfulRefreshAt: z.string().datetime().nullable().default(null),
+  syncErrors: z.array(z.string()).default([]),
 });
 export type PortfolioSnapshot = z.infer<typeof PortfolioSnapshotSchema>;
+
+export const ConnectedAccountSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  provider: z.enum([
+    "Alpaca",
+    "Manual CSV",
+    "Charles Schwab",
+    "Robinhood Crypto",
+  ]),
+  nickname: z.string().min(1),
+  kind: z.enum(["paper", "live_read_only", "live_executable"]),
+  equity: z.number().nonnegative(),
+  cash: z.number().nonnegative(),
+  buyingPower: z.number().nonnegative(),
+  freshness: z.enum(["fresh", "stale", "incomplete", "missing"]),
+  reconciliationStatus: z.enum(["reconciled", "unreconciled"]),
+  syncStatus: z.enum(["synced", "needs_sync"]),
+  requestMetadata: z.array(ProviderRequestMetadataSchema),
+  providerAccountId: z.string().nullable().default(null),
+  capabilities: z.array(z.string()).default([]),
+  lastAttemptedRefreshAt: z.string().datetime().nullable().default(null),
+  lastSuccessfulRefreshAt: z.string().datetime().nullable().default(null),
+  syncError: z.string().nullable().default(null),
+});
+export type ConnectedAccount = z.infer<typeof ConnectedAccountSchema>;
 
 export const CreateSingleStockStrategyRequestSchema = z.object({
   name: z.string().min(1).max(120),
@@ -451,7 +511,11 @@ export const BrokerCapabilitySchema = z.enum([
   "credential_storage",
   "credential_validation",
   "account_discovery",
+  "account_read",
   "portfolio_sync",
+  "positions_read",
+  "orders_read",
+  "fills_read",
   "market_data",
   "order_preview",
   "order_submit",

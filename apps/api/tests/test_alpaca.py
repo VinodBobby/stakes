@@ -158,6 +158,23 @@ class AlpacaSettingsTests(unittest.TestCase):
                     }
                 ]
             ),
+            _MockAlpacaResponse(
+                [
+                    {
+                        "id": "alpaca-order-001",
+                        "client_order_id": "client-order-001",
+                        "symbol": "SPY",
+                        "side": "buy",
+                        "notional": "2500",
+                        "qty": "5",
+                        "filled_qty": "5",
+                        "filled_avg_price": "500",
+                        "status": "filled",
+                        "submitted_at": "2026-08-18T15:00:00Z",
+                        "filled_at": "2026-08-18T15:00:02Z",
+                    }
+                ]
+            ),
         ]
         requests = []
 
@@ -177,6 +194,7 @@ class AlpacaSettingsTests(unittest.TestCase):
             gateway = AlpacaPaperTradingGateway()
             account, account_metadata = gateway.fetch_account("cfa-paper-lab")
             positions, positions_metadata = gateway.fetch_positions("cfa-paper-lab")
+            orders, orders_metadata = gateway.fetch_orders("cfa-paper-lab")
 
         self.assertEqual(requests[0].full_url, "https://paper.example.test/v2/account")
         self.assertEqual(
@@ -194,6 +212,13 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(positions[0].symbol, "SPY")
         self.assertEqual(positions[0].quantity, 10)
         self.assertEqual(positions_metadata.endpoint, "/v2/positions")
+        self.assertEqual(
+            requests[2].full_url,
+            "https://paper.example.test/v2/orders?status=all&limit=100&direction=desc",
+        )
+        self.assertEqual(orders[0].provider_order_id, "alpaca-order-001")
+        self.assertEqual(orders[0].filled_quantity, 5)
+        self.assertEqual(orders_metadata.endpoint, "/v2/orders")
 
     def test_live_gateway_fetches_symbol_specific_price_history(self) -> None:
         requests = []

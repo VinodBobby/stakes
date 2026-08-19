@@ -506,6 +506,46 @@ class AlpacaPaperTradingGateway:
             ),
         )
 
+    def fetch_orders(
+        self,
+        connected_financial_account_id: str,
+        mode: AlpacaMode = "paper",
+    ) -> tuple[list[AlpacaOrderRecord], AlpacaRequestMetadataResponse]:
+        if mode != "paper":
+            raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
+
+        requested_at = _now_timestamp()
+        try:
+            payload = _alpaca_http_json(
+                self._credentials(),
+                method="GET",
+                path="/v2/orders",
+                query={
+                    "status": "all",
+                    "limit": "100",
+                    "direction": "desc",
+                },
+            )
+        except AlpacaRequestError as error:
+            raise _provider_error(error) from error
+        if not isinstance(payload, list):
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "ALPACA_RESPONSE_INVALID"},
+            )
+        return (
+            [
+                _order_from_payload(order)
+                for order in payload
+                if isinstance(order, dict)
+            ],
+            _orders_list_request_metadata(
+                connected_financial_account_id,
+                mode,
+                requested_at=requested_at,
+            ),
+        )
+
     def fetch_bars(
         self,
         *,
@@ -788,9 +828,13 @@ class StaticAlpacaPortfolioGateway:
         self,
         accounts: dict[str, AlpacaAccountRecord] | None = None,
         positions: dict[str, list[AlpacaPositionRecord]] | None = None,
+        orders: dict[str, list[AlpacaOrderRecord]] | None = None,
     ) -> None:
-        self.accounts = accounts or SAMPLE_ALPACA_ACCOUNTS
-        self.positions = positions or SAMPLE_ALPACA_POSITIONS
+        self.accounts = accounts if accounts is not None else SAMPLE_ALPACA_ACCOUNTS
+        self.positions = (
+            positions if positions is not None else SAMPLE_ALPACA_POSITIONS
+        )
+        self.orders = orders if orders is not None else SAMPLE_ALPACA_ORDERS
 
     def fetch_account(
         self,
@@ -817,6 +861,18 @@ class StaticAlpacaPortfolioGateway:
         return (
             self.positions.get(connected_financial_account_id, []),
             _positions_request_metadata(connected_financial_account_id, mode),
+        )
+
+    def fetch_orders(
+        self,
+        connected_financial_account_id: str,
+        mode: AlpacaMode = "paper",
+    ) -> tuple[list[AlpacaOrderRecord], AlpacaRequestMetadataResponse]:
+        if mode != "paper":
+            raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
+        return (
+            self.orders.get(connected_financial_account_id, []),
+            _orders_list_request_metadata(connected_financial_account_id, mode),
         )
 
 
@@ -947,6 +1003,8 @@ SAMPLE_ALPACA_POSITIONS = {
         AlpacaPositionRecord("SHY", 380, 31260, 82.26),
     ],
 }
+
+SAMPLE_ALPACA_ORDERS: dict[str, list[AlpacaOrderRecord]] = {}
 
 SAMPLE_ALPACA_BARS = {
     "AAPL": [
@@ -1113,6 +1171,22 @@ def _positions_request_metadata(
         provider_environment=mode,
         request_id=f"alpaca-positions-{mode}-{connected_financial_account_id}",
         endpoint="/v2/positions",
+        requested_at=requested_at or _timestamp(),
+        raw_payload_stored=False,
+    )
+
+
+def _orders_list_request_metadata(
+    connected_financial_account_id: str,
+    mode: AlpacaMode,
+    *,
+    requested_at: str | None = None,
+) -> AlpacaRequestMetadataResponse:
+    return AlpacaRequestMetadataResponse(
+        provider="ALPACA",
+        provider_environment=mode,
+        request_id=f"alpaca-orders-{mode}-{connected_financial_account_id}",
+        endpoint="/v2/orders",
         requested_at=requested_at or _timestamp(),
         raw_payload_stored=False,
     )
