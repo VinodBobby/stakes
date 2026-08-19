@@ -280,6 +280,8 @@ def _annualized_return_pct(
 ) -> float:
     days = max((_parse_date(end_date) - _parse_date(start_date)).days, 1)
     years = days / 365.25
+    if total_return_pct <= -100:
+        return -100.0
     return round(((1 + total_return_pct / 100) ** (1 / years) - 1) * 100, 2)
 
 
@@ -491,6 +493,8 @@ def run_single_stock_backtest(
     *,
     asset_gateway: StaticAlpacaAssetGateway | None = None,
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
+    strategy_id: str | None = None,
+    strategy_name: str | None = None,
 ) -> BacktestResultResponse:
     started_at = _timestamp()
     start = _parse_date(request.start_date)
@@ -528,6 +532,10 @@ def run_single_stock_backtest(
         benchmark_failure = "BENCHMARK_BARS_INSUFFICIENT"
     elif any(bar.close <= 0 for bar in benchmark_bars):
         benchmark_failure = "BENCHMARK_PRICES_INVALID"
+    elif {bar.timestamp for bar in bars} - {
+        bar.timestamp for bar in benchmark_bars
+    }:
+        benchmark_failure = "BENCHMARK_COVERAGE_INCOMPLETE"
     benchmark_return_pct = (
         None
         if benchmark_failure
@@ -567,13 +575,23 @@ def run_single_stock_backtest(
         * 100,
         2,
     )
+    non_positive_equity = any(equity <= 0 for equity in portfolio_equity_values)
     time_in_cash_pct = round((decision_counts.hold_cash / len(bars)) * 100, 2)
     time_in_stock_pct = round(100 - time_in_cash_pct, 2)
-    strategy_metadata = _strategy_metadata(request.strategy_version_id, symbol)
+    strategy_metadata = (
+        {
+            "strategy_id": strategy_id,
+            "strategy_name": strategy_name or f"{symbol} vs Cash",
+        }
+        if strategy_id is not None
+        else _strategy_metadata(request.strategy_version_id, symbol)
+    )
     input_hash = _input_hash(platform_account_id, request)
     failure_cases = [benchmark_failure] if benchmark_failure else []
+    if non_positive_equity:
+        failure_cases.append("PORTFOLIO_EQUITY_NON_POSITIVE")
     missing_data_flags = [benchmark_failure] if benchmark_failure else []
-    status = "failed" if benchmark_failure else "completed"
+    status = "failed" if failure_cases else "completed"
 
     return BacktestResultResponse(
         backtest_id=_backtest_id(platform_account_id, input_hash),
@@ -592,10 +610,14 @@ def run_single_stock_backtest(
         input_hash=input_hash,
         initial_capital=request.initial_capital,
         total_return_pct=total_return_pct,
-        annualized_return_pct=_annualized_return_pct(
-            total_return_pct,
-            request.start_date,
-            request.end_date,
+        annualized_return_pct=(
+            _annualized_return_pct(
+                total_return_pct,
+                request.start_date,
+                request.end_date,
+            )
+            if not non_positive_equity
+            else -100.0
         ),
         benchmark_return_pct=benchmark_return_pct,
         max_drawdown_pct=_max_drawdown_pct(portfolio_equity_values),

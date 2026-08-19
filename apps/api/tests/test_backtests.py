@@ -101,6 +101,62 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(result.missing_data_flags, ["BENCHMARK_BARS_INSUFFICIENT"])
         self.assertEqual(result.failure_cases, ["BENCHMARK_BARS_INSUFFICIENT"])
 
+    def test_benchmark_must_cover_every_primary_bar(self) -> None:
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 105),
+                    AlpacaBarRecord("AAPL", "2024-01-04T21:00:00Z", 110),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-04T21:00:00Z", 101),
+                ],
+            }
+        )
+
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-05",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+
+        self.assertEqual(result.status, "failed")
+        self.assertIsNone(result.completed_at)
+        self.assertEqual(
+            result.missing_data_flags,
+            ["BENCHMARK_COVERAGE_INCOMPLETE"],
+        )
+        self.assertEqual(result.failure_cases, ["BENCHMARK_COVERAGE_INCOMPLETE"])
+
+    def test_non_positive_equity_is_a_failed_backtest(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+                fees_pct=100,
+                slippage_pct=100,
+            ),
+        )
+
+        self.assertEqual(result.status, "failed")
+        self.assertIsNone(result.completed_at)
+        self.assertEqual(result.annualized_return_pct, -100)
+        self.assertIn("PORTFOLIO_EQUITY_NON_POSITIVE", result.failure_cases)
+
     def test_risk_metrics_use_strategy_portfolio_equity(self) -> None:
         gateway = StaticAlpacaHistoricalBarsGateway(
             bars={
@@ -226,6 +282,27 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(
             body["request_metadata"]["request_id"],
             "alpaca-bars-paper-aapl-1day-all-20210101-20251231",
+        )
+
+    def test_create_backtest_requires_policy_symbol(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.post(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/backtests",
+            json={
+                "strategy_version_id": "strat-aapl-cash-v1",
+                "symbol": "MSFT",
+                "start_date": "2021-01-01",
+                "end_date": "2025-12-31",
+                "initial_capital": 100000,
+                "benchmark_symbol": "SPY",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"]["code"],
+            "BACKTEST_SYMBOL_MISMATCH",
         )
 
     def test_lists_and_reads_backtest_results(self) -> None:

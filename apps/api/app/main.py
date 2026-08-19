@@ -237,6 +237,7 @@ from app.strategy_lifecycle import (
     register_strategy_policy,
     revise_strategy_policy,
     transition_strategy_lifecycle,
+    validate_backtest_strategy,
 )
 from app.supabase_broker_credentials import (
     create_alpaca_broker_credential,
@@ -1389,7 +1390,17 @@ def create_backtest(
     platform_account_id: str,
     request: CreateBacktestRequest,
 ) -> BacktestResultResponse:
-    result = run_single_stock_backtest(platform_account_id, request)
+    policy = validate_backtest_strategy(
+        platform_account_id,
+        request.strategy_version_id,
+        request.symbol,
+    )
+    result = run_single_stock_backtest(
+        platform_account_id,
+        request,
+        strategy_id=policy.strategy_id,
+        strategy_name=policy.name,
+    )
     return persist_backtest_result(result)
 
 

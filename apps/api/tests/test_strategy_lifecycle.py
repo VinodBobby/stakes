@@ -222,6 +222,47 @@ class StrategyLifecycleTests(unittest.TestCase):
             "BACKTEST_APPROVAL_EVIDENCE_REQUIRED",
         )
 
+    def test_backtest_evidence_must_match_strategy_definition(self) -> None:
+        strategy = self._create_strategy()
+        result = run_single_stock_backtest(
+            ACCOUNT_ID,
+            CreateBacktestRequest(
+                strategy_version_id=f"{strategy['strategy_id']}-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        ).model_copy(
+            update={
+                "backtest_id": "bt-mismatched-strategy-definition",
+                "symbol": "MSFT",
+                "universe_symbols": ["MSFT", "CASH"],
+            }
+        )
+        persist_backtest_result(result)
+        strategy_id = str(strategy["strategy_id"])
+        self.client.patch(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle",
+            json={"lifecycle": "review", "reason": "Submit evidence"},
+        )
+
+        response = self.client.patch(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle",
+            json={
+                "lifecycle": "approved",
+                "reason": "Approve mismatched evidence",
+                "evidence": [result.backtest_id],
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"]["code"],
+            "BACKTEST_APPROVAL_EVIDENCE_REQUIRED",
+        )
+
     def test_incomplete_benchmark_cannot_approve_strategy(self) -> None:
         strategy = self._create_strategy()
         strategy_version_id = f"{strategy['strategy_id']}-v1"

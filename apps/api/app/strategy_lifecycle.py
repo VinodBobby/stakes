@@ -14,6 +14,7 @@ from app.audit_events import _audit_event_row, _build_audit_event, record_audit_
 from app.config import settings
 from app.schemas import (
     AuditEventResponse,
+    BacktestResultResponse,
     CreateStrategyRequest,
     StrategyExecutionRulesResponse,
     StrategyLifecycleEventResponse,
@@ -904,6 +905,47 @@ def strategy_id_from_version_id(strategy_version_id: str) -> str:
     return normalized.rsplit("-v", maxsplit=1)[0]
 
 
+def validate_backtest_strategy(
+    platform_account_id: str,
+    strategy_version_id: str,
+    symbol: str,
+    *,
+    repository: StrategyPolicyRepository | None = None,
+) -> StrategyPolicyResponse:
+    """Require a backtest to use the current stored single-stock policy."""
+    strategy_id = strategy_id_from_version_id(strategy_version_id)
+    policy = get_strategy_policy(
+        platform_account_id,
+        strategy_id,
+        repository=repository,
+    )
+    normalized_symbol = symbol.strip().upper()
+    if policy.execution_version_id != strategy_version_id:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "STRATEGY_VERSION_MISMATCH",
+                "expected": policy.execution_version_id,
+                "received": strategy_version_id,
+            },
+        )
+    if policy.strategy_type != "single_stock_vs_cash":
+        raise HTTPException(
+            status_code=422,
+            detail="BACKTEST_STRATEGY_TYPE_UNSUPPORTED",
+        )
+    if policy.symbols != [normalized_symbol]:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "BACKTEST_SYMBOL_MISMATCH",
+                "expected": policy.symbols,
+                "received": normalized_symbol,
+            },
+        )
+    return policy
+
+
 def strategy_for_execution(
     policy: StrategyPolicyResponse,
 ) -> StrategyVersionResponse:
@@ -1133,7 +1175,11 @@ def _require_backtest_approval_evidence(
         except HTTPException:
             continue
         if (
-            result.strategy_version_id == strategy_version_id
+            _backtest_matches_strategy_policy(
+                platform_account_id=platform_account_id,
+                strategy_version_id=strategy_version_id,
+                result=result,
+            )
             and result.status == "completed"
             and result.completed_at is not None
             and not result.missing_data_flags
@@ -1146,6 +1192,28 @@ def _require_backtest_approval_evidence(
             "code": "BACKTEST_APPROVAL_EVIDENCE_REQUIRED",
             "strategy_version_id": strategy_version_id,
         },
+    )
+
+
+def _backtest_matches_strategy_policy(
+    *,
+    platform_account_id: str,
+    strategy_version_id: str,
+    result: BacktestResultResponse,
+) -> bool:
+    try:
+        policy = get_strategy_policy(
+            platform_account_id,
+            strategy_id_from_version_id(strategy_version_id),
+        )
+    except HTTPException:
+        return False
+    return (
+        policy.execution_version_id == strategy_version_id
+        and policy.strategy_type == result.strategy_type
+        and policy.strategy_id == result.strategy_id
+        and policy.symbols == [result.symbol]
+        and result.universe_symbols == [result.symbol, "CASH"]
     )
 
 
@@ -1382,7 +1450,11 @@ def require_persisted_backtest_for_execution(
 
     for result in list_persisted_backtest_results(platform_account_id):
         if (
-            result.strategy_version_id == strategy_version_id
+            _backtest_matches_strategy_policy(
+                platform_account_id=platform_account_id,
+                strategy_version_id=strategy_version_id,
+                result=result,
+            )
             and result.status == "completed"
             and result.completed_at is not None
             and not result.missing_data_flags
