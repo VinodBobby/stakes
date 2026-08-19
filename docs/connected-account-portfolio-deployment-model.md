@@ -43,11 +43,16 @@ for this entity. Broker credentials remain separate and server-side.
 ## Portfolio aggregation
 
 A `portfolio_snapshot` is an account-scoped observation, not a replacement for
-the connected account identity. Its stable identity is:
+the connected account identity. The current persistence model stores the latest
+snapshot per connected account. Its record key is:
 
 ```text
-(platform_account_id, connected_financial_account_id, as_of)
+(platform_account_id, connected_financial_account_id)
 ```
+
+`as_of` records when that observation was true. It is not part of the current
+record key. A future historical-snapshot implementation may make `as_of` part
+of a versioned history key, but it must preserve the same account identity.
 
 Each snapshot carries `provider`, `provider_environment`, `provider_account_id`,
 currency, equity, cash, buying power, stock market value, and cash allocation.
@@ -72,7 +77,7 @@ strategy_deployment
   platform_account_id
   strategy_version_id
   connected_financial_account_id
-  allocation
+  allocation_policy
   status
   risk_limits
   permissions
@@ -87,9 +92,12 @@ limits from leaking from one broker account into another.
 ### Deployment fields
 
 - `strategy_version_id`: the immutable strategy version being deployed.
-- `connected_financial_account_id`: the account receiving the deployment.
-- `allocation`: the account-specific target allocation, expressed as a bounded
-  percentage or explicit notional policy with a declared currency.
+- `connected_financial_account_id`: the canonical internal ID of the account
+  receiving the deployment. Provider account IDs remain metadata and are never
+  used as the tenant key.
+- `allocation_policy`: an object with `mode` (`percent_of_equity` or `notional`),
+  `value`, and `currency` (required for notional mode). Percentage values must
+  be greater than 0 and at most 100. Notional values must be greater than 0.
 - `status`: `draft`, `paper`, `paused`, `reconciling`, `failed`, or `disabled`.
 - `risk_limits`: account-specific limits such as maximum position allocation,
   maximum order notional, daily loss limit, and cash buffer.
@@ -97,10 +105,39 @@ limits from leaking from one broker account into another.
   grant permissions that the platform account or connected account does not
   support.
 
+`risk_limits` is a bounded object with `max_position_allocation_pct`,
+`max_order_notional`, `daily_loss_limit`, and `cash_buffer_pct`. Percentage
+values are in the inclusive range 0–100; notional values are non-negative and
+use the deployment currency. The effective limit is the most restrictive value
+of the platform-account, strategy, and deployment limits. A missing stricter
+limit does not widen a broader limit. A proposed order that exceeds an effective
+limit is rejected, recorded with the failed limit check, and leaves the
+deployment unchanged. Repeated sync or reconciliation failures pause the
+deployment rather than bypassing the limit.
+
 The deployment must remain paused when the account is disabled, the kill switch
 is armed, credentials are invalid, required capabilities are missing, or the
 portfolio snapshot is stale beyond the configured freshness policy. Paper mode
 is the default. No deployment model change enables live-money trading.
+
+### Compatibility with the current API
+
+The current API uses `/accounts/{platform_account_id}` as its account-scoped
+route prefix. The canonical implementation should retain that prefix and use
+these resource shapes:
+
+```text
+GET  /accounts/{platform_account_id}/connected-accounts
+GET  /accounts/{platform_account_id}/portfolio/snapshots
+GET  /accounts/{platform_account_id}/deployments
+POST /accounts/{platform_account_id}/deployments
+```
+
+Existing deployment payloads may expose a display-only `connected_account_name`
+for compatibility. The canonical write and persistence field is
+`connected_financial_account_id`; the API should resolve the name from that ID
+and reject a name-only deployment when the migration is implemented. This
+keeps current clients usable while making account identity unambiguous.
 
 ## Capability and freshness rules
 
@@ -123,14 +160,15 @@ account or silently use an older account's limits.
 
 ## API and UI shape
 
-The API should expose account-scoped resources with explicit names:
+The API should expose account-scoped resources with explicit names, using the
+existing route prefix:
 
 ```text
-GET  /platform-accounts/{platform_account_id}/connected-accounts
-GET  /platform-accounts/{platform_account_id}/portfolios
-GET  /platform-accounts/{platform_account_id}/strategies/{strategy_id}/deployments
-POST /platform-accounts/{platform_account_id}/strategies/{strategy_id}/deployments
-PATCH /platform-accounts/{platform_account_id}/deployments/{deployment_id}
+GET  /accounts/{platform_account_id}/connected-accounts
+GET  /accounts/{platform_account_id}/portfolio/snapshots
+GET  /accounts/{platform_account_id}/deployments
+POST /accounts/{platform_account_id}/deployments
+PATCH /accounts/{platform_account_id}/deployments/{deployment_id}
 ```
 
 Deployment responses should include the strategy version, connected account
