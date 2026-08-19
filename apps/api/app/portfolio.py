@@ -24,6 +24,7 @@ from app.schemas import (
     PortfolioHoldingResponse,
     PortfolioOrderFillResponse,
     PortfolioOrderResponse,
+    PortfolioPerformanceResponse,
     PortfolioSnapshotResponse,
     ProviderRequestMetadataResponse,
     UserProfileResponse,
@@ -542,6 +543,9 @@ def build_portfolio_snapshot(
     sync_status: str = "succeeded",
     last_successful_refresh_at: str | None = None,
     sync_errors: list[str] | None = None,
+    day_equity: float | None = None,
+    period_baseline_equity: float | None = None,
+    period_start: str | None = None,
 ) -> PortfolioSnapshotResponse:
     stock_market_value = round(sum(position.market_value for position in positions), 2)
     reconciled_total = round(stock_market_value + cash_balance, 2)
@@ -592,6 +596,45 @@ def build_portfolio_snapshot(
         freshness_status = "incomplete"
         warnings.append("PORTFOLIO_SYNC_INCOMPLETE")
 
+    as_of_iso = as_of.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    day_change = (
+        round(total_equity - day_equity, 2) if day_equity is not None else None
+    )
+    period_change = (
+        round(total_equity - period_baseline_equity, 2)
+        if period_baseline_equity is not None
+        else None
+    )
+    performance_source = (
+        "provider_account"
+        if day_equity is not None
+        else "snapshot_history"
+        if period_baseline_equity is not None
+        else "unavailable"
+    )
+    performance = PortfolioPerformanceResponse(
+        day_change=day_change,
+        day_change_pct=(
+            round(day_change / day_equity * 100, 2)
+            if day_change is not None and day_equity
+            else None
+        ),
+        day_period=(
+            "Previous provider close → current snapshot"
+            if day_change is not None
+            else None
+        ),
+        period_change=period_change,
+        period_change_pct=(
+            round(period_change / period_baseline_equity * 100, 2)
+            if period_change is not None and period_baseline_equity
+            else None
+        ),
+        period_start=period_start,
+        period_end=as_of_iso,
+        source=performance_source,
+    )
+
     return PortfolioSnapshotResponse(
         id=f"ps-{platform_account_id[:8]}-{connected_financial_account_id}",
         platform_account_id=platform_account_id,
@@ -606,7 +649,7 @@ def build_portfolio_snapshot(
         holdings=holdings,
         freshness_status=freshness_status,  # type: ignore[arg-type]
         reconciliation_status="reconciled" if is_reconciled else "unreconciled",
-        as_of=as_of.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+        as_of=as_of_iso,
         sync_started_at=(
             (sync_started_at or as_of).astimezone(UTC).isoformat().replace(
                 "+00:00", "Z"
@@ -622,6 +665,7 @@ def build_portfolio_snapshot(
         sync_status=sync_status,  # type: ignore[arg-type]
         last_successful_refresh_at=last_successful_refresh_at,
         sync_errors=sync_errors or [],
+        performance=performance,
     )
 
 
@@ -953,6 +997,9 @@ def refresh_alpaca_portfolio(
         ),
         last_successful_refresh_at=last_successful_refresh_at,
         sync_errors=sync_errors,
+        day_equity=account.last_equity if account is not None else None,
+        period_baseline_equity=previous.total_equity if previous else None,
+        period_start=previous.as_of if previous else None,
     )
     if store is not None:
         store.upsert(

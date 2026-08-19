@@ -112,6 +112,7 @@ class AlpacaAccountRecord:
     cash: float
     buying_power: float
     status: str
+    last_equity: float | None = None
     trading_blocked: bool = False
     transfers_blocked: bool = False
     account_blocked: bool = False
@@ -345,6 +346,7 @@ def _account_from_payload(payload: dict[str, Any]) -> AlpacaAccountRecord:
         cash=_to_float(payload.get("cash")),
         buying_power=_to_float(payload.get("buying_power")),
         status=str(payload.get("status") or "UNKNOWN"),
+        last_equity=_to_optional_float(payload.get("last_equity")),
         trading_blocked=bool(payload.get("trading_blocked")),
         transfers_blocked=bool(payload.get("transfers_blocked")),
         account_blocked=bool(payload.get("account_blocked")),
@@ -1209,6 +1211,7 @@ SAMPLE_ALPACA_ACCOUNTS = {
         cash=53400,
         buying_power=106800,
         status="ACTIVE",
+        last_equity=246900,
     ),
     "cfa-etf-paper": AlpacaAccountRecord(
         account_id="cfa-etf-paper",
@@ -1217,6 +1220,7 @@ SAMPLE_ALPACA_ACCOUNTS = {
         cash=44750,
         buying_power=89500,
         status="ACTIVE",
+        last_equity=179100,
     ),
 }
 

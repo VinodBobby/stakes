@@ -5211,7 +5211,7 @@ type TradeDeskOrderRow = {
   filledQuantity: string;
   averageFillPrice: string;
   submittedAt: string;
-  environment: "paper" | "live";
+  environment: "paper" | "live_read_only" | "manual";
   source: string;
   dataStatus: PortfolioOrder["dataStatus"];
 };
@@ -5228,8 +5228,8 @@ function getTradeDeskEnvironmentLabel(
   if (environment === "live_read_only") {
     return "Live · read-only";
   }
-  if (environment === "live_executable" || environment === "live") {
-    return "Live · executable";
+  if (environment === "live") {
+    return "Live · read-only";
   }
   return "Manual";
 }
@@ -5259,11 +5259,27 @@ function UnifiedStockTradeDesk({
   snapshots: PortfolioSnapshot[];
   strategies: Strategy[];
 }) {
+  const currentSnapshotsByAccount = new Map<string, PortfolioSnapshot>();
+  for (const snapshot of snapshots) {
+    const currentSnapshot = currentSnapshotsByAccount.get(
+      snapshot.connectedFinancialAccountId,
+    );
+    if (
+      !currentSnapshot ||
+      new Date(snapshot.asOf).getTime() > new Date(currentSnapshot.asOf).getTime()
+    ) {
+      currentSnapshotsByAccount.set(
+        snapshot.connectedFinancialAccountId,
+        snapshot,
+      );
+    }
+  }
+  const currentSnapshots = [...currentSnapshotsByAccount.values()];
   const snapshotHoldings =
-    snapshots.length > 0
-      ? snapshots.flatMap((snapshot) => snapshot.holdings)
+    currentSnapshots.length > 0
+      ? currentSnapshots.flatMap((snapshot) => snapshot.holdings)
       : connectedAccounts.flatMap(getNormalizedHoldings);
-  const latestSnapshot = [...snapshots].sort(
+  const latestSnapshot = [...currentSnapshots].sort(
     (left, right) =>
       new Date(right.asOf).getTime() - new Date(left.asOf).getTime(),
   )[0];
@@ -5287,13 +5303,33 @@ function UnifiedStockTradeDesk({
   const staleHoldings = snapshotHoldings.filter(
     (holding) => holding.dataStatus !== "fresh",
   );
+  const unreconciledSnapshots = currentSnapshots.filter(
+    (snapshot) => snapshot.reconciliationStatus !== "reconciled",
+  );
+  const snapshotHealthWarnings = currentSnapshots.flatMap((snapshot) => [
+    ...snapshot.warnings,
+    ...snapshot.syncErrors,
+    ...(snapshot.syncStatus === "succeeded"
+      ? []
+      : [`${snapshot.connectedFinancialAccountId}: ${snapshot.syncStatus}`]),
+  ]);
+  const snapshotCoverageIncomplete =
+    connectedAccounts.length > 0 &&
+    currentSnapshots.length < connectedAccounts.length;
 
-  const currentAllocationBySymbol = new Map<string, number>();
+  const currentMarketValueBySymbol = new Map<string, number>();
   for (const holding of snapshotHoldings) {
-    currentAllocationBySymbol.set(
+    currentMarketValueBySymbol.set(
       holding.symbol,
-      (currentAllocationBySymbol.get(holding.symbol) ?? 0) +
-        holding.allocationPct,
+      (currentMarketValueBySymbol.get(holding.symbol) ?? 0) +
+        holding.marketValue,
+    );
+  }
+  const currentAllocationBySymbol = new Map<string, number>();
+  for (const [symbol, marketValue] of currentMarketValueBySymbol) {
+    currentAllocationBySymbol.set(
+      symbol,
+      getAllocationPct(marketValue, currentEquity),
     );
   }
 
@@ -5324,14 +5360,14 @@ function UnifiedStockTradeDesk({
       symbol,
       currentAllocation: currentAllocationBySymbol.get(symbol) ?? 0,
       targetAllocation,
-      deployment: deployments.find(
+      deployments: deployments.filter(
         (deployment) =>
           deployment.strategyVersionId === strategy.strategyVersionId,
       ),
     }));
   });
 
-  const providerOrders: TradeDeskOrderRow[] = snapshots.flatMap((snapshot) =>
+  const providerOrders: TradeDeskOrderRow[] = currentSnapshots.flatMap((snapshot) =>
     snapshot.orders.map((order) => ({
       id: `${snapshot.id}-${order.providerOrderId}`,
       symbol: order.symbol,
@@ -5341,7 +5377,7 @@ function UnifiedStockTradeDesk({
       filledQuantity: String(order.filled.filledQuantity),
       averageFillPrice: formatNullableCurrency(order.filled.averageFillPrice),
       submittedAt: order.submittedAt,
-      environment: snapshot.providerEnvironment === "paper" ? "paper" : "live",
+      environment: snapshot.providerEnvironment,
       source: `${snapshot.provider} account`,
       dataStatus: order.dataStatus,
     })),
@@ -5356,7 +5392,8 @@ function UnifiedStockTradeDesk({
       filledQuantity: order.filledQuantity,
       averageFillPrice: order.averageFillPrice,
       submittedAt: order.submittedAt,
-      environment: deployment.environment === "paper" ? "paper" : "live",
+      environment:
+        deployment.environment === "paper" ? "paper" : "live_read_only",
       source: "Paper execution record",
       dataStatus: "fresh" as const,
     })),
@@ -5370,62 +5407,78 @@ function UnifiedStockTradeDesk({
     (order) => Number(order.filledQuantity) > 0 || order.status === "filled",
   );
   const staleOrders = orderRows.filter((order) => order.dataStatus !== "fresh");
-  const dataWarningCount =
-    staleAccounts.length + staleHoldings.length + staleOrders.length;
+  const dataWarningCount = new Set([
+    ...staleAccounts.map((connectedAccount) => `account:${connectedAccount.id}`),
+    ...staleHoldings.map((holding) => `holding:${holding.symbol}`),
+    ...staleOrders.map((order) => `order:${order.id}`),
+    ...unreconciledSnapshots.map((snapshot) => `reconciliation:${snapshot.id}`),
+    ...snapshotHealthWarnings,
+    ...(snapshotCoverageIncomplete ? ["SNAPSHOT_COVERAGE_INCOMPLETE"] : []),
+  ]).size;
 
-  const snapshotsByAccount = new Map<string, PortfolioSnapshot[]>();
-  for (const snapshot of snapshots) {
-    const accountSnapshots =
-      snapshotsByAccount.get(snapshot.connectedFinancialAccountId) ?? [];
-    accountSnapshots.push(snapshot);
-    snapshotsByAccount.set(
-      snapshot.connectedFinancialAccountId,
-      accountSnapshots,
+  const hasCompleteDayPerformance =
+    currentSnapshots.length > 0 &&
+    currentSnapshots.length >= connectedAccounts.length &&
+    currentSnapshots.every((snapshot) => snapshot.performance.dayChange !== null);
+  const dayPnl = hasCompleteDayPerformance
+    ? currentSnapshots.reduce(
+        (total, snapshot) => total + (snapshot.performance.dayChange ?? 0),
+        0,
+      )
+    : null;
+  const dayPnlPct =
+    dayPnl !== null && currentEquity - dayPnl !== 0
+      ? (dayPnl / (currentEquity - dayPnl)) * 100
+      : null;
+  const hasCompletePeriodPerformance =
+    currentSnapshots.length > 0 &&
+    currentSnapshots.length >= connectedAccounts.length &&
+    currentSnapshots.every(
+      (snapshot) => snapshot.performance.periodChange !== null,
     );
-  }
-  let hasSnapshotPeriodBaseline = false;
-  const snapshotPeriodPnl = connectedAccounts.reduce(
-    (total, connectedAccount) => {
-      const accountSnapshots = [
-        ...(snapshotsByAccount.get(connectedAccount.id) ?? []),
-      ].sort(
-        (left, right) =>
-          new Date(left.asOf).getTime() - new Date(right.asOf).getTime(),
-      );
-      if (accountSnapshots.length < 2) {
-        return total;
-      }
-      hasSnapshotPeriodBaseline = true;
-      const firstSnapshot = accountSnapshots[0];
-      const lastSnapshot = accountSnapshots.at(-1);
-      return lastSnapshot
-        ? total + lastSnapshot.totalEquity - firstSnapshot.totalEquity
-        : total;
-    },
-    0,
-  );
+  const snapshotPeriodPnl = hasCompletePeriodPerformance
+    ? currentSnapshots.reduce(
+        (total, snapshot) =>
+          total + (snapshot.performance.periodChange ?? 0),
+        0,
+      )
+    : null;
   const fixturePeriodPnl = connectedAccounts.reduce(
     (total, connectedAccount) => total + connectedAccount.pnl,
     0,
   );
   const periodPnl =
-    hasSnapshotPeriodBaseline
+    snapshotPeriodPnl !== null
       ? snapshotPeriodPnl
       : fixturePeriodPnl !== 0
         ? fixturePeriodPnl
         : null;
+  const periodPnlPct =
+    periodPnl !== null && currentEquity - periodPnl !== 0
+      ? (periodPnl / (currentEquity - periodPnl)) * 100
+      : null;
+  const dayPerformanceSource =
+    dayPnl === null ? "Provider day baseline unavailable" : "Provider account";
   const periodPerformanceSource =
-    hasSnapshotPeriodBaseline
+    snapshotPeriodPnl !== null
       ? "Portfolio snapshot history"
       : fixturePeriodPnl !== 0
         ? "Local demo account fixture"
-        : "Provider snapshot baseline unavailable";
+        : "Snapshot history baseline unavailable";
+  const dayPerformancePeriod =
+    dayPnl === null
+      ? "Previous close → latest sync"
+      : currentSnapshots.find((snapshot) => snapshot.performance.dayPeriod)
+          ?.performance.dayPeriod ?? "Previous provider close → current snapshot";
   const periodPerformancePeriod =
     periodPnl === null
       ? "Requires a prior snapshot"
       : periodPerformanceSource === "Local demo account fixture"
         ? "Seeded demo baseline"
-        : "Earliest snapshot → latest snapshot";
+        : currentSnapshots[0]?.performance.periodStart &&
+            currentSnapshots[0].performance.periodEnd
+          ? `${formatDate(currentSnapshots[0].performance.periodStart)} → ${formatDate(currentSnapshots[0].performance.periodEnd)}`
+          : "Previous snapshot → latest snapshot";
   const latestSnapshotLabel = latestSnapshot
     ? `${latestSnapshot.provider} · ${getTradeDeskEnvironmentLabel(
         latestSnapshot.providerEnvironment,
@@ -5514,10 +5567,12 @@ function UnifiedStockTradeDesk({
           <div className="trade-desk-performance-grid">
             <div className="trade-desk-performance-card">
               <span>Day performance</span>
-              <strong>Not reported</strong>
+              <strong>
+                {dayPnl === null ? "Not available" : formatCurrency(dayPnl)}
+              </strong>
               <small>
-                Source: provider account baseline · Period: previous close →
-                latest sync
+                Source: {dayPerformanceSource} · Period: {dayPerformancePeriod}
+                {dayPnlPct === null ? "" : ` · ${formatPercent(dayPnlPct)}`}
               </small>
             </div>
             <div className="trade-desk-performance-card">
@@ -5530,6 +5585,9 @@ function UnifiedStockTradeDesk({
               <small>
                 Source: {periodPerformanceSource} · Period:{" "}
                 {periodPerformancePeriod}
+                {periodPnlPct === null
+                  ? ""
+                  : ` · ${formatPercent(periodPnlPct)}`}
               </small>
             </div>
           </div>
@@ -5622,16 +5680,24 @@ function UnifiedStockTradeDesk({
                 <span>
                   <StatusChip
                     label={
-                      row.deployment
-                        ? getTradeDeskEnvironmentLabel(
-                            row.deployment.environment,
-                          )
+                      row.deployments.length > 0
+                        ? row.deployments
+                            .map((deployment) =>
+                              getTradeDeskEnvironmentLabel(
+                                deployment.environment,
+                              ),
+                            )
+                            .join(", ")
                         : "Not deployed"
                     }
                     tone={
-                      row.deployment?.environment === "paper"
+                      row.deployments.some(
+                        (deployment) => deployment.environment === "paper",
+                      )
                         ? "good"
-                        : "neutral"
+                        : row.deployments.length > 0
+                          ? "warn"
+                          : "neutral"
                     }
                   />
                 </span>
@@ -5692,8 +5758,14 @@ function UnifiedStockTradeDesk({
                 </span>
                 <span>
                   <StatusChip
-                    label={order.environment === "paper" ? "Paper" : "Live"}
-                    tone={order.environment === "paper" ? "good" : "warn"}
+                    label={getTradeDeskEnvironmentLabel(order.environment)}
+                    tone={
+                      order.environment === "paper"
+                        ? "good"
+                        : order.environment === "manual"
+                          ? "neutral"
+                          : "warn"
+                    }
                   />
                 </span>
                 <span>{formatDate(order.submittedAt)}</span>
@@ -5712,7 +5784,7 @@ function UnifiedStockTradeDesk({
           <span>
             {dataWarningCount === 0
               ? "All visible account, holding, and order records are fresh."
-              : `${staleAccounts.length} account route${staleAccounts.length === 1 ? "" : "s"}, ${staleHoldings.length} holding row${staleHoldings.length === 1 ? "" : "s"}, and ${staleOrders.length} order row${staleOrders.length === 1 ? "" : "s"} need attention.`}
+              : `${staleAccounts.length} account route${staleAccounts.length === 1 ? "" : "s"}, ${staleHoldings.length} holding row${staleHoldings.length === 1 ? "" : "s"}, ${staleOrders.length} order row${staleOrders.length === 1 ? "" : "s"}, ${unreconciledSnapshots.length} unreconciled snapshot${unreconciledSnapshots.length === 1 ? "" : "s"}, and ${snapshotHealthWarnings.length + (snapshotCoverageIncomplete ? 1 : 0)} sync warning${snapshotHealthWarnings.length + (snapshotCoverageIncomplete ? 1 : 0) === 1 ? "" : "s"} need attention.`}
           </span>
         </div>
         <StatusChip
