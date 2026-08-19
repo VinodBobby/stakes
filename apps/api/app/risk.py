@@ -46,8 +46,8 @@ def evaluate_strategy_limits(
     policy_max_drawdown_pct: float = MAX_STRATEGY_DRAWDOWN_PCT,
     drawdown_pct: float | None = None,
 ) -> StrategyRiskEvaluation:
-    if not math.isfinite(total_equity) or total_equity < 0:
-        raise ValueError("total_equity must be finite and non-negative")
+    if not math.isfinite(total_equity) or total_equity <= 0:
+        raise ValueError("total_equity must be finite and positive")
     if not math.isfinite(current_strategy_value) or current_strategy_value < 0:
         raise ValueError("current_strategy_value must be finite and non-negative")
     if not math.isfinite(proposed_strategy_value) or proposed_strategy_value < 0:
@@ -105,4 +105,3 @@ def _allocation_pct(value: float, total_equity: float) -> float:
     if total_equity <= 0:
         return 0.0
     return round(value / total_equity * 100, 2)
-

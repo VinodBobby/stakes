@@ -12,7 +12,13 @@ class StrategyExecutionGuardTests(unittest.TestCase):
     def test_allows_current_active_paper_deployment_and_policy(self) -> None:
         connection = FakeConnection(
             [
-                ("strat-aapl-cash-v1", "paper", "active"),
+                (
+                    "strat-aapl-cash-v1",
+                    "paper",
+                    "active",
+                    "cfa-paper-lab",
+                    {"strategy_drawdown_pct": 0},
+                ),
                 (
                     1,
                     "approved",
@@ -26,6 +32,16 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                         "max_strategy_allocation_pct": 25,
                     },
                 ),
+                (
+                    {
+                        "freshness_status": "fresh",
+                        "reconciliation_status": "reconciled",
+                        "sync_status": "succeeded",
+                        "total_equity": 100_000,
+                        "holdings": [{"symbol": "AAPL", "market_value": 8_000}],
+                    },
+                ),
+                (False, False),
             ]
         )
 
@@ -37,12 +53,18 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 _envelope()
             )
 
-        self.assertEqual(len(connection.cursor_instance.queries), 3)
+        self.assertEqual(len(connection.cursor_instance.queries), 5)
 
     def test_blocks_when_current_risk_policy_tightens(self) -> None:
         connection = FakeConnection(
             [
-                ("strat-aapl-cash-v1", "paper", "active"),
+                (
+                    "strat-aapl-cash-v1",
+                    "paper",
+                    "active",
+                    "cfa-paper-lab",
+                    {"strategy_drawdown_pct": 0},
+                ),
                 (
                     1,
                     "approved",
@@ -76,7 +98,13 @@ class StrategyExecutionGuardTests(unittest.TestCase):
     def test_hard_caps_strategy_allocation_at_ten_percent(self) -> None:
         connection = FakeConnection(
             [
-                ("strat-aapl-cash-v1", "paper", "active"),
+                (
+                    "strat-aapl-cash-v1",
+                    "paper",
+                    "active",
+                    "cfa-paper-lab",
+                    {"strategy_drawdown_pct": 0},
+                ),
                 (
                     1,
                     "approved",
@@ -107,8 +135,152 @@ class StrategyExecutionGuardTests(unittest.TestCase):
 
         self.assertEqual(len(connection.cursor_instance.queries), 3)
 
+    def test_blocks_when_live_portfolio_allocation_exceeds_hard_cap(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "paper",
+                    "active",
+                    "cfa-paper-lab",
+                    {"strategy_drawdown_pct": 0},
+                ),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                (
+                    {
+                        "cash_buffer_pct": 5,
+                        "max_single_position_pct": 10,
+                        "max_strategy_allocation_pct": 25,
+                    },
+                ),
+                (
+                    {
+                        "freshness_status": "fresh",
+                        "reconciliation_status": "reconciled",
+                        "sync_status": "succeeded",
+                        "total_equity": 100_000,
+                        "holdings": [{"symbol": "AAPL", "market_value": 11_000}],
+                    },
+                ),
+                (False, False),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "RISK_POLICY_LIMIT_EXCEEDED",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _envelope()
+                )
+
+    def test_blocks_when_strategy_drawdown_exceeds_limit(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "paper",
+                    "active",
+                    "cfa-paper-lab",
+                    {"strategy_drawdown_pct": 31},
+                ),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                (
+                    {
+                        "cash_buffer_pct": 5,
+                        "max_single_position_pct": 10,
+                        "max_strategy_allocation_pct": 25,
+                    },
+                ),
+                (
+                    {
+                        "freshness_status": "fresh",
+                        "reconciliation_status": "reconciled",
+                        "sync_status": "succeeded",
+                        "total_equity": 100_000,
+                        "holdings": [{"symbol": "AAPL", "market_value": 8_000}],
+                    },
+                ),
+                (False, False),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "RISK_POLICY_LIMIT_EXCEEDED",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _envelope()
+                )
+
+    def test_blocks_when_live_portfolio_context_is_missing(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "paper",
+                    "active",
+                    "cfa-paper-lab",
+                    {"strategy_drawdown_pct": 0},
+                ),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                (
+                    {
+                        "cash_buffer_pct": 5,
+                        "max_single_position_pct": 10,
+                        "max_strategy_allocation_pct": 25,
+                    },
+                ),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "PORTFOLIO_RISK_CONTEXT_REQUIRED",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _envelope()
+                )
+
     def test_blocks_paused_deployment_before_policy_lookup(self) -> None:
-        connection = FakeConnection([("strat-aapl-cash-v1", "paper", "paused")])
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "paper",
+                    "paused",
+                    "cfa-paper-lab",
+                    {"strategy_drawdown_pct": 0},
+                )
+            ]
+        )
 
         with patch(
             "app.strategy_execution_guard.psycopg.connect",

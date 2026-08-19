@@ -156,21 +156,41 @@ def build_paper_order_preview(
         portfolio.total_equity * strategy.cash_buffer_pct / 100,
         2,
     )
-    from app.operations import active_risk_overrides, get_risk_policy
+    from app.operations import active_risk_overrides, get_risk_policy, list_deployments
 
     risk_policy = get_risk_policy(platform_account_id)
-    risk_evaluation = evaluate_strategy_limits(
-        total_equity=portfolio.total_equity,
-        current_strategy_value=current_market_value,
-        proposed_strategy_value=projected_symbol_market_value,
-        policy_max_allocation_pct=risk_policy.max_strategy_allocation_pct,
-        policy_max_drawdown_pct=risk_policy.max_strategy_drawdown_pct,
+    risk_deployment = next(
+        (
+            deployment
+            for deployment in list_deployments(platform_account_id)
+            if deployment.strategy_version_id == strategy.strategy_version_id
+            and (
+                deployment.connected_financial_account_id is None
+                or deployment.connected_financial_account_id
+                == connected_financial_account_id
+            )
+        ),
+        None,
     )
-    risk_reason_codes = [
-        reason_code
-        for reason_code in risk_evaluation.reason_codes
-        if reason_code == "STRATEGY_ALLOCATION_LIMIT_EXCEEDED"
-    ]
+    risk_reason_codes: list[str] = []
+    risk_evaluation = None
+    if portfolio.total_equity <= 0:
+        risk_reason_codes.append("STRATEGY_RISK_DATA_UNAVAILABLE")
+    elif risk_deployment is None or risk_deployment.strategy_drawdown_pct is None:
+        risk_reason_codes.append("STRATEGY_DRAWDOWN_DATA_UNAVAILABLE")
+    else:
+        try:
+            risk_evaluation = evaluate_strategy_limits(
+                total_equity=portfolio.total_equity,
+                current_strategy_value=current_market_value,
+                proposed_strategy_value=projected_symbol_market_value,
+                policy_max_allocation_pct=risk_policy.max_strategy_allocation_pct,
+                policy_max_drawdown_pct=risk_policy.max_strategy_drawdown_pct,
+                drawdown_pct=risk_deployment.strategy_drawdown_pct,
+            )
+            risk_reason_codes.extend(risk_evaluation.reason_codes)
+        except ValueError:
+            risk_reason_codes.append("STRATEGY_RISK_DATA_UNAVAILABLE")
     allocation_override = next(
         (
             override
@@ -183,8 +203,35 @@ def build_paper_order_preview(
         ),
         None,
     )
-    if risk_reason_codes and allocation_override:
-        risk_reason_codes = ["RISK_OVERRIDE_ACTIVE"]
+    drawdown_override = next(
+        (
+            override
+            for override in active_risk_overrides(
+                platform_account_id,
+                strategy_id=strategy.strategy_id,
+                connected_financial_account_id=connected_financial_account_id,
+            )
+            if override.scope in {"drawdown", "both"}
+        ),
+        None,
+    )
+    if (
+        "STRATEGY_ALLOCATION_LIMIT_EXCEEDED" in risk_reason_codes
+        and allocation_override
+    ):
+        risk_reason_codes = [
+            reason_code
+            for reason_code in risk_reason_codes
+            if reason_code != "STRATEGY_ALLOCATION_LIMIT_EXCEEDED"
+        ]
+        risk_reason_codes.append("RISK_OVERRIDE_ACTIVE")
+    if "STRATEGY_DRAWDOWN_LIMIT_EXCEEDED" in risk_reason_codes and drawdown_override:
+        risk_reason_codes = [
+            reason_code
+            for reason_code in risk_reason_codes
+            if reason_code != "STRATEGY_DRAWDOWN_LIMIT_EXCEEDED"
+        ]
+        risk_reason_codes.append("RISK_OVERRIDE_ACTIVE")
 
     portfolio_is_eligible = (
         portfolio.freshness_status == "fresh"

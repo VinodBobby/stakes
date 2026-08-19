@@ -2233,6 +2233,7 @@ class DeploymentResponse(BaseModel):
     strategy_name: str
     strategy_version: str
     connected_account_name: str
+    connected_financial_account_id: str | None = None
     allocation: str
     environment: Literal["paper", "live"]
     mode: Literal["supervised", "automatic"]
@@ -2259,6 +2260,7 @@ class CreateDeploymentRequest(BaseModel):
     strategy_name: str
     strategy_version: str = "v1"
     connected_account_name: str = "Lab Alpaca Paper"
+    connected_financial_account_id: str | None = None
     allocation: str = "$50,000"
     environment: Literal["paper", "live"] = "paper"
     mode: Literal["supervised", "automatic"] = "supervised"
@@ -2303,7 +2305,7 @@ class RiskPolicyResponse(BaseModel):
     cash_buffer_pct: float
     max_single_position_pct: float
     max_strategy_allocation_pct: float
-    max_strategy_drawdown_pct: float = Field(default=30, ge=0, le=100)
+    max_strategy_drawdown_pct: float = Field(default=30, ge=0, le=30)
     data_freshness_tolerance_minutes: int
     confidence_threshold: int
 

@@ -9,9 +9,11 @@ from app.operations import (
     create_risk_override,
     get_risk_policy,
     list_risk_checks,
+    update_account_settings,
 )
+from app.portfolio import PortfolioPosition, build_portfolio_snapshot
 from app.risk import evaluate_strategy_limits
-from app.schemas import CreateRiskOverrideRequest
+from app.schemas import AccountSettingsUpdateRequest, CreateRiskOverrideRequest
 
 
 class RiskLimitTests(unittest.TestCase):
@@ -51,6 +53,25 @@ class RiskLimitTests(unittest.TestCase):
         self.assertEqual(policy.max_strategy_allocation_pct, 10)
         self.assertEqual(policy.max_strategy_drawdown_pct, 30)
 
+    def test_account_settings_persist_hard_risk_caps(self) -> None:
+        store = MemoryOperationsStore()
+        settings = update_account_settings(
+            self.account_id,
+            AccountSettingsUpdateRequest(
+                risk_settings={
+                    "maxStrategyAllocation": "25%",
+                    "maxStrategyDrawdown": "99%",
+                }
+            ),
+            store=store,
+        )
+
+        self.assertEqual(settings.risk_settings["maxStrategyAllocation"], "10%")
+        self.assertEqual(settings.risk_settings["maxStrategyDrawdown"], "30%")
+        policy = get_risk_policy(self.account_id, store=store)
+        self.assertEqual(policy.max_strategy_allocation_pct, 10)
+        self.assertEqual(policy.max_strategy_drawdown_pct, 30)
+
     def test_override_is_expiring_actor_scoped_and_audited(self) -> None:
         store = MemoryOperationsStore()
         expires_at = (datetime.now(UTC) + timedelta(days=1)).isoformat()
@@ -71,15 +92,28 @@ class RiskLimitTests(unittest.TestCase):
             active_risk_overrides(self.account_id, store=store),
             [override],
         )
-        allocation_check = next(
-            check
-            for check in list_risk_checks(
-                self.account_id,
-                "cfa-paper-lab",
-                store=store,
-            )
-            if check.gate == "strategy_allocation"
+        snapshot = build_portfolio_snapshot(
+            platform_account_id=self.account_id,
+            connected_financial_account_id="cfa-paper-lab",
+            provider_environment="paper",
+            total_equity=100_000,
+            cash_balance=80_000,
+            positions=[PortfolioPosition("AAPL", 100, 20_000)],
+            as_of=datetime.now(UTC),
         )
+        with patch(
+            "app.operations.list_portfolio_snapshots",
+            return_value=[snapshot],
+        ):
+            allocation_check = next(
+                check
+                for check in list_risk_checks(
+                    self.account_id,
+                    "cfa-paper-lab",
+                    store=store,
+                )
+                if check.gate == "strategy_allocation"
+            )
         self.assertEqual(allocation_check.status, "passed")
         self.assertEqual(allocation_check.reason_codes, ["RISK_OVERRIDE_ACTIVE"])
         self.assertEqual(allocation_check.override_id, override.id)

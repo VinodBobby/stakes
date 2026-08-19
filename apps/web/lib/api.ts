@@ -163,6 +163,7 @@ export type DeploymentSummary = {
   strategyName: string;
   strategyVersion: string;
   connectedAccountName: string;
+  connectedFinancialAccountId: string | null;
   allocation: string;
   environment: "paper" | "live";
   mode: "supervised" | "automatic";

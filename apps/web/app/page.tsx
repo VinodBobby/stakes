@@ -423,6 +423,7 @@ type Deployment = {
   strategyName: string;
   strategyVersion: string;
   connectedAccountName: string;
+  connectedFinancialAccountId: string | null;
   allocation: string;
   environment: "paper" | "live";
   mode: "supervised" | "automatic";
@@ -1356,6 +1357,7 @@ const deployments: Deployment[] = [
     strategyName: "SPY Cash Defense",
     strategyVersion: "v2",
     connectedAccountName: "Lab Alpaca Paper",
+    connectedFinancialAccountId: "cfa-paper-lab",
     allocation: "$50,000",
     environment: "paper",
     mode: "supervised",
@@ -2821,6 +2823,8 @@ function deploymentsFromPaperOrders(orders: PaperOrder[]): Deployment[] {
       strategyName: "API paper orders",
       strategyVersion: "current",
       connectedAccountName: orders[0]?.connectedFinancialAccountId ?? "paper",
+      connectedFinancialAccountId:
+        orders[0]?.connectedFinancialAccountId ?? null,
       allocation: "API managed",
       environment: "paper",
       mode: "supervised",
@@ -2994,6 +2998,14 @@ export default function Home() {
         .connectedAccounts(accountId, token)
         .catch(() => [] as ConnectedAccountSummary[]);
       const selectedConnectedAccountId = connectedAccountRows[0]?.id ?? null;
+      const riskChecksRequest = Promise.all([
+        stakesApi.riskChecks(accountId, token),
+        ...connectedAccountRows.map((connectedAccount) =>
+          stakesApi.riskChecks(accountId, token, connectedAccount.id),
+        ),
+      ])
+        .then((riskCheckRows) => riskCheckRows.flat())
+        .catch(() => [] as RiskCheck[]);
       const brokerIntegrationsRequest = stakesApi
         .brokerIntegrations(token)
         .catch(() => defaultBrokerIntegrationSetups);
@@ -3102,7 +3114,7 @@ export default function Home() {
         stakesApi.jobs(accountId, token),
         stakesApi.alerts(accountId, token),
         stakesApi.riskPolicy(accountId, token),
-        stakesApi.riskChecks(accountId, token, selectedConnectedAccountId),
+        riskChecksRequest,
         stakesApi.providerRequests(accountId, token),
         stakesApi.settings(accountId, token),
         stakesApi.supportedStrategySymbols(accountId, token),

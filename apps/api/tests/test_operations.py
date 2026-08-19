@@ -305,7 +305,7 @@ class OperationsTests(unittest.TestCase):
         fetched = get_account_settings(self.account_id, store=store)
         risk_policy = get_risk_policy(self.account_id, store=store)
 
-        self.assertEqual(updated.risk_settings["maxStrategyAllocation"], "18%")
+        self.assertEqual(updated.risk_settings["maxStrategyAllocation"], "10%")
         self.assertEqual(fetched.cache_ttls["marketData"], "10 minutes")
         self.assertTrue(fetched.raw_debug_payloads_enabled)
         self.assertEqual(risk_policy.max_strategy_allocation_pct, 10)
@@ -529,9 +529,11 @@ class _CursorStub:
             self._rows = []
             return
 
-        if normalized.startswith("select deployment_config"):
+        if normalized.startswith(
+            "select connected_broker_account_id, deployment_config"
+        ):
             self._rows = [
-                (payload,)
+                (payload.get("connected_financial_account_id"), payload)
                 for payload in self.state["deployments"].values()
                 if payload["platform_account_id"] == params[0]
             ]
