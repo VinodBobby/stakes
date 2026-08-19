@@ -1,12 +1,17 @@
-import type {
-  ConnectedFinancialAccountKind,
-  PortfolioHolding,
-  PortfolioSnapshot,
-} from "@stakes/contracts";
+type ConnectedFinancialAccountKind =
+  | "paper"
+  | "live_read_only"
+  | "live_executable";
+type PortfolioProviderEnvironment = "paper" | "live_read_only" | "manual";
+type PortfolioHolding = { symbol: string; marketValue: number };
+type PortfolioSnapshot = {
+  connectedFinancialAccountId: string;
+  asOf: string;
+};
 
 export type TradeDeskEnvironment =
   | ConnectedFinancialAccountKind
-  | PortfolioSnapshot["providerEnvironment"]
+  | PortfolioProviderEnvironment
   | "live";
 
 export type TradeDeskAccountReference = { id: string; nickname: string };
@@ -27,8 +32,12 @@ export function getTradeDeskSnapshotCoverage<T extends SnapshotIdentity>(
   accounts: readonly TradeDeskAccountReference[],
   snapshots: readonly T[],
 ) {
+  const accountIds = new Set(accounts.map((account) => account.id));
   const currentSnapshotsByAccount = new Map<string, T>();
   for (const snapshot of snapshots) {
+    if (!accountIds.has(snapshot.connectedFinancialAccountId)) {
+      continue;
+    }
     const currentSnapshot = currentSnapshotsByAccount.get(
       snapshot.connectedFinancialAccountId,
     );

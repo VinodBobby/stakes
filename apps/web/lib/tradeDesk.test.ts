@@ -28,6 +28,24 @@ test("latest snapshot coverage detects missing accounts", () => {
   assert.equal(coverage.currentSnapshots.length, 1);
 });
 
+test("snapshot coverage excludes orphan account snapshots", () => {
+  const coverage = getTradeDeskSnapshotCoverage(
+    [{ id: "paper-1", nickname: "Paper Lab" }],
+    [
+      snapshot("paper-1", "2026-08-19T12:00:00Z", 100),
+      snapshot("orphan", "2026-08-19T12:00:00Z", 900),
+    ],
+  );
+
+  assert.equal(coverage.complete, true);
+  assert.deepEqual(
+    coverage.currentSnapshots.map(
+      (current) => current.connectedFinancialAccountId,
+    ),
+    ["paper-1"],
+  );
+});
+
 test("allocation is unavailable until coverage is complete", () => {
   const holdings = [
     { symbol: "AAPL", marketValue: 250 },
