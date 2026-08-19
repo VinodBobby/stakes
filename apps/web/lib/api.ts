@@ -61,6 +61,8 @@ import type {
   PredictionMarketStatus,
   PredictionMarketStrategyIdeasResponse,
   PredictionMarketWatchlistResponse,
+  CreateRiskOverrideRequest as ContractCreateRiskOverrideRequest,
+  RiskOverride as ContractRiskOverride,
   Decision,
   StrategyComparisonItem,
   StrategyLifecycleTransitionRequest,
@@ -233,6 +235,7 @@ export type RiskPolicy = {
   cashBufferPct: number;
   maxSinglePositionPct: number;
   maxStrategyAllocationPct: number;
+  maxStrategyDrawdownPct: number;
   dataFreshnessToleranceMinutes: number;
   confidenceThreshold: number;
 };
@@ -240,13 +243,31 @@ export type RiskPolicy = {
 export type RiskCheck = {
   id: string;
   platformAccountId: string;
-  gate: "decision" | "confidence" | "portfolio" | "account" | "cash" | "asset";
+  gate:
+    | "decision"
+    | "confidence"
+    | "portfolio"
+    | "account"
+    | "cash"
+    | "asset"
+    | "strategy_allocation"
+    | "strategy_drawdown";
   status: "passed" | "blocked";
   objectType: string;
   objectId: string;
   reasonCodes: string[];
   evaluatedAt: string;
+  strategyId?: string | null;
+  connectedFinancialAccountId?: string | null;
+  currentValue?: number | null;
+  limitValue?: number | null;
+  remainingBudget?: number | null;
+  unit?: "percent" | "currency" | null;
+  overrideId?: string | null;
 };
+
+export type RiskOverride = ContractRiskOverride;
+export type CreateRiskOverrideRequest = ContractCreateRiskOverrideRequest;
 
 export type ProviderRequest = {
   id: string;
@@ -969,6 +990,18 @@ export const stakesApi = {
       )}`,
       { token },
     ),
+  riskOverrides: (accountId: string, token?: string | null) =>
+    apiFetch<RiskOverride[]>(`/accounts/${accountId}/risk-overrides`, { token }),
+  createRiskOverride: (
+    accountId: string,
+    body: CreateRiskOverrideRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<RiskOverride>(`/accounts/${accountId}/risk-overrides`, {
+      method: "POST",
+      token,
+      body,
+    }),
   providerRequests: (accountId: string, token?: string | null) =>
     apiFetch<ProviderRequest[]>(`/accounts/${accountId}/provider-requests`, {
       token,

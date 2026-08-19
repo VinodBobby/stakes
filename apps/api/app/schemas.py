@@ -2036,7 +2036,15 @@ class StrategyComparisonItemResponse(BaseModel):
 
 
 class OrderPreviewGateResponse(BaseModel):
-    gate: Literal["decision", "confidence", "portfolio", "account", "cash", "asset"]
+    gate: Literal[
+        "decision",
+        "confidence",
+        "portfolio",
+        "account",
+        "cash",
+        "asset",
+        "risk",
+    ]
     status: Literal["passed", "blocked"]
     reason_codes: list[str]
 
@@ -2101,6 +2109,7 @@ class AuditEventResponse(BaseModel):
         "prediction_market.watchlist_item_added",
         "prediction_market.watchlist_item_removed",
         "prediction_market.watchlist_research_updated",
+        "risk.override_created",
     ]
     object_type: Literal[
         "strategy",
@@ -2121,6 +2130,7 @@ class AuditEventResponse(BaseModel):
         "prediction_market_resolution_sync",
         "prediction_market_risk_evaluation",
         "prediction_market_watchlist_item",
+        "risk_override",
     ]
     object_id: str
     outcome: Literal["succeeded", "blocked", "failed"]
@@ -2229,6 +2239,7 @@ class DeploymentResponse(BaseModel):
     schedule: str
     status: Literal["running", "paused", "ready"]
     caps: DeploymentCapsResponse
+    strategy_drawdown_pct: float | None = Field(default=None, ge=0, le=100)
     approved_by_user_id: str | None = None
     drift: str
     last_run: str
@@ -2292,6 +2303,7 @@ class RiskPolicyResponse(BaseModel):
     cash_buffer_pct: float
     max_single_position_pct: float
     max_strategy_allocation_pct: float
+    max_strategy_drawdown_pct: float = Field(default=30, ge=0, le=100)
     data_freshness_tolerance_minutes: int
     confidence_threshold: int
 
@@ -2299,12 +2311,51 @@ class RiskPolicyResponse(BaseModel):
 class RiskCheckResponse(BaseModel):
     id: str
     platform_account_id: str
-    gate: Literal["decision", "confidence", "portfolio", "account", "cash", "asset"]
+    gate: Literal[
+        "decision",
+        "confidence",
+        "portfolio",
+        "account",
+        "cash",
+        "asset",
+        "strategy_allocation",
+        "strategy_drawdown",
+    ]
     status: Literal["passed", "blocked"]
     object_type: str
     object_id: str
     reason_codes: list[str]
     evaluated_at: str
+    strategy_id: str | None = None
+    connected_financial_account_id: str | None = None
+    current_value: float | None = None
+    limit_value: float | None = None
+    remaining_budget: float | None = None
+    unit: Literal["percent", "currency"] | None = None
+    override_id: str | None = None
+
+
+class RiskOverrideResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    strategy_id: str
+    connected_financial_account_id: str | None
+    scope: Literal["allocation", "drawdown", "both"]
+    actor_user_id: str
+    reason: str
+    expires_at: str
+    created_at: str
+    status: Literal["active", "expired"]
+
+
+class CreateRiskOverrideRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    strategy_id: str = Field(min_length=1)
+    connected_financial_account_id: str | None = Field(default=None, min_length=1)
+    scope: Literal["allocation", "drawdown", "both"] = "both"
+    reason: str = Field(min_length=1, max_length=500)
+    expires_at: str = Field(min_length=1)
 
 
 class ProviderRequestResponse(BaseModel):

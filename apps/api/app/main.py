@@ -43,7 +43,9 @@ from app.identity import (
 )
 from app.market_data import get_price_history
 from app.operations import (
+    active_risk_overrides,
     create_automation_deployment,
+    create_risk_override,
     get_account_settings,
     get_retention_policy,
     get_risk_policy,
@@ -144,6 +146,7 @@ from app.schemas import (
     CreatePredictionMarketRiskEvaluationRequest,
     CreatePredictionMarketSimulatedOrderPreviewRequest,
     CreatePredictionMarketWatchlistItemRequest,
+    CreateRiskOverrideRequest,
     CreateRobinhoodBrokerCredentialRequest,
     CreateRobinhoodBrokerCredentialsRequest,
     CreateSchwabBrokerCredentialRequest,
@@ -192,6 +195,7 @@ from app.schemas import (
     RetentionPolicyResponse,
     RetentionPolicyUpdateRequest,
     RiskCheckResponse,
+    RiskOverrideResponse,
     RiskPolicyResponse,
     RobinhoodCryptoAccountDiscoveryRequest,
     RobinhoodCryptoAccountDiscoveryResponse,
@@ -1529,6 +1533,32 @@ def risk_checks(
     connected_financial_account_id: str | None = Query(default=None),
 ) -> list[RiskCheckResponse]:
     return list_risk_checks(platform_account_id, connected_financial_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/risk-overrides",
+    response_model=list[RiskOverrideResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def risk_overrides(platform_account_id: str) -> list[RiskOverrideResponse]:
+    return active_risk_overrides(platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/risk-overrides",
+    response_model=RiskOverrideResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+)
+def create_account_risk_override(
+    platform_account_id: str,
+    request: CreateRiskOverrideRequest,
+) -> RiskOverrideResponse:
+    return create_risk_override(
+        platform_account_id,
+        request,
+        actor_user_id=current_user_profile().user_id,
+    )
 
 
 @app.get(

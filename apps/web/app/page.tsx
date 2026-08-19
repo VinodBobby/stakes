@@ -691,7 +691,7 @@ const platformAccounts: PlatformAccountView[] = [
     allowedAssetClasses: ["US equities", "ETFs", "cash"],
     featureFlags: ["AI proposals", "Backtesting", "Paper deployment"],
     riskLimits: {
-      maxStrategyAllocation: "25%",
+      maxStrategyAllocation: "10%",
       maxSinglePosition: "10%",
       minCashBuffer: "5%",
     },
@@ -707,7 +707,7 @@ const platformAccounts: PlatformAccountView[] = [
     allowedAssetClasses: ["ETFs", "treasury ETFs", "cash"],
     featureFlags: ["AI proposals", "Backtesting"],
     riskLimits: {
-      maxStrategyAllocation: "20%",
+      maxStrategyAllocation: "10%",
       maxSinglePosition: "15%",
       minCashBuffer: "8%",
     },
@@ -20299,7 +20299,7 @@ function RiskGuardrailsScreen({
     {
       id: "allocation",
       label: "Allocation limits",
-      description: `Max strategy ${riskPolicy ? formatPercent(riskPolicy.maxStrategyAllocationPct) : account.riskLimits.maxStrategyAllocation}; max position ${riskPolicy ? formatPercent(riskPolicy.maxSinglePositionPct) : account.riskLimits.maxSinglePosition}.`,
+      description: `Max strategy ${riskPolicy ? formatPercent(riskPolicy.maxStrategyAllocationPct) : account.riskLimits.maxStrategyAllocation}; max position ${riskPolicy ? formatPercent(riskPolicy.maxSinglePositionPct) : account.riskLimits.maxSinglePosition}; max drawdown ${riskPolicy ? formatPercent(riskPolicy.maxStrategyDrawdownPct) : "30%"}.`,
       status: "complete",
       statusLabel: "configured",
     },
@@ -20383,6 +20383,14 @@ function RiskGuardrailsScreen({
             </dd>
           </div>
           <div>
+            <dt>Max strategy drawdown</dt>
+            <dd>
+              {riskPolicy
+                ? formatPercent(riskPolicy.maxStrategyDrawdownPct)
+                : "30%"}
+            </dd>
+          </div>
+          <div>
             <dt>Minimum cash buffer</dt>
             <dd>
               {riskPolicy
@@ -20412,6 +20420,7 @@ function RiskGuardrailsScreen({
             <span>Gate</span>
             <span>Status</span>
             <span>Object</span>
+            <span>Current / limit / remaining</span>
             <span>Reason code</span>
           </div>
           {visibleRiskChecks.map((riskCheck) => (
@@ -20423,9 +20432,20 @@ function RiskGuardrailsScreen({
                   tone={riskCheck.status === "passed" ? "good" : "warn"}
                 />
               </span>
-              <span>
-                {riskCheck.objectType}: {riskCheck.objectId}
-              </span>
+                <span>
+                  {riskCheck.objectType}: {riskCheck.objectId}
+                </span>
+                <span>
+                  {riskCheck.currentValue == null
+                    ? "n/a"
+                    : `${riskCheck.currentValue}${riskCheck.unit === "percent" ? "%" : ""}`}
+                  {riskCheck.limitValue == null
+                    ? " / n/a"
+                    : ` / ${riskCheck.limitValue}${riskCheck.unit === "percent" ? "%" : ""}`}
+                  {riskCheck.remainingBudget == null
+                    ? " / n/a"
+                    : ` / ${riskCheck.remainingBudget}${riskCheck.unit === "percent" ? "%" : ""}`}
+                </span>
               <span>
                 {riskCheck.reasonCodes.length > 0
                   ? riskCheck.reasonCodes.join(", ")

@@ -73,6 +73,40 @@ class StrategyExecutionGuardTests(unittest.TestCase):
 
         self.assertEqual(len(connection.cursor_instance.queries), 3)
 
+    def test_hard_caps_strategy_allocation_at_ten_percent(self) -> None:
+        connection = FakeConnection(
+            [
+                ("strat-aapl-cash-v1", "paper", "active"),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 11}},
+                ),
+                (
+                    {
+                        "cash_buffer_pct": 5,
+                        "max_single_position_pct": 25,
+                        "max_strategy_allocation_pct": 25,
+                    },
+                ),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "RISK_POLICY_LIMIT_EXCEEDED",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _envelope()
+                )
+
+        self.assertEqual(len(connection.cursor_instance.queries), 3)
+
     def test_blocks_paused_deployment_before_policy_lookup(self) -> None:
         connection = FakeConnection([("strat-aapl-cash-v1", "paper", "paused")])
 

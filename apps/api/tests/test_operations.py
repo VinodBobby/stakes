@@ -308,7 +308,7 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(updated.risk_settings["maxStrategyAllocation"], "18%")
         self.assertEqual(fetched.cache_ttls["marketData"], "10 minutes")
         self.assertTrue(fetched.raw_debug_payloads_enabled)
-        self.assertEqual(risk_policy.max_strategy_allocation_pct, 18)
+        self.assertEqual(risk_policy.max_strategy_allocation_pct, 10)
         self.assertEqual(risk_policy.cash_buffer_pct, 7)
         self.assertEqual(risk_policy.confidence_threshold, 55)
 

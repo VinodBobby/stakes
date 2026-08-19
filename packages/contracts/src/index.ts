@@ -2642,11 +2642,80 @@ export const OrderPreviewGateSchema = z.object({
     "account",
     "cash",
     "asset",
+    "risk",
   ]),
   status: z.enum(["passed", "blocked"]),
   reasonCodes: z.array(z.string()),
 });
 export type OrderPreviewGate = z.infer<typeof OrderPreviewGateSchema>;
+
+export const RiskPolicySchema = z.object({
+  platformAccountId: z.string().min(1),
+  noMargin: z.boolean(),
+  noShorting: z.boolean(),
+  noOptions: z.boolean(),
+  paperOnly: z.boolean(),
+  cashBufferPct: z.number().min(0).max(100),
+  maxSinglePositionPct: z.number().min(0).max(100),
+  maxStrategyAllocationPct: z.number().min(0).max(10),
+  maxStrategyDrawdownPct: z.number().min(0).max(30),
+  dataFreshnessToleranceMinutes: z.number().int().nonnegative(),
+  confidenceThreshold: z.number().int().min(0).max(100),
+});
+export type RiskPolicy = z.infer<typeof RiskPolicySchema>;
+
+export const RiskCheckSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  gate: z.enum([
+    "decision",
+    "confidence",
+    "portfolio",
+    "account",
+    "cash",
+    "asset",
+    "strategy_allocation",
+    "strategy_drawdown",
+  ]),
+  status: z.enum(["passed", "blocked"]),
+  objectType: z.string().min(1),
+  objectId: z.string().min(1),
+  reasonCodes: z.array(z.string()),
+  evaluatedAt: z.string().datetime(),
+  strategyId: z.string().min(1).nullable().optional(),
+  connectedFinancialAccountId: z.string().min(1).nullable().optional(),
+  currentValue: z.number().nullable().optional(),
+  limitValue: z.number().nullable().optional(),
+  remainingBudget: z.number().nullable().optional(),
+  unit: z.enum(["percent", "currency"]).nullable().optional(),
+  overrideId: z.string().min(1).nullable().optional(),
+});
+export type RiskCheck = z.infer<typeof RiskCheckSchema>;
+
+export const RiskOverrideSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  strategyId: z.string().min(1),
+  connectedFinancialAccountId: z.string().min(1).nullable(),
+  scope: z.enum(["allocation", "drawdown", "both"]),
+  actorUserId: z.string().min(1),
+  reason: z.string().min(1),
+  expiresAt: z.string().datetime(),
+  createdAt: z.string().datetime(),
+  status: z.enum(["active", "expired"]),
+});
+export type RiskOverride = z.infer<typeof RiskOverrideSchema>;
+
+export const CreateRiskOverrideRequestSchema = z.object({
+  strategyId: z.string().min(1),
+  connectedFinancialAccountId: z.string().min(1).nullable().optional(),
+  scope: z.enum(["allocation", "drawdown", "both"]).default("both"),
+  reason: z.string().min(1).max(500),
+  expiresAt: z.string().min(1),
+});
+export type CreateRiskOverrideRequest = z.infer<
+  typeof CreateRiskOverrideRequestSchema
+>;
 
 export const OrderPreviewAllocationSchema = z.object({
   symbol: z.string().min(1),

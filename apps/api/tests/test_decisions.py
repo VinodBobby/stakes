@@ -72,8 +72,8 @@ class DecisionTests(unittest.TestCase):
             [allocation["symbol"] for allocation in body["allocation_drift"]],
             ["AAPL", "MSFT", "CASH"],
         )
-        self.assertEqual(body["primary_target_allocation_pct"], 10)
-        self.assertEqual(body["secondary_target_allocation_pct"], 10)
+        self.assertEqual(body["primary_target_allocation_pct"], 5)
+        self.assertEqual(body["secondary_target_allocation_pct"], 5)
         self.assertIn("MULTI_STOCK_ORDER_PREVIEW_REQUIRED", body["reason_codes"])
         self.assertFalse(body["order_intent_allowed"])
 

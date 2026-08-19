@@ -9,6 +9,9 @@ import psycopg
 
 from app.jobs import WorkerJobEnvelope
 
+MAX_STRATEGY_ALLOCATION_PCT = 10.0
+MAX_STRATEGY_DRAWDOWN_PCT = 30.0
+
 
 class StrategyExecutionBlockedError(RuntimeError):
     """Raised when a queued paper job no longer matches an approved policy."""
@@ -140,6 +143,23 @@ def _ensure_current_risk_limits(
         ):
             raise StrategyExecutionBlockedError("RISK_POLICY_CONTEXT_INVALID")
         limits[field] = float(value)
+
+    drawdown_limit = risk_policy.get(
+        "max_strategy_drawdown_pct",
+        MAX_STRATEGY_DRAWDOWN_PCT,
+    )
+    if (
+        isinstance(drawdown_limit, bool)
+        or not isinstance(drawdown_limit, int | float)
+        or not math.isfinite(float(drawdown_limit))
+        or drawdown_limit < 0
+        or drawdown_limit > MAX_STRATEGY_DRAWDOWN_PCT
+    ):
+        raise StrategyExecutionBlockedError("RISK_POLICY_CONTEXT_INVALID")
+    limits["max_strategy_allocation_pct"] = min(
+        limits["max_strategy_allocation_pct"],
+        MAX_STRATEGY_ALLOCATION_PCT,
+    )
 
     if not isinstance(policy, Mapping):
         raise StrategyExecutionBlockedError("STRATEGY_POLICY_CONTEXT_INVALID")

@@ -14,8 +14,8 @@ class OrderPreviewTests(unittest.TestCase):
         platform_account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
         strategy = sample_strategy_versions(platform_account_id)[0].model_copy(
             update={
-                "target_stock_allocation_pct": 30,
-                "target_cash_allocation_pct": 70,
+                "target_stock_allocation_pct": 10,
+                "target_cash_allocation_pct": 90,
                 "max_stock_allocation_pct": 30,
             }
         )
@@ -24,8 +24,8 @@ class OrderPreviewTests(unittest.TestCase):
             connected_financial_account_id="cfa-paper-lab",
             provider_environment="paper",
             total_equity=200000,
-            cash_balance=150000,
-            positions=[PortfolioPosition("SPY", 100, 50000)],
+            cash_balance=190000,
+            positions=[PortfolioPosition("AAPL", 20, 10000)],
             as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
         )
         decision = build_single_stock_decision(
@@ -44,10 +44,10 @@ class OrderPreviewTests(unittest.TestCase):
 
         self.assertEqual(preview.status, "approved")
         self.assertEqual(preview.side, "buy")
-        self.assertEqual(preview.estimated_notional, 60000)
-        self.assertEqual(preview.estimated_cash_impact, 60000)
-        self.assertEqual(preview.projected_cash_balance, 90000)
-        self.assertEqual(preview.projected_allocation.projected_allocation_pct, 30)
+        self.assertEqual(preview.estimated_notional, 10000)
+        self.assertEqual(preview.estimated_cash_impact, 10000)
+        self.assertEqual(preview.projected_cash_balance, 180000)
+        self.assertEqual(preview.projected_allocation.projected_allocation_pct, 10)
         self.assertEqual(preview.rejection_reasons, [])
         self.assertFalse(preview.submitted)
         self.assertTrue(all(gate.status == "passed" for gate in preview.gates))

@@ -37,6 +37,7 @@ AuditAction = Literal[
     "prediction_market.watchlist_item_added",
     "prediction_market.watchlist_item_removed",
     "prediction_market.watchlist_research_updated",
+    "risk.override_created",
 ]
 AuditObjectType = Literal[
     "strategy",
@@ -57,6 +58,7 @@ AuditObjectType = Literal[
     "prediction_market_resolution_sync",
     "prediction_market_risk_evaluation",
     "prediction_market_watchlist_item",
+    "risk_override",
 ]
 AuditOutcome = Literal["succeeded", "blocked", "failed"]
 

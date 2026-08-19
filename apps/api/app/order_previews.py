@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from app.decisions import build_single_stock_decision
 from app.kill_switch import kill_switch_reason_codes
 from app.portfolio import get_current_portfolio
+from app.risk import evaluate_strategy_limits
 from app.schemas import (
     OrderPreviewAllocationResponse,
     OrderPreviewGateResponse,
@@ -81,7 +82,15 @@ def _apply_policy_target(
 
 
 def _gate(
-    gate: Literal["decision", "confidence", "portfolio", "account", "cash", "asset"],
+    gate: Literal[
+        "decision",
+        "confidence",
+        "portfolio",
+        "account",
+        "cash",
+        "asset",
+        "risk",
+    ],
     reason_codes: list[str],
 ) -> OrderPreviewGateResponse:
     return OrderPreviewGateResponse(
@@ -147,6 +156,35 @@ def build_paper_order_preview(
         portfolio.total_equity * strategy.cash_buffer_pct / 100,
         2,
     )
+    from app.operations import active_risk_overrides, get_risk_policy
+
+    risk_policy = get_risk_policy(platform_account_id)
+    risk_evaluation = evaluate_strategy_limits(
+        total_equity=portfolio.total_equity,
+        current_strategy_value=current_market_value,
+        proposed_strategy_value=projected_symbol_market_value,
+        policy_max_allocation_pct=risk_policy.max_strategy_allocation_pct,
+        policy_max_drawdown_pct=risk_policy.max_strategy_drawdown_pct,
+    )
+    risk_reason_codes = [
+        reason_code
+        for reason_code in risk_evaluation.reason_codes
+        if reason_code == "STRATEGY_ALLOCATION_LIMIT_EXCEEDED"
+    ]
+    allocation_override = next(
+        (
+            override
+            for override in active_risk_overrides(
+                platform_account_id,
+                strategy_id=strategy.strategy_id,
+                connected_financial_account_id=connected_financial_account_id,
+            )
+            if override.scope in {"allocation", "both"}
+        ),
+        None,
+    )
+    if risk_reason_codes and allocation_override:
+        risk_reason_codes = ["RISK_OVERRIDE_ACTIVE"]
 
     portfolio_is_eligible = (
         portfolio.freshness_status == "fresh"
@@ -196,6 +234,7 @@ def build_paper_order_preview(
             and strategy.asset_validation.tradable
             else ["ASSET_VALIDATION_BLOCKED"],
         ),
+        _gate("risk", risk_reason_codes),
     ]
     rejection_reasons = [
         reason_code for gate in gates for reason_code in gate.reason_codes
