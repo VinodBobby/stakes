@@ -1,0 +1,94 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+
+from app.alpaca_validation import (
+    build_alpaca_capability_report,
+    run_alpaca_paper_smoke_test,
+)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Run safe Alpaca fallback validation without live orders."
+    )
+    parser.add_argument(
+        "--target",
+        action="store_true",
+        help="Run checks against the configured Alpaca paper environment.",
+    )
+    parser.add_argument(
+        "--paper-order",
+        action="store_true",
+        help=(
+            "Opt in to one idempotent $1 paper order check; never uses live "
+            "credentials."
+        ),
+    )
+    parser.add_argument(
+        "--account-id",
+        default=os.getenv("ALPACA_SMOKE_ACCOUNT_ID", "cfa-paper-lab"),
+    )
+    parser.add_argument("--symbol", default="AAPL")
+    parser.add_argument("--start-date", default="2026-01-01")
+    parser.add_argument("--end-date", default="2026-01-31")
+    parser.add_argument(
+        "--client-order-id",
+        default=os.getenv(
+            "ALPACA_SMOKE_CLIENT_ORDER_ID",
+            "stakes-alpaca-paper-smoke-aapl",
+        ),
+    )
+    args = parser.parse_args()
+
+    report = build_alpaca_capability_report().as_dict()
+    if not args.target:
+        if args.paper_order:
+            parser.error("--paper-order requires --target")
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0
+
+    missing = [
+        name
+        for name in ("ALPACA_PAPER_API_KEY", "ALPACA_PAPER_API_SECRET")
+        if not os.getenv(name)
+    ]
+    if missing:
+        print(
+            json.dumps(
+                {
+                    "error_code": "ALPACA_SMOKE_PAPER_CREDENTIALS_MISSING",
+                    "missing_environment": missing,
+                    "message": (
+                        "Set paper credentials for target mode; live credentials "
+                        "are not accepted."
+                    ),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 2
+
+    smoke_result = run_alpaca_paper_smoke_test(
+        connected_financial_account_id=args.account_id,
+        symbol=args.symbol,
+        start_date=args.start_date,
+        end_date=args.end_date,
+        include_paper_order=args.paper_order,
+        client_order_id=args.client_order_id,
+    )
+    print(
+        json.dumps(
+            {"capability_report": report, "paper_smoke": smoke_result.as_dict()},
+            indent=2,
+            sort_keys=True,
+        )
+    )
+    return 0 if smoke_result.status == "passed" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
