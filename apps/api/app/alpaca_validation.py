@@ -11,6 +11,7 @@ from app.alpaca import (
     AlpacaOrderRecord,
     AlpacaPaperTradingGateway,
     AlpacaPositionRecord,
+    AlpacaQuoteRecord,
 )
 from app.schemas import AlpacaRequestMetadataResponse, AssetValidationResponse
 
@@ -37,6 +38,12 @@ class AlpacaPaperSmokeGateway(Protocol):
         symbol: str,
         mode: AlpacaMode = "paper",
     ) -> AssetValidationResponse: ...
+
+    def fetch_latest_quote(
+        self,
+        symbol: str,
+        mode: AlpacaMode = "paper",
+    ) -> tuple[AlpacaQuoteRecord, AlpacaRequestMetadataResponse]: ...
 
     def fetch_bars(
         self,
@@ -108,6 +115,7 @@ class AlpacaPaperSmokeResult:
     balances_verified: bool
     positions_verified: bool
     symbol_verified: bool
+    latest_quote_verified: bool
     price_history_bar_count: int
     paper_order_submitted: bool
     paper_order_status_verified: bool
@@ -124,6 +132,7 @@ class AlpacaPaperSmokeResult:
             "balances_verified": self.balances_verified,
             "positions_verified": self.positions_verified,
             "symbol_verified": self.symbol_verified,
+            "latest_quote_verified": self.latest_quote_verified,
             "price_history_bar_count": self.price_history_bar_count,
             "paper_order_submitted": self.paper_order_submitted,
             "paper_order_status_verified": self.paper_order_status_verified,
@@ -155,6 +164,7 @@ def run_alpaca_paper_smoke_test(
     balances_verified = False
     positions_verified = False
     symbol_verified = False
+    latest_quote_verified = False
     price_history_bar_count = 0
     paper_order_submitted = False
     paper_order_status_verified = False
@@ -190,8 +200,27 @@ def run_alpaca_paper_smoke_test(
                 balances_verified=balances_verified,
                 positions_verified=positions_verified,
                 symbol_verified=False,
+                latest_quote_verified=latest_quote_verified,
                 price_history_bar_count=price_history_bar_count,
                 error_code="ALPACA_SMOKE_SYMBOL_NOT_VALIDATED",
+            )
+
+        latest_quote, _ = adapter.fetch_latest_quote(symbol, mode="paper")
+        latest_quote_verified = (
+            latest_quote.symbol == symbol.upper()
+            and latest_quote.bid_price > 0
+            and latest_quote.ask_price > 0
+            and latest_quote.ask_price >= latest_quote.bid_price
+        )
+        if not latest_quote_verified:
+            return _failed_result(
+                account_connected=account_connected,
+                balances_verified=balances_verified,
+                positions_verified=positions_verified,
+                symbol_verified=symbol_verified,
+                latest_quote_verified=latest_quote_verified,
+                price_history_bar_count=price_history_bar_count,
+                error_code="ALPACA_SMOKE_QUOTE_NOT_VERIFIED",
             )
 
         bars, _ = adapter.fetch_bars(
@@ -207,6 +236,7 @@ def run_alpaca_paper_smoke_test(
                 balances_verified=balances_verified,
                 positions_verified=positions_verified,
                 symbol_verified=symbol_verified,
+                latest_quote_verified=latest_quote_verified,
                 price_history_bar_count=price_history_bar_count,
                 error_code="ALPACA_SMOKE_PRICE_HISTORY_EMPTY",
             )
@@ -244,8 +274,29 @@ def run_alpaca_paper_smoke_test(
                 }
             )
             paper_fill_data_verified = fetched.filled_quantity >= 0 and (
-                fetched.filled_quantity == 0 or fetched.filled_average_price is not None
+                fetched.status == "filled"
+                and fetched.filled_quantity > 0
+                and fetched.filled_average_price is not None
             )
+            if not (
+                paper_order_submitted
+                and idempotency_verified
+                and paper_order_status_verified
+                and paper_fill_data_verified
+            ):
+                return _failed_result(
+                    account_connected=account_connected,
+                    balances_verified=balances_verified,
+                    positions_verified=positions_verified,
+                    symbol_verified=symbol_verified,
+                    latest_quote_verified=latest_quote_verified,
+                    price_history_bar_count=price_history_bar_count,
+                    paper_order_submitted=paper_order_submitted,
+                    paper_order_status_verified=paper_order_status_verified,
+                    paper_fill_data_verified=paper_fill_data_verified,
+                    idempotency_verified=idempotency_verified,
+                    error_code="ALPACA_SMOKE_FILL_NOT_VERIFIED",
+                )
 
         return AlpacaPaperSmokeResult(
             status="passed",
@@ -254,6 +305,7 @@ def run_alpaca_paper_smoke_test(
             balances_verified=balances_verified,
             positions_verified=positions_verified,
             symbol_verified=symbol_verified,
+            latest_quote_verified=latest_quote_verified,
             price_history_bar_count=price_history_bar_count,
             paper_order_submitted=paper_order_submitted,
             paper_order_status_verified=paper_order_status_verified,
@@ -269,6 +321,7 @@ def run_alpaca_paper_smoke_test(
             balances_verified=balances_verified,
             positions_verified=positions_verified,
             symbol_verified=symbol_verified,
+            latest_quote_verified=latest_quote_verified,
             price_history_bar_count=price_history_bar_count,
             paper_order_submitted=paper_order_submitted,
             paper_order_status_verified=paper_order_status_verified,
@@ -282,6 +335,7 @@ def run_alpaca_paper_smoke_test(
             balances_verified=balances_verified,
             positions_verified=positions_verified,
             symbol_verified=symbol_verified,
+            latest_quote_verified=latest_quote_verified,
             price_history_bar_count=price_history_bar_count,
             paper_order_submitted=paper_order_submitted,
             paper_order_status_verified=paper_order_status_verified,
@@ -325,14 +379,16 @@ def build_alpaca_capability_report() -> AlpacaCapabilityReport:
             ),
             AlpacaCapabilityFinding(
                 operation="quotes and market data",
-                status="partial",
+                status="supported",
                 evidence=(
-                    "apps/api/app/alpaca.py: fetch_bars uses /v2/stocks/bars",
-                    "apps/api/tests/test_alpaca.py: symbol-specific bar normalization",
+                    "apps/api/app/alpaca.py: fetch_latest_quote uses "
+                    "/v2/stocks/quotes/latest",
+                    "apps/api/tests/test_alpaca.py: latest quote and bar "
+                    "normalization",
                 ),
                 risks=(
-                    "The current Stakes adapter does not expose a latest-quote "
-                    "workflow or quote freshness contract.",
+                    "Quote availability and freshness depend on the configured "
+                    "IEX feed entitlement and provider response.",
                 ),
             ),
             AlpacaCapabilityFinding(
@@ -412,7 +468,8 @@ def build_alpaca_capability_report() -> AlpacaCapabilityReport:
         limitations=(
             "The target smoke runner uses paper credentials and cannot approve "
             "live execution.",
-            "Stakes currently validates historical bars, not a latest-quote contract.",
+            "The latest quote check uses the IEX feed and does not establish live "
+            "market-data readiness.",
             "Cancel and replace are not exposed by the Alpaca gateway.",
             "The existing paper order flow does not establish live order "
             "reconciliation.",
@@ -437,6 +494,7 @@ def _failed_result(
     balances_verified: bool,
     positions_verified: bool,
     symbol_verified: bool,
+    latest_quote_verified: bool,
     price_history_bar_count: int,
     error_code: str,
     paper_order_submitted: bool = False,
@@ -451,6 +509,7 @@ def _failed_result(
         balances_verified=balances_verified,
         positions_verified=positions_verified,
         symbol_verified=symbol_verified,
+        latest_quote_verified=latest_quote_verified,
         price_history_bar_count=price_history_bar_count,
         paper_order_submitted=paper_order_submitted,
         paper_order_status_verified=paper_order_status_verified,

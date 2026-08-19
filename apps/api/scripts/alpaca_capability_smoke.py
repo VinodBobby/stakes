@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from urllib.parse import urlparse
 
+from app.alpaca import ALPACA_PAPER_API_URL_DEFAULT
 from app.alpaca_validation import (
     build_alpaca_capability_report,
     run_alpaca_paper_smoke_test,
@@ -50,6 +52,29 @@ def main() -> int:
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0
 
+    paper_api_url = os.getenv("ALPACA_PAPER_API_URL", ALPACA_PAPER_API_URL_DEFAULT)
+    parsed_paper_api_url = urlparse(paper_api_url)
+    if not (
+        parsed_paper_api_url.scheme == "https"
+        and parsed_paper_api_url.netloc == "paper-api.alpaca.markets"
+        and parsed_paper_api_url.path in {"", "/"}
+    ):
+        print(
+            json.dumps(
+                {
+                    "error_code": "ALPACA_SMOKE_PAPER_ENDPOINT_INVALID",
+                    "message": (
+                        "Target mode requires the official Alpaca paper endpoint "
+                        "https://paper-api.alpaca.markets; live endpoint values "
+                        "are rejected."
+                    ),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 2
+
     missing = [
         name
         for name in ("ALPACA_PAPER_API_KEY", "ALPACA_PAPER_API_SECRET")
@@ -62,8 +87,8 @@ def main() -> int:
                     "error_code": "ALPACA_SMOKE_PAPER_CREDENTIALS_MISSING",
                     "missing_environment": missing,
                     "message": (
-                        "Set paper credentials for target mode; live credentials "
-                        "are not accepted."
+                        "Target mode requires paper credentials and the official "
+                        "paper endpoint; live endpoint values are rejected."
                     ),
                 },
                 indent=2,

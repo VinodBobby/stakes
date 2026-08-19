@@ -1808,7 +1808,8 @@ const defaultBrokerIntegrationSetups: BrokerIntegrationSetup[] = [
   {
     provider: "alpaca",
     label: "Alpaca",
-    tradingScope: "Paper and live US equities through Alpaca Trading API.",
+    tradingScope:
+      "Paper US equities through Alpaca Trading API; live credentials may be stored and validated, but live execution remains disabled.",
     supportedEnvironments: ["paper", "live"],
     supportedAssetClasses: ["us_equity"],
     capabilities: [
@@ -1841,7 +1842,10 @@ const defaultBrokerIntegrationSetups: BrokerIntegrationSetup[] = [
       "Choose the matching environment before saving credentials.",
       "Validate the account before using it for execution workflows.",
     ],
-    limitations: [],
+    limitations: [
+      "Live order submission, status and fills, cancel, and replace are not enabled in Stakes.",
+      "Paper validation is not approval for a live pilot.",
+    ],
   },
   {
     provider: "schwab",

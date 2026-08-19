@@ -19,8 +19,8 @@ cd apps/api
 ../../.venv/bin/python -m scripts.alpaca_capability_smoke
 ```
 
-Run paper account, position, asset, and historical-bar checks against a
-configured paper account:
+Run paper account, position, asset, latest-quote, and historical-bar checks
+against a configured paper account:
 
 ```sh
 cd apps/api
@@ -28,11 +28,12 @@ cd apps/api
 ```
 
 The target command requires `ALPACA_PAPER_API_KEY` and
-`ALPACA_PAPER_API_SECRET`. It never accepts live credentials. Add
-`--paper-order` only when an operator intentionally wants one idempotent `$1`
-paper market-order check. Reusing the same `--client-order-id` checks that a
-repeat run does not create a second order. The check does not submit a live
-order.
+`ALPACA_PAPER_API_SECRET`, and it only permits the official
+`https://paper-api.alpaca.markets` endpoint. A configured live endpoint is
+rejected before any request is made. Add `--paper-order` only when an operator
+intentionally wants one idempotent `$1` paper market-order check. Reusing the
+same `--client-order-id` checks that a repeat run does not create a second
+order. The check does not submit a live order.
 
 ## Capability matrix
 
@@ -40,9 +41,9 @@ order.
 | --- | --- | --- |
 | Account connection and balances | Supported in paper | `GET /v2/account` is normalized by `AlpacaPaperTradingGateway.fetch_account`. |
 | Positions | Supported in paper | `GET /v2/positions` is normalized by `fetch_positions`. |
-| Quotes and market data | Partial | Stakes validates symbols and fetches historical bars. It does not yet expose a latest-quote or quote-freshness contract. |
+| Quotes and market data | Supported in paper | The gateway validates symbols, fetches the current IEX quote through `/v2/stocks/quotes/latest`, and fetches historical bars. Feed entitlement and freshness still need operational validation. |
 | Order submission | Partial | The gateway submits paper market orders only. The product has no live execution path. |
-| Status and fills | Partial | Paper order status and fill fields are normalized through client-order lookup and paper reconciliation. This is not live reconciliation. |
+| Status and fills | Partial | The optional smoke order must return a verified filled quantity and average fill price through client-order lookup. This is not live reconciliation. |
 | Cancel and replace | Unsupported in Stakes | The gateway has no cancel or replace operation, so the fallback cannot claim a complete order lifecycle. |
 | Idempotency | Supported in paper | The gateway looks up `client_order_id` before submitting a paper order. The API paper-order store also deduplicates the same key. |
 | Paper/live separation | Supported | Paper and real credentials and URLs are separate. The paper gateway rejects `real` mode. |
@@ -51,8 +52,9 @@ order.
 ## Risks and limitations
 
 - Paper buying power, fills, and order behavior can differ from live behavior.
-- Alpaca market-data feed access can affect freshness and availability. Historical
-  bars are not proof of a current quote.
+- Alpaca market-data feed access can affect quote freshness and availability.
+- An accepted but unfilled paper order fails the optional order check. Reuse the
+  same client order ID to reconcile or retry safely.
 - Provider order updates are asynchronous. Polling an order is not a complete
   execution audit trail.
 - A live pilot still needs explicit account and portfolio truth, risk-limit

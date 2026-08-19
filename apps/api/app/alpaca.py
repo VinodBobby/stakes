@@ -117,6 +117,14 @@ class AlpacaBarRecord:
 
 
 @dataclass(frozen=True)
+class AlpacaQuoteRecord:
+    symbol: str
+    bid_price: float
+    ask_price: float
+    timestamp: str
+
+
+@dataclass(frozen=True)
 class AlpacaOrderRecord:
     provider_order_id: str
     client_order_id: str
@@ -340,6 +348,22 @@ def _bar_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaBarRecord:
         open=_to_optional_float(payload.get("o")),
         high=_to_optional_float(payload.get("h")),
         low=_to_optional_float(payload.get("l")),
+    )
+
+
+def _quote_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaQuoteRecord:
+    bid_price = _to_optional_float(payload.get("bp"))
+    ask_price = _to_optional_float(payload.get("ap"))
+    if bid_price is None or ask_price is None:
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "ALPACA_QUOTE_BID_ASK_MISSING", "symbol": symbol},
+        )
+    return AlpacaQuoteRecord(
+        symbol=symbol,
+        bid_price=bid_price,
+        ask_price=ask_price,
+        timestamp=str(payload.get("t") or _now_timestamp()),
     )
 
 
@@ -579,6 +603,58 @@ class AlpacaPaperTradingGateway:
                 end_date,
                 timeframe,
                 adjustment,
+                mode,
+                requested_at=requested_at,
+            ),
+        )
+
+    def fetch_latest_quote(
+        self,
+        symbol: str,
+        mode: AlpacaMode = "paper",
+    ) -> tuple[AlpacaQuoteRecord, AlpacaRequestMetadataResponse]:
+        if mode != "paper":
+            raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
+
+        normalized_symbol = normalize_alpaca_symbol(symbol)
+        requested_at = _now_timestamp()
+        credentials = self._credentials()
+        market_data_credentials = AlpacaCredentials(
+            api_key=credentials.api_key,
+            api_secret=credentials.api_secret,
+            api_url=load_alpaca_settings().market_data_api_url,
+        )
+        try:
+            payload = _alpaca_http_json(
+                market_data_credentials,
+                method="GET",
+                path="/v2/stocks/quotes/latest",
+                query={"symbols": normalized_symbol, "feed": "iex"},
+            )
+        except AlpacaRequestError as error:
+            raise _provider_error(error) from error
+
+        if not isinstance(payload, dict) or not isinstance(
+            payload.get("quotes"), dict
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "ALPACA_RESPONSE_INVALID"},
+            )
+        raw_quote = payload["quotes"].get(normalized_symbol)
+        if not isinstance(raw_quote, dict):
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "code": "ALPACA_QUOTE_NOT_FOUND",
+                    "symbol": normalized_symbol,
+                },
+            )
+
+        return (
+            _quote_from_payload(raw_quote, normalized_symbol),
+            _latest_quote_request_metadata(
+                normalized_symbol,
                 mode,
                 requested_at=requested_at,
             ),
@@ -1170,6 +1246,22 @@ def _historical_bars_request_metadata(
             f"{timeframe.lower()}-{adjustment}-{normalized_start}-{normalized_end}"
         ),
         endpoint="/v2/stocks/bars",
+        requested_at=requested_at or _timestamp(),
+        raw_payload_stored=False,
+    )
+
+
+def _latest_quote_request_metadata(
+    symbol: str,
+    mode: AlpacaMode,
+    *,
+    requested_at: str | None = None,
+) -> AlpacaRequestMetadataResponse:
+    return AlpacaRequestMetadataResponse(
+        provider="ALPACA",
+        provider_environment=mode,
+        request_id=f"alpaca-quote-{mode}-{symbol.lower()}",
+        endpoint="/v2/stocks/quotes/latest",
         requested_at=requested_at or _timestamp(),
         raw_payload_stored=False,
     )

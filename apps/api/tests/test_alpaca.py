@@ -260,6 +260,56 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(bars[0].close, 193)
         self.assertEqual(metadata.endpoint, "/v2/stocks/bars")
 
+    def test_live_gateway_fetches_latest_quote(self) -> None:
+        requests = []
+
+        def fake_request_json(credentials, *, method, path, body=None, query=None):
+            requests.append(
+                {
+                    "api_url": credentials.api_url,
+                    "method": method,
+                    "path": path,
+                    "body": body,
+                    "query": query,
+                }
+            )
+            return {
+                "quotes": {
+                    "AAPL": {
+                        "bp": "193.10",
+                        "ap": "193.20",
+                        "t": "2026-08-13T15:59:59Z",
+                    }
+                }
+            }
+
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+                "ALPACA_MARKET_DATA_API_URL": "https://data.example.test",
+            },
+            clear=True,
+        ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
+            quote, metadata = AlpacaPaperTradingGateway().fetch_latest_quote("aapl")
+
+        self.assertEqual(
+            requests[0],
+            {
+                "api_url": "https://data.example.test",
+                "method": "GET",
+                "path": "/v2/stocks/quotes/latest",
+                "body": None,
+                "query": {"symbols": "AAPL", "feed": "iex"},
+            },
+        )
+        self.assertEqual(quote.symbol, "AAPL")
+        self.assertEqual(quote.bid_price, 193.10)
+        self.assertEqual(quote.ask_price, 193.20)
+        self.assertEqual(quote.timestamp, "2026-08-13T15:59:59Z")
+        self.assertEqual(metadata.endpoint, "/v2/stocks/quotes/latest")
+
     def test_validates_supplied_alpaca_account_credentials(self) -> None:
         requests = []
 
