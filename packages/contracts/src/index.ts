@@ -52,6 +52,7 @@ export const PortfolioOrderSchema = z.object({
     "rejected",
     "cancelled",
   ]),
+  providerStatus: z.string().nullable().optional(),
   filled: PortfolioOrderFillSchema,
   submittedAt: z.string().datetime(),
   dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]).default("fresh"),

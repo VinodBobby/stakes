@@ -1182,6 +1182,48 @@ def current_portfolio(
     return get_current_portfolio(platform_account_id, connected_financial_account_id)
 
 
+def _require_owned_alpaca_paper_account(
+    platform_account_id: str,
+    connected_financial_account_id: str,
+) -> None:
+    if settings.auth_mode == "local":
+        if connected_financial_account_id == "cfa-paper-lab":
+            return
+        raise HTTPException(status_code=404, detail="CONNECTED_ACCOUNT_NOT_FOUND")
+
+    stored_accounts = default_portfolio_snapshot_store().list_connected_accounts(
+        platform_account_id
+    )
+    stored_account = next(
+        (
+            account
+            for account in stored_accounts
+            if account.id == connected_financial_account_id
+        ),
+        None,
+    )
+    if (
+        stored_account is not None
+        and stored_account.provider == "Alpaca"
+        and stored_account.kind == "paper"
+        and stored_account.provider_account_id
+    ):
+        return
+
+    profile = current_user_profile()
+    credentials = list_broker_credentials(profile, platform_account_id)
+    if any(
+        credential.connected_broker_account_id == connected_financial_account_id
+        and credential.provider == "alpaca"
+        and credential.environment == "paper"
+        and credential.status == "active"
+        and credential.provider_account_id
+        for credential in credentials
+    ):
+        return
+    raise HTTPException(status_code=404, detail="CONNECTED_ACCOUNT_NOT_FOUND")
+
+
 @app.get(
     "/accounts/{platform_account_id}/portfolio/snapshots",
     response_model=list[PortfolioSnapshotResponse],
@@ -1201,6 +1243,10 @@ def sync_connected_account(
     platform_account_id: str,
     connected_financial_account_id: str,
 ) -> PortfolioSnapshotResponse:
+    _require_owned_alpaca_paper_account(
+        platform_account_id,
+        connected_financial_account_id,
+    )
     return refresh_alpaca_portfolio(
         platform_account_id,
         connected_financial_account_id,
@@ -1306,8 +1352,13 @@ def account_trade_call(
 def trade_call_paper_preview(
     platform_account_id: str,
     run_id: str,
+    connected_financial_account_id: str | None = Query(default=None),
 ) -> PaperOrderPreviewResponse:
-    return create_trade_call_paper_preview(platform_account_id, run_id)
+    return create_trade_call_paper_preview(
+        platform_account_id,
+        run_id,
+        connected_financial_account_id=connected_financial_account_id,
+    )
 
 
 @app.get(
@@ -1368,8 +1419,11 @@ def risk_policy(platform_account_id: str) -> RiskPolicyResponse:
     response_model=list[RiskCheckResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
-def risk_checks(platform_account_id: str) -> list[RiskCheckResponse]:
-    return list_risk_checks(platform_account_id)
+def risk_checks(
+    platform_account_id: str,
+    connected_financial_account_id: str | None = Query(default=None),
+) -> list[RiskCheckResponse]:
+    return list_risk_checks(platform_account_id, connected_financial_account_id)
 
 
 @app.get(
@@ -1587,8 +1641,13 @@ def evaluation_scorecard(
 def current_strategy_decision(
     platform_account_id: str,
     strategy_id: str,
+    connected_financial_account_id: str | None = Query(default=None),
 ) -> DecisionResponse:
-    return sample_strategy_decision(platform_account_id, strategy_id)
+    return sample_strategy_decision(
+        platform_account_id,
+        strategy_id,
+        connected_financial_account_id,
+    )
 
 
 @app.post(
@@ -1599,8 +1658,13 @@ def current_strategy_decision(
 def strategy_order_preview(
     platform_account_id: str,
     strategy_id: str,
+    connected_financial_account_id: str | None = Query(default=None),
 ) -> PaperOrderPreviewResponse:
-    return sample_paper_order_preview(platform_account_id, strategy_id)
+    return sample_paper_order_preview(
+        platform_account_id,
+        strategy_id,
+        connected_financial_account_id,
+    )
 
 
 @app.post(
@@ -1613,11 +1677,13 @@ def submit_strategy_paper_order(
     platform_account_id: str,
     strategy_id: str,
     request: PaperOrderApprovalRequest,
+    connected_financial_account_id: str | None = Query(default=None),
 ) -> PaperOrderResponse:
     return submit_paper_order(
         platform_account_id=platform_account_id,
         strategy_id=strategy_id,
         request=request,
+        connected_financial_account_id=connected_financial_account_id,
     )
 
 

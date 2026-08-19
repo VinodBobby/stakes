@@ -1268,6 +1268,7 @@ class PortfolioOrderResponse(BaseModel):
     filled: PortfolioOrderFillResponse
     submitted_at: str
     data_status: Literal["fresh", "stale", "incomplete", "missing"] = "fresh"
+    provider_status: str | None = None
 
 
 class PortfolioHoldingResponse(BaseModel):

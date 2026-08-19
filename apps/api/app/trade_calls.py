@@ -466,6 +466,7 @@ def create_trade_call_paper_preview(
     platform_account_id: str,
     run_id: str,
     *,
+    connected_financial_account_id: str | None = None,
     store: TradeCallRepository | None = None,
     audit_store: AuditEventRepository | None = None,
 ) -> PaperOrderPreviewResponse:
@@ -473,7 +474,10 @@ def create_trade_call_paper_preview(
     if not _paper_preview_allowed(trade_call):
         raise HTTPException(status_code=422, detail="VERIFIED_ACTIONABLE_CALL_REQUIRED")
 
-    portfolio = get_current_portfolio(platform_account_id)
+    portfolio = get_current_portfolio(
+        platform_account_id,
+        connected_financial_account_id,
+    )
     risk_policy = get_risk_policy(platform_account_id)
     target_stock_allocation_pct = _trade_call_target_stock_allocation_pct(
         trade_call,

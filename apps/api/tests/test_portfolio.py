@@ -139,6 +139,16 @@ class PortfolioTests(unittest.TestCase):
             body["holdings"],
         )
 
+    def test_refresh_endpoint_rejects_unknown_connected_account(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.post(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/connected-accounts/unknown/sync",
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["detail"], "CONNECTED_ACCOUNT_NOT_FOUND")
+
     def test_refresh_marks_stale_and_unreconciled_state(self) -> None:
         gateway = StaticAlpacaPortfolioGateway(
             accounts={
@@ -242,6 +252,34 @@ class PortfolioTests(unittest.TestCase):
             current.connected_financial_account_id,
             "cfa-durable-current",
         )
+
+    def test_memory_store_does_not_overwrite_newer_snapshot(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        newer = refresh_alpaca_portfolio(
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            "cfa-monotonic",
+        ).model_copy(update={"as_of": "2026-08-19T04:00:00Z"})
+        older = newer.model_copy(update={"as_of": "2026-08-19T03:00:00Z"})
+
+        store.upsert(
+            newer,
+            nickname="Alpaca Paper",
+            last_attempted_refresh_at=newer.as_of,
+            sync_error=None,
+        )
+        store.upsert(
+            older,
+            nickname="Alpaca Paper",
+            last_attempted_refresh_at=older.as_of,
+            sync_error="OLDER_RETRY",
+        )
+
+        current = store.get_snapshot(
+            newer.platform_account_id,
+            newer.connected_financial_account_id,
+        )
+        self.assertIsNotNone(current)
+        self.assertEqual(current.as_of, "2026-08-19T04:00:00Z")
 
     def test_refresh_exposes_partial_failures_and_preserves_stale_state(self) -> None:
         store = MemoryPortfolioSnapshotStore()

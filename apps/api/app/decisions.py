@@ -275,6 +275,7 @@ def build_two_stock_decision(
 def sample_single_stock_decision(
     platform_account_id: str,
     strategy_id: str,
+    connected_financial_account_id: str | None = None,
 ) -> SingleStockDecisionResponse:
     strategy = next(
         (
@@ -292,13 +293,17 @@ def sample_single_stock_decision(
     return build_single_stock_decision(
         platform_account_id=platform_account_id,
         strategy=strategy,
-        portfolio=get_current_portfolio(platform_account_id),
+        portfolio=get_current_portfolio(
+            platform_account_id,
+            connected_financial_account_id,
+        ),
     )
 
 
 def sample_strategy_decision(
     platform_account_id: str,
     strategy_id: str,
+    connected_financial_account_id: str | None = None,
 ) -> DecisionResponse:
     strategy = next(
         (
@@ -311,7 +316,10 @@ def sample_strategy_decision(
     if strategy is None:
         raise HTTPException(status_code=404, detail="STRATEGY_NOT_FOUND")
 
-    portfolio = get_current_portfolio(platform_account_id)
+    portfolio = get_current_portfolio(
+        platform_account_id,
+        connected_financial_account_id,
+    )
     if strategy.strategy_type == "single_stock_vs_cash":
         return build_single_stock_decision(
             platform_account_id=platform_account_id,

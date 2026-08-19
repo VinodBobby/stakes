@@ -137,6 +137,15 @@ class MemoryPortfolioSnapshotStore:
         sync_error: str | None,
     ) -> None:
         key = (snapshot.platform_account_id, snapshot.connected_financial_account_id)
+        existing = self.snapshots.get(key)
+        existing_as_of = _database_timestamp(existing.as_of) if existing else None
+        snapshot_as_of = _database_timestamp(snapshot.as_of)
+        if (
+            existing_as_of is not None
+            and snapshot_as_of is not None
+            and existing_as_of > snapshot_as_of
+        ):
+            return
         self.snapshots[key] = snapshot
         self.connected_accounts[key] = _connected_account_from_snapshot(
             snapshot,
@@ -268,6 +277,9 @@ class PostgresPortfolioSnapshotStore:
                       sync_error = excluded.sync_error,
                       account_payload = excluded.account_payload,
                       updated_at = now()
+                    where connected_financial_accounts.last_attempted_refresh_at is null
+                       or connected_financial_accounts.last_attempted_refresh_at
+                          <= excluded.last_attempted_refresh_at
                     """,
                     {
                         "id": account.id,
@@ -342,6 +354,7 @@ class PostgresPortfolioSnapshotStore:
                       request_metadata = excluded.request_metadata,
                       snapshot_payload = excluded.snapshot_payload,
                       updated_at = now()
+                    where portfolio_snapshots.as_of <= excluded.as_of
                     """,
                     {
                         "id": snapshot.id,
@@ -612,6 +625,7 @@ def _order_response(
         notional=order.notional,
         quantity=order.quantity,
         status=order.status,
+        provider_status=order.provider_status,
         filled=PortfolioOrderFillResponse(
             filled_quantity=order.filled_quantity,
             average_fill_price=order.filled_average_price,

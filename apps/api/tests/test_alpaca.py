@@ -219,6 +219,7 @@ class AlpacaSettingsTests(unittest.TestCase):
         )
         self.assertEqual(orders[0].provider_order_id, "alpaca-order-001")
         self.assertEqual(orders[0].filled_quantity, 5)
+        self.assertEqual(orders[0].provider_status, "filled")
         self.assertEqual(orders_metadata.endpoint, "/v2/orders")
 
     def test_live_gateway_paginates_order_pages(self) -> None:
@@ -227,29 +228,25 @@ class AlpacaSettingsTests(unittest.TestCase):
         def fake_request_json(credentials, *, method, path, body=None, query=None):
             requests.append(query)
             if len(requests) == 1:
-                return {
-                    "orders": [
-                        {
-                            "id": "order-page-1",
-                            "symbol": "SPY",
-                            "side": "buy",
-                            "status": "accepted",
-                            "submitted_at": "2026-08-18T15:00:00Z",
-                        }
-                    ],
-                    "next_page_token": "page-2",
-                }
-            return {
-                "orders": [
+                return [
                     {
-                        "id": "order-page-2",
-                        "symbol": "QQQ",
-                        "side": "sell",
-                        "status": "filled",
-                        "submitted_at": "2026-08-18T15:01:00Z",
+                        "id": f"order-page-1-{index}",
+                        "symbol": "SPY",
+                        "side": "buy",
+                        "status": "accepted",
+                        "submitted_at": "2026-08-18T15:00:00Z",
                     }
+                    for index in range(500)
                 ]
-            }
+            return [
+                {
+                    "id": "order-page-2",
+                    "symbol": "QQQ",
+                    "side": "sell",
+                    "status": "filled",
+                    "submitted_at": "2026-08-18T15:01:00Z",
+                }
+            ]
 
         with patch.dict(
             os.environ,
@@ -263,12 +260,10 @@ class AlpacaSettingsTests(unittest.TestCase):
                 "cfa-paper-lab"
             )
 
-        self.assertEqual(
-            [order.provider_order_id for order in orders],
-            ["order-page-1", "order-page-2"],
-        )
-        self.assertNotIn("page_token", requests[0])
-        self.assertEqual(requests[1]["page_token"], "page-2")
+        self.assertEqual(len(orders), 501)
+        self.assertEqual(orders[0].provider_order_id, "order-page-1-0")
+        self.assertEqual(orders[-1].provider_order_id, "order-page-2")
+        self.assertEqual(requests[1]["before_order_id"], "order-page-1-499")
 
     def test_live_gateway_rejects_malformed_order_record(self) -> None:
         with patch.dict(
@@ -297,6 +292,32 @@ class AlpacaSettingsTests(unittest.TestCase):
             context.exception.detail["code"],
             "ALPACA_ORDER_RECORD_INVALID",
         )
+
+    def test_live_gateway_rejects_non_rfc3339_order_timestamp(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+            },
+            clear=True,
+        ), patch(
+            "app.alpaca._alpaca_http_json",
+            return_value=[
+                {
+                    "id": "order-invalid-time",
+                    "symbol": "SPY",
+                    "side": "buy",
+                    "status": "accepted",
+                    "submitted_at": "2026-08-18 15:00:00",
+                }
+            ],
+        ):
+            with self.assertRaises(HTTPException) as context:
+                AlpacaPaperTradingGateway().fetch_orders("cfa-paper-lab")
+
+        self.assertEqual(context.exception.status_code, 502)
+        self.assertEqual(context.exception.detail["field"], "submitted_at")
 
     def test_live_gateway_fetches_symbol_specific_price_history(self) -> None:
         requests = []

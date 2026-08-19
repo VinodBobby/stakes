@@ -196,10 +196,18 @@ def build_paper_order_preview(
 def sample_paper_order_preview(
     platform_account_id: str,
     strategy_id: str,
+    connected_financial_account_id: str | None = None,
 ) -> PaperOrderPreviewResponse:
     strategy = _strategy_for(platform_account_id, strategy_id)
-    portfolio = get_current_portfolio(platform_account_id)
-    decision = sample_single_stock_decision(platform_account_id, strategy_id)
+    portfolio = get_current_portfolio(
+        platform_account_id,
+        connected_financial_account_id,
+    )
+    decision = sample_single_stock_decision(
+        platform_account_id,
+        strategy_id,
+        connected_financial_account_id=portfolio.connected_financial_account_id,
+    )
     return build_paper_order_preview(
         platform_account_id=platform_account_id,
         connected_financial_account_id=portfolio.connected_financial_account_id,

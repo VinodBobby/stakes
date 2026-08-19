@@ -796,9 +796,15 @@ def get_risk_policy(
     return persisted or _default_risk_policy(platform_account_id)
 
 
-def list_risk_checks(platform_account_id: str) -> list[RiskCheckResponse]:
+def list_risk_checks(
+    platform_account_id: str,
+    connected_financial_account_id: str | None = None,
+) -> list[RiskCheckResponse]:
     get_platform_account(platform_account_id)
-    portfolio = get_current_portfolio(platform_account_id)
+    portfolio = get_current_portfolio(
+        platform_account_id,
+        connected_financial_account_id,
+    )
     portfolio_reason_codes: list[str] = []
     if portfolio.freshness_status != "fresh":
         portfolio_reason_codes.append("PORTFOLIO_DATA_NOT_FRESH")

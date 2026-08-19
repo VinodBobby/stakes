@@ -298,6 +298,7 @@ def submit_paper_order(
     platform_account_id: str,
     strategy_id: str,
     request: PaperOrderApprovalRequest,
+    connected_financial_account_id: str | None = None,
     preview_builder: PreviewBuilder | None = None,
     store: PaperOrderRepository | None = None,
     gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
@@ -310,7 +311,15 @@ def submit_paper_order(
     active_store = _active_store(store)
     active_gateway = gateway or _default_gateway
 
-    preview = builder(platform_account_id, strategy_id)
+    preview = (
+        builder(platform_account_id, strategy_id)
+        if preview_builder is not None
+        else sample_paper_order_preview(
+            platform_account_id,
+            strategy_id,
+            connected_financial_account_id,
+        )
+    )
 
     if preview.preview_id != request.preview_id:
         raise HTTPException(
@@ -339,7 +348,11 @@ def submit_paper_order(
         notional=preview.estimated_notional,
     )
 
-    decision = sample_single_stock_decision(platform_account_id, strategy_id)
+    decision = sample_single_stock_decision(
+        platform_account_id,
+        strategy_id,
+        connected_financial_account_id=preview.connected_financial_account_id,
+    )
 
     order = PaperOrderResponse(
         paper_order_id=f"po-{preview.preview_id}",
