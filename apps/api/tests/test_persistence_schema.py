@@ -24,6 +24,14 @@ AUTOMATION_DEPLOYMENT_CONTROLS_MIGRATION = (
     / "apps/api/migrations/versions/"
     "202605270800_add_automation_deployment_controls.py"
 )
+DURABLE_PORTFOLIO_SYNC_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202608190001_add_durable_portfolio_sync.py"
+)
+PORTFOLIO_SYNC_ORDERING_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202608190002_add_portfolio_sync_ordering.py"
+)
 
 
 class PersistenceSchemaTests(unittest.TestCase):
@@ -123,6 +131,35 @@ class PersistenceSchemaTests(unittest.TestCase):
             '"caps"',
             "automation_deployments_mode_check",
             "automation_deployments_schedule_idx",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+    def test_durable_portfolio_sync_migration_preserves_safe_state(self) -> None:
+        migration = DURABLE_PORTFOLIO_SYNC_MIGRATION.read_text()
+
+        for expected in (
+            '"connected_financial_accounts"',
+            '"portfolio_snapshots"',
+            '"account_payload"',
+            '"snapshot_payload"',
+            "connected_financial_accounts_account_key",
+            "portfolio_snapshots_account_key",
+            "sync_errors",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+        for disallowed in ("api_key", "api_secret", "raw_secret", "secret_ref"):
+            with self.subTest(disallowed=disallowed):
+                self.assertNotIn(disallowed, migration.lower())
+
+    def test_portfolio_sync_ordering_migration_persists_start_time(self) -> None:
+        migration = PORTFOLIO_SYNC_ORDERING_MIGRATION.read_text()
+
+        for expected in (
+            '"sync_started_at"',
+            '"portfolio_snapshots_platform_sync_started_idx"',
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, migration)

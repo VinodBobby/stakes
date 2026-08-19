@@ -10,10 +10,12 @@ from app.operations import (
     get_retention_policy,
     get_risk_policy,
     get_supported_strategy_symbols,
+    list_risk_checks,
     update_account_settings,
     update_retention_policy,
     update_supported_strategy_symbols,
 )
+from app.portfolio import sample_current_portfolio
 from app.schemas import (
     AccountSettingsUpdateRequest,
     CreateDeploymentRequest,
@@ -114,6 +116,29 @@ class OperationsTests(unittest.TestCase):
         self.assertGreater(len(response.json()), 0)
         self.assertTrue(
             all(not request["raw_payload_stored"] for request in response.json())
+        )
+
+    def test_risk_checks_block_incomplete_portfolio(self) -> None:
+        portfolio = sample_current_portfolio(self.account_id).model_copy(
+            update={
+                "freshness_status": "incomplete",
+                "reconciliation_status": "unreconciled",
+                "sync_status": "partial",
+            }
+        )
+
+        with patch("app.operations.get_current_portfolio", return_value=portfolio):
+            checks = list_risk_checks(self.account_id)
+
+        portfolio_check = checks[0]
+        self.assertEqual(portfolio_check.status, "blocked")
+        self.assertEqual(
+            portfolio_check.reason_codes,
+            [
+                "PORTFOLIO_DATA_NOT_FRESH",
+                "PORTFOLIO_UNRECONCILED",
+                "PORTFOLIO_SYNC_NOT_COMPLETE",
+            ],
         )
 
     def test_provider_requests_include_polymarket_metadata_only_rows(self) -> None:

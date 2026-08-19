@@ -139,6 +139,21 @@ class DecisionTests(unittest.TestCase):
         self.assertFalse(decision.order_intent_allowed)
         self.assertIn("PORTFOLIO_DATA_NOT_FRESH", decision.risk_reason_codes)
 
+    def test_decision_pauses_when_sync_is_incomplete(self) -> None:
+        incomplete_portfolio = sample_current_portfolio(
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+        ).model_copy(update={"sync_status": "partial"})
+
+        decision = build_single_stock_decision(
+            platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            strategy=self.build_strategy(symbol="AAPL", max_stock_allocation_pct=95),
+            portfolio=incomplete_portfolio,
+        )
+
+        self.assertEqual(decision.action, "PAUSE")
+        self.assertEqual(decision.risk_check_status, "blocked")
+        self.assertIn("PORTFOLIO_SYNC_NOT_COMPLETE", decision.risk_reason_codes)
+
     def test_decision_pauses_when_risk_check_fails(self) -> None:
         decision = build_single_stock_decision(
             platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",

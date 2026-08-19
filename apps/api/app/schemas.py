@@ -78,6 +78,11 @@ class ConnectedAccountResponse(BaseModel):
     reconciliation_status: Literal["reconciled", "unreconciled"]
     sync_status: Literal["synced", "needs_sync"]
     request_metadata: list[ProviderRequestMetadataResponse]
+    provider_account_id: str | None = None
+    capabilities: list[str] = Field(default_factory=list)
+    last_attempted_refresh_at: str | None = None
+    last_successful_refresh_at: str | None = None
+    sync_error: str | None = None
 
 
 class CreateAlpacaBrokerCredentialRequest(BaseModel):
@@ -280,7 +285,11 @@ BrokerCapability = Literal[
     "credential_storage",
     "credential_validation",
     "account_discovery",
+    "account_read",
     "portfolio_sync",
+    "positions_read",
+    "orders_read",
+    "fills_read",
     "market_data",
     "order_preview",
     "order_submit",
@@ -1236,6 +1245,32 @@ class ConnectedAccountPositionResponse(BaseModel):
     data_status: Literal["fresh", "stale", "incomplete", "missing"]
 
 
+class PortfolioOrderFillResponse(BaseModel):
+    filled_quantity: float
+    average_fill_price: float | None
+    filled_at: str | None
+
+
+class PortfolioOrderResponse(BaseModel):
+    provider_order_id: str
+    client_order_id: str | None
+    symbol: str
+    side: Literal["buy", "sell"]
+    notional: float
+    quantity: float | None
+    status: Literal[
+        "accepted",
+        "filled",
+        "partially_filled",
+        "rejected",
+        "cancelled",
+    ]
+    filled: PortfolioOrderFillResponse
+    submitted_at: str
+    data_status: Literal["fresh", "stale", "incomplete", "missing"] = "fresh"
+    provider_status: str | None = None
+
+
 class PortfolioHoldingResponse(BaseModel):
     holding_type: Literal["stock", "cash"]
     symbol: str
@@ -1297,6 +1332,7 @@ class PortfolioSnapshotResponse(BaseModel):
     freshness_status: Literal["fresh", "stale", "incomplete", "missing"]
     reconciliation_status: Literal["reconciled", "unreconciled"]
     as_of: str
+    sync_started_at: str | None = None
     source: Literal[
         "alpaca_account_sync",
         "schwab_account_sync",
@@ -1305,6 +1341,13 @@ class PortfolioSnapshotResponse(BaseModel):
     ]
     request_metadata: list[ProviderRequestMetadataResponse]
     warnings: list[str]
+    provider_account_id: str | None = None
+    buying_power: float = 0
+    broker_capabilities: list[str] = Field(default_factory=list)
+    orders: list[PortfolioOrderResponse] = Field(default_factory=list)
+    sync_status: Literal["succeeded", "partial", "failed"] = "succeeded"
+    last_successful_refresh_at: str | None = None
+    sync_errors: list[str] = Field(default_factory=list)
 
 
 class CreateSingleStockStrategyRequest(BaseModel):

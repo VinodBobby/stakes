@@ -7,6 +7,11 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.alpaca import (
+    AlpacaPaperTradingGateway,
+    StaticAlpacaPortfolioGateway,
+    default_alpaca_portfolio_gateway,
+)
 from app.audit_events import list_audit_events
 from app.auth import require_authenticated_request
 from app.backtests import (
@@ -66,9 +71,12 @@ from app.paper_orders import (
     submit_paper_order,
 )
 from app.portfolio import (
+    build_alpaca_portfolio_gateway,
+    default_portfolio_snapshot_store,
+    get_current_portfolio,
+    list_portfolio_snapshots,
     refresh_alpaca_portfolio,
     refresh_broker_credential_portfolio,
-    sample_current_portfolio,
 )
 from app.prediction_market_integrations import (
     list_prediction_market_integration_setups,
@@ -219,6 +227,7 @@ from app.supabase_broker_credentials import (
     create_robinhood_broker_credentials,
     create_schwab_broker_credential,
     create_schwab_broker_credentials,
+    get_broker_credential_secret_material,
     list_broker_credentials,
     validate_alpaca_broker_credential,
     validate_broker_credential,
@@ -1173,8 +1182,46 @@ def connected_account_positions(
     response_model=PortfolioSnapshotResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
-def current_portfolio(platform_account_id: str) -> PortfolioSnapshotResponse:
-    return sample_current_portfolio(platform_account_id)
+def current_portfolio(
+    platform_account_id: str,
+    connected_financial_account_id: str | None = Query(default=None),
+) -> PortfolioSnapshotResponse:
+    return get_current_portfolio(platform_account_id, connected_financial_account_id)
+
+
+def _resolve_alpaca_paper_sync_context(
+    platform_account_id: str,
+    connected_financial_account_id: str,
+) -> tuple[
+    StaticAlpacaPortfolioGateway | AlpacaPaperTradingGateway,
+    str | None,
+]:
+    if settings.auth_mode == "local":
+        if connected_financial_account_id == "cfa-paper-lab":
+            return default_alpaca_portfolio_gateway(), None
+        raise HTTPException(status_code=404, detail="CONNECTED_ACCOUNT_NOT_FOUND")
+    profile = current_user_profile()
+    try:
+        material = get_broker_credential_secret_material(
+            profile,
+            platform_account_id,
+            connected_broker_account_id=connected_financial_account_id,
+            provider="alpaca",
+            environment="paper",
+        )
+    except HTTPException as error:
+        if error.status_code == 404:
+            raise HTTPException(
+                status_code=404,
+                detail="CONNECTED_ACCOUNT_NOT_FOUND",
+            ) from error
+        raise
+    if material.status != "active" or not material.provider_account_id:
+        raise HTTPException(status_code=404, detail="CONNECTED_ACCOUNT_NOT_FOUND")
+    return (
+        build_alpaca_portfolio_gateway(material),
+        material.provider_account_id,
+    )
 
 
 @app.get(
@@ -1183,7 +1230,7 @@ def current_portfolio(platform_account_id: str) -> PortfolioSnapshotResponse:
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def portfolio_snapshots(platform_account_id: str) -> list[PortfolioSnapshotResponse]:
-    return [sample_current_portfolio(platform_account_id)]
+    return list_portfolio_snapshots(platform_account_id)
 
 
 @app.post(
@@ -1196,9 +1243,16 @@ def sync_connected_account(
     platform_account_id: str,
     connected_financial_account_id: str,
 ) -> PortfolioSnapshotResponse:
+    gateway, expected_provider_account_id = _resolve_alpaca_paper_sync_context(
+        platform_account_id,
+        connected_financial_account_id,
+    )
     return refresh_alpaca_portfolio(
         platform_account_id,
         connected_financial_account_id,
+        gateway=gateway,
+        store=default_portfolio_snapshot_store(),
+        expected_provider_account_id=expected_provider_account_id,
     )
 
 
@@ -1300,8 +1354,13 @@ def account_trade_call(
 def trade_call_paper_preview(
     platform_account_id: str,
     run_id: str,
+    connected_financial_account_id: str | None = Query(default=None),
 ) -> PaperOrderPreviewResponse:
-    return create_trade_call_paper_preview(platform_account_id, run_id)
+    return create_trade_call_paper_preview(
+        platform_account_id,
+        run_id,
+        connected_financial_account_id=connected_financial_account_id,
+    )
 
 
 @app.get(
@@ -1362,8 +1421,11 @@ def risk_policy(platform_account_id: str) -> RiskPolicyResponse:
     response_model=list[RiskCheckResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
-def risk_checks(platform_account_id: str) -> list[RiskCheckResponse]:
-    return list_risk_checks(platform_account_id)
+def risk_checks(
+    platform_account_id: str,
+    connected_financial_account_id: str | None = Query(default=None),
+) -> list[RiskCheckResponse]:
+    return list_risk_checks(platform_account_id, connected_financial_account_id)
 
 
 @app.get(
@@ -1581,8 +1643,13 @@ def evaluation_scorecard(
 def current_strategy_decision(
     platform_account_id: str,
     strategy_id: str,
+    connected_financial_account_id: str | None = Query(default=None),
 ) -> DecisionResponse:
-    return sample_strategy_decision(platform_account_id, strategy_id)
+    return sample_strategy_decision(
+        platform_account_id,
+        strategy_id,
+        connected_financial_account_id,
+    )
 
 
 @app.post(
@@ -1593,8 +1660,13 @@ def current_strategy_decision(
 def strategy_order_preview(
     platform_account_id: str,
     strategy_id: str,
+    connected_financial_account_id: str | None = Query(default=None),
 ) -> PaperOrderPreviewResponse:
-    return sample_paper_order_preview(platform_account_id, strategy_id)
+    return sample_paper_order_preview(
+        platform_account_id,
+        strategy_id,
+        connected_financial_account_id,
+    )
 
 
 @app.post(
@@ -1607,11 +1679,13 @@ def submit_strategy_paper_order(
     platform_account_id: str,
     strategy_id: str,
     request: PaperOrderApprovalRequest,
+    connected_financial_account_id: str | None = Query(default=None),
 ) -> PaperOrderResponse:
     return submit_paper_order(
         platform_account_id=platform_account_id,
         strategy_id=strategy_id,
         request=request,
+        connected_financial_account_id=connected_financial_account_id,
     )
 
 

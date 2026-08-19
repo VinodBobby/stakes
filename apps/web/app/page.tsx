@@ -192,10 +192,15 @@ type ConnectedAccount = {
   cash: number;
   buyingPower: number;
   pnl: number;
-  freshness: "fresh" | "stale";
+  freshness: "fresh" | "stale" | "incomplete" | "missing";
   reconciliationStatus: "reconciled" | "unreconciled";
   syncStatus: "synced" | "needs_sync";
   requestMetadata: ProviderRequestMetadata[];
+  providerAccountId?: string | null;
+  capabilities?: string[];
+  lastAttemptedRefreshAt?: string | null;
+  lastSuccessfulRefreshAt?: string | null;
+  syncError?: string | null;
   positions: Position[];
 };
 
@@ -1536,7 +1541,11 @@ const brokerCapabilityLabels: Record<BrokerCapability, string> = {
   credential_storage: "Credential storage",
   credential_validation: "Credential validation",
   account_discovery: "Account discovery",
+  account_read: "Account read",
   portfolio_sync: "Portfolio sync",
+  positions_read: "Positions read",
+  orders_read: "Orders read",
+  fills_read: "Fills read",
   market_data: "Market data",
   order_preview: "Order preview",
   order_submit: "Order submit",
@@ -1763,9 +1772,25 @@ const brokerCapabilityAvailabilityCopy: Record<
     available: "Discover accounts",
     pending: "Account discovery",
   },
+  account_read: {
+    available: "Read account balances",
+    pending: "Account balance read",
+  },
   portfolio_sync: {
     available: "Sync balances",
     pending: "Balance sync",
+  },
+  positions_read: {
+    available: "Read positions",
+    pending: "Position read",
+  },
+  orders_read: {
+    available: "Read orders",
+    pending: "Order read",
+  },
+  fills_read: {
+    available: "Read fills",
+    pending: "Fill read",
   },
   market_data: {
     available: "Market data",
@@ -2132,8 +2157,7 @@ const getAllocationPct = (marketValue: number, totalEquity: number) => {
 const getNormalizedHoldings = (
   account: ConnectedAccount,
 ): PortfolioHolding[] => {
-  const dataStatus: PortfolioHolding["dataStatus"] =
-    account.freshness === "fresh" ? "fresh" : "stale";
+  const dataStatus: PortfolioHolding["dataStatus"] = account.freshness;
   return [
     ...account.positions.map((position) => ({
       holdingType: "stock" as const,
@@ -2339,6 +2363,9 @@ const buildSingleStockDecisionSummary = (
     ...(account.reconciliationStatus === "reconciled"
       ? []
       : ["PORTFOLIO_UNRECONCILED"]),
+    ...(account.syncStatus === "synced"
+      ? []
+      : ["PORTFOLIO_SYNC_NOT_COMPLETE"]),
   ];
   const entrySignalActive = true;
   const exitSignalActive = false;
@@ -2458,6 +2485,9 @@ const buildTwoStockDecisionSummary = (
     ...(account.reconciliationStatus === "reconciled"
       ? []
       : ["PORTFOLIO_UNRECONCILED"]),
+    ...(account.syncStatus === "synced"
+      ? []
+      : ["PORTFOLIO_SYNC_NOT_COMPLETE"]),
   ];
   const riskCheckStatus = riskReasonCodes.length > 0 ? "blocked" : "passed";
   const driftThreshold = strategy.rebalanceRule.driftThresholdPct ?? 5;
@@ -2625,12 +2655,18 @@ function buildDecisionPreviewReadinessItems(
 function connectedAccountsFromApi(
   accountSummaries: ConnectedAccountSummary[],
   currentPortfolio?: PortfolioSnapshot,
+  portfolioSnapshots: PortfolioSnapshot[] = [],
 ): ConnectedAccount[] {
   return accountSummaries.map((account) => {
-    const holdings =
-      currentPortfolio?.connectedFinancialAccountId === account.id
-        ? currentPortfolio.holdings
-        : [];
+    const snapshot =
+      portfolioSnapshots.find(
+        (portfolioSnapshot) =>
+          portfolioSnapshot.connectedFinancialAccountId === account.id,
+      ) ??
+      (currentPortfolio?.connectedFinancialAccountId === account.id
+        ? currentPortfolio
+        : undefined);
+    const holdings = snapshot?.holdings ?? [];
     return {
       id: account.id,
       platformAccountId: account.platformAccountId,
@@ -2641,13 +2677,15 @@ function connectedAccountsFromApi(
       cash: account.cash,
       buyingPower: account.buyingPower,
       pnl: 0,
-      freshness:
-        account.freshness === "fresh" || account.freshness === "stale"
-          ? account.freshness
-          : "stale",
+      freshness: account.freshness,
       reconciliationStatus: account.reconciliationStatus,
       syncStatus: account.syncStatus,
       requestMetadata: account.requestMetadata,
+      providerAccountId: account.providerAccountId,
+      capabilities: account.capabilities,
+      lastAttemptedRefreshAt: account.lastAttemptedRefreshAt,
+      lastSuccessfulRefreshAt: account.lastSuccessfulRefreshAt,
+      syncError: account.syncError,
       positions: holdings
         .filter((holding) => holding.holdingType === "stock")
         .map((holding) => ({
@@ -2882,6 +2920,10 @@ export default function Home() {
     setIsAccountDataLoading(true);
     setDataError("");
     try {
+      const connectedAccountRows = await stakesApi
+        .connectedAccounts(accountId, token)
+        .catch(() => [] as ConnectedAccountSummary[]);
+      const selectedConnectedAccountId = connectedAccountRows[0]?.id ?? null;
       const brokerIntegrationsRequest = stakesApi
         .brokerIntegrations(token)
         .catch(() => defaultBrokerIntegrationSetups);
@@ -2930,7 +2972,6 @@ export default function Home() {
       const [
         account,
         users,
-        connectedAccountRows,
         brokerIntegrationRows,
         predictionMarketIntegrationRows,
         predictionMarketSearchRows,
@@ -2964,7 +3005,6 @@ export default function Home() {
       ] = await Promise.all([
         stakesApi.platformAccount(accountId, token),
         stakesApi.platformAccountUsers(accountId, token),
-        stakesApi.connectedAccounts(accountId, token),
         brokerIntegrationsRequest,
         predictionMarketIntegrationsRequest,
         predictionMarketSearchRequest,
@@ -2979,7 +3019,11 @@ export default function Home() {
         predictionMarketSimulationRequest,
         predictionMarketWatchlistRequest,
         brokerCredentialsRequest,
-        stakesApi.currentPortfolio(accountId, token),
+        stakesApi.currentPortfolio(
+          accountId,
+          token,
+          selectedConnectedAccountId,
+        ),
         stakesApi.portfolioSnapshots(accountId, token),
         stakesApi.strategies(accountId, token),
         stakesApi.backtests(accountId, token),
@@ -2988,7 +3032,7 @@ export default function Home() {
         stakesApi.jobs(accountId, token),
         stakesApi.alerts(accountId, token),
         stakesApi.riskPolicy(accountId, token),
-        stakesApi.riskChecks(accountId, token),
+        stakesApi.riskChecks(accountId, token, selectedConnectedAccountId),
         stakesApi.providerRequests(accountId, token),
         stakesApi.settings(accountId, token),
         stakesApi.supportedStrategySymbols(accountId, token),
@@ -3000,7 +3044,11 @@ export default function Home() {
       setActiveAccountState(account);
       setAccountUsers(users);
       setAccountConnectedAccountsState(
-        connectedAccountsFromApi(connectedAccountRows, currentPortfolio),
+        connectedAccountsFromApi(
+          connectedAccountRows,
+          currentPortfolio,
+          portfolioSnapshotRows,
+        ),
       );
       setBrokerIntegrationSetups(brokerIntegrationRows);
       setPredictionMarketIntegrationSetups(predictionMarketIntegrationRows);
@@ -5648,6 +5696,19 @@ function PortfolioManagementScreen({
                       : "warn"
                   }
                 />
+                <small>
+                  {connectedAccount.lastSuccessfulRefreshAt
+                    ? `last success ${formatDate(connectedAccount.lastSuccessfulRefreshAt)}`
+                    : "no successful refresh"}
+                </small>
+                <small>
+                  {connectedAccount.lastAttemptedRefreshAt
+                    ? `last attempt ${formatDate(connectedAccount.lastAttemptedRefreshAt)}`
+                    : "no refresh attempt"}
+                </small>
+                {connectedAccount.syncError && (
+                  <small>{connectedAccount.syncError}</small>
+                )}
               </span>
             </div>
           ))}
