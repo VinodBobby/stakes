@@ -155,6 +155,7 @@ class StrategyLifecycleTests(unittest.TestCase):
             json={
                 "target_range_min": 190,
                 "target_range_max": 230,
+                "exit_moving_average_days": 55,
                 "exit_plan": None,
                 "reason": "Updated target range after review",
             },
@@ -166,6 +167,9 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(body["lifecycle"], "review")
         self.assertEqual(body["target"]["range_min"], 190)
         self.assertEqual(body["exit_plan"], ["price_below_moving_average"])
+        self.assertEqual(
+            body["execution_rules"]["exit"]["moving_average_days"], 55
+        )
         self.assertTrue(
             all(
                 event["event_id"]
@@ -270,6 +274,7 @@ class StrategyLifecycleTests(unittest.TestCase):
             f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/policy",
             json={
                 "target_value": 200,
+                "exit_moving_average_days": 55,
                 "reason": "Target update requires re-approval",
             },
         )
@@ -303,6 +308,16 @@ class StrategyLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(current.status_code, 201)
         self.assertEqual(current.json()["strategy_policy_version"], 2)
+
+        preview = self.client.post(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/order-preview"
+        )
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.json()["strategy_policy_version"], 2)
+        decision = self.client.get(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/decision/current"
+        )
+        self.assertEqual(decision.status_code, 200)
 
 
 if __name__ == "__main__":

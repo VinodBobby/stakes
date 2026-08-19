@@ -2038,6 +2038,14 @@ export const StrategyPolicyRevisionRequestSchema = z.object({
   targetValue: z.number().nonnegative().nullable().optional(),
   targetRangeMin: z.number().nonnegative().nullable().optional(),
   targetRangeMax: z.number().nonnegative().nullable().optional(),
+  exitMovingAverageDays: z.number().int().min(2).max(300).nullable().optional(),
+  cashDefenseMovingAverageDays: z
+    .number()
+    .int()
+    .min(2)
+    .max(300)
+    .nullable()
+    .optional(),
   exitPlan: z.array(z.string()).max(12).nullable().optional(),
   reason: z.string().min(1).max(500),
 });

@@ -18,7 +18,10 @@ from app.schemas import (
     StrategyPolicyResponse,
 )
 from app.strategies import sample_strategy_versions
-from app.strategy_lifecycle import ensure_strategy_can_execute, strategy_for_execution
+from app.strategy_lifecycle import (
+    ensure_current_strategy_can_execute,
+    strategy_for_execution,
+)
 
 MIN_PREVIEW_CONFIDENCE_SCORE = 40
 
@@ -244,7 +247,7 @@ def sample_paper_order_preview(
     strategy_id: str,
     connected_financial_account_id: str | None = None,
 ) -> PaperOrderPreviewResponse:
-    policy = ensure_strategy_can_execute(platform_account_id, strategy_id)
+    policy = ensure_current_strategy_can_execute(platform_account_id, strategy_id)
     strategy = strategy_for_execution(policy)
     if strategy.strategy_type != "single_stock_vs_cash":
         raise HTTPException(status_code=422, detail="SINGLE_STOCK_STRATEGY_REQUIRED")

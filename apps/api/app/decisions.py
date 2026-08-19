@@ -311,11 +311,11 @@ def sample_single_stock_decision(
     connected_financial_account_id: str | None = None,
 ) -> SingleStockDecisionResponse:
     from app.strategy_lifecycle import (
-        ensure_strategy_can_execute,
+        ensure_current_strategy_can_execute,
         strategy_for_execution,
     )
 
-    policy = ensure_strategy_can_execute(platform_account_id, strategy_id)
+    policy = ensure_current_strategy_can_execute(platform_account_id, strategy_id)
     strategy = strategy_for_execution(policy)
     if strategy.strategy_type != "single_stock_vs_cash":
         raise HTTPException(status_code=422, detail="SINGLE_STOCK_STRATEGY_REQUIRED")
@@ -336,12 +336,12 @@ def sample_strategy_decision(
     connected_financial_account_id: str | None = None,
 ) -> DecisionResponse:
     from app.strategy_lifecycle import (
-        ensure_strategy_can_execute,
+        ensure_current_strategy_can_execute,
         strategy_for_execution,
     )
 
     strategy = strategy_for_execution(
-        ensure_strategy_can_execute(platform_account_id, strategy_id)
+        ensure_current_strategy_can_execute(platform_account_id, strategy_id)
     )
 
     portfolio = get_current_portfolio(

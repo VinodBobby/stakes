@@ -37,7 +37,10 @@ from app.schemas import (
     TradeCallVerificationResponse,
 )
 from app.strategies import normalize_strategy_symbol, validate_asset
-from app.strategy_lifecycle import ensure_strategy_can_execute, strategy_for_execution
+from app.strategy_lifecycle import (
+    ensure_current_strategy_can_execute,
+    strategy_for_execution,
+)
 
 TradeCallFinal = Literal["BUY_CALL", "SELL_CALL", "NO_TRADE", "DATA_REJECTED"]
 DecisionRunStatus = Literal["queued", "running", "approved", "rejected", "failed"]
@@ -471,7 +474,7 @@ def create_trade_call_paper_preview(
         raise HTTPException(status_code=422, detail="VERIFIED_ACTIONABLE_CALL_REQUIRED")
 
     try:
-        policy = ensure_strategy_can_execute(
+        policy = ensure_current_strategy_can_execute(
             platform_account_id,
             f"strat-{trade_call.ticker.lower()}-cash",
         )

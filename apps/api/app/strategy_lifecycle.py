@@ -1027,6 +1027,8 @@ def revise_strategy_policy(
             "target_value",
             "target_range_min",
             "target_range_max",
+            "exit_moving_average_days",
+            "cash_defense_moving_average_days",
             "exit_plan",
         )
         if field in request.model_fields_set
@@ -1079,12 +1081,58 @@ def revise_strategy_policy(
         else policy.lifecycle
     )
     next_version = policy.policy_version + 1
+    if (
+        request.exit_moving_average_days is not None
+        and policy.strategy_type != "single_stock_vs_cash"
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="SINGLE_STOCK_EXIT_RULE_REQUIRED",
+        )
+    if (
+        request.cash_defense_moving_average_days is not None
+        and policy.strategy_type != "two_stock_relative_strength_vs_cash"
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="TWO_STOCK_CASH_DEFENSE_RULE_REQUIRED",
+        )
+    next_execution_rules = policy.execution_rules
+    if request.exit_moving_average_days is not None:
+        current_exit_rule = policy.execution_rules.exit
+        if current_exit_rule is None:
+            raise HTTPException(status_code=422, detail="EXIT_RULE_REQUIRED")
+        next_execution_rules = next_execution_rules.model_copy(
+            update={
+                "exit": current_exit_rule.model_copy(
+                    update={
+                        "moving_average_days": request.exit_moving_average_days,
+                    }
+                )
+            }
+        )
+    if request.cash_defense_moving_average_days is not None:
+        current_cash_defense_rule = policy.execution_rules.cash_defense
+        if current_cash_defense_rule is None:
+            raise HTTPException(
+                status_code=422,
+                detail="CASH_DEFENSE_RULE_REQUIRED",
+            )
+        next_execution_rules = next_execution_rules.model_copy(
+            update={
+                "cash_defense": current_cash_defense_rule.model_copy(
+                    update={
+                        "moving_average_days": request.cash_defense_moving_average_days,
+                    }
+                )
+            }
+        )
     default_exit_plan = (
-        [policy.execution_rules.exit.condition]
+        [next_execution_rules.exit.condition]
         if policy.strategy_type == "single_stock_vs_cash"
-        and policy.execution_rules.exit is not None
-        else [policy.execution_rules.cash_defense.condition]
-        if policy.execution_rules.cash_defense is not None
+        and next_execution_rules.exit is not None
+        else [next_execution_rules.cash_defense.condition]
+        if next_execution_rules.cash_defense is not None
         else []
     )
     requested_exit_plan = (
@@ -1098,6 +1146,7 @@ def revise_strategy_policy(
     updated_base = policy.model_copy(
         update={
             "lifecycle": new_lifecycle,
+            "execution_rules": next_execution_rules,
             "target": StrategyTargetResponse(
                 unit=target_unit,  # type: ignore[arg-type]
                 value=target_value,
@@ -1179,3 +1228,24 @@ def ensure_strategy_can_execute(
             },
         )
     return policy
+
+
+def ensure_current_strategy_can_execute(
+    platform_account_id: str,
+    strategy_id: str,
+    *,
+    strategy_version_id: str | None = None,
+    repository: StrategyPolicyRepository | None = None,
+) -> StrategyPolicyResponse:
+    current_policy = get_strategy_policy(
+        platform_account_id,
+        strategy_id,
+        repository=repository,
+    )
+    return ensure_strategy_can_execute(
+        platform_account_id,
+        strategy_id,
+        strategy_version_id=strategy_version_id,
+        policy_version=current_policy.policy_version,
+        repository=repository,
+    )

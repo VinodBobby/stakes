@@ -1532,6 +1532,10 @@ class StrategyPolicyRevisionRequest(BaseModel):
     target_unit: Literal["price", "portfolio_value"] | None = None
     target_range_min: float | None = Field(default=None, ge=0)
     target_range_max: float | None = Field(default=None, ge=0)
+    exit_moving_average_days: int | None = Field(default=None, ge=2, le=300)
+    cash_defense_moving_average_days: int | None = Field(
+        default=None, ge=2, le=300
+    )
     exit_plan: list[str] | None = Field(default=None, max_length=12)
     reason: str = Field(min_length=1, max_length=500)
 
