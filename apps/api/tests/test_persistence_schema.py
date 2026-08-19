@@ -28,6 +28,10 @@ DURABLE_PORTFOLIO_SYNC_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608190001_add_durable_portfolio_sync.py"
 )
+PORTFOLIO_SYNC_ORDERING_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202608190002_add_portfolio_sync_ordering.py"
+)
 
 
 class PersistenceSchemaTests(unittest.TestCase):
@@ -149,3 +153,13 @@ class PersistenceSchemaTests(unittest.TestCase):
         for disallowed in ("api_key", "api_secret", "raw_secret", "secret_ref"):
             with self.subTest(disallowed=disallowed):
                 self.assertNotIn(disallowed, migration.lower())
+
+    def test_portfolio_sync_ordering_migration_persists_start_time(self) -> None:
+        migration = PORTFOLIO_SYNC_ORDERING_MIGRATION.read_text()
+
+        for expected in (
+            '"sync_started_at"',
+            '"portfolio_snapshots_platform_sync_started_idx"',
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)

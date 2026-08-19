@@ -123,6 +123,7 @@ export const PortfolioSnapshotSchema = z.object({
   freshnessStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
   reconciliationStatus: z.enum(["reconciled", "unreconciled"]),
   asOf: z.string().datetime(),
+  syncStartedAt: z.string().datetime().nullable().default(null),
   source: z.enum([
     "alpaca_account_sync",
     "schwab_account_sync",

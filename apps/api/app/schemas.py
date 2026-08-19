@@ -1332,6 +1332,7 @@ class PortfolioSnapshotResponse(BaseModel):
     freshness_status: Literal["fresh", "stale", "incomplete", "missing"]
     reconciliation_status: Literal["reconciled", "unreconciled"]
     as_of: str
+    sync_started_at: str | None = None
     source: Literal[
         "alpaca_account_sync",
         "schwab_account_sync",

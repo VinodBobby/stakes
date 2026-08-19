@@ -1,5 +1,6 @@
 import unittest
 from datetime import UTC, datetime
+from threading import Event, Thread
 from unittest.mock import patch
 
 from app.alpaca import (
@@ -18,7 +19,11 @@ from app.portfolio import (
     refresh_broker_credential_portfolio,
     refresh_schwab_portfolio,
 )
-from app.schemas import ProviderRequestMetadataResponse, UserProfileResponse
+from app.schemas import (
+    PortfolioSnapshotResponse,
+    ProviderRequestMetadataResponse,
+    UserProfileResponse,
+)
 from app.schwab import SchwabAccountRecord, SchwabOAuthTokens, SchwabPositionRecord
 from app.supabase_broker_credentials import BrokerCredentialSecretMaterial
 from fastapi import HTTPException
@@ -149,6 +154,17 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json()["detail"], "CONNECTED_ACCOUNT_NOT_FOUND")
 
+    def test_current_portfolio_rejects_unknown_explicit_connected_account(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/portfolio/current",
+            params={"connected_financial_account_id": "unknown"},
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["detail"], "CONNECTED_ACCOUNT_NOT_FOUND")
+
     def test_refresh_marks_stale_and_unreconciled_state(self) -> None:
         gateway = StaticAlpacaPortfolioGateway(
             accounts={
@@ -262,13 +278,13 @@ class PortfolioTests(unittest.TestCase):
         older = newer.model_copy(update={"as_of": "2026-08-19T03:00:00Z"})
 
         store.upsert(
-            newer,
+            newer.model_copy(update={"sync_started_at": "2026-08-19T04:00:00Z"}),
             nickname="Alpaca Paper",
             last_attempted_refresh_at=newer.as_of,
             sync_error=None,
         )
         store.upsert(
-            older,
+            older.model_copy(update={"sync_started_at": "2026-08-19T03:00:00Z"}),
             nickname="Alpaca Paper",
             last_attempted_refresh_at=older.as_of,
             sync_error="OLDER_RETRY",
@@ -280,6 +296,116 @@ class PortfolioTests(unittest.TestCase):
         )
         self.assertIsNotNone(current)
         self.assertEqual(current.as_of, "2026-08-19T04:00:00Z")
+
+    def test_refresh_rejects_provider_account_mismatch_before_persisting(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        gateway = StaticAlpacaPortfolioGateway(
+            accounts={
+                "connected-account": AlpacaAccountRecord(
+                    account_id="provider-account-a",
+                    currency="USD",
+                    equity=100,
+                    cash=100,
+                    buying_power=100,
+                    status="ACTIVE",
+                )
+            }
+        )
+
+        with self.assertRaises(HTTPException) as error:
+            refresh_alpaca_portfolio(
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                "connected-account",
+                gateway=gateway,
+                store=store,
+                expected_provider_account_id="provider-account-b",
+            )
+
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertEqual(error.exception.detail["code"], "ALPACA_ACCOUNT_ID_MISMATCH")
+        self.assertIsNone(
+            store.get_snapshot(
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                "connected-account",
+            )
+        )
+
+    def test_slower_refresh_cannot_overwrite_newer_started_refresh(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        slow_started = Event()
+        release_slow = Event()
+
+        class DelayedGateway(StaticAlpacaPortfolioGateway):
+            calls = 0
+
+            def fetch_account(self, connected_financial_account_id: str, mode="paper"):
+                type(self).calls += 1
+                if type(self).calls == 1:
+                    slow_started.set()
+                    release_slow.wait(timeout=2)
+                    equity = 100
+                else:
+                    equity = 200
+                return (
+                    AlpacaAccountRecord(
+                        account_id=connected_financial_account_id,
+                        currency="USD",
+                        equity=equity,
+                        cash=equity,
+                        buying_power=equity,
+                        status="ACTIVE",
+                    ),
+                    self._metadata(connected_financial_account_id),
+                )
+
+            @staticmethod
+            def _metadata(connected_financial_account_id: str):
+                return ProviderRequestMetadataResponse(
+                    provider="ALPACA",
+                    provider_environment="paper",
+                    request_id=f"alpaca-account-paper-{connected_financial_account_id}",
+                    endpoint="/v2/account",
+                    requested_at="2026-08-19T05:00:00Z",
+                    raw_payload_stored=False,
+                )
+
+        gateway = DelayedGateway()
+        results: list[PortfolioSnapshotResponse] = []
+
+        slow = Thread(
+            target=lambda: results.append(
+                refresh_alpaca_portfolio(
+                    "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                    "cfa-concurrent",
+                    gateway=gateway,
+                    store=store,
+                )
+            )
+        )
+        slow.start()
+        self.assertTrue(slow_started.wait(timeout=2))
+
+        fast = Thread(
+            target=lambda: results.append(
+                refresh_alpaca_portfolio(
+                    "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                    "cfa-concurrent",
+                    gateway=gateway,
+                    store=store,
+                )
+            )
+        )
+        fast.start()
+        fast.join(timeout=2)
+        release_slow.set()
+        slow.join(timeout=2)
+
+        current = store.get_snapshot(
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            "cfa-concurrent",
+        )
+        self.assertIsNotNone(current)
+        self.assertEqual(current.total_equity, 200)
 
     def test_refresh_exposes_partial_failures_and_preserves_stale_state(self) -> None:
         store = MemoryPortfolioSnapshotStore()
@@ -599,6 +725,51 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(snapshot.source, "schwab_account_sync")
         self.assertNotIn("schwab-refresh-token", snapshot.model_dump_json())
         self.assertNotIn("new-access-token", snapshot.model_dump_json())
+
+    def test_refresh_broker_credential_portfolio_binds_alpaca_account(self) -> None:
+        material = BrokerCredentialSecretMaterial(
+            broker_credential_id="11111111-1111-1111-1111-111111111111",
+            connected_broker_account_id="cfa-scoped-alpaca",
+            provider="alpaca",
+            environment="paper",
+            provider_account_id="provider-account-a",
+            status="active",
+            is_default=True,
+            primary_key="paper-key",
+            secondary_secret="paper-secret",
+        )
+        gateway = StaticAlpacaPortfolioGateway(
+            accounts={
+                "cfa-scoped-alpaca": AlpacaAccountRecord(
+                    account_id="provider-account-a",
+                    currency="USD",
+                    equity=100,
+                    cash=100,
+                    buying_power=100,
+                    status="ACTIVE",
+                )
+            }
+        )
+
+        with (
+            patch(
+                "app.portfolio.get_broker_credential_secret_material",
+                return_value=material,
+            ),
+            patch(
+                "app.portfolio.build_alpaca_portfolio_gateway",
+                return_value=gateway,
+            ) as build_gateway,
+        ):
+            snapshot = refresh_broker_credential_portfolio(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                material.broker_credential_id,
+                store=MemoryPortfolioSnapshotStore(),
+            )
+
+        build_gateway.assert_called_once_with(material)
+        self.assertEqual(snapshot.provider_account_id, "provider-account-a")
 
     def test_refresh_broker_credential_rejects_provider_without_sync_adapter(
         self,

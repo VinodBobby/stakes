@@ -356,6 +356,14 @@ function toSnake(value: JsonValue): JsonValue {
   return transformKeys(value, snakifyKey);
 }
 
+function connectedAccountQuery(connectedFinancialAccountId?: string | null) {
+  return connectedFinancialAccountId
+    ? `?connected_financial_account_id=${encodeURIComponent(
+        connectedFinancialAccountId,
+      )}`
+    : "";
+}
+
 function formatApiError(detail: string, fallback: string) {
   try {
     const parsed = JSON.parse(detail) as { detail?: unknown };
@@ -900,10 +908,17 @@ export const stakesApi = {
       `/accounts/${accountId}/connected-accounts/robinhood/discover`,
       { method: "POST", token, body },
     ),
-  currentPortfolio: (accountId: string, token?: string | null) =>
-    apiFetch<PortfolioSnapshot>(`/accounts/${accountId}/portfolio/current`, {
-      token,
-    }),
+  currentPortfolio: (
+    accountId: string,
+    token?: string | null,
+    connectedFinancialAccountId?: string | null,
+  ) =>
+    apiFetch<PortfolioSnapshot>(
+      `/accounts/${accountId}/portfolio/current${connectedAccountQuery(
+        connectedFinancialAccountId,
+      )}`,
+      { token },
+    ),
   priceHistory: (
     accountId: string,
     symbol: string,
@@ -939,8 +954,17 @@ export const stakesApi = {
     apiFetch<AlertSummary[]>(`/accounts/${accountId}/alerts`, { token }),
   riskPolicy: (accountId: string, token?: string | null) =>
     apiFetch<RiskPolicy>(`/accounts/${accountId}/risk-policy`, { token }),
-  riskChecks: (accountId: string, token?: string | null) =>
-    apiFetch<RiskCheck[]>(`/accounts/${accountId}/risk-checks`, { token }),
+  riskChecks: (
+    accountId: string,
+    token?: string | null,
+    connectedFinancialAccountId?: string | null,
+  ) =>
+    apiFetch<RiskCheck[]>(
+      `/accounts/${accountId}/risk-checks${connectedAccountQuery(
+        connectedFinancialAccountId,
+      )}`,
+      { token },
+    ),
   providerRequests: (accountId: string, token?: string | null) =>
     apiFetch<ProviderRequest[]>(`/accounts/${accountId}/provider-requests`, {
       token,
@@ -1006,16 +1030,30 @@ export const stakesApi = {
       `/accounts/${accountId}/strategy-comparisons`,
       { token },
     ),
-  decision: (accountId: string, strategyId: string, token?: string | null) =>
+  decision: (
+    accountId: string,
+    strategyId: string,
+    token?: string | null,
+    connectedFinancialAccountId?: string | null,
+  ) =>
     apiFetch<Decision>(
-      `/accounts/${accountId}/strategies/${strategyId}/decision/current`,
+      `/accounts/${accountId}/strategies/${strategyId}/decision/current${connectedAccountQuery(
+        connectedFinancialAccountId,
+      )}`,
       { token },
     ),
   tradeCalls: (accountId: string, token?: string | null) =>
     apiFetch<TradeCall[]>(`/accounts/${accountId}/trade-calls`, { token }),
-  orderPreview: (accountId: string, strategyId: string, token?: string | null) =>
+  orderPreview: (
+    accountId: string,
+    strategyId: string,
+    token?: string | null,
+    connectedFinancialAccountId?: string | null,
+  ) =>
     apiFetch<PaperOrderPreview>(
-      `/accounts/${accountId}/strategies/${strategyId}/order-preview`,
+      `/accounts/${accountId}/strategies/${strategyId}/order-preview${connectedAccountQuery(
+        connectedFinancialAccountId,
+      )}`,
       { method: "POST", token },
     ),
   paperOrders: (accountId: string, token?: string | null) =>

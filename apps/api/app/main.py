@@ -7,6 +7,11 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.alpaca import (
+    AlpacaPaperTradingGateway,
+    StaticAlpacaPortfolioGateway,
+    default_alpaca_portfolio_gateway,
+)
 from app.audit_events import list_audit_events
 from app.auth import require_authenticated_request
 from app.backtests import (
@@ -66,6 +71,7 @@ from app.paper_orders import (
     submit_paper_order,
 )
 from app.portfolio import (
+    build_alpaca_portfolio_gateway,
     default_portfolio_snapshot_store,
     get_current_portfolio,
     list_portfolio_snapshots,
@@ -221,6 +227,7 @@ from app.supabase_broker_credentials import (
     create_robinhood_broker_credentials,
     create_schwab_broker_credential,
     create_schwab_broker_credentials,
+    get_broker_credential_secret_material,
     list_broker_credentials,
     validate_alpaca_broker_credential,
     validate_broker_credential,
@@ -1182,46 +1189,39 @@ def current_portfolio(
     return get_current_portfolio(platform_account_id, connected_financial_account_id)
 
 
-def _require_owned_alpaca_paper_account(
+def _resolve_alpaca_paper_sync_context(
     platform_account_id: str,
     connected_financial_account_id: str,
-) -> None:
+) -> tuple[
+    StaticAlpacaPortfolioGateway | AlpacaPaperTradingGateway,
+    str | None,
+]:
     if settings.auth_mode == "local":
         if connected_financial_account_id == "cfa-paper-lab":
-            return
+            return default_alpaca_portfolio_gateway(), None
         raise HTTPException(status_code=404, detail="CONNECTED_ACCOUNT_NOT_FOUND")
-
-    stored_accounts = default_portfolio_snapshot_store().list_connected_accounts(
-        platform_account_id
-    )
-    stored_account = next(
-        (
-            account
-            for account in stored_accounts
-            if account.id == connected_financial_account_id
-        ),
-        None,
-    )
-    if (
-        stored_account is not None
-        and stored_account.provider == "Alpaca"
-        and stored_account.kind == "paper"
-        and stored_account.provider_account_id
-    ):
-        return
-
     profile = current_user_profile()
-    credentials = list_broker_credentials(profile, platform_account_id)
-    if any(
-        credential.connected_broker_account_id == connected_financial_account_id
-        and credential.provider == "alpaca"
-        and credential.environment == "paper"
-        and credential.status == "active"
-        and credential.provider_account_id
-        for credential in credentials
-    ):
-        return
-    raise HTTPException(status_code=404, detail="CONNECTED_ACCOUNT_NOT_FOUND")
+    try:
+        material = get_broker_credential_secret_material(
+            profile,
+            platform_account_id,
+            connected_broker_account_id=connected_financial_account_id,
+            provider="alpaca",
+            environment="paper",
+        )
+    except HTTPException as error:
+        if error.status_code == 404:
+            raise HTTPException(
+                status_code=404,
+                detail="CONNECTED_ACCOUNT_NOT_FOUND",
+            ) from error
+        raise
+    if material.status != "active" or not material.provider_account_id:
+        raise HTTPException(status_code=404, detail="CONNECTED_ACCOUNT_NOT_FOUND")
+    return (
+        build_alpaca_portfolio_gateway(material),
+        material.provider_account_id,
+    )
 
 
 @app.get(
@@ -1243,14 +1243,16 @@ def sync_connected_account(
     platform_account_id: str,
     connected_financial_account_id: str,
 ) -> PortfolioSnapshotResponse:
-    _require_owned_alpaca_paper_account(
+    gateway, expected_provider_account_id = _resolve_alpaca_paper_sync_context(
         platform_account_id,
         connected_financial_account_id,
     )
     return refresh_alpaca_portfolio(
         platform_account_id,
         connected_financial_account_id,
+        gateway=gateway,
         store=default_portfolio_snapshot_store(),
+        expected_provider_account_id=expected_provider_account_id,
     )
 
 

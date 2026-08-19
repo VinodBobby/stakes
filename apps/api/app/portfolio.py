@@ -11,10 +11,12 @@ from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
 from app.alpaca import (
+    AlpacaCredentials,
     AlpacaOrderRecord,
     AlpacaPaperTradingGateway,
     StaticAlpacaPortfolioGateway,
     default_alpaca_portfolio_gateway,
+    load_alpaca_settings,
 )
 from app.config import settings
 from app.schemas import (
@@ -111,7 +113,7 @@ class MemoryPortfolioSnapshotStore:
                 for (account_id, _), snapshot in self.snapshots.items()
                 if account_id == platform_account_id
             ),
-            key=lambda snapshot: snapshot.as_of,
+            key=lambda snapshot: snapshot.sync_started_at or snapshot.as_of,
             reverse=True,
         )
 
@@ -138,8 +140,14 @@ class MemoryPortfolioSnapshotStore:
     ) -> None:
         key = (snapshot.platform_account_id, snapshot.connected_financial_account_id)
         existing = self.snapshots.get(key)
-        existing_as_of = _database_timestamp(existing.as_of) if existing else None
-        snapshot_as_of = _database_timestamp(snapshot.as_of)
+        existing_as_of = (
+            _database_timestamp(existing.sync_started_at or existing.as_of)
+            if existing
+            else None
+        )
+        snapshot_as_of = _database_timestamp(
+            snapshot.sync_started_at or snapshot.as_of
+        )
         if (
             existing_as_of is not None
             and snapshot_as_of is not None
@@ -192,7 +200,7 @@ class PostgresPortfolioSnapshotStore:
                     select snapshot_payload
                     from portfolio_snapshots
                     where platform_account_id = %s
-                    order by as_of desc, id
+                    order by sync_started_at desc nulls last, as_of desc, id
                     """,
                     (platform_account_id,),
                 )
@@ -317,7 +325,7 @@ class PostgresPortfolioSnapshotStore:
                       cash_balance, buying_power, cash_allocation_pct,
                       freshness_status, reconciliation_status, sync_status,
                       as_of, last_successful_refresh_at, warnings, sync_errors,
-                      request_metadata, snapshot_payload
+                      sync_started_at, request_metadata, snapshot_payload
                     )
                     values (
                       %(id)s, %(platform_account_id)s,
@@ -328,7 +336,8 @@ class PostgresPortfolioSnapshotStore:
                       %(buying_power)s, %(cash_allocation_pct)s,
                       %(freshness_status)s, %(reconciliation_status)s,
                       %(sync_status)s, %(as_of)s, %(last_successful_refresh_at)s,
-                      %(warnings)s, %(sync_errors)s, %(request_metadata)s,
+                      %(warnings)s, %(sync_errors)s, %(sync_started_at)s,
+                      %(request_metadata)s,
                       %(snapshot_payload)s
                     )
                     on conflict (platform_account_id, connected_financial_account_id)
@@ -353,8 +362,11 @@ class PostgresPortfolioSnapshotStore:
                       sync_errors = excluded.sync_errors,
                       request_metadata = excluded.request_metadata,
                       snapshot_payload = excluded.snapshot_payload,
+                      sync_started_at = excluded.sync_started_at,
                       updated_at = now()
-                    where portfolio_snapshots.as_of <= excluded.as_of
+                    where portfolio_snapshots.sync_started_at is null
+                       or portfolio_snapshots.sync_started_at
+                          <= excluded.sync_started_at
                     """,
                     {
                         "id": snapshot.id,
@@ -378,6 +390,9 @@ class PostgresPortfolioSnapshotStore:
                         "as_of": _database_timestamp(snapshot.as_of),
                         "last_successful_refresh_at": (
                             _database_timestamp(snapshot.last_successful_refresh_at)
+                        ),
+                        "sync_started_at": _database_timestamp(
+                            snapshot.sync_started_at
                         ),
                         "warnings": Jsonb(snapshot.warnings),
                         "sync_errors": Jsonb(snapshot.sync_errors),
@@ -439,6 +454,26 @@ class SchwabBrokerPortfolioSyncAdapter:
         )
 
 
+class AlpacaBrokerPortfolioSyncAdapter:
+    def refresh(
+        self,
+        *,
+        material: BrokerCredentialSecretMaterial,
+        platform_account_id: str,
+    ) -> PortfolioSnapshotResponse:
+        if material.status != "active" or not material.provider_account_id:
+            raise HTTPException(
+                status_code=503,
+                detail="ALPACA_CREDENTIAL_NOT_READY",
+            )
+        return refresh_alpaca_portfolio(
+            platform_account_id,
+            material.connected_broker_account_id,
+            gateway=build_alpaca_portfolio_gateway(material),
+            expected_provider_account_id=material.provider_account_id,
+        )
+
+
 BrokerPortfolioSyncRegistry = Mapping[tuple[str, str], BrokerPortfolioSyncAdapter]
 
 
@@ -470,6 +505,7 @@ def build_portfolio_snapshot(
     cash_balance: float,
     positions: list[PortfolioPosition],
     as_of: datetime,
+    sync_started_at: datetime | None = None,
     request_metadata: list[ProviderRequestMetadataResponse] | None = None,
     extra_warnings: list[str] | None = None,
     provider: str = "Alpaca",
@@ -548,6 +584,11 @@ def build_portfolio_snapshot(
         freshness_status=freshness_status,  # type: ignore[arg-type]
         reconciliation_status="reconciled" if is_reconciled else "unreconciled",
         as_of=as_of.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+        sync_started_at=(
+            (sync_started_at or as_of).astimezone(UTC).isoformat().replace(
+                "+00:00", "Z"
+            )
+        ),
         source=source,  # type: ignore[arg-type]
         request_metadata=request_metadata or [],
         warnings=warnings,
@@ -677,7 +718,9 @@ def refresh_alpaca_portfolio(
     *,
     gateway: StaticAlpacaPortfolioGateway | AlpacaPaperTradingGateway | None = None,
     store: PortfolioSnapshotRepository | None = None,
+    expected_provider_account_id: str | None = None,
 ) -> PortfolioSnapshotResponse:
+    sync_started_at = datetime.now(UTC)
     adapter = gateway or default_alpaca_portfolio_gateway()
     previous = (
         store.get_snapshot(platform_account_id, connected_financial_account_id)
@@ -696,8 +739,26 @@ def refresh_alpaca_portfolio(
         account, account_metadata = adapter.fetch_account(
             connected_financial_account_id
         )
+        if (
+            expected_provider_account_id is not None
+            and account.account_id != expected_provider_account_id
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "code": "ALPACA_ACCOUNT_ID_MISMATCH",
+                    "expected_provider_account_id": expected_provider_account_id,
+                    "actual_provider_account_id": account.account_id,
+                },
+            )
         metadata_by_request_id[account_metadata.request_id] = account_metadata
     except Exception as error:
+        if (
+            isinstance(error, HTTPException)
+            and isinstance(error.detail, dict)
+            and error.detail.get("code") == "ALPACA_ACCOUNT_ID_MISMATCH"
+        ):
+            raise
         sync_errors.append(_sync_error_code("account", error))
         warnings.append(sync_errors[-1])
 
@@ -792,6 +853,7 @@ def refresh_alpaca_portfolio(
         currency=currency,
         positions=portfolio_positions,
         as_of=as_of,
+        sync_started_at=sync_started_at,
         request_metadata=list(metadata_by_request_id.values()),
         extra_warnings=warnings,
         provider_account_id=provider_account_id,
@@ -813,7 +875,9 @@ def refresh_alpaca_portfolio(
         store.upsert(
             snapshot,
             nickname="Alpaca Paper",
-            last_attempted_refresh_at=as_of.isoformat().replace("+00:00", "Z"),
+            last_attempted_refresh_at=sync_started_at.isoformat().replace(
+                "+00:00", "Z"
+            ),
             sync_error=sync_errors[0] if sync_errors else None,
         )
     return snapshot
@@ -828,6 +892,7 @@ def refresh_schwab_portfolio(
     gateway: SchwabPortfolioGateway | None = None,
     store: PortfolioSnapshotRepository | None = None,
 ) -> PortfolioSnapshotResponse:
+    sync_started_at = datetime.now(UTC)
     adapter = gateway or SchwabPortfolioGateway()
     account, positions, metadata, warnings = adapter.fetch_account_positions(
         access_token=access_token,
@@ -853,6 +918,7 @@ def refresh_schwab_portfolio(
             for position in positions
         ],
         as_of=datetime.now(UTC),
+        sync_started_at=sync_started_at,
         request_metadata=[metadata],
         extra_warnings=warnings,
         source="schwab_account_sync",
@@ -866,7 +932,7 @@ def refresh_schwab_portfolio(
         store.upsert(
             snapshot,
             nickname="Charles Schwab",
-            last_attempted_refresh_at=snapshot.as_of,
+            last_attempted_refresh_at=snapshot.sync_started_at or snapshot.as_of,
             sync_error=None,
         )
     return snapshot
@@ -905,7 +971,7 @@ def refresh_broker_credential_portfolio(
     active_store.upsert(
         snapshot,
         nickname=material.provider.title(),
-        last_attempted_refresh_at=snapshot.as_of,
+        last_attempted_refresh_at=snapshot.sync_started_at or snapshot.as_of,
         sync_error=snapshot.sync_errors[0] if snapshot.sync_errors else None,
     )
     return snapshot
@@ -918,6 +984,7 @@ def _broker_portfolio_sync_adapter(
     schwab_gateway: SchwabPortfolioGateway | None = None,
 ) -> BrokerPortfolioSyncAdapter | None:
     adapters = sync_adapters or {
+        ("alpaca", "paper"): AlpacaBrokerPortfolioSyncAdapter(),
         ("schwab", "live"): SchwabBrokerPortfolioSyncAdapter(
             gateway=schwab_gateway,
         )
@@ -961,9 +1028,29 @@ def get_current_portfolio(
         platform_account_id,
         connected_financial_account_id,
     )
-    return snapshot or sample_current_portfolio(
-        platform_account_id,
-        connected_financial_account_id,
+    if snapshot is not None:
+        return snapshot
+    if (
+        settings.auth_mode == "local"
+        and connected_financial_account_id == "cfa-paper-lab"
+    ):
+        return sample_current_portfolio(
+            platform_account_id,
+            connected_financial_account_id,
+        )
+    raise HTTPException(status_code=404, detail="CONNECTED_ACCOUNT_NOT_FOUND")
+
+
+def build_alpaca_portfolio_gateway(
+    material: BrokerCredentialSecretMaterial,
+) -> AlpacaPaperTradingGateway:
+    configured = load_alpaca_settings().credentials_for("paper")
+    return AlpacaPaperTradingGateway(
+        credentials=AlpacaCredentials(
+            api_key=material.primary_key,
+            api_secret=material.secondary_secret,
+            api_url=configured.api_url,
+        )
     )
 
 

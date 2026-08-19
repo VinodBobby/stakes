@@ -418,8 +418,11 @@ def _order_from_payload(payload: dict[str, Any]) -> AlpacaOrderRecord:
 class AlpacaPaperTradingGateway:
     """Authenticated Alpaca paper trading adapter."""
 
+    def __init__(self, credentials: AlpacaCredentials | None = None) -> None:
+        self.credentials = credentials
+
     def _credentials(self) -> AlpacaCredentials:
-        credentials = _configured_paper_credentials()
+        credentials = self.credentials or _configured_paper_credentials()
         if credentials is None:
             raise HTTPException(
                 status_code=503,
