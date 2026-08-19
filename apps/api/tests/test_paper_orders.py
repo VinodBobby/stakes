@@ -42,7 +42,7 @@ def _approved_preview(
         provider_environment="paper",
         total_equity=200000,
         cash_balance=190000,
-        positions=[PortfolioPosition("AAPL", 20, 10000)],
+        positions=[PortfolioPosition("AAPL", 20, 10000, 500)],
         as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
     )
     decision = build_single_stock_decision(

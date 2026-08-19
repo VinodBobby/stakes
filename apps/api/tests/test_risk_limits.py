@@ -47,6 +47,24 @@ class RiskLimitTests(unittest.TestCase):
         self.assertEqual(evaluation.remaining_drawdown_budget_pct, 0)
         self.assertIn("STRATEGY_DRAWDOWN_LIMIT_EXCEEDED", evaluation.reason_codes)
 
+    def test_live_strategy_drawdown_uses_snapshot_cost_basis(self) -> None:
+        from app.risk import live_strategy_drawdown_pct
+
+        drawdown = live_strategy_drawdown_pct(
+            [
+                {
+                    "holding_type": "stock",
+                    "symbol": "AAPL",
+                    "quantity": 100,
+                    "average_entry_price": 100,
+                    "market_value": 6_500,
+                }
+            ],
+            {"AAPL"},
+        )
+
+        self.assertEqual(drawdown, 35)
+
     def test_account_policy_exposes_hard_allocation_and_drawdown_caps(self) -> None:
         policy = get_risk_policy(self.account_id)
 
@@ -126,19 +144,23 @@ class RiskLimitTests(unittest.TestCase):
         )
 
     def test_monitoring_blocks_strategy_drawdown_breach(self) -> None:
-        from app.operations import _default_deployment
-
-        deployment = _default_deployment(self.account_id).model_copy(
-            update={"strategy_drawdown_pct": 31}
+        snapshot = build_portfolio_snapshot(
+            platform_account_id=self.account_id,
+            connected_financial_account_id="cfa-paper-lab",
+            provider_environment="paper",
+            total_equity=100_000,
+            cash_balance=93_500,
+            positions=[PortfolioPosition("AAPL", 100, 6_500, 100)],
+            as_of=datetime.now(UTC),
         )
-        with patch("app.operations.list_deployments", return_value=[deployment]):
+        with patch("app.operations.list_portfolio_snapshots", return_value=[snapshot]):
             checks = list_risk_checks(self.account_id)
 
         drawdown_check = next(
             check for check in checks if check.gate == "strategy_drawdown"
         )
         self.assertEqual(drawdown_check.status, "blocked")
-        self.assertEqual(drawdown_check.current_value, 31)
+        self.assertEqual(drawdown_check.current_value, 35)
         self.assertEqual(drawdown_check.limit_value, 30)
         self.assertEqual(
             drawdown_check.reason_codes,

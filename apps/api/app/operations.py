@@ -33,6 +33,7 @@ from app.risk import (
     effective_strategy_allocation_limit_pct,
     effective_strategy_drawdown_limit_pct,
     evaluate_strategy_limits,
+    live_strategy_drawdown_pct,
 )
 from app.schemas import (
     AccountSettingsResponse,
@@ -1224,6 +1225,14 @@ def list_risk_checks(
             strategy_symbols = set()
 
         strategy_value = _strategy_market_value(snapshots, strategy_symbols)
+        strategy_drawdown = live_strategy_drawdown_pct(
+            (
+                holding.model_dump(mode="python")
+                for snapshot in snapshots
+                for holding in snapshot.holdings
+            ),
+            strategy_symbols,
+        )
         allocation_data_unavailable = (
             not portfolio_data_usable or strategy_value is None
         )
@@ -1236,7 +1245,7 @@ def list_risk_checks(
                     proposed_strategy_value=strategy_value,
                     policy_max_allocation_pct=risk_policy.max_strategy_allocation_pct,
                     policy_max_drawdown_pct=risk_policy.max_strategy_drawdown_pct,
-                    drawdown_pct=deployment.strategy_drawdown_pct,
+                    drawdown_pct=strategy_drawdown,
                 )
             except ValueError:
                 allocation_data_unavailable = True
@@ -1276,11 +1285,11 @@ def list_risk_checks(
         drawdown_limit = effective_strategy_drawdown_limit_pct(
             risk_policy.max_strategy_drawdown_pct
         )
-        drawdown_value = deployment.strategy_drawdown_pct
+        drawdown_value = strategy_drawdown
         drawdown_breached = bool(
             drawdown_value is not None and drawdown_value > drawdown_limit
         )
-        drawdown_data_unavailable = deployment.strategy_drawdown_pct is None
+        drawdown_data_unavailable = strategy_drawdown is None
         allocation_reasons = (
             ["STRATEGY_ALLOCATION_DATA_UNAVAILABLE"]
             if allocation_data_unavailable

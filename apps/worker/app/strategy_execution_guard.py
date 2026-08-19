@@ -129,9 +129,6 @@ def _ensure_current_risk_limits(
         or not connected_financial_account_id
     ):
         raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_REQUIRED")
-    if not isinstance(deployment_config, Mapping):
-        raise StrategyExecutionBlockedError("STRATEGY_RISK_CONTEXT_REQUIRED")
-
     cursor.execute(
         """
         select policy
@@ -260,13 +257,8 @@ def _ensure_current_risk_limits(
             current_strategy_value += float(market_value)
     current_allocation_pct = current_strategy_value / float(total_equity) * 100
 
-    drawdown_pct = deployment_config.get("strategy_drawdown_pct")
-    if (
-        isinstance(drawdown_pct, bool)
-        or not isinstance(drawdown_pct, int | float)
-        or not math.isfinite(float(drawdown_pct))
-        or drawdown_pct < 0
-    ):
+    drawdown_pct = _live_strategy_drawdown_pct(holdings, strategy_symbols)
+    if drawdown_pct is None:
         raise StrategyExecutionBlockedError("STRATEGY_DRAWDOWN_CONTEXT_REQUIRED")
 
     cursor.execute(
@@ -312,6 +304,48 @@ def _ensure_current_risk_limits(
         raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
     if float(drawdown_pct) > float(drawdown_limit) and not drawdown_override:
         raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
+
+
+def _live_strategy_drawdown_pct(
+    holdings: list[object],
+    strategy_symbols: set[str],
+) -> float | None:
+    """Use the current portfolio snapshot as the worker's drawdown source."""
+    cost_basis = 0.0
+    market_value = 0.0
+    matched_holding = False
+    for holding in holdings:
+        if not isinstance(holding, Mapping):
+            raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+        symbol = holding.get("symbol")
+        if not isinstance(symbol, str) or symbol.upper() not in strategy_symbols:
+            continue
+        matched_holding = True
+        quantity = holding.get("quantity")
+        average_entry_price = holding.get("average_entry_price")
+        current_market_value = holding.get("market_value")
+        if (
+            isinstance(quantity, bool)
+            or not isinstance(quantity, int | float)
+            or not math.isfinite(float(quantity))
+            or quantity <= 0
+            or isinstance(average_entry_price, bool)
+            or not isinstance(average_entry_price, int | float)
+            or not math.isfinite(float(average_entry_price))
+            or average_entry_price <= 0
+            or isinstance(current_market_value, bool)
+            or not isinstance(current_market_value, int | float)
+            or not math.isfinite(float(current_market_value))
+            or current_market_value < 0
+        ):
+            return None
+        cost_basis += float(quantity) * float(average_entry_price)
+        market_value += float(current_market_value)
+    if not matched_holding:
+        return 0.0
+    if cost_basis <= 0:
+        return None
+    return round(max(0.0, (cost_basis - market_value) / cost_basis * 100), 2)
 
 
 def _strategy_id_from_version_id(strategy_version_id: str) -> str:

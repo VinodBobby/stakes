@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from app.decisions import build_single_stock_decision
 from app.kill_switch import kill_switch_reason_codes
 from app.portfolio import get_current_portfolio
-from app.risk import evaluate_strategy_limits
+from app.risk import evaluate_strategy_limits, live_strategy_drawdown_pct
 from app.schemas import (
     OrderPreviewAllocationResponse,
     OrderPreviewGateResponse,
@@ -92,10 +92,14 @@ def _gate(
         "risk",
     ],
     reason_codes: list[str],
+    informational_reason_codes: set[str] | None = None,
 ) -> OrderPreviewGateResponse:
+    informational = informational_reason_codes or set()
     return OrderPreviewGateResponse(
         gate=gate,
-        status="blocked" if reason_codes else "passed",
+        status="blocked"
+        if any(reason_code not in informational for reason_code in reason_codes)
+        else "passed",
         reason_codes=reason_codes,
     )
 
@@ -156,27 +160,18 @@ def build_paper_order_preview(
         portfolio.total_equity * strategy.cash_buffer_pct / 100,
         2,
     )
-    from app.operations import active_risk_overrides, get_risk_policy, list_deployments
+    from app.operations import active_risk_overrides, get_risk_policy
 
     risk_policy = get_risk_policy(platform_account_id)
-    risk_deployment = next(
-        (
-            deployment
-            for deployment in list_deployments(platform_account_id)
-            if deployment.strategy_version_id == strategy.strategy_version_id
-            and (
-                deployment.connected_financial_account_id is None
-                or deployment.connected_financial_account_id
-                == connected_financial_account_id
-            )
-        ),
-        None,
-    )
     risk_reason_codes: list[str] = []
     risk_evaluation = None
+    drawdown_pct = live_strategy_drawdown_pct(
+        (holding.model_dump(mode="python") for holding in portfolio.holdings),
+        strategy.universe_symbols,
+    )
     if portfolio.total_equity <= 0:
         risk_reason_codes.append("STRATEGY_RISK_DATA_UNAVAILABLE")
-    elif risk_deployment is None or risk_deployment.strategy_drawdown_pct is None:
+    elif drawdown_pct is None:
         risk_reason_codes.append("STRATEGY_DRAWDOWN_DATA_UNAVAILABLE")
     else:
         try:
@@ -186,7 +181,7 @@ def build_paper_order_preview(
                 proposed_strategy_value=projected_symbol_market_value,
                 policy_max_allocation_pct=risk_policy.max_strategy_allocation_pct,
                 policy_max_drawdown_pct=risk_policy.max_strategy_drawdown_pct,
-                drawdown_pct=risk_deployment.strategy_drawdown_pct,
+                drawdown_pct=drawdown_pct,
             )
             risk_reason_codes.extend(risk_evaluation.reason_codes)
         except ValueError:
@@ -281,10 +276,17 @@ def build_paper_order_preview(
             and strategy.asset_validation.tradable
             else ["ASSET_VALIDATION_BLOCKED"],
         ),
-        _gate("risk", risk_reason_codes),
+        _gate(
+            "risk",
+            risk_reason_codes,
+            informational_reason_codes={"RISK_OVERRIDE_ACTIVE"},
+        ),
     ]
     rejection_reasons = [
-        reason_code for gate in gates for reason_code in gate.reason_codes
+        reason_code
+        for gate in gates
+        if gate.status == "blocked"
+        for reason_code in gate.reason_codes
     ]
 
     if side is None and not rejection_reasons:

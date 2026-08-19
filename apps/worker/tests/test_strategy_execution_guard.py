@@ -38,7 +38,14 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                         "reconciliation_status": "reconciled",
                         "sync_status": "succeeded",
                         "total_equity": 100_000,
-                        "holdings": [{"symbol": "AAPL", "market_value": 8_000}],
+                        "holdings": [
+                            {
+                                "symbol": "AAPL",
+                                "quantity": 100,
+                                "average_entry_price": 100,
+                                "market_value": 8_000,
+                            }
+                        ],
                     },
                 ),
                 (False, False),
@@ -164,7 +171,14 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                         "reconciliation_status": "reconciled",
                         "sync_status": "succeeded",
                         "total_equity": 100_000,
-                        "holdings": [{"symbol": "AAPL", "market_value": 11_000}],
+                        "holdings": [
+                            {
+                                "symbol": "AAPL",
+                                "quantity": 100,
+                                "average_entry_price": 100,
+                                "market_value": 11_000,
+                            }
+                        ],
                     },
                 ),
                 (False, False),
@@ -212,7 +226,14 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                         "reconciliation_status": "reconciled",
                         "sync_status": "succeeded",
                         "total_equity": 100_000,
-                        "holdings": [{"symbol": "AAPL", "market_value": 8_000}],
+                        "holdings": [
+                            {
+                                "symbol": "AAPL",
+                                "quantity": 100,
+                                "average_entry_price": 100,
+                                "market_value": 6_500,
+                            }
+                        ],
                     },
                 ),
                 (False, False),
