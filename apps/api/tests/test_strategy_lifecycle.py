@@ -1,5 +1,6 @@
 import unittest
 
+from app.alpaca import AlpacaBarRecord, StaticAlpacaHistoricalBarsGateway
 from app.audit_events import reset_audit_event_store
 from app.backtests import (
     persist_backtest_result,
@@ -212,6 +213,54 @@ class StrategyLifecycleTests(unittest.TestCase):
                 "lifecycle": "approved",
                 "reason": "Approve failed evidence",
                 "evidence": [failed_result.backtest_id],
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"]["code"],
+            "BACKTEST_APPROVAL_EVIDENCE_REQUIRED",
+        )
+
+    def test_incomplete_benchmark_cannot_approve_strategy(self) -> None:
+        strategy = self._create_strategy()
+        strategy_version_id = f"{strategy['strategy_id']}-v1"
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 105),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                ],
+            }
+        )
+        incomplete_result = run_single_stock_backtest(
+            ACCOUNT_ID,
+            CreateBacktestRequest(
+                strategy_version_id=strategy_version_id,
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-04",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+        persist_backtest_result(incomplete_result)
+        strategy_id = strategy["strategy_id"]
+        self.client.patch(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle",
+            json={"lifecycle": "review", "reason": "Submit incomplete evidence"},
+        )
+
+        response = self.client.patch(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle",
+            json={
+                "lifecycle": "approved",
+                "reason": "Approve incomplete benchmark evidence",
+                "evidence": [incomplete_result.backtest_id],
             },
         )
 

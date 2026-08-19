@@ -1,6 +1,7 @@
 import unittest
+from datetime import UTC, datetime, timedelta
 
-from app.alpaca import StaticAlpacaHistoricalBarsGateway
+from app.alpaca import AlpacaBarRecord, StaticAlpacaHistoricalBarsGateway
 from app.backtests import (
     MemoryBacktestStore,
     build_backtest_equity_curve,
@@ -68,6 +69,92 @@ class BacktestTests(unittest.TestCase):
         self.assertTrue(result.assumptions)
         self.assertTrue(result.limitations)
         self.assertEqual(result.failure_cases, [])
+
+    def test_incomplete_benchmark_is_failed_and_flagged(self) -> None:
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 105),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                ],
+            }
+        )
+
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-04",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.completed_at, None)
+        self.assertEqual(result.missing_data_flags, ["BENCHMARK_BARS_INSUFFICIENT"])
+        self.assertEqual(result.failure_cases, ["BENCHMARK_BARS_INSUFFICIENT"])
+
+    def test_risk_metrics_use_strategy_portfolio_equity(self) -> None:
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 80),
+                    AlpacaBarRecord("AAPL", "2024-01-04T21:00:00Z", 120),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-03T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-04T21:00:00Z", 100),
+                ],
+            }
+        )
+
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-05",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+
+        self.assertEqual(result.max_drawdown_pct, -19.0)
+        self.assertEqual(result.volatility_pct, 439.75)
+
+    def test_backtest_timestamps_are_generated_at_runtime(self) -> None:
+        before = datetime.now(UTC) - timedelta(seconds=1)
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        after = datetime.now(UTC) + timedelta(seconds=1)
+        started_at = datetime.fromisoformat(result.started_at.replace("Z", "+00:00"))
+        completed_at = datetime.fromisoformat(
+            result.completed_at.replace("Z", "+00:00")
+        )
+
+        self.assertGreaterEqual(started_at, before)
+        self.assertLessEqual(completed_at, after)
+        self.assertLessEqual(started_at, completed_at)
 
     def test_persisted_backtest_result_is_immutable(self) -> None:
         result = run_single_stock_backtest(

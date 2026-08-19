@@ -213,9 +213,7 @@ def reset_backtest_store() -> None:
 
 
 def _timestamp() -> str:
-    return datetime(2026, 5, 13, 15, 25, tzinfo=UTC).isoformat().replace(
-        "+00:00", "Z"
-    )
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _parse_date(value: str) -> date:
@@ -257,12 +255,14 @@ def _backtest_id(platform_account_id: str, input_hash: str) -> str:
     return f"bt-{platform_account_id[:8]}-{input_hash[:32]}"
 
 
-def _max_drawdown_pct(bars: list[AlpacaBarRecord]) -> float:
-    peak = bars[0].close
+def _max_drawdown_pct(equity_values: list[float]) -> float:
+    if not equity_values:
+        return 0
+    peak = equity_values[0]
     max_drawdown = 0.0
-    for bar in bars:
-        peak = max(peak, bar.close)
-        drawdown = ((bar.close - peak) / peak) * 100
+    for equity in equity_values:
+        peak = max(peak, equity)
+        drawdown = ((equity - peak) / peak) * 100
         max_drawdown = min(max_drawdown, drawdown)
     return round(max_drawdown, 2)
 
@@ -283,29 +283,47 @@ def _annualized_return_pct(
     return round(((1 + total_return_pct / 100) ** (1 / years) - 1) * 100, 2)
 
 
-def _volatility_pct(bars: list[AlpacaBarRecord]) -> float:
+def _volatility_pct(equity_values: list[float]) -> float:
     returns = [
-        (current.close - previous.close) / previous.close
-        for previous, current in zip(bars, bars[1:], strict=False)
-        if previous.close > 0
+        (current - previous) / previous
+        for previous, current in zip(equity_values, equity_values[1:], strict=False)
+        if previous > 0
     ]
     return round(pstdev(returns) * math.sqrt(252) * 100, 2) if returns else 0
 
 
-def _transaction_cost_drag_pct(
+def _portfolio_equity_snapshots(
     *,
     initial_capital: float,
-    first_close: float,
-    last_close: float,
+    bars: list[AlpacaBarRecord],
     fees_pct: float,
     slippage_pct: float,
-) -> float:
+) -> list[tuple[float, float, float]]:
     stock_notional = initial_capital * 0.95
-    exit_notional = stock_notional / first_close * last_close
-    transaction_costs = (stock_notional + exit_notional) * (
-        fees_pct + slippage_pct
-    ) / 100
-    return round(transaction_costs / initial_capital * 100, 2)
+    quantity = stock_notional / bars[0].close
+    cost_rate = (fees_pct + slippage_pct) / 100
+    entry_cost = round(stock_notional * cost_rate, 2)
+    cash_balance = round(initial_capital - stock_notional - entry_cost, 2)
+    snapshots: list[tuple[float, float, float]] = []
+
+    for index, bar in enumerate(bars):
+        is_last_bar = index == len(bars) - 1
+        stock_market_value = 0 if is_last_bar else round(quantity * bar.close, 2)
+        cash_value = (
+            round(
+                cash_balance
+                + quantity * bar.close
+                - quantity * bar.close * cost_rate,
+                2,
+            )
+            if is_last_bar
+            else cash_balance
+        )
+        snapshots.append(
+            (round(stock_market_value + cash_value, 2), stock_market_value, cash_value)
+        )
+
+    return snapshots
 
 
 def _backtest_row(result: BacktestResultResponse) -> dict[str, object]:
@@ -413,28 +431,18 @@ def build_backtest_equity_curve(
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
 ) -> list[BacktestEquityCurvePointResponse]:
     bars = _bars_for_backtest(result, gateway=gateway)
-    stock_notional = round(result.initial_capital * 0.95, 2)
-    quantity = stock_notional / bars[0].close
-    cost_rate = (result.fees_pct + result.slippage_pct) / 100
-    entry_cost = round(stock_notional * cost_rate, 2)
-    cash_balance = round(result.initial_capital - stock_notional - entry_cost, 2)
+    snapshots = _portfolio_equity_snapshots(
+        initial_capital=result.initial_capital,
+        bars=bars,
+        fees_pct=result.fees_pct,
+        slippage_pct=result.slippage_pct,
+    )
     peak_equity = result.initial_capital
     curve: list[BacktestEquityCurvePointResponse] = []
 
-    for index, bar in enumerate(bars):
-        is_last_bar = index == len(bars) - 1
-        stock_market_value = 0 if is_last_bar else round(quantity * bar.close, 2)
-        cash_value = (
-            round(
-                cash_balance
-                + quantity * bar.close
-                - quantity * bar.close * cost_rate,
-                2,
-            )
-            if is_last_bar
-            else cash_balance
-        )
-        equity = round(stock_market_value + cash_value, 2)
+    for bar, (equity, stock_market_value, cash_value) in zip(
+        bars, snapshots, strict=True
+    ):
         peak_equity = max(peak_equity, equity)
         drawdown_pct = round(((equity - peak_equity) / peak_equity) * 100, 2)
 
@@ -462,6 +470,7 @@ def run_single_stock_backtest(
     asset_gateway: StaticAlpacaAssetGateway | None = None,
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
 ) -> BacktestResultResponse:
+    started_at = _timestamp()
     start = _parse_date(request.start_date)
     end = _parse_date(request.end_date)
     if start >= end:
@@ -492,18 +501,22 @@ def run_single_stock_backtest(
         timeframe=request.timeframe,
         adjustment=request.adjustment,
     )
+    benchmark_failure: str | None = None
+    if len(benchmark_bars) < 2:
+        benchmark_failure = "BENCHMARK_BARS_INSUFFICIENT"
+    elif any(bar.close <= 0 for bar in benchmark_bars):
+        benchmark_failure = "BENCHMARK_PRICES_INVALID"
     benchmark_return_pct = (
-        round(
+        None
+        if benchmark_failure
+        else round(
             ((benchmark_bars[-1].close - benchmark_bars[0].close)
              / benchmark_bars[0].close)
             * 100,
             2,
         )
-        if len(benchmark_bars) >= 2 and benchmark_bars[0].close > 0
-        else None
     )
 
-    stock_return_pct = ((bars[-1].close - bars[0].close) / bars[0].close) * 100
     decision_counts = BacktestDecisionCountsResponse(
         buy=1,
         hold_stock=max(len(bars) - 3, 0),
@@ -513,18 +526,29 @@ def run_single_stock_backtest(
         pause=0,
     )
     turnover_pct = round((decision_counts.buy + decision_counts.sell) * 6.0, 2)
-    cost_drag_pct = _transaction_cost_drag_pct(
+    portfolio_snapshots = _portfolio_equity_snapshots(
         initial_capital=request.initial_capital,
-        first_close=bars[0].close,
-        last_close=bars[-1].close,
+        bars=bars,
         fees_pct=request.fees_pct,
         slippage_pct=request.slippage_pct,
     )
-    total_return_pct = round(stock_return_pct * 0.95 - cost_drag_pct, 2)
+    portfolio_equity_values = [request.initial_capital]
+    portfolio_equity_values.extend(
+        equity for equity, _stock_value, _cash_value in portfolio_snapshots
+    )
+    total_return_pct = round(
+        ((portfolio_equity_values[-1] - request.initial_capital)
+         / request.initial_capital)
+        * 100,
+        2,
+    )
     time_in_cash_pct = round((decision_counts.hold_cash / len(bars)) * 100, 2)
     time_in_stock_pct = round(100 - time_in_cash_pct, 2)
     strategy_metadata = _strategy_metadata(request.strategy_version_id, symbol)
     input_hash = _input_hash(platform_account_id, request)
+    failure_cases = [benchmark_failure] if benchmark_failure else []
+    missing_data_flags = [benchmark_failure] if benchmark_failure else []
+    status = "failed" if benchmark_failure else "completed"
 
     return BacktestResultResponse(
         backtest_id=_backtest_id(platform_account_id, input_hash),
@@ -539,7 +563,7 @@ def run_single_stock_backtest(
         end_date=request.end_date,
         timeframe=request.timeframe,
         adjustment=request.adjustment,
-        status="completed",
+        status=status,
         input_hash=input_hash,
         initial_capital=request.initial_capital,
         total_return_pct=total_return_pct,
@@ -549,21 +573,21 @@ def run_single_stock_backtest(
             request.end_date,
         ),
         benchmark_return_pct=benchmark_return_pct,
-        max_drawdown_pct=_max_drawdown_pct(bars),
+        max_drawdown_pct=_max_drawdown_pct(portfolio_equity_values),
         turnover_pct=turnover_pct,
         time_in_stock_pct=time_in_stock_pct,
         time_in_cash_pct=time_in_cash_pct,
         decision_counts=decision_counts,
         bar_count=len(bars),
-        missing_data_flags=[],
+        missing_data_flags=missing_data_flags,
         request_metadata=request_metadata,
         warnings=["RAW_ALPACA_BARS_NOT_STORED"],
-        started_at=_timestamp(),
-        completed_at=_timestamp(),
+        started_at=started_at,
+        completed_at=_timestamp() if status == "completed" else None,
         universe_symbols=[symbol, "CASH"],
         fees_pct=request.fees_pct,
         slippage_pct=request.slippage_pct,
-        volatility_pct=_volatility_pct(bars),
+        volatility_pct=_volatility_pct(portfolio_equity_values),
         assumptions=[
             "Long-only single-stock versus cash allocation",
             "95% stock allocation and 5% cash allocation",
@@ -577,7 +601,7 @@ def run_single_stock_backtest(
             "The static adapter uses deterministic fixture bars for local and test "
             "execution",
         ],
-        failure_cases=[],
+        failure_cases=failure_cases,
     )
 
 
