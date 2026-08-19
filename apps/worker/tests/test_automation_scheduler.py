@@ -43,6 +43,7 @@ class AutomationSchedulerTests(unittest.TestCase):
                 "schedule": "daily market open",
                 "tick_window": "daily-market-open:2026-05-27",
                 "trigger": "automation_scheduler",
+                "strategy_policy_version": 1,
             },
         )
         self.assertEqual(len(repository.events), 1)
@@ -73,6 +74,49 @@ class AutomationSchedulerTests(unittest.TestCase):
         )
         self.assertEqual(tick.event_payload["tick_window"], "hourly:2026-05-27T14")
 
+    def test_scheduler_blocks_paused_strategy_and_records_reason(self) -> None:
+        deployment = _deployment(
+            deployment_config={
+                "strategy_lifecycle": "paused",
+                "strategy_execution_version_id": "strat-aapl-cash-v1",
+                "strategy_policy_version": 1,
+            }
+        )
+        repository = MemoryAutomationDeploymentRepository([deployment])
+        queue = FakeRedisPushClient()
+
+        self.assertEqual(
+            AutomationScheduler(repository=repository, queue_client=queue)
+            .enqueue_due_ticks(self.now),
+            0,
+        )
+        self.assertEqual(queue.items, [])
+        self.assertEqual(
+            repository.blocked_events[0]["reason"],
+            "STRATEGY_LIFECYCLE_NOT_EXECUTABLE",
+        )
+
+    def test_scheduler_blocks_stale_execution_version(self) -> None:
+        deployment = _deployment(
+            deployment_config={
+                "strategy_lifecycle": "approved",
+                "strategy_execution_version_id": "strat-aapl-cash-policy-v2",
+                "strategy_policy_version": 2,
+            }
+        )
+        repository = MemoryAutomationDeploymentRepository([deployment])
+        queue = FakeRedisPushClient()
+
+        self.assertEqual(
+            AutomationScheduler(repository=repository, queue_client=queue)
+            .enqueue_due_ticks(self.now),
+            0,
+        )
+        self.assertEqual(
+            repository.blocked_events[0]["reason"],
+            "STRATEGY_EXECUTION_VERSION_STALE",
+        )
+
 
 class FakeRedisPushClient:
     def __init__(self) -> None:
@@ -89,6 +133,7 @@ def _deployment(
     environment: str = "paper",
     schedule: str = "daily market open",
     supabase_user_id: str | None = "usr-admin",
+    deployment_config: dict[str, object] | None = None,
 ) -> AutomationDeploymentRecord:
     return AutomationDeploymentRecord(
         id=deployment_id,
@@ -104,5 +149,11 @@ def _deployment(
             "max_daily_notional": 50_000,
             "max_daily_orders": 2,
         },
-        deployment_config={},
+        deployment_config=deployment_config
+        if deployment_config is not None
+        else {
+            "strategy_lifecycle": "approved",
+            "strategy_execution_version_id": "strat-aapl-cash-v1",
+            "strategy_policy_version": 1,
+        },
     )

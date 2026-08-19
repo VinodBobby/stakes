@@ -181,7 +181,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
         self.assertEqual(ctx.exception.detail["code"], "KILL_SWITCH_ACTIVE")
         self.assertEqual(gateway.submitted_orders, {})
 
-    def test_rejects_submit_when_current_preview_is_rejected(self) -> None:
+    def test_submits_when_current_policy_preview_is_approved(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
@@ -193,13 +193,8 @@ class PaperOrderSubmitTests(unittest.TestCase):
             },
         )
 
-        self.assertEqual(response.status_code, 422)
-        body = response.json()
-        self.assertEqual(body["detail"]["code"], "PREVIEW_NOT_APPROVED")
-        self.assertIn(
-            "INSUFFICIENT_CASH_AFTER_BUFFER",
-            body["detail"]["rejection_reasons"],
-        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["strategy_version_id"], "strat-aapl-cash-v1")
 
 
 class PaperOrderReconcileTests(unittest.TestCase):

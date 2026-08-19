@@ -66,6 +66,8 @@ import type {
   SingleStockDecision,
   TwoStockDecision,
   StrategyConfidenceAssessment,
+  StrategyLifecycleStatus,
+  StrategyPolicy,
   StrategyRule,
   StrategyVersion,
   TradeCall,
@@ -309,6 +311,16 @@ type SingleStockBuilderInput = {
   entryMovingAverageDays: number;
   exitMovingAverageDays: number;
   rebalanceDriftThresholdPct: number;
+  thesis: string;
+  cadence: "long_term" | "daily" | "weekly";
+  reviewDate: string | null;
+  targetUnit: "price" | "portfolio_value";
+  targetRangeMin: number | null;
+  targetRangeMax: number | null;
+  sentimentTriggers: string[];
+  conditionTriggers: string[];
+  positionSizePct: number;
+  exitPlan: string[];
 };
 
 type TwoStockBuilderInput = {
@@ -323,6 +335,15 @@ type TwoStockBuilderInput = {
   relativeStrengthLookbackDays: number;
   cashDefenseMovingAverageDays: number;
   rebalanceDriftThresholdPct: number;
+  thesis: string;
+  cadence: "long_term" | "daily" | "weekly";
+  reviewDate: string | null;
+  targetUnit: "price" | "portfolio_value";
+  targetRangeMin: number | null;
+  targetRangeMax: number | null;
+  sentimentTriggers: string[];
+  conditionTriggers: string[];
+  exitPlan: string[];
 };
 
 type Backtest = {
@@ -423,6 +444,8 @@ type AuditEvent = {
   action:
     | "strategy.created"
     | "strategy.validation_completed"
+    | "strategy.lifecycle_changed"
+    | "strategy.policy_revised"
     | "decision.evaluated"
     | "backtest.completed"
     | "confidence.changed"
@@ -900,7 +923,7 @@ const initialStrategies: Strategy[] = [
     name: "AAPL vs Cash Momentum",
     version: "v1",
     strategyType: "single_stock_vs_cash",
-    lifecycle: "validated",
+    lifecycle: "approved",
     source: "AI_GENERATED",
     universeSymbols: ["AAPL", "CASH"],
     cashBufferPct: 5,
@@ -975,7 +998,7 @@ const initialStrategies: Strategy[] = [
     name: "AAPL MSFT Relative Strength",
     version: "v1",
     strategyType: "two_stock_relative_strength_vs_cash",
-    lifecycle: "validated",
+    lifecycle: "approved",
     source: "MANUAL",
     universeSymbols: ["AAPL", "MSFT", "CASH"],
     cashBufferPct: 5,
@@ -1080,7 +1103,7 @@ const initialStrategies: Strategy[] = [
     name: "SPY Cash Defense",
     version: "v2",
     strategyType: "single_stock_vs_cash",
-    lifecycle: "validated",
+    lifecycle: "approved",
     source: "MANUAL",
     universeSymbols: ["SPY", "CASH"],
     cashBufferPct: 10,
@@ -1155,7 +1178,7 @@ const initialStrategies: Strategy[] = [
     name: "QQQ vs Cash Trend",
     version: "v1",
     strategyType: "single_stock_vs_cash",
-    lifecycle: "validated",
+    lifecycle: "approved",
     source: "AI_GENERATED",
     universeSymbols: ["QQQ", "CASH"],
     cashBufferPct: 8,
@@ -2920,6 +2943,7 @@ export default function Home() {
   const [expandedNavigationGroup, setExpandedNavigationGroup] =
     useState<NavigationGroup | null>("Portfolio");
   const [strategies, setStrategies] = useState<Strategy[]>([]);
+  const [strategyPolicies, setStrategyPolicies] = useState<StrategyPolicy[]>([]);
 
   async function loadAccountResources(accountId: string, token?: string | null) {
     setIsAccountDataLoading(true);
@@ -3077,6 +3101,16 @@ export default function Home() {
       setAccountBrokerCredentialsState(brokerCredentialRows);
       setAccountPortfolioSnapshotsState(portfolioSnapshotRows);
       setStrategies(strategyRows as Strategy[]);
+      const policyRows = await Promise.all(
+        strategyRows.map((strategy) =>
+          stakesApi
+            .strategyPolicy(accountId, strategy.strategyId, token)
+            .catch(() => null),
+        ),
+      );
+      setStrategyPolicies(
+        policyRows.filter((policy): policy is StrategyPolicy => policy !== null),
+      );
       setAccountBacktestsState(backtestRows.map(backtestFromApi));
       setAccountTradeCallsState(tradeCallRows);
       setAccountDeploymentsState(
@@ -3119,6 +3153,7 @@ export default function Home() {
       setAccountBrokerCredentialsState([]);
       setAccountPortfolioSnapshotsState([]);
       setStrategies([]);
+      setStrategyPolicies([]);
       setAccountBacktestsState([]);
       setAccountTradeCallsState([]);
       setAccountDeploymentsState([]);
@@ -3411,6 +3446,9 @@ export default function Home() {
   );
   const accountStrategies = strategies.filter(
     (strategy) => strategy.platformAccountId === activeAccount?.id,
+  );
+  const accountStrategyPolicies = strategyPolicies.filter(
+    (policy) => policy.platformAccountId === activeAccount?.id,
   );
   const accountBacktests = accountBacktestsState.filter(
     (backtest) => backtest.platformAccountId === activeAccount?.id,
@@ -3930,6 +3968,15 @@ export default function Home() {
           entryMovingAverageDays: input.entryMovingAverageDays,
           exitMovingAverageDays: input.exitMovingAverageDays,
           rebalanceDriftThresholdPct: input.rebalanceDriftThresholdPct,
+          thesis: input.thesis,
+          cadence: input.cadence,
+          reviewDate: input.reviewDate,
+          targetUnit: input.targetUnit,
+          targetRangeMin: input.targetRangeMin,
+          targetRangeMax: input.targetRangeMax,
+          sentimentTriggers: input.sentimentTriggers,
+          conditionTriggers: input.conditionTriggers,
+          exitPlan: input.exitPlan,
         },
         sessionToken,
       );
@@ -3965,6 +4012,15 @@ export default function Home() {
           relativeStrengthLookbackDays: input.relativeStrengthLookbackDays,
           cashDefenseMovingAverageDays: input.cashDefenseMovingAverageDays,
           rebalanceDriftThresholdPct: input.rebalanceDriftThresholdPct,
+          thesis: input.thesis,
+          cadence: input.cadence,
+          reviewDate: input.reviewDate,
+          targetUnit: input.targetUnit,
+          targetRangeMin: input.targetRangeMin,
+          targetRangeMax: input.targetRangeMax,
+          sentimentTriggers: input.sentimentTriggers,
+          conditionTriggers: input.conditionTriggers,
+          exitPlan: input.exitPlan,
         },
         sessionToken,
       );
@@ -3975,6 +4031,34 @@ export default function Home() {
     } catch (error) {
       setDataError(
         error instanceof Error ? error.message : "Unable to create strategy.",
+      );
+    }
+  }
+
+  async function updateStrategyLifecycle(
+    strategyId: string,
+    lifecycle: StrategyLifecycleStatus,
+  ) {
+    if (!activeAccount) return;
+    try {
+      const updated = await stakesApi.updateStrategyLifecycle(
+        activeAccount.id,
+        strategyId,
+        {
+          lifecycle,
+          reason: `Lifecycle changed to ${lifecycle} from the strategy registry.`,
+          evidence: [],
+        },
+        sessionToken,
+      );
+      setStrategyPolicies((current) =>
+        current.map((policy) =>
+          policy.strategyId === updated.strategyId ? updated : policy,
+        ),
+      );
+    } catch (error) {
+      setDataError(
+        error instanceof Error ? error.message : "Unable to update lifecycle.",
       );
     }
   }
@@ -4663,6 +4747,8 @@ export default function Home() {
                   onCreateSingleStockStrategy={createSingleStockStrategy}
                   onCreateTwoStockStrategy={createTwoStockStrategy}
                   onNavigate={handleNavigate}
+                  onUpdateStrategyLifecycle={updateStrategyLifecycle}
+                  policies={accountStrategyPolicies}
                   strategies={accountStrategies}
                 />
               )}
@@ -8924,12 +9010,19 @@ function StrategyRegistryScreen({
   onCreateSingleStockStrategy,
   onCreateTwoStockStrategy,
   onNavigate,
+  onUpdateStrategyLifecycle,
+  policies,
   strategies,
 }: {
   connectedAccount?: ConnectedAccount;
   onCreateSingleStockStrategy: (input: SingleStockBuilderInput) => void;
   onCreateTwoStockStrategy: (input: TwoStockBuilderInput) => void;
   onNavigate: (screen: ScreenId) => void;
+  onUpdateStrategyLifecycle: (
+    strategyId: string,
+    lifecycle: StrategyLifecycleStatus,
+  ) => void;
+  policies: StrategyPolicy[];
   strategies: Strategy[];
 }) {
   const [singleBuilder, setSingleBuilder] = useState({
@@ -8941,6 +9034,16 @@ function StrategyRegistryScreen({
     entryMovingAverageDays: "50",
     exitMovingAverageDays: "50",
     rebalanceDriftThresholdPct: "5",
+    thesis: "Hold the core position while the trend remains intact.",
+    cadence: "long_term" as const,
+    reviewDate: "2026-12-31",
+    targetUnit: "price" as const,
+    targetRangeMin: "180",
+    targetRangeMax: "220",
+    sentimentTriggers: "thesis_invalidated",
+    conditionTriggers: "price_below_exit_average",
+    positionSizePct: "10",
+    exitPlan: "price_below_moving_average",
   });
   const [twoBuilder, setTwoBuilder] = useState({
     name: "AAPL MSFT Relative Strength",
@@ -8954,13 +9057,40 @@ function StrategyRegistryScreen({
     relativeStrengthLookbackDays: "63",
     cashDefenseMovingAverageDays: "100",
     rebalanceDriftThresholdPct: "5",
+    thesis: "Rotate between the stronger stock while cash defense remains intact.",
+    cadence: "weekly" as const,
+    reviewDate: "2026-12-31",
+    targetUnit: "price" as const,
+    targetRangeMin: "180",
+    targetRangeMax: "220",
+    sentimentTriggers: "relative_strength_invalidated",
+    conditionTriggers: "cash_defense_triggered",
+    exitPlan: "cash_defense_price_below_moving_average",
   });
   const [singleBuilderError, setSingleBuilderError] = useState("");
   const [twoBuilderError, setTwoBuilderError] = useState("");
   const selectedStrategy = strategies[0];
+  const selectedPolicy = selectedStrategy
+    ? policies.find((policy) => policy.strategyId === selectedStrategy.strategyId)
+    : undefined;
   const selectedDecision = selectedStrategy
     ? buildDecisionSummary(selectedStrategy, connectedAccount)
     : undefined;
+  const nextLifecycle: StrategyLifecycleStatus | null = selectedPolicy
+    ? selectedPolicy.lifecycle === "draft"
+      ? "review"
+      : selectedPolicy.lifecycle === "review"
+        ? "approved"
+        : selectedPolicy.lifecycle === "approved"
+          ? "pilot"
+          : selectedPolicy.lifecycle === "pilot"
+            ? "active"
+            : selectedPolicy.lifecycle === "active"
+              ? "paused"
+              : selectedPolicy.lifecycle === "paused"
+                ? "pilot"
+                : null
+    : null;
   const strategyCount = strategies.length;
   const unvalidatedStrategyCount = strategies.filter(
     (strategy) => getStrategyValidationStatus(strategy) !== "validated",
@@ -9124,6 +9254,16 @@ function StrategyRegistryScreen({
       entryMovingAverageDays,
       exitMovingAverageDays,
       rebalanceDriftThresholdPct,
+      thesis: singleBuilder.thesis,
+      cadence: singleBuilder.cadence,
+      reviewDate: singleBuilder.reviewDate || null,
+      targetUnit: singleBuilder.targetUnit,
+      targetRangeMin: Number(singleBuilder.targetRangeMin),
+      targetRangeMax: Number(singleBuilder.targetRangeMax),
+      sentimentTriggers: singleBuilder.sentimentTriggers.split(",").map((value) => value.trim()).filter(Boolean),
+      conditionTriggers: singleBuilder.conditionTriggers.split(",").map((value) => value.trim()).filter(Boolean),
+      positionSizePct: Number(singleBuilder.positionSizePct),
+      exitPlan: singleBuilder.exitPlan.split(",").map((value) => value.trim()).filter(Boolean),
     });
   }
 
@@ -9191,6 +9331,15 @@ function StrategyRegistryScreen({
       relativeStrengthLookbackDays,
       cashDefenseMovingAverageDays,
       rebalanceDriftThresholdPct,
+      thesis: twoBuilder.thesis,
+      cadence: twoBuilder.cadence,
+      reviewDate: twoBuilder.reviewDate || null,
+      targetUnit: twoBuilder.targetUnit,
+      targetRangeMin: Number(twoBuilder.targetRangeMin),
+      targetRangeMax: Number(twoBuilder.targetRangeMax),
+      sentimentTriggers: twoBuilder.sentimentTriggers.split(",").map((value) => value.trim()).filter(Boolean),
+      conditionTriggers: twoBuilder.conditionTriggers.split(",").map((value) => value.trim()).filter(Boolean),
+      exitPlan: twoBuilder.exitPlan.split(",").map((value) => value.trim()).filter(Boolean),
     });
   }
 
@@ -9252,6 +9401,87 @@ function StrategyRegistryScreen({
                 updateSingleBuilder("name", event.target.value)
               }
               value={singleBuilder.name}
+            />
+          </label>
+          <label>
+            <span>Thesis</span>
+            <textarea
+              onChange={(event) => updateSingleBuilder("thesis", event.target.value)}
+              value={singleBuilder.thesis}
+            />
+          </label>
+          <label>
+            <span>Cadence</span>
+            <select
+              onChange={(event) => updateSingleBuilder("cadence", event.target.value)}
+              value={singleBuilder.cadence}
+            >
+              <option value="long_term">Long term</option>
+              <option value="daily">Daily</option>
+              <option value="weekly">Weekly</option>
+            </select>
+          </label>
+          <label>
+            <span>Review date</span>
+            <input
+              type="date"
+              onChange={(event) => updateSingleBuilder("reviewDate", event.target.value)}
+              value={singleBuilder.reviewDate}
+            />
+          </label>
+          <label>
+            <span>Target unit</span>
+            <select
+              onChange={(event) => updateSingleBuilder("targetUnit", event.target.value)}
+              value={singleBuilder.targetUnit}
+            >
+              <option value="price">Share price</option>
+              <option value="portfolio_value">Portfolio value</option>
+            </select>
+          </label>
+          <label>
+            <span>Position size %</span>
+            <input
+              type="number"
+              onChange={(event) => updateSingleBuilder("positionSizePct", event.target.value)}
+              value={singleBuilder.positionSizePct}
+            />
+          </label>
+          <label>
+            <span>Target range min</span>
+            <input
+              type="number"
+              onChange={(event) => updateSingleBuilder("targetRangeMin", event.target.value)}
+              value={singleBuilder.targetRangeMin}
+            />
+          </label>
+          <label>
+            <span>Target range max</span>
+            <input
+              type="number"
+              onChange={(event) => updateSingleBuilder("targetRangeMax", event.target.value)}
+              value={singleBuilder.targetRangeMax}
+            />
+          </label>
+          <label>
+            <span>Exit plan</span>
+            <input
+              onChange={(event) => updateSingleBuilder("exitPlan", event.target.value)}
+              value={singleBuilder.exitPlan}
+            />
+          </label>
+          <label>
+            <span>Sentiment triggers</span>
+            <input
+              onChange={(event) => updateSingleBuilder("sentimentTriggers", event.target.value)}
+              value={singleBuilder.sentimentTriggers}
+            />
+          </label>
+          <label>
+            <span>Condition triggers</span>
+            <input
+              onChange={(event) => updateSingleBuilder("conditionTriggers", event.target.value)}
+              value={singleBuilder.conditionTriggers}
             />
           </label>
           <label>
@@ -9516,6 +9746,34 @@ function StrategyRegistryScreen({
         <section className="surface">
           <h3>Version Definition</h3>
           <dl className="definition-list">
+            {selectedPolicy && (
+              <>
+                <div>
+                  <dt>Policy lifecycle</dt>
+                  <dd>{selectedPolicy.lifecycle}</dd>
+                </div>
+                <div>
+                  <dt>Policy version</dt>
+                  <dd>{selectedPolicy.policyVersion}</dd>
+                </div>
+                <div>
+                  <dt>Position cap</dt>
+                  <dd>
+                    {selectedPolicy.positionSizePct === null
+                      ? "Not set"
+                      : formatPercent(selectedPolicy.positionSizePct)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Target unit</dt>
+                  <dd>{selectedPolicy.target.unit}</dd>
+                </div>
+                <div>
+                  <dt>Exit plan</dt>
+                  <dd>{selectedPolicy.exitPlan.join(" · ") || "Not set"}</dd>
+                </div>
+              </>
+            )}
             <div>
               <dt>Source</dt>
               <dd>{formatSource(selectedStrategy.source)}</dd>
@@ -9563,6 +9821,25 @@ function StrategyRegistryScreen({
               </dd>
             </div>
           </dl>
+          {selectedPolicy && nextLifecycle && (
+            <div className="action-row">
+              <button
+                onClick={() =>
+                  onUpdateStrategyLifecycle(
+                    selectedPolicy.strategyId,
+                    nextLifecycle,
+                  )
+                }
+                type="button"
+              >
+                Move to {nextLifecycle}
+              </button>
+              <span className="body-copy">
+                {selectedPolicy.approvalHistory.length} audit event
+                {selectedPolicy.approvalHistory.length === 1 ? "" : "s"}
+              </span>
+            </div>
+          )}
         </section>
       )}
 
@@ -14855,6 +15132,16 @@ function ResearchManagementScreen({
     entryMovingAverageDays: "50",
     exitMovingAverageDays: "50",
     rebalanceDriftThresholdPct: "5",
+    thesis: "Hold the core position while the trend remains intact.",
+    cadence: "long_term" as const,
+    reviewDate: "2026-12-31",
+    targetUnit: "price" as const,
+    targetRangeMin: "180",
+    targetRangeMax: "220",
+    sentimentTriggers: "thesis_invalidated",
+    conditionTriggers: "price_below_exit_average",
+    positionSizePct: "10",
+    exitPlan: "price_below_moving_average",
   });
   const [twoBuilder, setTwoBuilder] = useState({
     name: "AAPL MSFT Relative Strength",
@@ -14868,6 +15155,15 @@ function ResearchManagementScreen({
     relativeStrengthLookbackDays: "63",
     cashDefenseMovingAverageDays: "100",
     rebalanceDriftThresholdPct: "5",
+    thesis: "Rotate between the stronger stock while cash defense remains intact.",
+    cadence: "weekly" as const,
+    reviewDate: "2026-12-31",
+    targetUnit: "price" as const,
+    targetRangeMin: "180",
+    targetRangeMax: "220",
+    sentimentTriggers: "relative_strength_invalidated",
+    conditionTriggers: "cash_defense_triggered",
+    exitPlan: "cash_defense_price_below_moving_average",
   });
   const [builderError, setBuilderError] = useState("");
   const [activeResearchView, setActiveResearchView] = useState<
@@ -15135,6 +15431,25 @@ function ResearchManagementScreen({
       rebalanceDriftThresholdPct: Number(
         singleBuilder.rebalanceDriftThresholdPct,
       ),
+      thesis: singleBuilder.thesis,
+      cadence: singleBuilder.cadence,
+      reviewDate: singleBuilder.reviewDate || null,
+      targetUnit: singleBuilder.targetUnit,
+      targetRangeMin: Number(singleBuilder.targetRangeMin),
+      targetRangeMax: Number(singleBuilder.targetRangeMax),
+      sentimentTriggers: singleBuilder.sentimentTriggers
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+      conditionTriggers: singleBuilder.conditionTriggers
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+      positionSizePct: Number(singleBuilder.positionSizePct),
+      exitPlan: singleBuilder.exitPlan
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
     });
   }
 
@@ -15195,6 +15510,24 @@ function ResearchManagementScreen({
       rebalanceDriftThresholdPct: Number(
         twoBuilder.rebalanceDriftThresholdPct,
       ),
+      thesis: twoBuilder.thesis,
+      cadence: twoBuilder.cadence,
+      reviewDate: twoBuilder.reviewDate || null,
+      targetUnit: twoBuilder.targetUnit,
+      targetRangeMin: Number(twoBuilder.targetRangeMin),
+      targetRangeMax: Number(twoBuilder.targetRangeMax),
+      sentimentTriggers: twoBuilder.sentimentTriggers
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+      conditionTriggers: twoBuilder.conditionTriggers
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+      exitPlan: twoBuilder.exitPlan
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
     });
   }
 
@@ -15853,6 +16186,16 @@ function StrategyBuilderScreen({
     entryMovingAverageDays: "50",
     exitMovingAverageDays: "50",
     rebalanceDriftThresholdPct: "5",
+    thesis: "Hold the core position while the trend remains intact.",
+    cadence: "long_term" as const,
+    reviewDate: "2026-12-31",
+    targetUnit: "price" as const,
+    targetRangeMin: "180",
+    targetRangeMax: "220",
+    sentimentTriggers: "thesis_invalidated",
+    conditionTriggers: "price_below_exit_average",
+    positionSizePct: "10",
+    exitPlan: "price_below_moving_average",
   });
   const [twoBuilder, setTwoBuilder] = useState({
     name: "AAPL MSFT Relative Strength",
@@ -15866,6 +16209,15 @@ function StrategyBuilderScreen({
     relativeStrengthLookbackDays: "63",
     cashDefenseMovingAverageDays: "100",
     rebalanceDriftThresholdPct: "5",
+    thesis: "Rotate between the stronger stock while cash defense remains intact.",
+    cadence: "weekly" as const,
+    reviewDate: "2026-12-31",
+    targetUnit: "price" as const,
+    targetRangeMin: "180",
+    targetRangeMax: "220",
+    sentimentTriggers: "relative_strength_invalidated",
+    conditionTriggers: "cash_defense_triggered",
+    exitPlan: "cash_defense_price_below_moving_average",
   });
   const [singleBuilderError, setSingleBuilderError] = useState("");
   const [twoBuilderError, setTwoBuilderError] = useState("");
@@ -16068,6 +16420,25 @@ function StrategyBuilderScreen({
       entryMovingAverageDays: singleEntryMovingAverageDays,
       exitMovingAverageDays: singleExitMovingAverageDays,
       rebalanceDriftThresholdPct: singleRebalanceDriftThresholdPct,
+      thesis: singleBuilder.thesis,
+      cadence: singleBuilder.cadence,
+      reviewDate: singleBuilder.reviewDate || null,
+      targetUnit: singleBuilder.targetUnit,
+      targetRangeMin: Number(singleBuilder.targetRangeMin),
+      targetRangeMax: Number(singleBuilder.targetRangeMax),
+      sentimentTriggers: singleBuilder.sentimentTriggers
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+      conditionTriggers: singleBuilder.conditionTriggers
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+      positionSizePct: Number(singleBuilder.positionSizePct),
+      exitPlan: singleBuilder.exitPlan
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
     });
   }
 
@@ -16115,6 +16486,24 @@ function StrategyBuilderScreen({
       relativeStrengthLookbackDays,
       cashDefenseMovingAverageDays,
       rebalanceDriftThresholdPct: twoRebalanceDriftThresholdPct,
+      thesis: twoBuilder.thesis,
+      cadence: twoBuilder.cadence,
+      reviewDate: twoBuilder.reviewDate || null,
+      targetUnit: twoBuilder.targetUnit,
+      targetRangeMin: Number(twoBuilder.targetRangeMin),
+      targetRangeMax: Number(twoBuilder.targetRangeMax),
+      sentimentTriggers: twoBuilder.sentimentTriggers
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+      conditionTriggers: twoBuilder.conditionTriggers
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+      exitPlan: twoBuilder.exitPlan
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
     });
   }
 

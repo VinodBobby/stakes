@@ -109,7 +109,12 @@ from app.prediction_markets import (
     search_prediction_markets,
     update_prediction_market_watchlist_item,
 )
-from app.rbac import Role, require_account_access, require_account_role
+from app.rbac import (
+    Role,
+    require_account_access,
+    require_account_role,
+    roles_for_profile,
+)
 from app.robinhood_crypto import discover_robinhood_crypto_accounts
 from app.schemas import (
     AccountSettingsResponse,
@@ -197,6 +202,10 @@ from app.schemas import (
     SchwabOAuthStartResponse,
     StrategyComparisonItemResponse,
     StrategyConfidenceAssessmentResponse,
+    StrategyLifecycleEventResponse,
+    StrategyLifecycleTransitionRequest,
+    StrategyPolicyResponse,
+    StrategyPolicyRevisionRequest,
     StrategyVersionResponse,
     SupportedStrategySymbolsResponse,
     SupportedStrategySymbolsUpdateRequest,
@@ -218,8 +227,15 @@ from app.schwab import (
 )
 from app.strategies import (
     build_strategy_version,
-    sample_strategy_versions,
     validate_strategy_assets,
+)
+from app.strategy_lifecycle import (
+    get_strategy_policy,
+    list_strategy_policy_events,
+    list_strategy_versions,
+    register_strategy_policy,
+    revise_strategy_policy,
+    transition_strategy_lifecycle,
 )
 from app.supabase_broker_credentials import (
     create_alpaca_broker_credential,
@@ -1262,7 +1278,7 @@ def sync_connected_account(
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def strategies(platform_account_id: str) -> list[StrategyVersionResponse]:
-    return sample_strategy_versions(platform_account_id)
+    return list_strategy_versions(platform_account_id)
 
 
 @app.post(
@@ -1275,7 +1291,79 @@ def create_strategy(
     platform_account_id: str,
     request: CreateStrategyRequest,
 ) -> StrategyVersionResponse:
-    return build_strategy_version(platform_account_id, request)
+    version = build_strategy_version(platform_account_id, request)
+    register_strategy_policy(
+        platform_account_id,
+        version,
+        request,
+        owner_user_id=current_user_profile().user_id,
+    )
+    return version
+
+
+@app.get(
+    "/accounts/{platform_account_id}/strategies/{strategy_id}/policy",
+    response_model=StrategyPolicyResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def strategy_policy(
+    platform_account_id: str,
+    strategy_id: str,
+) -> StrategyPolicyResponse:
+    return get_strategy_policy(platform_account_id, strategy_id)
+
+
+@app.patch(
+    "/accounts/{platform_account_id}/strategies/{strategy_id}/policy",
+    response_model=StrategyPolicyResponse,
+    dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
+)
+def update_strategy_policy(
+    platform_account_id: str,
+    strategy_id: str,
+    request: StrategyPolicyRevisionRequest,
+) -> StrategyPolicyResponse:
+    return revise_strategy_policy(
+        platform_account_id,
+        strategy_id,
+        request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.patch(
+    "/accounts/{platform_account_id}/strategies/{strategy_id}/lifecycle",
+    response_model=StrategyPolicyResponse,
+    dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
+)
+def update_strategy_lifecycle(
+    platform_account_id: str,
+    strategy_id: str,
+    request: StrategyLifecycleTransitionRequest,
+) -> StrategyPolicyResponse:
+    profile = current_user_profile()
+    if request.lifecycle == "approved" and Role.REVIEWER not in roles_for_profile(
+        profile
+    ):
+        raise HTTPException(status_code=403, detail="RBAC_REVIEWER_REQUIRED")
+    return transition_strategy_lifecycle(
+        platform_account_id,
+        strategy_id,
+        request,
+        actor_user_id=profile.user_id,
+    )
+
+
+@app.get(
+    "/accounts/{platform_account_id}/strategies/{strategy_id}/policy/history",
+    response_model=list[StrategyLifecycleEventResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def strategy_policy_history(
+    platform_account_id: str,
+    strategy_id: str,
+) -> list[StrategyLifecycleEventResponse]:
+    return list_strategy_policy_events(platform_account_id, strategy_id)
 
 
 @app.post(
@@ -1737,6 +1825,8 @@ def audit_events(
     action: Literal[
         "strategy.created",
         "strategy.validation_completed",
+        "strategy.lifecycle_changed",
+        "strategy.policy_revised",
         "decision.evaluated",
         "backtest.completed",
         "confidence.changed",

@@ -191,6 +191,18 @@ export const CreateSingleStockStrategyRequestSchema = z.object({
   entryMovingAverageDays: z.number().int().min(2).max(300).default(50),
   exitMovingAverageDays: z.number().int().min(2).max(300).default(50),
   rebalanceDriftThresholdPct: z.number().gt(0).max(50).default(5),
+  thesis: z.string().min(1).max(2000).default("Strategy thesis pending."),
+  cadence: z.enum(["long_term", "daily", "weekly"]).default("long_term"),
+  reviewDate: z.string().max(32).nullable().optional(),
+  targetUnit: z.enum(["price", "portfolio_value"]).default("price"),
+  targetValue: z.number().nonnegative().nullable().optional(),
+  targetRangeMin: z.number().nonnegative().nullable().optional(),
+  targetRangeMax: z.number().nonnegative().nullable().optional(),
+  sentimentTriggers: z.array(z.string()).max(12).default([]),
+  conditionTriggers: z.array(z.string()).max(12).default([]),
+  positionSizePct: z.number().gt(0).max(100).nullable().optional(),
+  exitPlan: z.array(z.string()).max(12).default([]),
+  ownerUserId: z.string().min(1).max(160).nullable().optional(),
 });
 export type CreateSingleStockStrategyRequest = z.infer<
   typeof CreateSingleStockStrategyRequestSchema
@@ -210,6 +222,17 @@ export const CreateTwoStockStrategyRequestSchema = z
     relativeStrengthLookbackDays: z.number().int().min(2).max(300).default(63),
     cashDefenseMovingAverageDays: z.number().int().min(2).max(300).default(100),
     rebalanceDriftThresholdPct: z.number().gt(0).max(50).default(5),
+    thesis: z.string().min(1).max(2000).default("Strategy thesis pending."),
+    cadence: z.enum(["long_term", "daily", "weekly"]).default("long_term"),
+    reviewDate: z.string().max(32).nullable().optional(),
+    targetUnit: z.enum(["price", "portfolio_value"]).default("price"),
+    targetValue: z.number().nonnegative().nullable().optional(),
+    targetRangeMin: z.number().nonnegative().nullable().optional(),
+    targetRangeMax: z.number().nonnegative().nullable().optional(),
+    sentimentTriggers: z.array(z.string()).max(12).default([]),
+    conditionTriggers: z.array(z.string()).max(12).default([]),
+    exitPlan: z.array(z.string()).max(12).default([]),
+    ownerUserId: z.string().min(1).max(160).nullable().optional(),
   })
   .refine(
     (request) => {
@@ -1836,7 +1859,7 @@ export const ConfidenceEvidenceSchema = z.object({
 export type ConfidenceEvidence = z.infer<typeof ConfidenceEvidenceSchema>;
 
 export const StrategyConfidenceAssessmentSchema = z.object({
-  confidenceId: z.string().min(1),
+  confidenceId: z.string().min(1).default("UNKNOWN"),
   platformAccountId: z.string().min(1),
   strategyId: z.string().min(1),
   strategyVersionId: z.string().min(1),
@@ -1860,7 +1883,16 @@ export const SingleStockStrategyVersionSchema = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
   strategyType: z.literal("single_stock_vs_cash"),
-  lifecycle: z.enum(["draft", "validated"]),
+  lifecycle: z.enum([
+    "draft",
+    "review",
+    "approved",
+    "pilot",
+    "active",
+    "paused",
+    "retired",
+    "validated",
+  ]),
   source: z.enum(["AI_GENERATED", "MANUAL"]),
   universeSymbols: z.tuple([z.string().min(1), z.literal("CASH")]),
   cashBufferPct: z.number().min(0).max(100),
@@ -1887,7 +1919,16 @@ export const TwoStockStrategyVersionSchema = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
   strategyType: z.literal("two_stock_relative_strength_vs_cash"),
-  lifecycle: z.enum(["draft", "validated"]),
+  lifecycle: z.enum([
+    "draft",
+    "review",
+    "approved",
+    "pilot",
+    "active",
+    "paused",
+    "retired",
+    "validated",
+  ]),
   source: z.enum(["AI_GENERATED", "MANUAL"]),
   universeSymbols: z.tuple([
     z.string().min(1),
@@ -1918,6 +1959,107 @@ export const StrategyVersionSchema = z.discriminatedUnion("strategyType", [
   TwoStockStrategyVersionSchema,
 ]);
 export type StrategyVersion = z.infer<typeof StrategyVersionSchema>;
+
+export const StrategyLifecycleStatusSchema = z.enum([
+  "draft",
+  "review",
+  "approved",
+  "pilot",
+  "active",
+  "paused",
+  "retired",
+]);
+export type StrategyLifecycleStatus = z.infer<
+  typeof StrategyLifecycleStatusSchema
+>;
+
+export const StrategyPolicySchema = z.object({
+  strategyId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  executionVersionId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  name: z.string().min(1),
+  strategyType: z.enum([
+    "single_stock_vs_cash",
+    "two_stock_relative_strength_vs_cash",
+  ]),
+  lifecycle: StrategyLifecycleStatusSchema,
+  cadence: z.enum(["long_term", "daily", "weekly"]),
+  thesis: z.string().min(1),
+  symbols: z.array(z.string().min(1)).min(1).max(2),
+  target: z.object({
+    unit: z.enum(["price", "portfolio_value"]),
+    value: z.number().nonnegative().nullable(),
+    rangeMin: z.number().nonnegative().nullable(),
+    rangeMax: z.number().nonnegative().nullable(),
+  }),
+  executionRules: z.object({
+    entry: StrategyRuleSchema.nullable(),
+    exit: StrategyRuleSchema.nullable(),
+    rebalance: StrategyRuleSchema,
+    switch: StrategyRuleSchema.nullable(),
+    cashDefense: StrategyRuleSchema.nullable(),
+  }),
+  reviewDate: z.string().nullable(),
+  triggers: z.object({
+    sentiment: z.array(z.string()),
+    conditions: z.array(z.string()),
+  }),
+  positionSizePct: z.number().gt(0).max(100).nullable(),
+  positionSizeBySymbol: z.record(z.string().min(1), z.number().gt(0).max(100)),
+  exitPlan: z.array(z.string()),
+  ownerUserId: z.string().min(1),
+  policyVersion: z.number().int().positive(),
+  approvalHistory: z.array(
+    z.object({
+      eventId: z.string().min(1),
+      platformAccountId: z.string().min(1),
+      strategyId: z.string().min(1),
+      strategyVersionId: z.string().min(1),
+      eventType: z.enum(["created", "lifecycle_changed", "policy_revised"]),
+      fromLifecycle: StrategyLifecycleStatusSchema.nullable(),
+      toLifecycle: StrategyLifecycleStatusSchema,
+      policyVersion: z.number().int().positive(),
+      changedFields: z.array(z.string()),
+      reason: z.string().min(1),
+      evidence: z.array(z.string()),
+      actorUserId: z.string().min(1),
+      createdAt: z.string().datetime(),
+    }),
+  ),
+  versionImmutable: z.boolean(),
+  updatedAt: z.string().datetime(),
+});
+export type StrategyPolicy = z.infer<typeof StrategyPolicySchema>;
+
+export const StrategyPolicyRevisionRequestSchema = z.object({
+  targetUnit: z.enum(["price", "portfolio_value"]).nullable().optional(),
+  targetValue: z.number().nonnegative().nullable().optional(),
+  targetRangeMin: z.number().nonnegative().nullable().optional(),
+  targetRangeMax: z.number().nonnegative().nullable().optional(),
+  exitMovingAverageDays: z.number().int().min(2).max(300).nullable().optional(),
+  cashDefenseMovingAverageDays: z
+    .number()
+    .int()
+    .min(2)
+    .max(300)
+    .nullable()
+    .optional(),
+  exitPlan: z.array(z.string()).max(12).nullable().optional(),
+  reason: z.string().min(1).max(500),
+});
+export type StrategyPolicyRevisionRequest = z.infer<
+  typeof StrategyPolicyRevisionRequestSchema
+>;
+
+export const StrategyLifecycleTransitionRequestSchema = z.object({
+  lifecycle: StrategyLifecycleStatusSchema,
+  reason: z.string().min(1).max(500),
+  evidence: z.array(z.string()).max(12).default([]),
+});
+export type StrategyLifecycleTransitionRequest = z.infer<
+  typeof StrategyLifecycleTransitionRequestSchema
+>;
 
 export const DecisionActionSchema = z.enum([
   "BUY",
@@ -2259,6 +2401,7 @@ export type AutomationDeploymentPaperOrder = z.infer<
 >;
 
 export const CreateAutomationDeploymentRequestSchema = z.object({
+  strategyPolicyVersion: z.number().int().positive().nullable().optional(),
   strategyVersionId: z.string().min(1),
   strategyName: z.string().min(1),
   strategyVersion: z.string().min(1).default("v1"),
@@ -2269,8 +2412,8 @@ export const CreateAutomationDeploymentRequestSchema = z.object({
   schedule: z.string().min(1).default("manual"),
   status: AutomationDeploymentStatusSchema.default("ready"),
   caps: AutomationDeploymentCapsSchema.default({
-    maxNotionalPerOrder: 50_000,
-    maxDailyNotional: 50_000,
+    maxNotionalPerOrder: 20_000,
+    maxDailyNotional: 20_000,
     maxDailyOrders: 1,
   }),
 });
@@ -2282,6 +2425,7 @@ export const AutomationDeploymentSummarySchema = z.object({
   id: z.string().min(1),
   platformAccountId: z.string().min(1),
   strategyVersionId: z.string().min(1),
+  strategyPolicyVersion: z.number().int().positive().nullable().default(null),
   strategyName: z.string().min(1),
   strategyVersion: z.string().min(1),
   connectedAccountName: z.string().min(1),
@@ -2506,7 +2650,18 @@ export const PaperOrderPreviewSchema = z.object({
   platformAccountId: z.string().min(1),
   strategyId: z.string().min(1),
   strategyVersionId: z.string().min(1),
+  strategyPolicyVersion: z.number().int().positive().nullable().optional(),
+  policyTarget: z
+    .object({
+      value: z.number().nonnegative().nullable(),
+      rangeMin: z.number().nonnegative().nullable(),
+      rangeMax: z.number().nonnegative().nullable(),
+    })
+    .nullable()
+    .optional(),
+  policyExitPlan: z.array(z.string()).default([]),
   decisionId: z.string().min(1),
+  confidenceId: z.string().min(1),
   connectedFinancialAccountId: z.string().min(1),
   symbol: z.string().min(1),
   side: OrderPreviewSideSchema.nullable(),
@@ -2586,6 +2741,8 @@ export type PaperOrder = z.infer<typeof PaperOrderSchema>;
 export const AuditEventActionSchema = z.enum([
   "strategy.created",
   "strategy.validation_completed",
+  "strategy.lifecycle_changed",
+  "strategy.policy_revised",
   "decision.evaluated",
   "backtest.completed",
   "confidence.changed",

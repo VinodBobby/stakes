@@ -63,6 +63,9 @@ import type {
   PredictionMarketWatchlistResponse,
   Decision,
   StrategyComparisonItem,
+  StrategyLifecycleTransitionRequest,
+  StrategyPolicy,
+  StrategyPolicyRevisionRequest,
   StrategyVersion,
   TradeCall,
   UpdatePredictionMarketWatchlistItemRequest,
@@ -154,6 +157,7 @@ export type DeploymentSummary = {
   id: string;
   platformAccountId: string;
   strategyVersionId: string;
+  strategyPolicyVersion: number | null;
   strategyName: string;
   strategyVersion: string;
   connectedAccountName: string;
@@ -1005,6 +1009,40 @@ export const stakesApi = {
       token,
       body,
     }),
+  strategyPolicy: (accountId: string, strategyId: string, token?: string | null) =>
+    apiFetch<StrategyPolicy>(
+      `/accounts/${accountId}/strategies/${strategyId}/policy`,
+      { token },
+    ),
+  updateStrategyPolicy: (
+    accountId: string,
+    strategyId: string,
+    body: StrategyPolicyRevisionRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<StrategyPolicy>(
+      `/accounts/${accountId}/strategies/${strategyId}/policy`,
+      { method: "PATCH", token, body },
+    ),
+  updateStrategyLifecycle: (
+    accountId: string,
+    strategyId: string,
+    body: StrategyLifecycleTransitionRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<StrategyPolicy>(
+      `/accounts/${accountId}/strategies/${strategyId}/lifecycle`,
+      { method: "PATCH", token, body },
+    ),
+  strategyPolicyHistory: (
+    accountId: string,
+    strategyId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<StrategyPolicy["approvalHistory"]>(
+      `/accounts/${accountId}/strategies/${strategyId}/policy/history`,
+      { token },
+    ),
   backtests: (accountId: string, token?: string | null) =>
     apiFetch<BacktestResult[]>(`/accounts/${accountId}/backtests`, { token }),
   backtestTrades: (

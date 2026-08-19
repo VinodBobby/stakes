@@ -15,7 +15,6 @@ from app.schemas import (
     TwoStockDecisionResponse,
     TwoStockStrategyVersionResponse,
 )
-from app.strategies import sample_strategy_versions
 
 
 @dataclass(frozen=True)
@@ -30,6 +29,21 @@ class TwoStockDecisionSignal:
     primary_relative_strength_above_secondary: bool = True
     cash_defense_active: bool = False
     risk_checks_passed: bool = True
+
+
+def _policy_exit_signal_enabled(
+    policy_exit_plan: list[str],
+    *,
+    two_stock: bool,
+) -> bool:
+    if not policy_exit_plan:
+        return True
+    expected = (
+        "cash_defense_price_below_moving_average"
+        if two_stock
+        else "price_below_moving_average"
+    )
+    return policy_exit_plan == [expected]
 
 
 def _timestamp() -> str:
@@ -83,6 +97,10 @@ def build_single_stock_decision(
     cash_drift_pct = round(target_cash_allocation_pct - current_cash_allocation_pct, 2)
     risk_reason_codes = _risk_reason_codes(portfolio, decision_signal)
     risk_check_status = "blocked" if risk_reason_codes else "passed"
+    exit_signal_enabled = _policy_exit_signal_enabled(
+        strategy.policy_exit_plan,
+        two_stock=False,
+    )
 
     if risk_reason_codes:
         action = "PAUSE"
@@ -100,7 +118,7 @@ def build_single_stock_decision(
         else:
             action = "HOLD_CASH"
             reason_codes = ["NO_CURRENT_STOCK_POSITION", "ENTRY_SIGNAL_INACTIVE"]
-    elif decision_signal.price_below_exit_moving_average:
+    elif decision_signal.price_below_exit_moving_average and exit_signal_enabled:
         action = "SELL"
         order_intent_allowed = True
         reason_codes = ["EXIT_SIGNAL_ACTIVE", "MOVE_STOCK_TO_CASH"]
@@ -111,7 +129,14 @@ def build_single_stock_decision(
     else:
         action = "HOLD_STOCK"
         order_intent_allowed = False
-        reason_codes = ["POSITION_HELD", "NO_EXIT_SIGNAL", "DRIFT_WITHIN_THRESHOLD"]
+        reason_codes = [
+            "POSITION_HELD",
+            "POLICY_EXIT_PLAN_NOT_ACTIVE"
+            if decision_signal.price_below_exit_moving_average
+            and not exit_signal_enabled
+            else "NO_EXIT_SIGNAL",
+            "DRIFT_WITHIN_THRESHOLD",
+        ]
 
     return SingleStockDecisionResponse(
         decision_id=f"dec-{strategy.strategy_version_id}",
@@ -196,11 +221,15 @@ def build_two_stock_decision(
         SingleStockDecisionSignal(risk_checks_passed=decision_signal.risk_checks_passed),
     )
     risk_check_status = "blocked" if risk_reason_codes else "passed"
+    cash_defense_signal_enabled = _policy_exit_signal_enabled(
+        strategy.policy_exit_plan,
+        two_stock=True,
+    )
 
     if risk_reason_codes:
         action = "PAUSE"
         reason_codes = ["DECISION_BLOCKED", *risk_reason_codes]
-    elif decision_signal.cash_defense_active:
+    elif decision_signal.cash_defense_active and cash_defense_signal_enabled:
         action = "HOLD_CASH"
         reason_codes = ["CASH_DEFENSE_ACTIVE"]
     elif (
@@ -216,9 +245,13 @@ def build_two_stock_decision(
     else:
         action = "HOLD_STOCK"
         reason_codes = [
-            "RELATIVE_STRENGTH_SIGNAL_ACTIVE"
-            if decision_signal.primary_relative_strength_above_secondary
-            else "SECONDARY_RELATIVE_STRENGTH_ACTIVE",
+            "POLICY_EXIT_PLAN_NOT_ACTIVE"
+            if decision_signal.cash_defense_active and not cash_defense_signal_enabled
+            else (
+                "RELATIVE_STRENGTH_SIGNAL_ACTIVE"
+                if decision_signal.primary_relative_strength_above_secondary
+                else "SECONDARY_RELATIVE_STRENGTH_ACTIVE"
+            ),
             "DRIFT_WITHIN_THRESHOLD",
         ]
 
@@ -277,16 +310,13 @@ def sample_single_stock_decision(
     strategy_id: str,
     connected_financial_account_id: str | None = None,
 ) -> SingleStockDecisionResponse:
-    strategy = next(
-        (
-            strategy
-            for strategy in sample_strategy_versions(platform_account_id)
-            if strategy.strategy_id == strategy_id
-        ),
-        None,
+    from app.strategy_lifecycle import (
+        ensure_current_strategy_can_execute,
+        strategy_for_execution,
     )
-    if strategy is None:
-        raise HTTPException(status_code=404, detail="STRATEGY_NOT_FOUND")
+
+    policy = ensure_current_strategy_can_execute(platform_account_id, strategy_id)
+    strategy = strategy_for_execution(policy)
     if strategy.strategy_type != "single_stock_vs_cash":
         raise HTTPException(status_code=422, detail="SINGLE_STOCK_STRATEGY_REQUIRED")
 
@@ -305,16 +335,14 @@ def sample_strategy_decision(
     strategy_id: str,
     connected_financial_account_id: str | None = None,
 ) -> DecisionResponse:
-    strategy = next(
-        (
-            strategy
-            for strategy in sample_strategy_versions(platform_account_id)
-            if strategy.strategy_id == strategy_id
-        ),
-        None,
+    from app.strategy_lifecycle import (
+        ensure_current_strategy_can_execute,
+        strategy_for_execution,
     )
-    if strategy is None:
-        raise HTTPException(status_code=404, detail="STRATEGY_NOT_FOUND")
+
+    strategy = strategy_for_execution(
+        ensure_current_strategy_can_execute(platform_account_id, strategy_id)
+    )
 
     portfolio = get_current_portfolio(
         platform_account_id,

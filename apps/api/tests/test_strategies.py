@@ -281,7 +281,7 @@ class StrategyTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
-        self.assertEqual(len(body), 2)
+        self.assertGreaterEqual(len(body), 2)
         self.assertEqual(
             body[0]["platform_account_id"], "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
         )

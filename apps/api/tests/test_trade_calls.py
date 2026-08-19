@@ -226,7 +226,7 @@ class TradeCallTests(unittest.TestCase):
         self.assertNotIn("final_call", queued)
         self.assertEqual(len(producer.items), 1)
 
-    def test_trade_call_paper_preview_endpoint_creates_prompt_only_preview(
+    def test_trade_call_paper_preview_endpoint_requires_strategy_policy(
         self,
     ) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
@@ -242,28 +242,10 @@ class TradeCallTests(unittest.TestCase):
             f"{created['run_id']}/paper-preview"
         )
 
-        self.assertEqual(preview_response.status_code, 200)
-        preview = preview_response.json()
-        self.assertEqual(preview["symbol"], "NVDA")
-        self.assertEqual(preview["side"], "buy")
-        self.assertEqual(preview["decision_id"], f"dec-{created['run_id']}")
-        self.assertFalse(preview["submitted"])
-
-        audit_response = client.get(
-            f"/accounts/{PLATFORM_ACCOUNT_ID}/audit-events",
-            params={"action": "order_preview.created", "object_type": "order_preview"},
-        )
-
-        self.assertEqual(audit_response.status_code, 200)
-        audit_events = [
-            event
-            for event in audit_response.json()
-            if event["object_id"] == preview["preview_id"]
-        ]
-        self.assertEqual(len(audit_events), 1)
-        self.assertIn(
-            "TRADE_CALL_PAPER_PREVIEW_CREATED",
-            audit_events[0]["reason_codes"],
+        self.assertEqual(preview_response.status_code, 422)
+        self.assertEqual(
+            preview_response.json()["detail"],
+            "TRADE_CALL_STRATEGY_POLICY_REQUIRED",
         )
 
     def test_trade_call_paper_preview_endpoint_rejects_non_actionable_call(

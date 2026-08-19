@@ -6,6 +6,7 @@ from app.consumer import RedisQueueConsumer, default_job_handlers
 from app.job_store import MemoryWorkerJobStore, WorkerJobRecord
 from app.jobs import WorkerJobEnvelope
 from app.kill_switch import KillSwitchActiveError
+from app.strategy_execution_guard import StrategyExecutionBlockedError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 
@@ -608,6 +609,94 @@ class RedisQueueConsumerTests(unittest.TestCase):
         dead_letter = json.loads(client.dead_letters[0][1])
         self.assertEqual(dead_letter["error_type"], "KillSwitchActiveError")
 
+    def test_queued_paper_tick_is_revalidated_after_policy_revocation(self) -> None:
+        handled: list[str] = []
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:paper_execution",
+                    json.dumps(
+                        {
+                            "id": "job-1",
+                            "job_name": "paper_execution",
+                            "request_key": "request-key",
+                            "platform_account_id": "platform-account-id",
+                            "requested_by_user_id": "user-id",
+                            "trace_id": "trace-id",
+                            "payload": {
+                                "automation_deployment_id": "dep-1",
+                                "strategy_version_id": "strat-aapl-cash-v1",
+                                "strategy_policy_version": 1,
+                            },
+                        }
+                    ),
+                )
+            ]
+        )
+        guard = MutableStrategyExecutionGuard()
+        guard.allowed = False
+        store = MemoryWorkerJobStore()
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:paper_execution"],
+            handlers={
+                "paper_execution": lambda envelope: handled.append(envelope.job_id)
+            },
+            poll_timeout_seconds=1,
+            job_store=store,
+            strategy_execution_guard=guard,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(handled, [])
+        self.assertEqual(store.records["request-key"].status, "failed")
+        self.assertEqual(len(client.dead_letters), 1)
+        self.assertEqual(
+            json.loads(client.dead_letters[0][1])["error_type"],
+            "StrategyExecutionBlockedError",
+        )
+
+    def test_paper_execution_fails_closed_without_strategy_guard(self) -> None:
+        handled: list[str] = []
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:paper_execution",
+                    json.dumps(
+                        {
+                            "id": "job-1",
+                            "job_name": "paper_execution",
+                            "request_key": "request-key",
+                            "platform_account_id": "platform-account-id",
+                            "requested_by_user_id": "user-id",
+                            "trace_id": "trace-id",
+                            "payload": {},
+                        }
+                    ),
+                )
+            ]
+        )
+        store = MemoryWorkerJobStore()
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:paper_execution"],
+            handlers={
+                "paper_execution": lambda envelope: handled.append(envelope.job_id)
+            },
+            poll_timeout_seconds=1,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(handled, [])
+        self.assertEqual(store.records["request-key"].status, "failed")
+        self.assertEqual(
+            json.loads(client.dead_letters[0][1])["error_type"],
+            "StrategyExecutionBlockedError",
+        )
+
 
 def test_logger() -> logging.Logger:
     logger = logging.getLogger("worker-consumer-tests")
@@ -624,6 +713,15 @@ def enabled_test_logger() -> logging.Logger:
 class ArmedKillSwitchGuard:
     def ensure_not_armed(self, platform_account_id: str) -> None:
         raise KillSwitchActiveError(platform_account_id)
+
+
+class MutableStrategyExecutionGuard:
+    def __init__(self) -> None:
+        self.allowed = True
+
+    def ensure_allowed(self, _envelope: WorkerJobEnvelope) -> None:
+        if not self.allowed:
+            raise StrategyExecutionBlockedError("STRATEGY_POLICY_VERSION_STALE")
 
 
 class FakeRedisClient:

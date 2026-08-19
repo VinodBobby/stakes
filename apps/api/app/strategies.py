@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import HTTPException
 
@@ -140,6 +142,15 @@ def build_single_stock_strategy_version(
     *,
     asset_gateway: StaticAlpacaAssetGateway | None = None,
     use_configured_symbols: bool = True,
+    lifecycle: Literal[
+        "draft",
+        "review",
+        "approved",
+        "pilot",
+        "active",
+        "paused",
+        "retired",
+    ] = "draft",
 ) -> SingleStockStrategyVersionResponse:
     symbol = normalize_strategy_symbol(request.symbol)
     if request.max_stock_allocation_pct > 100 - request.cash_buffer_pct:
@@ -159,7 +170,7 @@ def build_single_stock_strategy_version(
         name=request.name.strip(),
         version="v1",
         strategy_type="single_stock_vs_cash",
-        lifecycle="validated",
+        lifecycle=lifecycle,
         source=source,
         universe_symbols=[symbol, "CASH"],
         cash_buffer_pct=request.cash_buffer_pct,
@@ -210,6 +221,15 @@ def build_two_stock_strategy_version(
     *,
     asset_gateway: StaticAlpacaAssetGateway | None = None,
     use_configured_symbols: bool = True,
+    lifecycle: Literal[
+        "draft",
+        "review",
+        "approved",
+        "pilot",
+        "active",
+        "paused",
+        "retired",
+    ] = "draft",
 ) -> TwoStockStrategyVersionResponse:
     symbols = [normalize_strategy_symbol(symbol) for symbol in request.symbols]
     if symbols[0] == symbols[1]:
@@ -235,7 +255,7 @@ def build_two_stock_strategy_version(
         name=request.name.strip(),
         version="v1",
         strategy_type="two_stock_relative_strength_vs_cash",
-        lifecycle="validated",
+        lifecycle=lifecycle,
         source=source,
         universe_symbols=[symbols[0], symbols[1], "CASH"],
         cash_buffer_pct=request.cash_buffer_pct,
@@ -296,8 +316,25 @@ def build_strategy_version(
     request: CreateStrategyRequest,
 ) -> StrategyVersionResponse:
     if isinstance(request, CreateTwoStockStrategyRequest):
-        return build_two_stock_strategy_version(platform_account_id, request)
-    return build_single_stock_strategy_version(platform_account_id, request)
+        version = build_two_stock_strategy_version(platform_account_id, request)
+    else:
+        version = build_single_stock_strategy_version(platform_account_id, request)
+    slug = re.sub(r"[^a-z0-9]+", "-", request.name.lower()).strip("-")[:40]
+    strategy_id = f"{version.strategy_id}-{slug or 'strategy'}"
+    strategy_version_id = f"{strategy_id}-v1"
+    return version.model_copy(
+        update={
+            "strategy_id": strategy_id,
+            "strategy_version_id": strategy_version_id,
+            "latest_confidence": version.latest_confidence.model_copy(
+                update={
+                    "strategy_id": strategy_id,
+                    "strategy_version_id": strategy_version_id,
+                    "confidence_id": f"conf-{strategy_version_id}",
+                }
+            ),
+        }
+    )
 
 
 def sample_strategy_versions(
@@ -319,6 +356,7 @@ def sample_strategy_versions(
             ),
             asset_gateway=asset_gateway,
             use_configured_symbols=False,
+            lifecycle="approved",
         ),
         build_two_stock_strategy_version(
             platform_account_id,
@@ -335,5 +373,6 @@ def sample_strategy_versions(
             ),
             asset_gateway=asset_gateway,
             use_configured_symbols=False,
+            lifecycle="approved",
         ),
     ]

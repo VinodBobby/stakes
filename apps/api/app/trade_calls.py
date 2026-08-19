@@ -20,7 +20,6 @@ from app.operations import get_risk_policy
 from app.order_previews import build_paper_order_preview
 from app.portfolio import get_current_portfolio
 from app.schemas import (
-    CreateSingleStockStrategyRequest,
     CreateTradeCallRequest,
     PaperOrderPreviewResponse,
     RiskPolicyResponse,
@@ -37,10 +36,10 @@ from app.schemas import (
     TradeCallVerificationItemResponse,
     TradeCallVerificationResponse,
 )
-from app.strategies import (
-    build_single_stock_strategy_version,
-    normalize_strategy_symbol,
-    validate_asset,
+from app.strategies import normalize_strategy_symbol, validate_asset
+from app.strategy_lifecycle import (
+    ensure_current_strategy_can_execute,
+    strategy_for_execution,
 )
 
 TradeCallFinal = Literal["BUY_CALL", "SELL_CALL", "NO_TRADE", "DATA_REJECTED"]
@@ -474,36 +473,25 @@ def create_trade_call_paper_preview(
     if not _paper_preview_allowed(trade_call):
         raise HTTPException(status_code=422, detail="VERIFIED_ACTIONABLE_CALL_REQUIRED")
 
+    try:
+        policy = ensure_current_strategy_can_execute(
+            platform_account_id,
+            f"strat-{trade_call.ticker.lower()}-cash",
+        )
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise HTTPException(
+                status_code=422,
+                detail="TRADE_CALL_STRATEGY_POLICY_REQUIRED",
+            ) from exc
+        raise
+    strategy = strategy_for_execution(policy)
+    if strategy.strategy_type != "single_stock_vs_cash":
+        raise HTTPException(status_code=422, detail="SINGLE_STOCK_STRATEGY_REQUIRED")
+
     portfolio = get_current_portfolio(
         platform_account_id,
         connected_financial_account_id,
-    )
-    risk_policy = get_risk_policy(platform_account_id)
-    target_stock_allocation_pct = _trade_call_target_stock_allocation_pct(
-        trade_call,
-        risk_policy,
-    )
-    strategy = build_single_stock_strategy_version(
-        platform_account_id,
-        CreateSingleStockStrategyRequest(
-            name=f"{trade_call.ticker} verified trade call",
-            symbol=trade_call.ticker,
-            ai_generated=True,
-            cash_buffer_pct=risk_policy.cash_buffer_pct,
-            max_stock_allocation_pct=max(target_stock_allocation_pct, 1),
-            entry_moving_average_days=50,
-            exit_moving_average_days=50,
-            rebalance_drift_threshold_pct=5,
-        ),
-        use_configured_symbols=False,
-    ).model_copy(
-        update={
-            "target_stock_allocation_pct": target_stock_allocation_pct,
-            "target_cash_allocation_pct": round(
-                100 - target_stock_allocation_pct,
-                2,
-            ),
-        }
     )
     decision = build_single_stock_decision(
         platform_account_id=platform_account_id,
@@ -521,6 +509,7 @@ def create_trade_call_paper_preview(
         strategy=strategy,
         decision=decision,
         portfolio=portfolio,
+        policy=policy,
     )
     _record_trade_call_preview_audit_event(
         trade_call=trade_call,
