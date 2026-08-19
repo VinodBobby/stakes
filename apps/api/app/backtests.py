@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import UTC, date, datetime
+from statistics import pstdev
+from typing import Protocol
 
+import psycopg
 from fastapi import HTTPException
+from psycopg.types.json import Jsonb
 
 from app.alpaca import (
     AlpacaBarRecord,
@@ -12,6 +17,7 @@ from app.alpaca import (
     StaticAlpacaHistoricalBarsGateway,
     validate_tradable_alpaca_asset,
 )
+from app.config import settings
 from app.schemas import (
     BacktestDecisionCountsResponse,
     BacktestEquityCurvePointResponse,
@@ -32,10 +38,182 @@ SAMPLE_BACKTEST_STRATEGIES = {
 }
 
 
+class BacktestRepository(Protocol):
+    def list(self, platform_account_id: str) -> list[BacktestResultResponse]: ...
+
+    def get(
+        self,
+        platform_account_id: str,
+        backtest_id: str,
+    ) -> BacktestResultResponse | None: ...
+
+    def save(self, result: BacktestResultResponse) -> BacktestResultResponse: ...
+
+
+class MemoryBacktestStore:
+    """Immutable in-process backtest evidence for local auth and unit tests."""
+
+    def __init__(self) -> None:
+        self._results: dict[str, BacktestResultResponse] = {}
+
+    def list(self, platform_account_id: str) -> list[BacktestResultResponse]:
+        return [
+            result
+            for result in self._results.values()
+            if result.platform_account_id == platform_account_id
+        ]
+
+    def get(
+        self,
+        platform_account_id: str,
+        backtest_id: str,
+    ) -> BacktestResultResponse | None:
+        result = self._results.get(backtest_id)
+        if result is None or result.platform_account_id != platform_account_id:
+            return None
+        return result
+
+    def save(self, result: BacktestResultResponse) -> BacktestResultResponse:
+        existing = self._results.get(result.backtest_id)
+        if existing is not None:
+            if existing.model_dump(mode="json") != result.model_dump(mode="json"):
+                raise HTTPException(
+                    status_code=409,
+                    detail="BACKTEST_RESULT_IMMUTABLE_CONFLICT",
+                )
+            return existing
+        self._results[result.backtest_id] = result
+        return result
+
+
+class PostgresBacktestStore:
+    """Postgres-backed immutable snapshots using the existing backtest_runs table."""
+
+    def __init__(self, database_url: str) -> None:
+        self.database_url = database_url
+
+    def list(self, platform_account_id: str) -> list[BacktestResultResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select metrics
+                    from backtest_runs
+                    where platform_account_id = %s
+                    order by created_at, id
+                    """,
+                    (platform_account_id,),
+                )
+                rows = cursor.fetchall()
+        return [BacktestResultResponse.model_validate(row[0]) for row in rows]
+
+    def get(
+        self,
+        platform_account_id: str,
+        backtest_id: str,
+    ) -> BacktestResultResponse | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select metrics
+                    from backtest_runs
+                    where id = %s and platform_account_id = %s
+                    """,
+                    (backtest_id, platform_account_id),
+                )
+                row = cursor.fetchone()
+        return BacktestResultResponse.model_validate(row[0]) if row else None
+
+    def save(self, result: BacktestResultResponse) -> BacktestResultResponse:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into backtest_runs (
+                      id,
+                      platform_account_id,
+                      supabase_user_id,
+                      supabase_profile_id,
+                      connected_broker_account_id,
+                      broker_credential_id,
+                      credential_source,
+                      strategy_version_id,
+                      engine,
+                      status,
+                      started_at,
+                      completed_at,
+                      metrics,
+                      error_message
+                    )
+                    values (
+                      %(id)s,
+                      %(platform_account_id)s,
+                      null,
+                      null,
+                      null,
+                      null,
+                      'none',
+                      %(strategy_version_id)s,
+                      'static_alpaca',
+                      %(status)s,
+                      %(started_at)s,
+                      %(completed_at)s,
+                      %(metrics)s,
+                      %(error_message)s
+                    )
+                    on conflict (id) do nothing
+                    """,
+                    _backtest_row(result),
+                )
+                if cursor.rowcount == 0:
+                    cursor.execute(
+                        "select metrics from backtest_runs where id = %s",
+                        (result.backtest_id,),
+                    )
+                    row = cursor.fetchone()
+                    if row is None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="BACKTEST_RESULT_IMMUTABLE_CONFLICT",
+                        )
+                    existing = BacktestResultResponse.model_validate(row[0])
+                    if existing.model_dump(mode="json") != result.model_dump(
+                        mode="json"
+                    ):
+                        raise HTTPException(
+                            status_code=409,
+                            detail="BACKTEST_RESULT_IMMUTABLE_CONFLICT",
+                        )
+                    return existing
+        return result
+
+    def _connect(self) -> psycopg.Connection:
+        return psycopg.connect(self.database_url, connect_timeout=2)
+
+
+_memory_store = MemoryBacktestStore()
+_postgres_store: PostgresBacktestStore | None = None
+
+
+def default_backtest_store() -> BacktestRepository:
+    if settings.backtest_store == "memory":
+        return _memory_store
+    if settings.backtest_store != "postgres":
+        raise RuntimeError("STAKES_BACKTEST_STORE must be memory or postgres")
+
+    global _postgres_store
+    if _postgres_store is None:
+        _postgres_store = PostgresBacktestStore(settings.database_url)
+    return _postgres_store
+
+
+def reset_backtest_store() -> None:
+    _memory_store._results.clear()
+
+
 def _timestamp() -> str:
-    return datetime(2026, 5, 13, 15, 25, tzinfo=UTC).isoformat().replace(
-        "+00:00", "Z"
-    )
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _parse_date(value: str) -> date:
@@ -56,6 +234,8 @@ def _input_hash(platform_account_id: str, request: CreateBacktestRequest) -> str
         "initial_capital": request.initial_capital,
         "timeframe": request.timeframe,
         "adjustment": request.adjustment,
+        "fees_pct": request.fees_pct,
+        "slippage_pct": request.slippage_pct,
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
@@ -71,12 +251,18 @@ def _strategy_metadata(strategy_version_id: str, symbol: str) -> dict[str, str]:
     )
 
 
-def _max_drawdown_pct(bars: list[AlpacaBarRecord]) -> float:
-    peak = bars[0].close
+def _backtest_id(platform_account_id: str, input_hash: str) -> str:
+    return f"bt-{platform_account_id[:8]}-{input_hash[:32]}"
+
+
+def _max_drawdown_pct(equity_values: list[float]) -> float:
+    if not equity_values:
+        return 0
+    peak = equity_values[0]
     max_drawdown = 0.0
-    for bar in bars:
-        peak = max(peak, bar.close)
-        drawdown = ((bar.close - peak) / peak) * 100
+    for equity in equity_values:
+        peak = max(peak, equity)
+        drawdown = ((equity - peak) / peak) * 100
         max_drawdown = min(max_drawdown, drawdown)
     return round(max_drawdown, 2)
 
@@ -94,7 +280,207 @@ def _annualized_return_pct(
 ) -> float:
     days = max((_parse_date(end_date) - _parse_date(start_date)).days, 1)
     years = days / 365.25
+    if total_return_pct <= -100:
+        return -100.0
     return round(((1 + total_return_pct / 100) ** (1 / years) - 1) * 100, 2)
+
+
+def _volatility_pct(equity_values: list[float]) -> float:
+    returns = [
+        (current - previous) / previous
+        for previous, current in zip(equity_values, equity_values[1:], strict=False)
+        if previous > 0
+    ]
+    return round(pstdev(returns) * math.sqrt(252) * 100, 2) if returns else 0
+
+
+def _portfolio_trade_notionals(
+    *,
+    initial_capital: float,
+    bars: list[AlpacaBarRecord],
+    stock_allocation_pct: float = 95,
+    entry_index: int = 0,
+    exit_index: int | None = None,
+) -> tuple[float, float, float]:
+    resolved_exit_index = len(bars) - 1 if exit_index is None else exit_index
+    stock_notional = round(initial_capital * stock_allocation_pct / 100, 2)
+    quantity = round(stock_notional / bars[entry_index].close, 6)
+    exit_notional = round(quantity * bars[resolved_exit_index].close, 2)
+    return stock_notional, quantity, exit_notional
+
+
+def _primary_prices_are_invalid(bars: list[AlpacaBarRecord]) -> bool:
+    return any(not math.isfinite(bar.close) or bar.close <= 0 for bar in bars)
+
+
+def _turnover_pct(
+    *,
+    initial_capital: float,
+    bars: list[AlpacaBarRecord],
+    stock_allocation_pct: float = 95,
+    entry_index: int = 0,
+    exit_index: int | None = None,
+) -> float:
+    entry_notional, _quantity, exit_notional = _portfolio_trade_notionals(
+        initial_capital=initial_capital,
+        bars=bars,
+        stock_allocation_pct=stock_allocation_pct,
+        entry_index=entry_index,
+        exit_index=exit_index,
+    )
+    return round((entry_notional + exit_notional) / initial_capital * 100, 2)
+
+
+def _portfolio_equity_snapshots(
+    *,
+    initial_capital: float,
+    bars: list[AlpacaBarRecord],
+    fees_pct: float,
+    slippage_pct: float,
+    stock_allocation_pct: float = 95,
+    entry_index: int = 0,
+    exit_index: int | None = None,
+) -> list[tuple[float, float, float]]:
+    resolved_exit_index = len(bars) - 1 if exit_index is None else exit_index
+    stock_notional, quantity, _exit_notional = _portfolio_trade_notionals(
+        initial_capital=initial_capital,
+        bars=bars,
+        stock_allocation_pct=stock_allocation_pct,
+        entry_index=entry_index,
+        exit_index=resolved_exit_index,
+    )
+    cost_rate = (fees_pct + slippage_pct) / 100
+    entry_cost = round(stock_notional * cost_rate, 2)
+    cash_balance = round(initial_capital, 2)
+    snapshots: list[tuple[float, float, float]] = []
+
+    for index, bar in enumerate(bars):
+        if index < entry_index:
+            stock_market_value = 0
+            cash_value = cash_balance
+        elif index == entry_index:
+            cash_balance = round(initial_capital - stock_notional - entry_cost, 2)
+            stock_market_value = round(quantity * bar.close, 2)
+            cash_value = cash_balance
+        elif index < resolved_exit_index:
+            stock_market_value = round(quantity * bar.close, 2)
+            cash_value = cash_balance
+        elif index == resolved_exit_index:
+            stock_market_value = 0
+            cash_balance = round(
+                cash_balance
+                + quantity * bar.close
+                - quantity * bar.close * cost_rate,
+                2,
+            )
+            cash_value = cash_balance
+        else:
+            stock_market_value = 0
+            cash_value = cash_balance
+        snapshots.append(
+            (round(stock_market_value + cash_value, 2), stock_market_value, cash_value)
+        )
+
+    return snapshots
+
+
+def _strategy_trade_indices(
+    bars: list[AlpacaBarRecord],
+    strategy_definition: dict[str, object],
+) -> tuple[int, int]:
+    if not strategy_definition:
+        return 0, len(bars) - 1
+
+    closes = [bar.close for bar in bars]
+
+    def moving_average(index: int, days: int) -> float:
+        window_start = max(0, index - max(days, 1) + 1)
+        window = closes[window_start : index + 1]
+        return sum(window) / len(window)
+
+    entry_days = int(strategy_definition.get("entry_moving_average_days") or 1)
+    exit_days = int(strategy_definition.get("exit_moving_average_days") or 1)
+    entry_index = next(
+        (
+            index
+            for index, bar in enumerate(bars)
+            if bar.close >= moving_average(index, entry_days)
+        ),
+        0,
+    )
+    exit_index = next(
+        (
+            index
+            for index in range(entry_index + 1, len(bars))
+            if bars[index].close < moving_average(index, exit_days)
+        ),
+        len(bars) - 1,
+    )
+    resolved_exit_index = min(
+        max(exit_index, entry_index + 1),
+        len(bars) - 1,
+    )
+    return entry_index, resolved_exit_index
+
+
+def _decision_counts(
+    *,
+    bars: list[AlpacaBarRecord],
+    strategy_definition: dict[str, object],
+) -> tuple[BacktestDecisionCountsResponse, int, int]:
+    if not strategy_definition:
+        return (
+            BacktestDecisionCountsResponse(
+                buy=1,
+                hold_stock=max(len(bars) - 3, 0),
+                sell=1,
+                hold_cash=1,
+                rebalance=0,
+                pause=0,
+            ),
+            0,
+            len(bars) - 1,
+        )
+
+    entry_index, exit_index = _strategy_trade_indices(bars, strategy_definition)
+    hold_stock = max(exit_index - entry_index - 1, 0)
+    hold_cash = max(len(bars) - hold_stock - 2, 0)
+    return (
+        BacktestDecisionCountsResponse(
+            buy=1,
+            hold_stock=hold_stock,
+            sell=1,
+            hold_cash=hold_cash,
+            rebalance=0,
+            pause=0,
+        ),
+        entry_index,
+        exit_index,
+    )
+
+
+def _backtest_row(result: BacktestResultResponse) -> dict[str, object]:
+    status = {
+        "queued": "queued",
+        "running": "running",
+        "completed": "succeeded",
+        "failed": "failed",
+        "cancelled": "canceled",
+    }[result.status]
+    return {
+        "id": result.backtest_id,
+        "platform_account_id": result.platform_account_id,
+        "strategy_version_id": result.strategy_version_id,
+        "status": status,
+        "started_at": datetime.fromisoformat(result.started_at.replace("Z", "+00:00")),
+        "completed_at": (
+            datetime.fromisoformat(result.completed_at.replace("Z", "+00:00"))
+            if result.completed_at
+            else None
+        ),
+        "metrics": Jsonb(result.model_dump(mode="json")),
+        "error_message": ";".join(result.failure_cases) or None,
+    }
 
 
 def _bars_for_backtest(
@@ -120,14 +506,27 @@ def build_backtest_trades(
     *,
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
 ) -> list[BacktestTradeResponse]:
+    if "PRIMARY_PRICES_INVALID" in result.failure_cases:
+        return []
     bars = _bars_for_backtest(result, gateway=gateway)
-    first_bar = bars[0]
-    last_bar = bars[-1]
-    stock_notional = round(result.initial_capital * 0.95, 2)
-    quantity = round(stock_notional / first_bar.close, 6)
-    starting_cash = round(result.initial_capital - stock_notional, 2)
-    exit_notional = round(quantity * last_bar.close, 2)
-    ending_cash = round(starting_cash + exit_notional, 2)
+    entry_index, exit_index = _strategy_trade_indices(
+        bars,
+        result.strategy_definition,
+    )
+    first_bar = bars[entry_index]
+    last_bar = bars[exit_index]
+    stock_notional, quantity, exit_notional = _portfolio_trade_notionals(
+        initial_capital=result.initial_capital,
+        bars=bars,
+        stock_allocation_pct=result.target_stock_allocation_pct,
+        entry_index=entry_index,
+        exit_index=exit_index,
+    )
+    cost_rate = (result.fees_pct + result.slippage_pct) / 100
+    entry_cost = round(stock_notional * cost_rate, 2)
+    starting_cash = round(result.initial_capital - stock_notional - entry_cost, 2)
+    exit_cost = round(exit_notional * cost_rate, 2)
+    ending_cash = round(starting_cash + exit_notional - exit_cost, 2)
 
     return [
         BacktestTradeResponse(
@@ -142,8 +541,11 @@ def build_backtest_trades(
             price=first_bar.close,
             notional=stock_notional,
             cash_balance_after=starting_cash,
-            stock_allocation_after_pct=95,
-            cash_allocation_after_pct=5,
+            stock_allocation_after_pct=result.target_stock_allocation_pct,
+            cash_allocation_after_pct=round(
+                100 - result.target_stock_allocation_pct,
+                2,
+            ),
             decision_action="BUY",
             reason_codes=["ENTRY_SIGNAL_ACTIVE", "TARGET_STOCK_ALLOCATION_SET"],
             executed_at=first_bar.timestamp,
@@ -174,22 +576,28 @@ def build_backtest_equity_curve(
     *,
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
 ) -> list[BacktestEquityCurvePointResponse]:
+    if "PRIMARY_PRICES_INVALID" in result.failure_cases:
+        return []
     bars = _bars_for_backtest(result, gateway=gateway)
-    stock_notional = round(result.initial_capital * 0.95, 2)
-    quantity = stock_notional / bars[0].close
-    cash_balance = round(result.initial_capital - stock_notional, 2)
+    entry_index, exit_index = _strategy_trade_indices(
+        bars,
+        result.strategy_definition,
+    )
+    snapshots = _portfolio_equity_snapshots(
+        initial_capital=result.initial_capital,
+        bars=bars,
+        fees_pct=result.fees_pct,
+        slippage_pct=result.slippage_pct,
+        stock_allocation_pct=result.target_stock_allocation_pct,
+        entry_index=entry_index,
+        exit_index=exit_index,
+    )
     peak_equity = result.initial_capital
     curve: list[BacktestEquityCurvePointResponse] = []
 
-    for index, bar in enumerate(bars):
-        is_last_bar = index == len(bars) - 1
-        stock_market_value = 0 if is_last_bar else round(quantity * bar.close, 2)
-        cash_value = (
-            round(cash_balance + quantity * bar.close, 2)
-            if is_last_bar
-            else cash_balance
-        )
-        equity = round(stock_market_value + cash_value, 2)
+    for bar, (equity, stock_market_value, cash_value) in zip(
+        bars, snapshots, strict=True
+    ):
         peak_equity = max(peak_equity, equity)
         drawdown_pct = round(((equity - peak_equity) / peak_equity) * 100, 2)
 
@@ -216,7 +624,11 @@ def run_single_stock_backtest(
     *,
     asset_gateway: StaticAlpacaAssetGateway | None = None,
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
+    strategy_id: str | None = None,
+    strategy_name: str | None = None,
+    strategy_definition: dict[str, object] | None = None,
 ) -> BacktestResultResponse:
+    started_at = _timestamp()
     start = _parse_date(request.start_date)
     end = _parse_date(request.end_date)
     if start >= end:
@@ -240,23 +652,132 @@ def run_single_stock_backtest(
     )
     if len(bars) < 2:
         raise HTTPException(status_code=422, detail="BACKTEST_BARS_INSUFFICIENT")
-
-    stock_return_pct = ((bars[-1].close - bars[0].close) / bars[0].close) * 100
-    total_return_pct = round(stock_return_pct * 0.95, 2)
-    decision_counts = BacktestDecisionCountsResponse(
-        buy=1,
-        hold_stock=max(len(bars) - 3, 0),
-        sell=1,
-        hold_cash=1,
-        rebalance=0,
-        pause=0,
+    primary_failure = (
+        "PRIMARY_PRICES_INVALID" if _primary_prices_are_invalid(bars) else None
     )
-    time_in_cash_pct = round((decision_counts.hold_cash / len(bars)) * 100, 2)
-    time_in_stock_pct = round(100 - time_in_cash_pct, 2)
-    strategy_metadata = _strategy_metadata(request.strategy_version_id, symbol)
+    active_strategy_definition = strategy_definition or {}
+    if (
+        active_strategy_definition
+        and active_strategy_definition.get("strategy_version_id")
+        not in (None, request.strategy_version_id)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="BACKTEST_STRATEGY_DEFINITION_MISMATCH",
+        )
+    target_stock_allocation_pct = float(
+        active_strategy_definition.get("target_stock_allocation_pct", 95)
+    )
+    if not 0 <= target_stock_allocation_pct <= 100:
+        raise HTTPException(
+            status_code=422,
+            detail="BACKTEST_STRATEGY_ALLOCATION_INVALID",
+        )
+    benchmark_bars, _benchmark_metadata = adapter.fetch_bars(
+        symbol=benchmark_symbol,
+        start_date=request.start_date,
+        end_date=request.end_date,
+        timeframe=request.timeframe,
+        adjustment=request.adjustment,
+    )
+    benchmark_failure: str | None = None
+    if len(benchmark_bars) < 2:
+        benchmark_failure = "BENCHMARK_BARS_INSUFFICIENT"
+    elif any(not math.isfinite(bar.close) or bar.close <= 0 for bar in benchmark_bars):
+        benchmark_failure = "BENCHMARK_PRICES_INVALID"
+    elif {bar.timestamp for bar in bars} - {
+        bar.timestamp for bar in benchmark_bars
+    }:
+        benchmark_failure = "BENCHMARK_COVERAGE_INCOMPLETE"
+    benchmark_return_pct = (
+        None
+        if benchmark_failure
+        else round(
+            ((benchmark_bars[-1].close - benchmark_bars[0].close)
+             / benchmark_bars[0].close)
+            * 100,
+            2,
+        )
+    )
+
+    if primary_failure:
+        decision_counts = BacktestDecisionCountsResponse(
+            buy=0,
+            hold_stock=0,
+            sell=0,
+            hold_cash=len(bars),
+            rebalance=0,
+            pause=0,
+        )
+        entry_index = 0
+        exit_index = len(bars) - 1
+        turnover_pct = 0.0
+        portfolio_equity_values = [request.initial_capital]
+        total_return_pct = 0.0
+        non_positive_equity = False
+        time_in_cash_pct = 100.0
+        time_in_stock_pct = 0.0
+    else:
+        decision_counts, entry_index, exit_index = _decision_counts(
+            bars=bars,
+            strategy_definition=active_strategy_definition,
+        )
+        turnover_pct = _turnover_pct(
+            initial_capital=request.initial_capital,
+            bars=bars,
+            stock_allocation_pct=target_stock_allocation_pct,
+            entry_index=entry_index,
+            exit_index=exit_index,
+        )
+        portfolio_snapshots = _portfolio_equity_snapshots(
+            initial_capital=request.initial_capital,
+            bars=bars,
+            fees_pct=request.fees_pct,
+            slippage_pct=request.slippage_pct,
+            stock_allocation_pct=target_stock_allocation_pct,
+            entry_index=entry_index,
+            exit_index=exit_index,
+        )
+        portfolio_equity_values = [request.initial_capital]
+        portfolio_equity_values.extend(
+            equity for equity, _stock_value, _cash_value in portfolio_snapshots
+        )
+        total_return_pct = round(
+            ((portfolio_equity_values[-1] - request.initial_capital)
+             / request.initial_capital)
+            * 100,
+            2,
+        )
+        non_positive_equity = any(equity <= 0 for equity in portfolio_equity_values)
+        time_in_cash_pct = round((decision_counts.hold_cash / len(bars)) * 100, 2)
+        time_in_stock_pct = round(100 - time_in_cash_pct, 2)
+    strategy_metadata = (
+        {
+            "strategy_id": strategy_id,
+            "strategy_name": strategy_name or f"{symbol} vs Cash",
+        }
+        if strategy_id is not None
+        else _strategy_metadata(request.strategy_version_id, symbol)
+    )
+    input_hash = _input_hash(platform_account_id, request)
+    failure_cases = [
+        failure for failure in (primary_failure, benchmark_failure) if failure
+    ]
+    if non_positive_equity:
+        failure_cases.append("PORTFOLIO_EQUITY_NON_POSITIVE")
+    missing_data_flags = [
+        failure for failure in (primary_failure, benchmark_failure) if failure
+    ]
+    status = "failed" if failure_cases else "completed"
+    entry_moving_average_days = active_strategy_definition.get(
+        "entry_moving_average_days"
+    )
+    exit_moving_average_days = active_strategy_definition.get(
+        "exit_moving_average_days"
+    )
 
     return BacktestResultResponse(
-        backtest_id=f"bt-{request.strategy_version_id}-{symbol.lower()}",
+        backtest_id=_backtest_id(platform_account_id, input_hash),
         platform_account_id=platform_account_id,
         strategy_id=strategy_metadata["strategy_id"],
         strategy_version_id=request.strategy_version_id,
@@ -268,32 +789,66 @@ def run_single_stock_backtest(
         end_date=request.end_date,
         timeframe=request.timeframe,
         adjustment=request.adjustment,
-        status="completed",
-        input_hash=_input_hash(platform_account_id, request),
+        status=status,
+        input_hash=input_hash,
         initial_capital=request.initial_capital,
         total_return_pct=total_return_pct,
-        annualized_return_pct=_annualized_return_pct(
-            total_return_pct,
-            request.start_date,
-            request.end_date,
+        annualized_return_pct=(
+            _annualized_return_pct(
+                total_return_pct,
+                request.start_date,
+                request.end_date,
+            )
+            if not non_positive_equity
+            else -100.0
         ),
-        max_drawdown_pct=_max_drawdown_pct(bars),
-        turnover_pct=round((decision_counts.buy + decision_counts.sell) * 6.0, 2),
+        benchmark_return_pct=benchmark_return_pct,
+        max_drawdown_pct=_max_drawdown_pct(portfolio_equity_values),
+        turnover_pct=turnover_pct,
         time_in_stock_pct=time_in_stock_pct,
         time_in_cash_pct=time_in_cash_pct,
         decision_counts=decision_counts,
         bar_count=len(bars),
-        missing_data_flags=[],
+        missing_data_flags=missing_data_flags,
         request_metadata=request_metadata,
         warnings=["RAW_ALPACA_BARS_NOT_STORED"],
-        started_at=_timestamp(),
-        completed_at=_timestamp(),
+        started_at=started_at,
+        completed_at=_timestamp() if status == "completed" else None,
+        universe_symbols=[symbol, "CASH"],
+        target_stock_allocation_pct=target_stock_allocation_pct,
+        strategy_definition=active_strategy_definition,
+        fees_pct=request.fees_pct,
+        slippage_pct=request.slippage_pct,
+        volatility_pct=_volatility_pct(portfolio_equity_values),
+        assumptions=[
+            "Long-only single-stock versus cash allocation",
+            f"{target_stock_allocation_pct:g}% stock allocation and "
+            f"{100 - target_stock_allocation_pct:g}% cash allocation",
+            "No margin, shorting, or options",
+            *(
+                [
+                    f"Entry moving average: {entry_moving_average_days} bars",
+                    f"Exit moving average: {exit_moving_average_days} bars",
+                ]
+                if entry_moving_average_days and exit_moving_average_days
+                else []
+            ),
+            f"Fees applied at {request.fees_pct:g}% per 100% turnover",
+            f"Slippage applied at {request.slippage_pct:g}% per 100% turnover",
+        ],
+        limitations=[
+            "Raw historical bars are not persisted; request metadata and input hash "
+            "are retained",
+            "The static adapter uses deterministic fixture bars for local and test "
+            "execution",
+        ],
+        failure_cases=failure_cases,
     )
 
 
 def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResponse]:
     asset_gateway = StaticAlpacaAssetGateway()
-    return [
+    results = [
         run_single_stock_backtest(
             platform_account_id,
             CreateBacktestRequest(
@@ -319,16 +874,79 @@ def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResp
             asset_gateway=asset_gateway,
         )
     ]
+    return [
+        result.model_copy(
+            update={
+                "backtest_id": (
+                    f"bt-{result.strategy_version_id}-{result.symbol.lower()}"
+                )
+            }
+        )
+        for result in results
+    ]
+
+
+def persist_backtest_result(
+    result: BacktestResultResponse,
+    *,
+    store: BacktestRepository | None = None,
+) -> BacktestResultResponse:
+    return (store or default_backtest_store()).save(result)
+
+
+def list_backtest_results(
+    platform_account_id: str,
+    *,
+    store: BacktestRepository | None = None,
+) -> list[BacktestResultResponse]:
+    results = {
+        result.input_hash: result
+        for result in sample_backtest_results(platform_account_id)
+    }
+    for result in (store or default_backtest_store()).list(platform_account_id):
+        # A persisted result is the immutable source of truth for its input.
+        # Keep non-overlapping read-only demo fixtures available for comparison
+        # views, but never let one hide stored evidence.
+        results[result.input_hash] = result
+    return list(results.values())
+
+
+def list_persisted_backtest_results(
+    platform_account_id: str,
+    *,
+    store: BacktestRepository | None = None,
+) -> list[BacktestResultResponse]:
+    return (store or default_backtest_store()).list(platform_account_id)
 
 
 def get_backtest_result(
     platform_account_id: str,
     backtest_id: str,
 ) -> BacktestResultResponse:
+    persisted = _get_persisted_backtest_result(platform_account_id, backtest_id)
+    if persisted is not None:
+        return persisted
     for result in sample_backtest_results(platform_account_id):
         if result.backtest_id == backtest_id:
             return result
     raise HTTPException(status_code=404, detail="BACKTEST_NOT_FOUND")
+
+
+def get_persisted_backtest_result(
+    platform_account_id: str,
+    backtest_id: str,
+) -> BacktestResultResponse:
+    result = _get_persisted_backtest_result(platform_account_id, backtest_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="BACKTEST_NOT_FOUND")
+    return result
+
+
+def _get_persisted_backtest_result(
+    platform_account_id: str,
+    backtest_id: str,
+) -> BacktestResultResponse | None:
+    return default_backtest_store().get(platform_account_id, backtest_id)
 
 
 def get_backtest_trades(

@@ -18,8 +18,9 @@ from app.backtests import (
     get_backtest_equity_curve,
     get_backtest_result,
     get_backtest_trades,
+    list_backtest_results,
+    persist_backtest_result,
     run_single_stock_backtest,
-    sample_backtest_results,
 )
 from app.broker_integrations import list_broker_integration_setups
 from app.comparisons import compare_strategies
@@ -230,12 +231,14 @@ from app.strategies import (
     validate_strategy_assets,
 )
 from app.strategy_lifecycle import (
+    backtest_strategy_definition,
     get_strategy_policy,
     list_strategy_policy_events,
     list_strategy_versions,
     register_strategy_policy,
     revise_strategy_policy,
     transition_strategy_lifecycle,
+    validate_backtest_strategy,
 )
 from app.supabase_broker_credentials import (
     create_alpaca_broker_credential,
@@ -1388,7 +1391,19 @@ def create_backtest(
     platform_account_id: str,
     request: CreateBacktestRequest,
 ) -> BacktestResultResponse:
-    return run_single_stock_backtest(platform_account_id, request)
+    policy = validate_backtest_strategy(
+        platform_account_id,
+        request.strategy_version_id,
+        request.symbol,
+    )
+    result = run_single_stock_backtest(
+        platform_account_id,
+        request,
+        strategy_id=policy.strategy_id,
+        strategy_name=policy.name,
+        strategy_definition=backtest_strategy_definition(policy),
+    )
+    return persist_backtest_result(result)
 
 
 @app.get(
@@ -1397,7 +1412,7 @@ def create_backtest(
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def backtests(platform_account_id: str) -> list[BacktestResultResponse]:
-    return sample_backtest_results(platform_account_id)
+    return list_backtest_results(platform_account_id)
 
 
 @app.post(

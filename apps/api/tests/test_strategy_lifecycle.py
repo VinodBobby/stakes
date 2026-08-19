@@ -1,7 +1,15 @@
 import unittest
 
+from app.alpaca import AlpacaBarRecord, StaticAlpacaHistoricalBarsGateway
 from app.audit_events import reset_audit_event_store
+from app.backtests import (
+    persist_backtest_result,
+    reset_backtest_store,
+    run_single_stock_backtest,
+)
+from app.config import settings
 from app.main import app
+from app.schemas import CreateBacktestRequest
 from app.strategy_lifecycle import (
     _record_event,
     default_strategy_policy_repository,
@@ -16,12 +24,19 @@ ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
 
 class StrategyLifecycleTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.original_backtest_store = settings.backtest_store
+        settings.backtest_store = "memory"
         reset_strategy_policy_repository()
         reset_audit_event_store()
+        reset_backtest_store()
         self.client = TestClient(
             app,
             headers={"Authorization": "Bearer local-test-token"},
         )
+
+    def tearDown(self) -> None:
+        reset_backtest_store()
+        settings.backtest_store = self.original_backtest_store
 
     def _create_strategy(self) -> dict[str, object]:
         response = self.client.post(
@@ -48,6 +63,27 @@ class StrategyLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 201)
         return response.json()
+
+    def _create_backtest(self, strategy: dict[str, object]) -> str:
+        strategy_id = str(strategy["strategy_id"])
+        strategy_version_id = str(
+            strategy.get("execution_version_id")
+            or strategy.get("strategy_version_id")
+            or f"{strategy_id}-v1"
+        )
+        response = self.client.post(
+            f"/accounts/{ACCOUNT_ID}/backtests",
+            json={
+                "strategy_version_id": strategy_version_id,
+                "symbol": "AAPL",
+                "start_date": "2021-01-01",
+                "end_date": "2025-12-31",
+                "initial_capital": 100000,
+                "benchmark_symbol": "SPY",
+            },
+        )
+        self.assertEqual(response.status_code, 201)
+        return str(response.json()["backtest_id"])
 
     def test_strategy_policy_has_explicit_lifecycle_and_scope(self) -> None:
         strategy = self._create_strategy()
@@ -83,6 +119,7 @@ class StrategyLifecycleTests(unittest.TestCase):
     def test_execution_is_blocked_until_review_and_approval(self) -> None:
         strategy = self._create_strategy()
         strategy_id = strategy["strategy_id"]
+        backtest_id = self._create_backtest(strategy)
 
         response = self.client.post(
             f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/order-preview"
@@ -128,7 +165,7 @@ class StrategyLifecycleTests(unittest.TestCase):
             json={
                 "lifecycle": "approved",
                 "reason": "Reviewer approved the evidence",
-                "evidence": ["backtest-001", "manual-review-001"],
+                "evidence": [backtest_id, "manual-review-001"],
             },
         )
         self.assertEqual(approved.status_code, 200)
@@ -143,9 +180,141 @@ class StrategyLifecycleTests(unittest.TestCase):
             preview.json()["projected_allocation"]["target_allocation_pct"], 8
         )
 
+    def test_failed_backtest_cannot_approve_strategy(self) -> None:
+        strategy = self._create_strategy()
+        failed_result = run_single_stock_backtest(
+            ACCOUNT_ID,
+            CreateBacktestRequest(
+                strategy_version_id=f"{strategy['strategy_id']}-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        ).model_copy(
+            update={
+                "backtest_id": "bt-failed-lifecycle-approval",
+                "status": "failed",
+                "completed_at": None,
+                "failure_cases": ["BACKTEST_ENGINE_ERROR"],
+            }
+        )
+        persist_backtest_result(failed_result)
+        strategy_id = strategy["strategy_id"]
+        self.client.patch(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle",
+            json={"lifecycle": "review", "reason": "Submit for review"},
+        )
+
+        response = self.client.patch(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle",
+            json={
+                "lifecycle": "approved",
+                "reason": "Approve failed evidence",
+                "evidence": [failed_result.backtest_id],
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"]["code"],
+            "BACKTEST_APPROVAL_EVIDENCE_REQUIRED",
+        )
+
+    def test_backtest_evidence_must_match_strategy_definition(self) -> None:
+        strategy = self._create_strategy()
+        result = run_single_stock_backtest(
+            ACCOUNT_ID,
+            CreateBacktestRequest(
+                strategy_version_id=f"{strategy['strategy_id']}-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        ).model_copy(
+            update={
+                "backtest_id": "bt-mismatched-strategy-definition",
+                "symbol": "MSFT",
+                "universe_symbols": ["MSFT", "CASH"],
+            }
+        )
+        persist_backtest_result(result)
+        strategy_id = str(strategy["strategy_id"])
+        self.client.patch(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle",
+            json={"lifecycle": "review", "reason": "Submit evidence"},
+        )
+
+        response = self.client.patch(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle",
+            json={
+                "lifecycle": "approved",
+                "reason": "Approve mismatched evidence",
+                "evidence": [result.backtest_id],
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"]["code"],
+            "BACKTEST_APPROVAL_EVIDENCE_REQUIRED",
+        )
+
+    def test_incomplete_benchmark_cannot_approve_strategy(self) -> None:
+        strategy = self._create_strategy()
+        strategy_version_id = f"{strategy['strategy_id']}-v1"
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 105),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                ],
+            }
+        )
+        incomplete_result = run_single_stock_backtest(
+            ACCOUNT_ID,
+            CreateBacktestRequest(
+                strategy_version_id=strategy_version_id,
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-04",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+        persist_backtest_result(incomplete_result)
+        strategy_id = strategy["strategy_id"]
+        self.client.patch(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle",
+            json={"lifecycle": "review", "reason": "Submit incomplete evidence"},
+        )
+
+        response = self.client.patch(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle",
+            json={
+                "lifecycle": "approved",
+                "reason": "Approve incomplete benchmark evidence",
+                "evidence": [incomplete_result.backtest_id],
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"]["code"],
+            "BACKTEST_APPROVAL_EVIDENCE_REQUIRED",
+        )
+
     def test_target_and_exit_revisions_create_auditable_review_version(self) -> None:
         strategy = self._create_strategy()
         strategy_id = strategy["strategy_id"]
+        backtest_id = self._create_backtest(strategy)
 
         self.client.patch(
             f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle",
@@ -153,7 +322,11 @@ class StrategyLifecycleTests(unittest.TestCase):
         )
         self.client.patch(
             f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle",
-            json={"lifecycle": "approved", "reason": "Approved"},
+            json={
+                "lifecycle": "approved",
+                "reason": "Approved",
+                "evidence": [backtest_id],
+            },
         )
 
         revised = self.client.patch(
@@ -314,6 +487,7 @@ class StrategyLifecycleTests(unittest.TestCase):
     def test_running_deployment_requires_exact_policy_version(self) -> None:
         strategy = self._create_strategy()
         strategy_id = strategy["strategy_id"]
+        backtest_id = self._create_backtest(strategy)
         lifecycle_url = (
             f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle"
         )
@@ -323,7 +497,11 @@ class StrategyLifecycleTests(unittest.TestCase):
         )
         self.client.patch(
             lifecycle_url,
-            json={"lifecycle": "approved", "reason": "Approved"},
+            json={
+                "lifecycle": "approved",
+                "reason": "Approved",
+                "evidence": [backtest_id],
+            },
         )
         revised = self.client.patch(
             f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/policy",
@@ -334,9 +512,14 @@ class StrategyLifecycleTests(unittest.TestCase):
             },
         )
         self.assertEqual(revised.status_code, 200)
+        revised_backtest_id = self._create_backtest(revised.json())
         self.client.patch(
             lifecycle_url,
-            json={"lifecycle": "approved", "reason": "Re-approved"},
+            json={
+                "lifecycle": "approved",
+                "reason": "Re-approved",
+                "evidence": [revised_backtest_id],
+            },
         )
 
         stale = self.client.post(

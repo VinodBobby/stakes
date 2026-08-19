@@ -16,7 +16,7 @@ from app.alpaca import (
     validate_tradable_alpaca_asset,
 )
 from app.audit_events import list_audit_events
-from app.backtests import sample_backtest_results
+from app.backtests import list_backtest_results
 from app.config import settings
 from app.identity import get_platform_account
 from app.kill_switch import KILL_SWITCH_REASON_CODE
@@ -43,6 +43,7 @@ from app.schemas import (
 )
 from app.strategy_lifecycle import (
     ensure_strategy_can_execute,
+    require_persisted_backtest_for_execution,
     strategy_id_from_version_id,
 )
 
@@ -729,6 +730,10 @@ def create_automation_deployment(
             strategy_version_id=request.strategy_version_id,
             policy_version=request.strategy_policy_version,
         )
+        require_persisted_backtest_for_execution(
+            platform_account_id=platform_account_id,
+            strategy_version_id=policy.execution_version_id,
+        )
         risk_policy = get_risk_policy(platform_account_id, store=store)
         portfolio = get_current_portfolio(platform_account_id)
         single_position_limit = (
@@ -881,7 +886,7 @@ def list_risk_checks(
 def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResponse]:
     get_platform_account(platform_account_id)
     snapshot = get_current_portfolio(platform_account_id)
-    backtests = sample_backtest_results(platform_account_id)
+    backtests = list_backtest_results(platform_account_id)
     audits = list_audit_events(platform_account_id)
     requests: list[ProviderRequestResponse] = []
 

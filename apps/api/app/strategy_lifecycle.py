@@ -14,6 +14,7 @@ from app.audit_events import _audit_event_row, _build_audit_event, record_audit_
 from app.config import settings
 from app.schemas import (
     AuditEventResponse,
+    BacktestResultResponse,
     CreateStrategyRequest,
     StrategyExecutionRulesResponse,
     StrategyLifecycleEventResponse,
@@ -904,6 +905,75 @@ def strategy_id_from_version_id(strategy_version_id: str) -> str:
     return normalized.rsplit("-v", maxsplit=1)[0]
 
 
+def validate_backtest_strategy(
+    platform_account_id: str,
+    strategy_version_id: str,
+    symbol: str,
+    *,
+    repository: StrategyPolicyRepository | None = None,
+) -> StrategyPolicyResponse:
+    """Require a backtest to use the current stored single-stock policy."""
+    strategy_id = strategy_id_from_version_id(strategy_version_id)
+    policy = get_strategy_policy(
+        platform_account_id,
+        strategy_id,
+        repository=repository,
+    )
+    normalized_symbol = symbol.strip().upper()
+    if policy.execution_version_id != strategy_version_id:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "STRATEGY_VERSION_MISMATCH",
+                "expected": policy.execution_version_id,
+                "received": strategy_version_id,
+            },
+        )
+    if policy.strategy_type != "single_stock_vs_cash":
+        raise HTTPException(
+            status_code=422,
+            detail="BACKTEST_STRATEGY_TYPE_UNSUPPORTED",
+        )
+    if policy.symbols != [normalized_symbol]:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "BACKTEST_SYMBOL_MISMATCH",
+                "expected": policy.symbols,
+                "received": normalized_symbol,
+            },
+        )
+    return policy
+
+
+def backtest_strategy_definition(
+    policy: StrategyPolicyResponse,
+) -> dict[str, object]:
+    entry_rule = policy.execution_rules.entry
+    exit_rule = policy.execution_rules.exit
+    rebalance_rule = policy.execution_rules.rebalance
+    return {
+        "strategy_id": policy.strategy_id,
+        "strategy_version_id": policy.execution_version_id,
+        "strategy_type": policy.strategy_type,
+        "symbols": list(policy.symbols),
+        "execution_rules_applied": True,
+        "position_size_by_symbol": dict(policy.position_size_by_symbol),
+        "target_stock_allocation_pct": policy.position_size_by_symbol[
+            policy.symbols[0]
+        ],
+        "entry_moving_average_days": (
+            entry_rule.moving_average_days if entry_rule else None
+        ),
+        "exit_moving_average_days": (
+            exit_rule.moving_average_days if exit_rule else None
+        ),
+        "rebalance_drift_threshold_pct": (
+            rebalance_rule.drift_threshold_pct if rebalance_rule else None
+        ),
+    }
+
+
 def strategy_for_execution(
     policy: StrategyPolicyResponse,
 ) -> StrategyVersionResponse:
@@ -1089,6 +1159,12 @@ def transition_strategy_lifecycle(
         )
     if target == "approved" and current != "review":
         raise HTTPException(status_code=422, detail="STRATEGY_REVIEW_REQUIRED")
+    if target == "approved":
+        _require_backtest_approval_evidence(
+            platform_account_id=platform_account_id,
+            strategy_version_id=policy.execution_version_id,
+            evidence=request.evidence,
+        )
     if target in APPROVED_LIFECYCLES:
         _enforce_policy_risk_limits(policy)
     event = _record_event(
@@ -1111,6 +1187,63 @@ def transition_strategy_lifecycle(
     )
     _save_event(repository=active_repository, policy=updated, event=event)
     return updated
+
+
+def _require_backtest_approval_evidence(
+    *,
+    platform_account_id: str,
+    strategy_version_id: str,
+    evidence: list[str],
+) -> None:
+    from app.backtests import get_persisted_backtest_result
+
+    for evidence_id in evidence:
+        try:
+            result = get_persisted_backtest_result(platform_account_id, evidence_id)
+        except HTTPException:
+            continue
+        if (
+            _backtest_matches_strategy_policy(
+                platform_account_id=platform_account_id,
+                strategy_version_id=strategy_version_id,
+                result=result,
+            )
+            and result.status == "completed"
+            and result.completed_at is not None
+            and not result.missing_data_flags
+            and not result.failure_cases
+        ):
+            return
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "code": "BACKTEST_APPROVAL_EVIDENCE_REQUIRED",
+            "strategy_version_id": strategy_version_id,
+        },
+    )
+
+
+def _backtest_matches_strategy_policy(
+    *,
+    platform_account_id: str,
+    strategy_version_id: str,
+    result: BacktestResultResponse,
+) -> bool:
+    try:
+        policy = get_strategy_policy(
+            platform_account_id,
+            strategy_id_from_version_id(strategy_version_id),
+        )
+    except HTTPException:
+        return False
+    return (
+        policy.execution_version_id == strategy_version_id
+        and policy.strategy_type == result.strategy_type
+        and policy.strategy_id == result.strategy_id
+        and policy.symbols == [result.symbol]
+        and result.universe_symbols == [result.symbol, "CASH"]
+        and result.strategy_definition == backtest_strategy_definition(policy)
+    )
 
 
 def revise_strategy_policy(
@@ -1335,6 +1468,35 @@ def ensure_strategy_can_execute(
             },
         )
     return policy
+
+
+def require_persisted_backtest_for_execution(
+    *,
+    platform_account_id: str,
+    strategy_version_id: str,
+) -> None:
+    from app.backtests import list_persisted_backtest_results
+
+    for result in list_persisted_backtest_results(platform_account_id):
+        if (
+            _backtest_matches_strategy_policy(
+                platform_account_id=platform_account_id,
+                strategy_version_id=strategy_version_id,
+                result=result,
+            )
+            and result.status == "completed"
+            and result.completed_at is not None
+            and not result.missing_data_flags
+            and not result.failure_cases
+        ):
+            return
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "code": "BACKTEST_APPROVAL_EVIDENCE_REQUIRED",
+            "strategy_version_id": strategy_version_id,
+        },
+    )
 
 
 def ensure_current_strategy_can_execute(

@@ -1,17 +1,25 @@
 import unittest
+from datetime import UTC, datetime, timedelta
 
-from app.alpaca import StaticAlpacaHistoricalBarsGateway
+from app.alpaca import AlpacaBarRecord, StaticAlpacaHistoricalBarsGateway
 from app.backtests import (
+    MemoryBacktestStore,
     build_backtest_equity_curve,
     build_backtest_trades,
+    list_backtest_results,
+    persist_backtest_result,
     run_single_stock_backtest,
 )
 from app.main import app
 from app.schemas import CreateBacktestRequest
+from app.strategy_lifecycle import backtest_strategy_definition, get_strategy_policy
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 
 class BacktestTests(unittest.TestCase):
+    platform_account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
     def test_run_single_stock_backtest_returns_summary_only(self) -> None:
         result = run_single_stock_backtest(
             "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
@@ -40,6 +48,347 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(result.warnings, ["RAW_ALPACA_BARS_NOT_STORED"])
         self.assertEqual(len(result.input_hash), 64)
         self.assertNotIn("secret", result.model_dump_json().lower())
+
+    def test_backtest_captures_approval_evidence_inputs(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+                fees_pct=0.1,
+                slippage_pct=0.2,
+            ),
+        )
+
+        self.assertEqual(result.universe_symbols, ["AAPL", "CASH"])
+        self.assertEqual(result.fees_pct, 0.1)
+        self.assertEqual(result.slippage_pct, 0.2)
+        self.assertGreaterEqual(result.volatility_pct, 0)
+        self.assertTrue(result.assumptions)
+        self.assertTrue(result.limitations)
+        self.assertEqual(result.failure_cases, [])
+
+    def test_stored_strategy_definition_controls_backtest_allocation(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            strategy_definition={
+                "strategy_version_id": "strat-aapl-cash-v1",
+                "target_stock_allocation_pct": 8,
+                "entry_moving_average_days": 2,
+                "exit_moving_average_days": 2,
+            },
+        )
+
+        trades = build_backtest_trades(result)
+
+        self.assertEqual(result.target_stock_allocation_pct, 8)
+        self.assertEqual(result.strategy_definition["target_stock_allocation_pct"], 8)
+        self.assertEqual(trades[0].notional, 8000)
+        self.assertEqual(trades[0].stock_allocation_after_pct, 8)
+        default_result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        self.assertLess(result.turnover_pct, default_result.turnover_pct)
+
+    def test_system_policy_applies_stored_moving_average_rules(self) -> None:
+        policy = get_strategy_policy(self.platform_account_id, "strat-aapl-cash")
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 90),
+                    AlpacaBarRecord("AAPL", "2024-01-04T21:00:00Z", 95),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-03T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-04T21:00:00Z", 100),
+                ],
+            }
+        )
+
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id=policy.execution_version_id,
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-05",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+            strategy_id=policy.strategy_id,
+            strategy_name=policy.name,
+            strategy_definition=backtest_strategy_definition(policy),
+        )
+
+        trades = build_backtest_trades(result, gateway=gateway)
+
+        self.assertTrue(result.strategy_definition["execution_rules_applied"])
+        self.assertEqual(trades[1].executed_at, "2024-01-03T21:00:00Z")
+
+    def test_list_prefers_persisted_result_over_matching_demo_fixture(self) -> None:
+        store = MemoryBacktestStore()
+        persisted_result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        ).model_copy(update={"backtest_id": "bt-persisted-aapl-cash-v1"})
+        persist_backtest_result(persisted_result, store=store)
+
+        results = list_backtest_results(self.platform_account_id, store=store)
+
+        matching_results = [
+            result
+            for result in results
+            if result.input_hash == persisted_result.input_hash
+        ]
+        self.assertEqual(len(matching_results), 1)
+        self.assertEqual(matching_results[0].backtest_id, persisted_result.backtest_id)
+
+    def test_incomplete_benchmark_is_failed_and_flagged(self) -> None:
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 105),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                ],
+            }
+        )
+
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-04",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.completed_at, None)
+        self.assertEqual(result.missing_data_flags, ["BENCHMARK_BARS_INSUFFICIENT"])
+        self.assertEqual(result.failure_cases, ["BENCHMARK_BARS_INSUFFICIENT"])
+
+    def test_invalid_primary_prices_are_failed_without_trade_calculation(self) -> None:
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 0),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 105),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-03T21:00:00Z", 101),
+                ],
+            }
+        )
+
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-04",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+
+        self.assertEqual(result.status, "failed")
+        self.assertIsNone(result.completed_at)
+        self.assertEqual(result.failure_cases, ["PRIMARY_PRICES_INVALID"])
+        self.assertEqual(result.missing_data_flags, ["PRIMARY_PRICES_INVALID"])
+        self.assertEqual(build_backtest_trades(result, gateway=gateway), [])
+        self.assertEqual(build_backtest_equity_curve(result, gateway=gateway), [])
+
+    def test_benchmark_must_cover_every_primary_bar(self) -> None:
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 105),
+                    AlpacaBarRecord("AAPL", "2024-01-04T21:00:00Z", 110),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-04T21:00:00Z", 101),
+                ],
+            }
+        )
+
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-05",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+
+        self.assertEqual(result.status, "failed")
+        self.assertIsNone(result.completed_at)
+        self.assertEqual(
+            result.missing_data_flags,
+            ["BENCHMARK_COVERAGE_INCOMPLETE"],
+        )
+        self.assertEqual(result.failure_cases, ["BENCHMARK_COVERAGE_INCOMPLETE"])
+
+    def test_non_positive_equity_is_a_failed_backtest(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+                fees_pct=100,
+                slippage_pct=100,
+            ),
+        )
+
+        self.assertEqual(result.status, "failed")
+        self.assertIsNone(result.completed_at)
+        self.assertEqual(result.annualized_return_pct, -100)
+        self.assertIn("PORTFOLIO_EQUITY_NON_POSITIVE", result.failure_cases)
+
+    def test_risk_metrics_use_strategy_portfolio_equity(self) -> None:
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 80),
+                    AlpacaBarRecord("AAPL", "2024-01-04T21:00:00Z", 120),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-03T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-04T21:00:00Z", 100),
+                ],
+            }
+        )
+
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-05",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+
+        self.assertEqual(result.max_drawdown_pct, -19.0)
+        self.assertEqual(result.volatility_pct, 439.75)
+
+    def test_backtest_timestamps_are_generated_at_runtime(self) -> None:
+        before = datetime.now(UTC) - timedelta(seconds=1)
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        after = datetime.now(UTC) + timedelta(seconds=1)
+        started_at = datetime.fromisoformat(result.started_at.replace("Z", "+00:00"))
+        completed_at = datetime.fromisoformat(
+            result.completed_at.replace("Z", "+00:00")
+        )
+
+        self.assertGreaterEqual(started_at, before)
+        self.assertLessEqual(completed_at, after)
+        self.assertLessEqual(started_at, completed_at)
+
+    def test_persisted_backtest_result_is_immutable(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        store = MemoryBacktestStore()
+        persist_backtest_result(result, store=store)
+
+        with self.assertRaises(HTTPException) as context:
+            persist_backtest_result(
+                result.model_copy(update={"fees_pct": 0.1}),
+                store=store,
+            )
+
+        self.assertEqual(context.exception.status_code, 409)
+
+    def test_backtest_ids_are_unique_per_account_and_input(self) -> None:
+        request = CreateBacktestRequest(
+            strategy_version_id="strat-aapl-cash-v1",
+            symbol="AAPL",
+            start_date="2021-01-01",
+            end_date="2025-12-31",
+            initial_capital=100000,
+            benchmark_symbol="SPY",
+        )
+        account_result = run_single_stock_backtest(self.platform_account_id, request)
+        alternate_input = run_single_stock_backtest(
+            "another-account",
+            request.model_copy(update={"fees_pct": 0.1}),
+        )
+
+        self.assertNotEqual(account_result.backtest_id, alternate_input.backtest_id)
+        self.assertNotEqual(account_result.input_hash, alternate_input.input_hash)
 
     def test_create_backtest_endpoint(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
@@ -70,6 +419,27 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(
             body["request_metadata"]["request_id"],
             "alpaca-bars-paper-aapl-1day-all-20210101-20251231",
+        )
+
+    def test_create_backtest_requires_policy_symbol(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.post(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/backtests",
+            json={
+                "strategy_version_id": "strat-aapl-cash-v1",
+                "symbol": "MSFT",
+                "start_date": "2021-01-01",
+                "end_date": "2025-12-31",
+                "initial_capital": 100000,
+                "benchmark_symbol": "SPY",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"]["code"],
+            "BACKTEST_SYMBOL_MISMATCH",
         )
 
     def test_lists_and_reads_backtest_results(self) -> None:

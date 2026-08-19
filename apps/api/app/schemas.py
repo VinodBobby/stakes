@@ -1854,6 +1854,8 @@ class CreateBacktestRequest(BaseModel):
     benchmark_symbol: str = Field(default="SPY", min_length=1, max_length=10)
     timeframe: Literal["1Day", "1Hour"] = "1Day"
     adjustment: Literal["raw", "split", "dividend", "all"] = "all"
+    fees_pct: float = Field(default=0, ge=0, le=100)
+    slippage_pct: float = Field(default=0, ge=0, le=100)
 
 
 class BacktestDecisionCountsResponse(BaseModel):
@@ -1883,6 +1885,7 @@ class BacktestResultResponse(BaseModel):
     initial_capital: float
     total_return_pct: float
     annualized_return_pct: float
+    benchmark_return_pct: float | None = None
     max_drawdown_pct: float
     turnover_pct: float
     time_in_stock_pct: float
@@ -1894,6 +1897,15 @@ class BacktestResultResponse(BaseModel):
     warnings: list[str]
     started_at: str
     completed_at: str | None
+    universe_symbols: list[str] = Field(default_factory=list)
+    target_stock_allocation_pct: float = Field(default=95, ge=0, le=100)
+    strategy_definition: dict[str, object] = Field(default_factory=dict)
+    fees_pct: float = Field(default=0, ge=0, le=100)
+    slippage_pct: float = Field(default=0, ge=0, le=100)
+    volatility_pct: float = 0
+    assumptions: list[str] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+    failure_cases: list[str] = Field(default_factory=list)
 
 
 class BacktestTradeResponse(BaseModel):
@@ -1963,6 +1975,7 @@ class CreateEvaluationScorecardRequest(BaseModel):
 
 class EvaluationGateResponse(BaseModel):
     section: Literal[
+        "backtest_evidence",
         "backtest_quality",
         "risk_policy",
         "turnover_cost",

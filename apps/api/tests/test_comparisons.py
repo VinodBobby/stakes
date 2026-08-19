@@ -1,11 +1,18 @@
 import unittest
 
+from app.backtests import reset_backtest_store
 from app.comparisons import compare_strategies
 from app.main import app
 from fastapi.testclient import TestClient
 
 
 class StrategyComparisonTests(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_backtest_store()
+
+    def tearDown(self) -> None:
+        reset_backtest_store()
+
     def test_compares_strategy_summaries_with_confidence(self) -> None:
         results = compare_strategies("6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1")
 

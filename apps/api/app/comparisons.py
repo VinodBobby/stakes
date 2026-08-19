@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from app.backtests import sample_backtest_results
+from app.backtests import list_backtest_results
 from app.confidence import latest_strategy_confidence
 from app.schemas import BacktestResultResponse, StrategyComparisonItemResponse
 
@@ -69,7 +69,7 @@ def compare_strategies(
 ) -> list[StrategyComparisonItemResponse]:
     items = [
         _comparison_item(platform_account_id, backtest)
-        for backtest in sample_backtest_results(platform_account_id)
+        for backtest in list_backtest_results(platform_account_id)
     ]
 
     if status is not None:
