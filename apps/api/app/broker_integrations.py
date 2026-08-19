@@ -11,7 +11,10 @@ def list_broker_integration_setups() -> list[BrokerIntegrationSetupResponse]:
         BrokerIntegrationSetupResponse(
             provider="alpaca",
             label="Alpaca",
-            trading_scope="Paper and live US equities through Alpaca Trading API.",
+            trading_scope=(
+                "Paper US equities through Alpaca Trading API; live credentials "
+                "may be stored and validated, but live execution remains disabled."
+            ),
             supported_environments=["paper", "live"],
             supported_asset_classes=["us_equity"],
             capabilities=[
@@ -47,7 +50,13 @@ def list_broker_integration_setups() -> list[BrokerIntegrationSetupResponse]:
                 "Choose the matching environment before saving credentials.",
                 "Validate the account before using it for execution workflows.",
             ],
-            limitations=[],
+            limitations=[
+                (
+                    "Live order submission, status and fills, cancel, and replace "
+                    "are not enabled in Stakes."
+                ),
+                "Paper validation is not approval for a live pilot.",
+            ],
         ),
         BrokerIntegrationSetupResponse(
             provider="schwab",
