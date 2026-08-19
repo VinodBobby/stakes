@@ -231,7 +231,6 @@ export const CreateTwoStockStrategyRequestSchema = z
     targetRangeMax: z.number().nonnegative().nullable().optional(),
     sentimentTriggers: z.array(z.string()).max(12).default([]),
     conditionTriggers: z.array(z.string()).max(12).default([]),
-    positionSizePct: z.number().gt(0).max(100).nullable().optional(),
     exitPlan: z.array(z.string()).max(12).default([]),
     ownerUserId: z.string().min(1).max(160).nullable().optional(),
   })

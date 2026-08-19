@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Protocol
@@ -274,16 +273,26 @@ class PostgresStrategyPolicyRepository:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
+                    select pg_advisory_xact_lock(
+                        hashtextextended(%s, 0)
+                    )
+                    """,
+                    (
+                        f"stakes:strategy-policy:{policy.platform_account_id}:"
+                        f"{policy.strategy_id}",
+                    ),
+                )
+                cursor.execute(
+                    """
                     insert into strategy_policy_versions (
                       id, platform_account_id, strategy_id, strategy_version_id,
                       policy_version, lifecycle_status, policy, owner_user_id
                     )
                     values (%s, %s, %s, %s, %s, %s, %s, %s)
-                    on conflict (id) do update
-                    set lifecycle_status = excluded.lifecycle_status,
-                        policy = excluded.policy,
-                        owner_user_id = excluded.owner_user_id,
-                        updated_at = now()
+                    on conflict (
+                        platform_account_id, strategy_id, policy_version
+                    ) do nothing
+                    returning policy
                     """,
                     (
                         _policy_row_id(policy),
@@ -296,7 +305,62 @@ class PostgresStrategyPolicyRepository:
                         policy.owner_user_id,
                     ),
                 )
-                if audit_event is not None:
+                inserted_policy = cursor.fetchone()
+                if inserted_policy is None:
+                    cursor.execute(
+                        """
+                        select policy
+                        from strategy_policy_versions
+                        where platform_account_id = %s
+                          and strategy_id = %s
+                          and policy_version = %s
+                        for update
+                        """,
+                        (
+                            policy.platform_account_id,
+                            policy.strategy_id,
+                            policy.policy_version,
+                        ),
+                    )
+                    existing_row = cursor.fetchone()
+                    if existing_row is None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="STRATEGY_POLICY_CONFLICT_RETRY",
+                        )
+                    existing_policy = StrategyPolicyResponse.model_validate(
+                        existing_row[0]
+                    )
+                    if _persisted_policy_identity(
+                        existing_policy
+                    ) != _persisted_policy_identity(policy):
+                        raise HTTPException(
+                            status_code=409,
+                            detail="STRATEGY_POLICY_VERSION_CONFLICT",
+                        )
+
+                cursor.execute(
+                    """
+                    insert into strategy_policy_events (
+                      id, platform_account_id, strategy_id, strategy_version_id,
+                      policy_version, event_type, event_payload
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s)
+                    on conflict (id) do nothing
+                    returning id
+                    """,
+                    (
+                        event.event_id,
+                        event.platform_account_id,
+                        event.strategy_id,
+                        event.strategy_version_id,
+                        event.policy_version,
+                        event.event_type,
+                        Jsonb(event.model_dump(mode="json")),
+                    ),
+                )
+                event_inserted = cursor.fetchone() is not None
+                if audit_event is not None and event_inserted:
                     cursor.execute(
                         """
                         insert into audit_events (
@@ -318,25 +382,6 @@ class PostgresStrategyPolicyRepository:
                         """,
                         _audit_event_row(audit_event),
                     )
-                cursor.execute(
-                    """
-                    insert into strategy_policy_events (
-                      id, platform_account_id, strategy_id, strategy_version_id,
-                      policy_version, event_type, event_payload
-                    )
-                    values (%s, %s, %s, %s, %s, %s, %s)
-                    on conflict (id) do nothing
-                    """,
-                    (
-                        event.event_id,
-                        event.platform_account_id,
-                        event.strategy_id,
-                        event.strategy_version_id,
-                        event.policy_version,
-                        event.event_type,
-                        Jsonb(event.model_dump(mode="json")),
-                    ),
-                )
 
     def _connect(self) -> psycopg.Connection:
         return psycopg.connect(self.database_url, connect_timeout=2)
@@ -379,8 +424,15 @@ def _event_id(
     policy_version: int,
     reason: str,
 ) -> str:
-    del policy, event_type, policy_version, reason
-    return "spe-" + uuid.uuid4().hex
+    return "spe-" + _stable_key(
+        [
+            policy.platform_account_id,
+            policy.strategy_id,
+            event_type,
+            str(policy_version),
+            reason,
+        ]
+    )
 
 
 def _validate_target_range(
@@ -436,6 +488,13 @@ def _policy_identity(policy: StrategyPolicyResponse) -> dict[str, object]:
             "approval_history",
             "updated_at",
         },
+    )
+
+
+def _persisted_policy_identity(policy: StrategyPolicyResponse) -> dict[str, object]:
+    return policy.model_dump(
+        mode="json",
+        exclude={"approval_history", "updated_at"},
     )
 
 
@@ -602,14 +661,12 @@ def _policy_from_version(
             status_code=422,
             detail="TARGET_VALUE_AND_RANGE_ARE_MUTUALLY_EXCLUSIVE",
         )
-    if position_size_pct is None:
-        if version.strategy_type == "single_stock_vs_cash":
-            position_size_pct = version.target_stock_allocation_pct
-        else:
-            position_size_pct = sum(version.target_stock_allocations_pct)
     if version.strategy_type == "single_stock_vs_cash":
+        if position_size_pct is None:
+            position_size_pct = version.target_stock_allocation_pct
         default_exit_plan = [version.exit_rule.condition]
     else:
+        position_size_pct = sum(version.target_stock_allocations_pct)
         default_exit_plan = [version.cash_defense_rule.condition]
     exit_plan = _canonical_exit_plan(
         version.strategy_type, exit_plan, default_exit_plan
@@ -696,6 +753,7 @@ def register_strategy_policy(
     policy = (
         _cap_legacy_policy_to_risk_limits(policy)
         if request.position_size_pct is None
+        or version.strategy_type == "two_stock_relative_strength_vs_cash"
         else policy
     )
     _enforce_policy_risk_limits(policy)

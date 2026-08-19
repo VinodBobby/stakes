@@ -220,6 +220,22 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(
             policy.json()["position_size_by_symbol"], {"AAPL": 10, "MSFT": 10}
         )
+        self.assertEqual(policy.json()["position_size_pct"], 20)
+
+    def test_two_stock_position_size_field_is_not_accepted(self) -> None:
+        response = self.client.post(
+            f"/accounts/{ACCOUNT_ID}/strategies",
+            json={
+                "name": "AAPL MSFT Invalid Position Size",
+                "symbols": ["AAPL", "MSFT"],
+                "cash_buffer_pct": 5,
+                "target_stock_allocations_pct": [5, 5],
+                "target_cash_allocation_pct": 90,
+                "position_size_pct": 20,
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
 
     def test_unknown_exit_plan_is_rejected(self) -> None:
         response = self.client.post(

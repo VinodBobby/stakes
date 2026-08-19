@@ -1407,6 +1407,7 @@ class CreateSingleStockStrategyRequest(StrategyPolicyFields):
 
 
 class CreateTwoStockStrategyRequest(StrategyPolicyFields):
+    position_size_pct: None = None
     name: str = Field(min_length=1, max_length=120)
     symbols: list[str] = Field(min_length=2, max_length=2)
     ai_generated: bool = False

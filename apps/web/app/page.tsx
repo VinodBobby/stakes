@@ -343,7 +343,6 @@ type TwoStockBuilderInput = {
   targetRangeMax: number | null;
   sentimentTriggers: string[];
   conditionTriggers: string[];
-  positionSizePct: number | null;
   exitPlan: string[];
 };
 
@@ -3977,7 +3976,6 @@ export default function Home() {
           targetRangeMax: input.targetRangeMax,
           sentimentTriggers: input.sentimentTriggers,
           conditionTriggers: input.conditionTriggers,
-          positionSizePct: input.positionSizePct,
           exitPlan: input.exitPlan,
         },
         sessionToken,
@@ -4022,7 +4020,6 @@ export default function Home() {
           targetRangeMax: input.targetRangeMax,
           sentimentTriggers: input.sentimentTriggers,
           conditionTriggers: input.conditionTriggers,
-          positionSizePct: input.positionSizePct,
           exitPlan: input.exitPlan,
         },
         sessionToken,
@@ -9068,7 +9065,6 @@ function StrategyRegistryScreen({
     targetRangeMax: "220",
     sentimentTriggers: "relative_strength_invalidated",
     conditionTriggers: "cash_defense_triggered",
-    positionSizePct: "20",
     exitPlan: "cash_defense_price_below_moving_average",
   });
   const [singleBuilderError, setSingleBuilderError] = useState("");
@@ -9343,7 +9339,6 @@ function StrategyRegistryScreen({
       targetRangeMax: Number(twoBuilder.targetRangeMax),
       sentimentTriggers: twoBuilder.sentimentTriggers.split(",").map((value) => value.trim()).filter(Boolean),
       conditionTriggers: twoBuilder.conditionTriggers.split(",").map((value) => value.trim()).filter(Boolean),
-      positionSizePct: Number(twoBuilder.positionSizePct),
       exitPlan: twoBuilder.exitPlan.split(",").map((value) => value.trim()).filter(Boolean),
     });
   }
@@ -15168,7 +15163,6 @@ function ResearchManagementScreen({
     targetRangeMax: "220",
     sentimentTriggers: "relative_strength_invalidated",
     conditionTriggers: "cash_defense_triggered",
-    positionSizePct: "20",
     exitPlan: "cash_defense_price_below_moving_average",
   });
   const [builderError, setBuilderError] = useState("");
@@ -15530,7 +15524,6 @@ function ResearchManagementScreen({
         .split(",")
         .map((value) => value.trim())
         .filter(Boolean),
-      positionSizePct: Number(twoBuilder.positionSizePct),
       exitPlan: twoBuilder.exitPlan
         .split(",")
         .map((value) => value.trim())
@@ -16224,7 +16217,6 @@ function StrategyBuilderScreen({
     targetRangeMax: "220",
     sentimentTriggers: "relative_strength_invalidated",
     conditionTriggers: "cash_defense_triggered",
-    positionSizePct: "20",
     exitPlan: "cash_defense_price_below_moving_average",
   });
   const [singleBuilderError, setSingleBuilderError] = useState("");
@@ -16508,7 +16500,6 @@ function StrategyBuilderScreen({
         .split(",")
         .map((value) => value.trim())
         .filter(Boolean),
-      positionSizePct: Number(twoBuilder.positionSizePct),
       exitPlan: twoBuilder.exitPlan
         .split(",")
         .map((value) => value.trim())

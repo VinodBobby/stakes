@@ -13,7 +13,19 @@ class StrategyExecutionGuardTests(unittest.TestCase):
         connection = FakeConnection(
             [
                 ("strat-aapl-cash-v1", "paper", "active"),
-                (1, "approved", "strat-aapl-cash-v1"),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                (
+                    {
+                        "cash_buffer_pct": 5,
+                        "max_single_position_pct": 10,
+                        "max_strategy_allocation_pct": 25,
+                    },
+                ),
             ]
         )
 
@@ -25,7 +37,41 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 _envelope()
             )
 
-        self.assertEqual(len(connection.cursor_instance.queries), 2)
+        self.assertEqual(len(connection.cursor_instance.queries), 3)
+
+    def test_blocks_when_current_risk_policy_tightens(self) -> None:
+        connection = FakeConnection(
+            [
+                ("strat-aapl-cash-v1", "paper", "active"),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                (
+                    {
+                        "cash_buffer_pct": 5,
+                        "max_single_position_pct": 5,
+                        "max_strategy_allocation_pct": 25,
+                    },
+                ),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "RISK_POLICY_LIMIT_EXCEEDED",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _envelope()
+                )
+
+        self.assertEqual(len(connection.cursor_instance.queries), 3)
 
     def test_blocks_paused_deployment_before_policy_lookup(self) -> None:
         connection = FakeConnection([("strat-aapl-cash-v1", "paper", "paused")])
