@@ -192,10 +192,15 @@ type ConnectedAccount = {
   cash: number;
   buyingPower: number;
   pnl: number;
-  freshness: "fresh" | "stale";
+  freshness: "fresh" | "stale" | "incomplete" | "missing";
   reconciliationStatus: "reconciled" | "unreconciled";
   syncStatus: "synced" | "needs_sync";
   requestMetadata: ProviderRequestMetadata[];
+  providerAccountId?: string | null;
+  capabilities?: string[];
+  lastAttemptedRefreshAt?: string | null;
+  lastSuccessfulRefreshAt?: string | null;
+  syncError?: string | null;
   positions: Position[];
 };
 
@@ -2152,8 +2157,7 @@ const getAllocationPct = (marketValue: number, totalEquity: number) => {
 const getNormalizedHoldings = (
   account: ConnectedAccount,
 ): PortfolioHolding[] => {
-  const dataStatus: PortfolioHolding["dataStatus"] =
-    account.freshness === "fresh" ? "fresh" : "stale";
+  const dataStatus: PortfolioHolding["dataStatus"] = account.freshness;
   return [
     ...account.positions.map((position) => ({
       holdingType: "stock" as const,
@@ -2359,6 +2363,9 @@ const buildSingleStockDecisionSummary = (
     ...(account.reconciliationStatus === "reconciled"
       ? []
       : ["PORTFOLIO_UNRECONCILED"]),
+    ...(account.syncStatus === "synced"
+      ? []
+      : ["PORTFOLIO_SYNC_NOT_COMPLETE"]),
   ];
   const entrySignalActive = true;
   const exitSignalActive = false;
@@ -2478,6 +2485,9 @@ const buildTwoStockDecisionSummary = (
     ...(account.reconciliationStatus === "reconciled"
       ? []
       : ["PORTFOLIO_UNRECONCILED"]),
+    ...(account.syncStatus === "synced"
+      ? []
+      : ["PORTFOLIO_SYNC_NOT_COMPLETE"]),
   ];
   const riskCheckStatus = riskReasonCodes.length > 0 ? "blocked" : "passed";
   const driftThreshold = strategy.rebalanceRule.driftThresholdPct ?? 5;
@@ -2645,12 +2655,18 @@ function buildDecisionPreviewReadinessItems(
 function connectedAccountsFromApi(
   accountSummaries: ConnectedAccountSummary[],
   currentPortfolio?: PortfolioSnapshot,
+  portfolioSnapshots: PortfolioSnapshot[] = [],
 ): ConnectedAccount[] {
   return accountSummaries.map((account) => {
-    const holdings =
-      currentPortfolio?.connectedFinancialAccountId === account.id
-        ? currentPortfolio.holdings
-        : [];
+    const snapshot =
+      portfolioSnapshots.find(
+        (portfolioSnapshot) =>
+          portfolioSnapshot.connectedFinancialAccountId === account.id,
+      ) ??
+      (currentPortfolio?.connectedFinancialAccountId === account.id
+        ? currentPortfolio
+        : undefined);
+    const holdings = snapshot?.holdings ?? [];
     return {
       id: account.id,
       platformAccountId: account.platformAccountId,
@@ -2661,13 +2677,15 @@ function connectedAccountsFromApi(
       cash: account.cash,
       buyingPower: account.buyingPower,
       pnl: 0,
-      freshness:
-        account.freshness === "fresh" || account.freshness === "stale"
-          ? account.freshness
-          : "stale",
+      freshness: account.freshness,
       reconciliationStatus: account.reconciliationStatus,
       syncStatus: account.syncStatus,
       requestMetadata: account.requestMetadata,
+      providerAccountId: account.providerAccountId,
+      capabilities: account.capabilities,
+      lastAttemptedRefreshAt: account.lastAttemptedRefreshAt,
+      lastSuccessfulRefreshAt: account.lastSuccessfulRefreshAt,
+      syncError: account.syncError,
       positions: holdings
         .filter((holding) => holding.holdingType === "stock")
         .map((holding) => ({
@@ -3020,7 +3038,11 @@ export default function Home() {
       setActiveAccountState(account);
       setAccountUsers(users);
       setAccountConnectedAccountsState(
-        connectedAccountsFromApi(connectedAccountRows, currentPortfolio),
+        connectedAccountsFromApi(
+          connectedAccountRows,
+          currentPortfolio,
+          portfolioSnapshotRows,
+        ),
       );
       setBrokerIntegrationSetups(brokerIntegrationRows);
       setPredictionMarketIntegrationSetups(predictionMarketIntegrationRows);
@@ -5668,6 +5690,19 @@ function PortfolioManagementScreen({
                       : "warn"
                   }
                 />
+                <small>
+                  {connectedAccount.lastSuccessfulRefreshAt
+                    ? `last success ${formatDate(connectedAccount.lastSuccessfulRefreshAt)}`
+                    : "no successful refresh"}
+                </small>
+                <small>
+                  {connectedAccount.lastAttemptedRefreshAt
+                    ? `last attempt ${formatDate(connectedAccount.lastAttemptedRefreshAt)}`
+                    : "no refresh attempt"}
+                </small>
+                {connectedAccount.syncError && (
+                  <small>{connectedAccount.syncError}</small>
+                )}
               </span>
             </div>
           ))}

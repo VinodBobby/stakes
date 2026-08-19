@@ -1175,8 +1175,11 @@ def connected_account_positions(
     response_model=PortfolioSnapshotResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
-def current_portfolio(platform_account_id: str) -> PortfolioSnapshotResponse:
-    return get_current_portfolio(platform_account_id)
+def current_portfolio(
+    platform_account_id: str,
+    connected_financial_account_id: str | None = Query(default=None),
+) -> PortfolioSnapshotResponse:
+    return get_current_portfolio(platform_account_id, connected_financial_account_id)
 
 
 @app.get(

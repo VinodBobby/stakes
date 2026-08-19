@@ -7,7 +7,7 @@ from fastapi import HTTPException
 
 from app.decisions import sample_single_stock_decision
 from app.kill_switch import kill_switch_reason_codes
-from app.portfolio import sample_current_portfolio
+from app.portfolio import get_current_portfolio
 from app.schemas import (
     OrderPreviewAllocationResponse,
     OrderPreviewGateResponse,
@@ -110,6 +110,7 @@ def build_paper_order_preview(
     portfolio_is_eligible = (
         portfolio.freshness_status == "fresh"
         and portfolio.reconciliation_status == "reconciled"
+        and portfolio.sync_status == "succeeded"
         and all(holding.data_status == "fresh" for holding in portfolio.holdings)
     )
     account_reason_codes = kill_switch_reason_codes(platform_account_id)
@@ -197,7 +198,7 @@ def sample_paper_order_preview(
     strategy_id: str,
 ) -> PaperOrderPreviewResponse:
     strategy = _strategy_for(platform_account_id, strategy_id)
-    portfolio = sample_current_portfolio(platform_account_id)
+    portfolio = get_current_portfolio(platform_account_id)
     decision = sample_single_stock_decision(platform_account_id, strategy_id)
     return build_paper_order_preview(
         platform_account_id=platform_account_id,

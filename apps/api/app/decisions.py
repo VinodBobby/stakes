@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 from fastapi import HTTPException
 
-from app.portfolio import sample_current_portfolio
+from app.portfolio import get_current_portfolio
 from app.schemas import (
     DecisionAllocationResponse,
     DecisionResponse,
@@ -57,6 +57,8 @@ def _risk_reason_codes(
         reason_codes.append("PORTFOLIO_DATA_NOT_FRESH")
     if portfolio.reconciliation_status != "reconciled":
         reason_codes.append("PORTFOLIO_UNRECONCILED")
+    if portfolio.sync_status != "succeeded":
+        reason_codes.append("PORTFOLIO_SYNC_NOT_COMPLETE")
     if any(holding.data_status != "fresh" for holding in portfolio.holdings):
         reason_codes.append("HOLDING_DATA_NOT_FRESH")
     if not signal.risk_checks_passed:
@@ -290,7 +292,7 @@ def sample_single_stock_decision(
     return build_single_stock_decision(
         platform_account_id=platform_account_id,
         strategy=strategy,
-        portfolio=sample_current_portfolio(platform_account_id),
+        portfolio=get_current_portfolio(platform_account_id),
     )
 
 
@@ -309,7 +311,7 @@ def sample_strategy_decision(
     if strategy is None:
         raise HTTPException(status_code=404, detail="STRATEGY_NOT_FOUND")
 
-    portfolio = sample_current_portfolio(platform_account_id)
+    portfolio = get_current_portfolio(platform_account_id)
     if strategy.strategy_type == "single_stock_vs_cash":
         return build_single_stock_decision(
             platform_account_id=platform_account_id,

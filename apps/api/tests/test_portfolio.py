@@ -13,6 +13,7 @@ from app.portfolio import (
     MemoryPortfolioSnapshotStore,
     PortfolioPosition,
     build_portfolio_snapshot,
+    get_current_portfolio,
     refresh_alpaca_portfolio,
     refresh_broker_credential_portfolio,
     refresh_schwab_portfolio,
@@ -227,6 +228,21 @@ class PortfolioTests(unittest.TestCase):
         self.assertIn("orders_read", account.capabilities)
         self.assertIsNotNone(account.last_successful_refresh_at)
 
+    def test_current_portfolio_uses_latest_durable_account_snapshot(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        snapshot = refresh_alpaca_portfolio(
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            "cfa-durable-current",
+            store=store,
+        )
+
+        current = get_current_portfolio(snapshot.platform_account_id, store=store)
+
+        self.assertEqual(
+            current.connected_financial_account_id,
+            "cfa-durable-current",
+        )
+
     def test_refresh_exposes_partial_failures_and_preserves_stale_state(self) -> None:
         store = MemoryPortfolioSnapshotStore()
         order = AlpacaOrderRecord(
@@ -309,6 +325,61 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(partial.orders[0].data_status, "stale")
         self.assertIn("ALPACA_POSITIONS_UNAVAILABLE", partial.warnings)
         self.assertIn("ALPACA_ORDERS_UNAVAILABLE", partial.warnings)
+
+    def test_first_sync_failure_is_persisted_as_missing_failed_snapshot(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+
+        class FailedGateway(StaticAlpacaPortfolioGateway):
+            def fetch_account(
+                self,
+                connected_financial_account_id: str,
+                mode="paper",
+            ):
+                raise HTTPException(
+                    status_code=503,
+                    detail={"code": "ALPACA_ACCOUNT_UNAVAILABLE"},
+                )
+
+            def fetch_positions(
+                self,
+                connected_financial_account_id: str,
+                mode="paper",
+            ):
+                raise HTTPException(
+                    status_code=502,
+                    detail={"code": "ALPACA_POSITIONS_UNAVAILABLE"},
+                )
+
+            def fetch_orders(self, connected_financial_account_id: str, mode="paper"):
+                raise HTTPException(
+                    status_code=502,
+                    detail={"code": "ALPACA_ORDERS_UNAVAILABLE"},
+                )
+
+        snapshot = refresh_alpaca_portfolio(
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            "cfa-failed",
+            gateway=FailedGateway(),
+            store=store,
+        )
+
+        self.assertEqual(snapshot.sync_status, "failed")
+        self.assertEqual(snapshot.freshness_status, "missing")
+        self.assertEqual(
+            snapshot.sync_errors,
+            [
+                "ALPACA_ACCOUNT_UNAVAILABLE",
+                "ALPACA_POSITIONS_UNAVAILABLE",
+                "ALPACA_ORDERS_UNAVAILABLE",
+            ],
+        )
+        self.assertIsNone(snapshot.last_successful_refresh_at)
+        self.assertIsNotNone(
+            store.get_snapshot(
+                snapshot.platform_account_id,
+                snapshot.connected_financial_account_id,
+            )
+        )
 
     def test_refresh_schwab_portfolio_normalizes_live_read_only_account(self) -> None:
         class SchwabGatewayStub:

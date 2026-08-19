@@ -798,15 +798,23 @@ def get_risk_policy(
 
 def list_risk_checks(platform_account_id: str) -> list[RiskCheckResponse]:
     get_platform_account(platform_account_id)
+    portfolio = get_current_portfolio(platform_account_id)
+    portfolio_reason_codes: list[str] = []
+    if portfolio.freshness_status != "fresh":
+        portfolio_reason_codes.append("PORTFOLIO_DATA_NOT_FRESH")
+    if portfolio.reconciliation_status != "reconciled":
+        portfolio_reason_codes.append("PORTFOLIO_UNRECONCILED")
+    if portfolio.sync_status != "succeeded":
+        portfolio_reason_codes.append("PORTFOLIO_SYNC_NOT_COMPLETE")
     return [
         RiskCheckResponse(
             id=f"risk-portfolio-{platform_account_id[:8]}",
             platform_account_id=platform_account_id,
             gate="portfolio",
-            status="passed",
+            status="blocked" if portfolio_reason_codes else "passed",
             object_type="portfolio_snapshot",
-            object_id=get_current_portfolio(platform_account_id).id,
-            reason_codes=[],
+            object_id=portfolio.id,
+            reason_codes=portfolio_reason_codes,
             evaluated_at=_timestamp(),
         ),
         RiskCheckResponse(

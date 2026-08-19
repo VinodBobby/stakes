@@ -513,6 +513,12 @@ def build_portfolio_snapshot(
     elif "missing" in order_data_statuses and freshness_status == "fresh":
         freshness_status = "missing"
         warnings.append("PORTFOLIO_ORDERS_MISSING")
+    if sync_status == "failed" and freshness_status == "fresh":
+        freshness_status = "missing"
+        warnings.append("PORTFOLIO_SYNC_FAILED")
+    elif sync_status == "partial" and freshness_status == "fresh":
+        freshness_status = "incomplete"
+        warnings.append("PORTFOLIO_SYNC_INCOMPLETE")
 
     return PortfolioSnapshotResponse(
         id=f"ps-{platform_account_id[:8]}-{connected_financial_account_id}",
@@ -585,7 +591,6 @@ def _portfolio_capabilities(provider: str, environment: str) -> list[str]:
         "portfolio_sync",
         "positions_read",
         "orders_read",
-        "fills_read",
     ]
     if provider == "Alpaca" and environment == "paper":
         capabilities.extend(["order_submit", "paper_trading"])
@@ -679,8 +684,6 @@ def refresh_alpaca_portfolio(
         )
         metadata_by_request_id[account_metadata.request_id] = account_metadata
     except Exception as error:
-        if previous is None:
-            raise
         sync_errors.append(_sync_error_code("account", error))
         warnings.append(sync_errors[-1])
 
@@ -711,14 +714,20 @@ def refresh_alpaca_portfolio(
 
     if account is None:
         if previous is None:
-            raise RuntimeError("Alpaca account sync did not return account data")
-        total_equity = previous.total_equity
-        cash_balance = previous.cash_balance
-        buying_power = previous.buying_power
-        currency = previous.currency
-        provider_account_id = previous.provider_account_id
-        cash_data_status = "stale"
-        warnings.append("ALPACA_ACCOUNT_DATA_STALE")
+            total_equity = 0
+            cash_balance = 0
+            buying_power = 0
+            currency = "USD"
+            provider_account_id = None
+            cash_data_status = "missing"
+        else:
+            total_equity = previous.total_equity
+            cash_balance = previous.cash_balance
+            buying_power = previous.buying_power
+            currency = previous.currency
+            provider_account_id = previous.provider_account_id
+            cash_data_status = "stale"
+            warnings.append("ALPACA_ACCOUNT_DATA_STALE")
     else:
         total_equity = account.equity
         cash_balance = account.cash
@@ -768,9 +777,7 @@ def refresh_alpaca_portfolio(
         cash_balance=cash_balance,
         currency=currency,
         positions=portfolio_positions,
-        as_of=as_of
-        if isinstance(adapter, AlpacaPaperTradingGateway)
-        else datetime(2026, 5, 13, 15, 20, tzinfo=UTC),
+        as_of=as_of,
         request_metadata=list(metadata_by_request_id.values()),
         extra_warnings=warnings,
         provider_account_id=provider_account_id,
@@ -778,7 +785,13 @@ def refresh_alpaca_portfolio(
         broker_capabilities=_portfolio_capabilities("Alpaca", "paper"),
         orders=portfolio_orders,
         cash_data_status=cash_data_status,
-        sync_status="partial" if sync_errors else "succeeded",
+        sync_status=(
+            "failed"
+            if account is None
+            else "partial"
+            if sync_errors
+            else "succeeded"
+        ),
         last_successful_refresh_at=last_successful_refresh_at,
         sync_errors=sync_errors,
     )
@@ -920,11 +933,16 @@ def _schwab_oauth_secret_values(
 
 def get_current_portfolio(
     platform_account_id: str,
-    connected_financial_account_id: str = "cfa-paper-lab",
+    connected_financial_account_id: str | None = None,
     *,
     store: PortfolioSnapshotRepository | None = None,
 ) -> PortfolioSnapshotResponse:
     active_store = store or default_portfolio_snapshot_store()
+    if connected_financial_account_id is None:
+        snapshots = active_store.list_snapshots(platform_account_id)
+        if snapshots:
+            return snapshots[0]
+        connected_financial_account_id = "cfa-paper-lab"
     snapshot = active_store.get_snapshot(
         platform_account_id,
         connected_financial_account_id,

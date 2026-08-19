@@ -326,6 +326,16 @@ def _position_from_payload(payload: dict[str, Any]) -> AlpacaPositionRecord:
     )
 
 
+def _required_order_string(payload: dict[str, Any], key: str) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "ALPACA_ORDER_RECORD_INVALID", "field": key},
+        )
+    return value
+
+
 def _bar_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaBarRecord:
     close = _to_optional_float(payload.get("c"))
     if close is None:
@@ -344,19 +354,44 @@ def _bar_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaBarRecord:
 
 
 def _order_from_payload(payload: dict[str, Any]) -> AlpacaOrderRecord:
-    return AlpacaOrderRecord(
-        provider_order_id=str(payload.get("id") or ""),
-        client_order_id=str(payload.get("client_order_id") or ""),
-        symbol=str(payload.get("symbol") or ""),
-        side="sell" if payload.get("side") == "sell" else "buy",
-        notional=_to_float(payload.get("notional")),
-        quantity=_to_optional_float(payload.get("qty")),
-        filled_quantity=_to_float(payload.get("filled_qty")),
-        filled_average_price=_to_optional_float(payload.get("filled_avg_price")),
-        status=_map_order_status(str(payload.get("status") or "accepted")),
-        submitted_at=str(payload.get("submitted_at") or _now_timestamp()),
-        filled_at=payload.get("filled_at"),
-    )
+    try:
+        side = payload.get("side")
+        if side not in {"buy", "sell"}:
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "ALPACA_ORDER_RECORD_INVALID", "field": "side"},
+            )
+        filled_at = payload.get("filled_at")
+        if filled_at is not None and not isinstance(filled_at, str):
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "code": "ALPACA_ORDER_RECORD_INVALID",
+                    "field": "filled_at",
+                },
+            )
+        return AlpacaOrderRecord(
+            provider_order_id=_required_order_string(payload, "id"),
+            client_order_id=str(payload.get("client_order_id") or ""),
+            symbol=_required_order_string(payload, "symbol"),
+            side=side,
+            notional=_to_float(payload.get("notional")),
+            quantity=_to_optional_float(payload.get("qty")),
+            filled_quantity=_to_float(payload.get("filled_qty")),
+            filled_average_price=_to_optional_float(
+                payload.get("filled_avg_price")
+            ),
+            status=_map_order_status(_required_order_string(payload, "status")),
+            submitted_at=_required_order_string(payload, "submitted_at"),
+            filled_at=filled_at,
+        )
+    except HTTPException:
+        raise
+    except (TypeError, ValueError) as error:
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "ALPACA_ORDER_RECORD_INVALID"},
+        ) from error
 
 
 class AlpacaPaperTradingGateway:
@@ -515,29 +550,56 @@ class AlpacaPaperTradingGateway:
             raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
 
         requested_at = _now_timestamp()
-        try:
-            payload = _alpaca_http_json(
-                self._credentials(),
-                method="GET",
-                path="/v2/orders",
-                query={
-                    "status": "all",
-                    "limit": "100",
-                    "direction": "desc",
-                },
-            )
-        except AlpacaRequestError as error:
-            raise _provider_error(error) from error
-        if not isinstance(payload, list):
+        credentials = self._credentials()
+        page_token: str | None = None
+        raw_orders: list[dict[str, Any]] = []
+        for _ in range(10):
+            query = {
+                "status": "all",
+                "limit": "500",
+                "direction": "desc",
+            }
+            if page_token:
+                query["page_token"] = page_token
+            try:
+                payload = _alpaca_http_json(
+                    credentials,
+                    method="GET",
+                    path="/v2/orders",
+                    query=query,
+                )
+            except AlpacaRequestError as error:
+                raise _provider_error(error) from error
+
+            if isinstance(payload, list):
+                page_orders = payload
+                next_page_token = None
+            elif isinstance(payload, dict) and isinstance(payload.get("orders"), list):
+                page_orders = payload["orders"]
+                next_page_token = payload.get("next_page_token")
+            else:
+                raise HTTPException(
+                    status_code=502,
+                    detail={"code": "ALPACA_RESPONSE_INVALID"},
+                )
+            if not all(isinstance(order, dict) for order in page_orders):
+                raise HTTPException(
+                    status_code=502,
+                    detail={"code": "ALPACA_ORDER_RECORD_INVALID"},
+                )
+            raw_orders.extend(page_orders)
+            if not next_page_token:
+                break
+            page_token = str(next_page_token)
+        else:
             raise HTTPException(
                 status_code=502,
-                detail={"code": "ALPACA_RESPONSE_INVALID"},
+                detail={"code": "ALPACA_ORDER_PAGINATION_LIMIT"},
             )
         return (
             [
                 _order_from_payload(order)
-                for order in payload
-                if isinstance(order, dict)
+                for order in raw_orders
             ],
             _orders_list_request_metadata(
                 connected_financial_account_id,
