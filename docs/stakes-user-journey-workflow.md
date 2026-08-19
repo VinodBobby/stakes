@@ -2,7 +2,7 @@
 title: Stakes - Current User Journey and Workflow
 type: architecture
 status: current-code
-updated: 2026-08-15
+updated: 2026-08-18
 ---
 
 # Stakes: current user journey and workflow
@@ -13,6 +13,58 @@ updated: 2026-08-15
 > [!warning] Current-state boundary
 > The product has a complete workflow shape, but not every step is wired end to end. Broker connection, validation, sync, session loading, account loading, and strategy creation are wired. Backtest submission, order-preview submission, paper-order approval, and several deployment actions are still scaffolded or read-only in the web UI.
 
+## First stock trading desk acceptance journey
+
+This is the first vertical slice for stock and cash workflows. It is the
+acceptance boundary for the current product, not a license to enable live
+execution.
+
+### Scope and provider decision
+
+- Charles Schwab is the starting stock broker for account connection and
+  read-only portfolio truth.
+- Alpaca is the fallback provider for the same stock workflow and the paper
+  execution path.
+- Robinhood is outside this slice and is not a fallback.
+- Crypto and prediction markets remain separate research lanes.
+- Schwab is live-only in the current integration. Its route must be labeled
+  `live / read-only`; no Schwab order is submitted by this journey.
+- Manual or approved order actions use Alpaca `paper`, a mock adapter, or a
+  dry-run until live gates pass. The selected environment must be visible at
+  every action boundary.
+
+### Journey checkpoints
+
+| Checkpoint | Required behavior | Evidence to retain |
+| --- | --- | --- |
+| Connect | Connect one Schwab stock account through OAuth and select one discovered account hash. | Provider, account route, capability state, and safe connection status. |
+| Review portfolio | Show cash, positions, total value, account identity, and stock/cash allocation. | Provider source, environment, request metadata, and last refresh time. |
+| Review strategy | Show the selected strategy deployment, target, current performance, risk budget, and status. | Strategy and version identifiers, target values, risk policy, and freshness state. |
+| Review recommendation | Show the bot or user recommendation with confidence, reason codes, data freshness, and risk-gate status. | Decision ID, confidence evidence, risk checks, and evaluated timestamp. |
+| Confirm action | Require an explicit human confirmation before a manual trade or approved eligible action. | Actor, reason, confirmation time, selected environment, and linked preview. |
+| Execute safely | Send only to Alpaca paper, a mock adapter, or a dry-run while live gates are incomplete. | Client order ID, provider request metadata, environment, and audit event. |
+| Reconcile | Show order status, fills, reconciliation state, and the resulting portfolio change or warning. | Order, fill, portfolio snapshot, source, refresh time, and unresolved exceptions. |
+
+### Acceptance test
+
+An operator can connect one Schwab stock account, confirm that the account is
+marked `live / read-only`, review its normalized portfolio and source timestamps,
+review a stock/cash strategy recommendation and its risk evidence, then approve
+an eligible action only through an Alpaca paper, mock, or dry-run route. The
+operator can follow the resulting order through status, fills, reconciliation,
+and portfolio impact. A Schwab live order is never sent. A stale, partial,
+unreconciled, kill-switched, or otherwise blocked state stops the action and
+leaves a visible reason.
+
+### Known limitations for this slice
+
+- Schwab paper trading is unavailable, so Schwab is read-only for this journey.
+- Schwab live order submission, cancellation, replacement, fill persistence,
+  and reconciliation remain disabled until the live gates are implemented.
+- The web still has scaffolded actions for backtest submission, order-preview
+  submission, and paper-order approval. The API contracts and safety boundary
+  above are the source of truth for the follow-up wiring work.
+
 ## 1. Product shape
 
 Stakes is an internal, account-scoped stock/cash strategy platform.
@@ -22,8 +74,8 @@ Stakes is an internal, account-scoped stock/cash strategy platform.
 - `apps/api` is the FastAPI authorization and provider boundary.
 - `apps/worker` consumes Redis jobs and runs background work.
 - Postgres stores application trading state, jobs, audit events, and deployment state.
-- Alpaca is the primary paper-trading and market-data provider.
-- Schwab is a live-only, read-oriented integration today.
+- Schwab is the starting live, read-only stock integration today.
+- Alpaca is the fallback paper-trading and market-data provider.
 - Robinhood Crypto has credential discovery and validation support, but no portfolio sync or execution path yet.
 
 ## 2. End-to-end journey
@@ -238,14 +290,16 @@ GET /broker-integrations
 
 The UI must use the returned capability list. It should not infer support from provider names.
 
-#### Alpaca paper: primary path
+#### Alpaca paper: fallback execution path
 
 1. Create an Alpaca paper trading API key and secret.
-2. In Stakes, choose Alpaca and the `paper` environment.
+2. In Stakes, choose Alpaca and the `paper` environment when the Schwab route
+   is read-only or unavailable for the action.
 3. Submit the route to `POST /accounts/{id}/connected-accounts/alpaca/connect`.
 4. The API stores raw credentials in Supabase Vault through a service-role RPC.
 5. The browser receives metadata only: provider, environment, nickname, masked key, status, and timestamps.
-6. The new route starts as `pending_validation`.
+6. The new route starts as `pending_validation` and remains explicitly labeled
+   as paper before it can be used for an order action.
 
 The server must keep these values private:
 
