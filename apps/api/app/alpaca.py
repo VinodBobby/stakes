@@ -230,8 +230,14 @@ def validate_alpaca_account_credentials(
             status_code=502,
             detail="ALPACA_RESPONSE_INVALID",
         )
+    account = _account_from_payload(payload)
+    if not account.account_id:
+        raise AlpacaRequestError(
+            status_code=502,
+            detail="ALPACA_ACCOUNT_ID_MISSING",
+        )
     return (
-        _account_from_payload(payload),
+        account,
         _account_request_metadata(
             "credential-validation",
             mode,

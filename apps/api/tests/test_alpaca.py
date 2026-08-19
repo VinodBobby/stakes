@@ -9,6 +9,7 @@ from app.alpaca import (
     ALPACA_REAL_API_URL_DEFAULT,
     AlpacaAssetRecord,
     AlpacaPaperTradingGateway,
+    AlpacaRequestError,
     StaticAlpacaAssetGateway,
     load_alpaca_settings,
     validate_alpaca_account_credentials,
@@ -368,6 +369,17 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(metadata.endpoint, "/v2/account")
         self.assertFalse(metadata.raw_payload_stored)
 
+    def test_rejects_alpaca_account_without_provider_account_id(self) -> None:
+        with patch("app.alpaca._alpaca_http_json", return_value={}):
+            with self.assertRaises(AlpacaRequestError) as context:
+                validate_alpaca_account_credentials(
+                    api_key="user-paper-key",
+                    api_secret="user-paper-secret",
+                    environment="paper",
+                )
+
+        self.assertEqual(context.exception.detail, "ALPACA_ACCOUNT_ID_MISSING")
+
     def test_live_gateway_submits_paper_market_notional_order(self) -> None:
         responses = [
             _MockAlpacaResponse(
@@ -447,7 +459,6 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(metadata.endpoint, "/v2/orders")
 
     def test_live_gateway_recovers_existing_order_after_duplicate_submit(self) -> None:
-        requests = []
         existing_payload = {
             "id": "alpaca-order-id",
             "client_order_id": "co-race",
@@ -462,47 +473,63 @@ class AlpacaSettingsTests(unittest.TestCase):
             "filled_at": None,
         }
 
-        def fake_request_json(credentials, *, method, path, body=None, query=None):
-            requests.append({"method": method, "path": path, "body": body})
-            if method == "GET" and len(requests) == 1:
-                from app.alpaca import AlpacaRequestError
+        for duplicate_status_code in (409, 422):
+            requests = []
 
-                raise AlpacaRequestError(
-                    status_code=502,
-                    detail="ALPACA_REQUEST_FAILED",
-                    provider_status_code=404,
+            def fake_request_json(
+                credentials,
+                *,
+                method,
+                path,
+                body=None,
+                query=None,
+                _requests=requests,
+                _duplicate_status_code=duplicate_status_code,
+            ):
+                _requests.append({"method": method, "path": path, "body": body})
+                if method == "GET" and len(_requests) == 1:
+                    raise AlpacaRequestError(
+                        status_code=502,
+                        detail="ALPACA_REQUEST_FAILED",
+                        provider_status_code=404,
+                    )
+                if method == "POST":
+                    raise AlpacaRequestError(
+                        status_code=502,
+                        detail="ALPACA_REQUEST_FAILED",
+                        provider_status_code=_duplicate_status_code,
+                    )
+                return existing_payload
+
+            with self.subTest(provider_status_code=duplicate_status_code):
+                with patch.dict(
+                    os.environ,
+                    {
+                        "ALPACA_PAPER_API_KEY": "paper-key",
+                        "ALPACA_PAPER_API_SECRET": "paper-secret",
+                        "ALPACA_PAPER_API_URL": "https://paper.example.test",
+                    },
+                    clear=True,
+                ), patch(
+                    "app.alpaca._alpaca_http_json",
+                    side_effect=fake_request_json,
+                ):
+                    record, metadata = AlpacaPaperTradingGateway().submit_order(
+                        client_order_id="co-race",
+                        symbol="AAPL",
+                        side="buy",
+                        notional=1000,
+                    )
+
+                self.assertEqual(
+                    [request["method"] for request in requests],
+                    ["GET", "POST", "GET"],
                 )
-            if method == "POST":
-                from app.alpaca import AlpacaRequestError
-
-                raise AlpacaRequestError(
-                    status_code=502,
-                    detail="ALPACA_REQUEST_FAILED",
-                    provider_status_code=409,
+                self.assertEqual(record.provider_order_id, "alpaca-order-id")
+                self.assertEqual(
+                    metadata.endpoint,
+                    "/v2/orders/by_client_order_id/co-race",
                 )
-            return existing_payload
-
-        with patch.dict(
-            os.environ,
-            {
-                "ALPACA_PAPER_API_KEY": "paper-key",
-                "ALPACA_PAPER_API_SECRET": "paper-secret",
-                "ALPACA_PAPER_API_URL": "https://paper.example.test",
-            },
-            clear=True,
-        ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
-            record, metadata = AlpacaPaperTradingGateway().submit_order(
-                client_order_id="co-race",
-                symbol="AAPL",
-                side="buy",
-                notional=1000,
-            )
-
-        self.assertEqual(
-            [request["method"] for request in requests], ["GET", "POST", "GET"]
-        )
-        self.assertEqual(record.provider_order_id, "alpaca-order-id")
-        self.assertEqual(metadata.endpoint, "/v2/orders/by_client_order_id/co-race")
 
     def test_validate_alpaca_assets_endpoint(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
