@@ -1,5 +1,6 @@
 import unittest
 
+from app.alpaca import AlpacaBarRecord, StaticAlpacaHistoricalBarsGateway
 from app.backtests import (
     persist_backtest_result,
     reset_backtest_store,
@@ -49,6 +50,8 @@ class EvaluationScorecardTests(unittest.TestCase):
             update={
                 "max_drawdown_pct": -8.4,
                 "benchmark_return_pct": 7.0,
+                # Keep the approval fixture within the configured turnover limit.
+                "turnover_pct": 12.0,
             }
         )
         self.backtest_run_id = self.backtest.backtest_id
@@ -172,6 +175,54 @@ class EvaluationScorecardTests(unittest.TestCase):
         self.assertEqual(quality_gate.actual_value, self.backtest.total_return_pct)
         self.assertEqual(data_gate.actual_value, self.backtest.bar_count)
         self.assertNotIn("FABRICATED_INPUT", data_gate.reason_codes)
+
+    def test_turnover_gate_uses_executed_portfolio_notional(self) -> None:
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 80),
+                    AlpacaBarRecord("AAPL", "2024-01-04T21:00:00Z", 120),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-03T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-04T21:00:00Z", 100),
+                ],
+            }
+        )
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-05",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+        persist_backtest_result(result)
+
+        scorecard = build_evaluation_scorecard(
+            platform_account_id=self.platform_account_id,
+            strategy_id="strat-aapl-cash",
+            strategy_version_id="strat-aapl-cash-v1",
+            request=CreateEvaluationScorecardRequest(
+                backtest_run_id=result.backtest_id,
+                reviewer_decision="approved",
+                metrics=self.passing_metrics(),
+            ),
+            reviewer=current_user_profile(),
+        )
+
+        turnover_gate = next(
+            gate for gate in scorecard.gates if gate.section == "turnover_cost"
+        )
+        self.assertEqual(result.turnover_pct, 209.0)
+        self.assertEqual(turnover_gate.status, "fail")
+        self.assertIn("TURNOVER_LIMIT_EXCEEDED", turnover_gate.reason_codes)
 
     def test_approval_rejects_backtest_for_other_strategy_version(self) -> None:
         scorecard = build_evaluation_scorecard(

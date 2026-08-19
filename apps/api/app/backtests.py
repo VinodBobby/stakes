@@ -292,6 +292,25 @@ def _volatility_pct(equity_values: list[float]) -> float:
     return round(pstdev(returns) * math.sqrt(252) * 100, 2) if returns else 0
 
 
+def _portfolio_trade_notionals(
+    *,
+    initial_capital: float,
+    bars: list[AlpacaBarRecord],
+) -> tuple[float, float, float]:
+    stock_notional = round(initial_capital * 0.95, 2)
+    quantity = round(stock_notional / bars[0].close, 6)
+    exit_notional = round(quantity * bars[-1].close, 2)
+    return stock_notional, quantity, exit_notional
+
+
+def _turnover_pct(*, initial_capital: float, bars: list[AlpacaBarRecord]) -> float:
+    entry_notional, _quantity, exit_notional = _portfolio_trade_notionals(
+        initial_capital=initial_capital,
+        bars=bars,
+    )
+    return round((entry_notional + exit_notional) / initial_capital * 100, 2)
+
+
 def _portfolio_equity_snapshots(
     *,
     initial_capital: float,
@@ -299,8 +318,10 @@ def _portfolio_equity_snapshots(
     fees_pct: float,
     slippage_pct: float,
 ) -> list[tuple[float, float, float]]:
-    stock_notional = initial_capital * 0.95
-    quantity = stock_notional / bars[0].close
+    stock_notional, quantity, _exit_notional = _portfolio_trade_notionals(
+        initial_capital=initial_capital,
+        bars=bars,
+    )
     cost_rate = (fees_pct + slippage_pct) / 100
     entry_cost = round(stock_notional * cost_rate, 2)
     cash_balance = round(initial_capital - stock_notional - entry_cost, 2)
@@ -376,12 +397,13 @@ def build_backtest_trades(
     bars = _bars_for_backtest(result, gateway=gateway)
     first_bar = bars[0]
     last_bar = bars[-1]
-    stock_notional = round(result.initial_capital * 0.95, 2)
-    quantity = round(stock_notional / first_bar.close, 6)
+    stock_notional, quantity, exit_notional = _portfolio_trade_notionals(
+        initial_capital=result.initial_capital,
+        bars=bars,
+    )
     cost_rate = (result.fees_pct + result.slippage_pct) / 100
     entry_cost = round(stock_notional * cost_rate, 2)
     starting_cash = round(result.initial_capital - stock_notional - entry_cost, 2)
-    exit_notional = round(quantity * last_bar.close, 2)
     exit_cost = round(exit_notional * cost_rate, 2)
     ending_cash = round(starting_cash + exit_notional - exit_cost, 2)
 
@@ -525,7 +547,10 @@ def run_single_stock_backtest(
         rebalance=0,
         pause=0,
     )
-    turnover_pct = round((decision_counts.buy + decision_counts.sell) * 6.0, 2)
+    turnover_pct = _turnover_pct(
+        initial_capital=request.initial_capital,
+        bars=bars,
+    )
     portfolio_snapshots = _portfolio_equity_snapshots(
         initial_capital=request.initial_capital,
         bars=bars,
