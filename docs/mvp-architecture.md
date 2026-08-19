@@ -28,6 +28,9 @@ Use these terms consistently:
 
 Avoid using `account` alone in schema, API, and UI labels where it could mean either a platform account or a connected financial account.
 
+The canonical connected-account, portfolio, and strategy-deployment model is
+defined in [Connected Account, Portfolio, and Deployment Model](connected-account-portfolio-deployment-model.md).
+
 ## Architecture Decision Summary
 
 Recommended MVP shape:
