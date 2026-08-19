@@ -605,13 +605,6 @@ def build_portfolio_snapshot(
         if period_baseline_equity is not None
         else None
     )
-    performance_source = (
-        "provider_account"
-        if day_equity is not None
-        else "snapshot_history"
-        if period_baseline_equity is not None
-        else "unavailable"
-    )
     performance = PortfolioPerformanceResponse(
         day_change=day_change,
         day_change_pct=(
@@ -624,15 +617,20 @@ def build_portfolio_snapshot(
             if day_change is not None
             else None
         ),
+        day_source="provider_account" if day_equity is not None else "unavailable",
         period_change=period_change,
         period_change_pct=(
             round(period_change / period_baseline_equity * 100, 2)
             if period_change is not None and period_baseline_equity
             else None
         ),
-        period_start=period_start,
+        period_start=period_start if period_baseline_equity is not None else None,
         period_end=as_of_iso,
-        source=performance_source,
+        period_source=(
+            "snapshot_history"
+            if period_baseline_equity is not None
+            else "unavailable"
+        ),
     )
 
     return PortfolioSnapshotResponse(

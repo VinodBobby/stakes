@@ -73,6 +73,13 @@ import type {
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
 import {
+  getAllocationPct,
+  getTradeDeskAllocationBySymbol,
+  getTradeDeskEnvironmentLabel,
+  getTradeDeskOrderSource,
+  getTradeDeskSnapshotCoverage,
+} from "../lib/tradeDesk";
+import {
   WorkflowReadinessStepper,
   type WorkflowReadinessStepperItem,
 } from "../components/WorkflowReadinessStepper";
@@ -2151,13 +2158,6 @@ const getStockMarketValue = (account: ConnectedAccount) =>
     (total, position) => total + position.marketValue,
     0,
   );
-
-const getAllocationPct = (marketValue: number, totalEquity: number) => {
-  if (totalEquity <= 0) {
-    return 0;
-  }
-  return (marketValue / totalEquity) * 100;
-};
 
 const getNormalizedHoldings = (
   account: ConnectedAccount,
@@ -5216,27 +5216,6 @@ type TradeDeskOrderRow = {
   dataStatus: PortfolioOrder["dataStatus"];
 };
 
-function getTradeDeskEnvironmentLabel(
-  environment:
-    | ConnectedFinancialAccountKind
-    | PortfolioSnapshot["providerEnvironment"]
-    | Deployment["environment"],
-) {
-  if (environment === "paper") {
-    return "Paper";
-  }
-  if (environment === "live_read_only") {
-    return "Live · read-only";
-  }
-  if (environment === "live_executable") {
-    return "Live · executable";
-  }
-  if (environment === "live") {
-    return "Live · read-only";
-  }
-  return "Manual";
-}
-
 function getTradeDeskOrderTone(
   status: TradeDeskOrderRow["status"],
 ): "neutral" | "good" | "warn" {
@@ -5262,22 +5241,11 @@ function UnifiedStockTradeDesk({
   snapshots: PortfolioSnapshot[];
   strategies: Strategy[];
 }) {
-  const currentSnapshotsByAccount = new Map<string, PortfolioSnapshot>();
-  for (const snapshot of snapshots) {
-    const currentSnapshot = currentSnapshotsByAccount.get(
-      snapshot.connectedFinancialAccountId,
-    );
-    if (
-      !currentSnapshot ||
-      new Date(snapshot.asOf).getTime() > new Date(currentSnapshot.asOf).getTime()
-    ) {
-      currentSnapshotsByAccount.set(
-        snapshot.connectedFinancialAccountId,
-        snapshot,
-      );
-    }
-  }
-  const currentSnapshots = [...currentSnapshotsByAccount.values()];
+  const {
+    currentSnapshots,
+    incomplete: snapshotCoverageIncomplete,
+    complete: snapshotCoverageComplete,
+  } = getTradeDeskSnapshotCoverage(connectedAccounts, snapshots);
   const snapshotHoldings =
     currentSnapshots.length > 0
       ? currentSnapshots.flatMap((snapshot) => snapshot.holdings)
@@ -5316,29 +5284,11 @@ function UnifiedStockTradeDesk({
       ? []
       : [`${snapshot.connectedFinancialAccountId}: ${snapshot.syncStatus}`]),
   ]);
-  const snapshotCoverageIncomplete = connectedAccounts.some(
-    (connectedAccount) => !currentSnapshotsByAccount.has(connectedAccount.id),
+  const currentAllocationBySymbol = getTradeDeskAllocationBySymbol(
+    snapshotHoldings,
+    currentEquity,
+    snapshotCoverageComplete,
   );
-  const snapshotCoverageComplete =
-    connectedAccounts.length > 0 && !snapshotCoverageIncomplete;
-
-  const currentMarketValueBySymbol = new Map<string, number>();
-  for (const holding of snapshotHoldings) {
-    currentMarketValueBySymbol.set(
-      holding.symbol,
-      (currentMarketValueBySymbol.get(holding.symbol) ?? 0) +
-        holding.marketValue,
-    );
-  }
-  const currentAllocationBySymbol = new Map<string, number>();
-  if (!snapshotCoverageIncomplete) {
-    for (const [symbol, marketValue] of currentMarketValueBySymbol) {
-      currentAllocationBySymbol.set(
-        symbol,
-        getAllocationPct(marketValue, currentEquity),
-      );
-    }
-  }
 
   const connectedAccountNameById = new Map(
     connectedAccounts.map((connectedAccount) => [
@@ -5394,7 +5344,11 @@ function UnifiedStockTradeDesk({
       averageFillPrice: formatNullableCurrency(order.filled.averageFillPrice),
       submittedAt: order.submittedAt,
       environment: snapshot.providerEnvironment,
-      source: `${snapshot.provider} · ${connectedAccountNameById.get(snapshot.connectedFinancialAccountId) ?? snapshot.connectedFinancialAccountId}`,
+      source: getTradeDeskOrderSource(
+        snapshot.provider,
+        snapshot.connectedFinancialAccountId,
+        connectedAccountNameById,
+      ),
       dataStatus: order.dataStatus,
     })),
   );
@@ -5475,10 +5429,21 @@ function UnifiedStockTradeDesk({
       ? (periodPnl / (currentEquity - periodPnl)) * 100
       : null;
   const dayPerformanceSource =
-    dayPnl === null ? "Provider day baseline unavailable" : "Provider account";
+    dayPnl === null
+      ? "Provider day baseline unavailable"
+      : currentSnapshots.every(
+          (snapshot) => snapshot.performance.daySource === "provider_account",
+        )
+        ? "Provider account"
+        : "Performance source unavailable";
   const periodPerformanceSource =
     snapshotPeriodPnl !== null
-      ? "Portfolio snapshot history"
+      ? currentSnapshots.every(
+          (snapshot) =>
+            snapshot.performance.periodSource === "snapshot_history",
+        )
+        ? "Portfolio snapshot history"
+        : "Performance source unavailable"
       : fixturePeriodPnl !== 0
         ? "Local demo account fixture"
         : "Snapshot history baseline unavailable";

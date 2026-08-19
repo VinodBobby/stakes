@@ -63,11 +63,12 @@ export const PortfolioPerformanceSchema = z.object({
   dayChange: z.number().nullable(),
   dayChangePct: z.number().nullable(),
   dayPeriod: z.string().nullable(),
+  daySource: z.enum(["provider_account", "unavailable"]),
   periodChange: z.number().nullable(),
   periodChangePct: z.number().nullable(),
   periodStart: z.string().datetime().nullable(),
   periodEnd: z.string().datetime().nullable(),
-  source: z.enum(["provider_account", "snapshot_history", "unavailable"]),
+  periodSource: z.enum(["snapshot_history", "unavailable"]),
 });
 export type PortfolioPerformance = z.infer<typeof PortfolioPerformanceSchema>;
 

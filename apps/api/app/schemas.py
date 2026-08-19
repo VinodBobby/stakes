@@ -1321,13 +1321,12 @@ class PortfolioPerformanceResponse(BaseModel):
     day_change: float | None = None
     day_change_pct: float | None = None
     day_period: str | None = None
+    day_source: Literal["provider_account", "unavailable"] = "unavailable"
     period_change: float | None = None
     period_change_pct: float | None = None
     period_start: str | None = None
     period_end: str | None = None
-    source: Literal["provider_account", "snapshot_history", "unavailable"] = (
-        "unavailable"
-    )
+    period_source: Literal["snapshot_history", "unavailable"] = "unavailable"
 
 
 class PortfolioSnapshotResponse(BaseModel):

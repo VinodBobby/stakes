@@ -301,7 +301,8 @@ class PortfolioTests(unittest.TestCase):
         self.assertIsNone(first.performance.period_change)
         self.assertEqual(second.performance.day_change, 2000)
         self.assertEqual(second.performance.period_change, 10000)
-        self.assertEqual(second.performance.source, "provider_account")
+        self.assertEqual(second.performance.day_source, "provider_account")
+        self.assertEqual(second.performance.period_source, "snapshot_history")
         self.assertEqual(second.performance.period_start, first.as_of)
 
         failed = refresh_alpaca_portfolio(
@@ -313,7 +314,9 @@ class PortfolioTests(unittest.TestCase):
 
         self.assertEqual(failed.sync_status, "failed")
         self.assertIsNone(failed.performance.period_change)
-        self.assertEqual(failed.performance.source, "unavailable")
+        self.assertEqual(failed.performance.day_source, "unavailable")
+        self.assertEqual(failed.performance.period_source, "unavailable")
+        self.assertIsNone(failed.performance.period_start)
 
     def test_current_portfolio_uses_latest_durable_account_snapshot(self) -> None:
         store = MemoryPortfolioSnapshotStore()
