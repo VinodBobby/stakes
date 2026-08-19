@@ -304,6 +304,17 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(second.performance.source, "provider_account")
         self.assertEqual(second.performance.period_start, first.as_of)
 
+        failed = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-performance",
+            gateway=StaticAlpacaPortfolioGateway(accounts={}),
+            store=store,
+        )
+
+        self.assertEqual(failed.sync_status, "failed")
+        self.assertIsNone(failed.performance.period_change)
+        self.assertEqual(failed.performance.source, "unavailable")
+
     def test_current_portfolio_uses_latest_durable_account_snapshot(self) -> None:
         store = MemoryPortfolioSnapshotStore()
         snapshot = refresh_alpaca_portfolio(

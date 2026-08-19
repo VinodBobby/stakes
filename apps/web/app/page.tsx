@@ -5228,6 +5228,9 @@ function getTradeDeskEnvironmentLabel(
   if (environment === "live_read_only") {
     return "Live · read-only";
   }
+  if (environment === "live_executable") {
+    return "Live · executable";
+  }
   if (environment === "live") {
     return "Live · read-only";
   }
@@ -5313,9 +5316,11 @@ function UnifiedStockTradeDesk({
       ? []
       : [`${snapshot.connectedFinancialAccountId}: ${snapshot.syncStatus}`]),
   ]);
-  const snapshotCoverageIncomplete =
-    connectedAccounts.length > 0 &&
-    currentSnapshots.length < connectedAccounts.length;
+  const snapshotCoverageIncomplete = connectedAccounts.some(
+    (connectedAccount) => !currentSnapshotsByAccount.has(connectedAccount.id),
+  );
+  const snapshotCoverageComplete =
+    connectedAccounts.length > 0 && !snapshotCoverageIncomplete;
 
   const currentMarketValueBySymbol = new Map<string, number>();
   for (const holding of snapshotHoldings) {
@@ -5326,12 +5331,21 @@ function UnifiedStockTradeDesk({
     );
   }
   const currentAllocationBySymbol = new Map<string, number>();
-  for (const [symbol, marketValue] of currentMarketValueBySymbol) {
-    currentAllocationBySymbol.set(
-      symbol,
-      getAllocationPct(marketValue, currentEquity),
-    );
+  if (!snapshotCoverageIncomplete) {
+    for (const [symbol, marketValue] of currentMarketValueBySymbol) {
+      currentAllocationBySymbol.set(
+        symbol,
+        getAllocationPct(marketValue, currentEquity),
+      );
+    }
   }
+
+  const connectedAccountNameById = new Map(
+    connectedAccounts.map((connectedAccount) => [
+      connectedAccount.id,
+      connectedAccount.nickname,
+    ]),
+  );
 
   const allocationRows = strategies.flatMap((strategy) => {
     const allocations: Array<[string, number]> =
@@ -5358,7 +5372,9 @@ function UnifiedStockTradeDesk({
       strategy: strategy.name,
       version: strategy.version,
       symbol,
-      currentAllocation: currentAllocationBySymbol.get(symbol) ?? 0,
+      currentAllocation: snapshotCoverageIncomplete
+        ? null
+        : (currentAllocationBySymbol.get(symbol) ?? 0),
       targetAllocation,
       deployments: deployments.filter(
         (deployment) =>
@@ -5378,7 +5394,7 @@ function UnifiedStockTradeDesk({
       averageFillPrice: formatNullableCurrency(order.filled.averageFillPrice),
       submittedAt: order.submittedAt,
       environment: snapshot.providerEnvironment,
-      source: `${snapshot.provider} account`,
+      source: `${snapshot.provider} · ${connectedAccountNameById.get(snapshot.connectedFinancialAccountId) ?? snapshot.connectedFinancialAccountId}`,
       dataStatus: order.dataStatus,
     })),
   );
@@ -5394,7 +5410,7 @@ function UnifiedStockTradeDesk({
       submittedAt: order.submittedAt,
       environment:
         deployment.environment === "paper" ? "paper" : "live_read_only",
-      source: "Paper execution record",
+      source: `Paper execution record · ${deployment.connectedAccountName}`,
       dataStatus: "fresh" as const,
     })),
   );
@@ -5417,8 +5433,7 @@ function UnifiedStockTradeDesk({
   ]).size;
 
   const hasCompleteDayPerformance =
-    currentSnapshots.length > 0 &&
-    currentSnapshots.length >= connectedAccounts.length &&
+    snapshotCoverageComplete &&
     currentSnapshots.every((snapshot) => snapshot.performance.dayChange !== null);
   const dayPnl = hasCompleteDayPerformance
     ? currentSnapshots.reduce(
@@ -5431,8 +5446,7 @@ function UnifiedStockTradeDesk({
       ? (dayPnl / (currentEquity - dayPnl)) * 100
       : null;
   const hasCompletePeriodPerformance =
-    currentSnapshots.length > 0 &&
-    currentSnapshots.length >= connectedAccounts.length &&
+    snapshotCoverageComplete &&
     currentSnapshots.every(
       (snapshot) => snapshot.performance.periodChange !== null,
     );
@@ -5443,10 +5457,13 @@ function UnifiedStockTradeDesk({
         0,
       )
     : null;
-  const fixturePeriodPnl = connectedAccounts.reduce(
-    (total, connectedAccount) => total + connectedAccount.pnl,
-    0,
-  );
+  const fixturePeriodPnl =
+    currentSnapshots.length === 0
+      ? connectedAccounts.reduce(
+          (total, connectedAccount) => total + connectedAccount.pnl,
+          0,
+        )
+      : 0;
   const periodPnl =
     snapshotPeriodPnl !== null
       ? snapshotPeriodPnl
@@ -5612,9 +5629,7 @@ function UnifiedStockTradeDesk({
                     <strong>{connectedAccount.nickname}</strong>
                     <span>
                       {connectedAccount.provider} ·{" "}
-                      {connectedAccount.kind === "paper"
-                        ? "paper"
-                        : "live read-only"}
+                      {getTradeDeskEnvironmentLabel(connectedAccount.kind)}
                     </span>
                   </div>
                   <div className="status-stack">
@@ -5675,17 +5690,20 @@ function UnifiedStockTradeDesk({
                   {row.strategy} {row.version}
                 </span>
                 <span>{row.symbol}</span>
-                <span>{formatPercent(row.currentAllocation)}</span>
+                        <span>
+                          {row.currentAllocation === null
+                            ? "Not available"
+                            : formatPercent(row.currentAllocation)}
+                        </span>
                 <span>{formatPercent(row.targetAllocation)}</span>
                 <span>
                   <StatusChip
                     label={
                       row.deployments.length > 0
                         ? row.deployments
-                            .map((deployment) =>
-                              getTradeDeskEnvironmentLabel(
-                                deployment.environment,
-                              ),
+                            .map(
+                              (deployment) =>
+                                `${getTradeDeskEnvironmentLabel(deployment.environment)} · ${deployment.connectedAccountName}`,
                             )
                             .join(", ")
                         : "Not deployed"

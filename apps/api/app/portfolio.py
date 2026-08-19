@@ -998,7 +998,9 @@ def refresh_alpaca_portfolio(
         last_successful_refresh_at=last_successful_refresh_at,
         sync_errors=sync_errors,
         day_equity=account.last_equity if account is not None else None,
-        period_baseline_equity=previous.total_equity if previous else None,
+        period_baseline_equity=(
+            previous.total_equity if account is not None and previous else None
+        ),
         period_start=previous.as_of if previous else None,
     )
     if store is not None:
