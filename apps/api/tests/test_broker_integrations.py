@@ -32,11 +32,6 @@ def test_broker_integration_setups_include_production_providers() -> None:
     assert "portfolio_sync" not in setups["robinhood"].capabilities
     assert "order_submit" not in setups["robinhood"].capabilities
     assert "paper_trading" in setups["alpaca"].capabilities
-    assert "live execution remains disabled" in setups["alpaca"].trading_scope
-    assert any(
-        "Paper validation is not approval" in limitation
-        for limitation in setups["alpaca"].limitations
-    )
     assert any(
         "crypto trading only" in limitation
         for limitation in setups["robinhood"].limitations

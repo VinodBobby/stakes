@@ -14,6 +14,7 @@ from app.alpaca_validation import (
     build_alpaca_capability_report,
     run_alpaca_paper_smoke_test,
 )
+from app.broker_integrations import list_broker_integration_setups
 from app.schemas import (
     AlpacaRequestMetadataResponse,
     AssetValidationResponse,
@@ -159,6 +160,18 @@ class AlpacaValidationTests(unittest.TestCase):
             any(
                 "Retry-After" in risk
                 for risk in findings["rate-limit handling"].risks
+            )
+        )
+
+    def test_alpaca_registry_disables_live_execution(self) -> None:
+        setups = {setup.provider: setup for setup in list_broker_integration_setups()}
+        alpaca = setups["alpaca"]
+
+        self.assertIn("live execution remains disabled", alpaca.trading_scope)
+        self.assertTrue(
+            any(
+                "Paper validation is not approval" in limitation
+                for limitation in alpaca.limitations
             )
         )
 
