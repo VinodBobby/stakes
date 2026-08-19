@@ -2,7 +2,13 @@ import unittest
 
 from app.audit_events import reset_audit_event_store
 from app.main import app
-from app.strategy_lifecycle import reset_strategy_policy_repository
+from app.strategy_lifecycle import (
+    _record_event,
+    default_strategy_policy_repository,
+    get_strategy_policy,
+    reset_strategy_policy_repository,
+)
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
@@ -236,6 +242,39 @@ class StrategyLifecycleTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 422)
+
+    def test_conflicting_event_payload_is_rejected(self) -> None:
+        strategy = self._create_strategy()
+        policy = get_strategy_policy(ACCOUNT_ID, strategy["strategy_id"])
+        repository = default_strategy_policy_repository()
+        first_event = _record_event(
+            policy=policy,
+            event_type="lifecycle_changed",
+            from_lifecycle="draft",
+            to_lifecycle="review",
+            policy_version=policy.policy_version,
+            changed_fields=["lifecycle"],
+            reason="Submit for review",
+            evidence=["evidence-a"],
+            actor_user_id="user-a",
+        )
+        conflicting_event = _record_event(
+            policy=policy,
+            event_type="lifecycle_changed",
+            from_lifecycle="draft",
+            to_lifecycle="review",
+            policy_version=policy.policy_version,
+            changed_fields=["lifecycle"],
+            reason="Submit for review",
+            evidence=["evidence-b"],
+            actor_user_id="user-a",
+        )
+
+        self.assertEqual(first_event.event_id, conflicting_event.event_id)
+        repository.save(policy, first_event)
+        with self.assertRaises(HTTPException) as context:
+            repository.save(policy, conflicting_event)
+        self.assertEqual(context.exception.detail, "STRATEGY_EVENT_CONFLICT")
 
     def test_unknown_exit_plan_is_rejected(self) -> None:
         response = self.client.post(

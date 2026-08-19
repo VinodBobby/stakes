@@ -128,8 +128,18 @@ class MemoryStrategyPolicyRepository:
         event: StrategyLifecycleEventResponse,
         audit_event: AuditEventResponse | None = None,
     ) -> None:
+        existing_event = self._events.get(event.event_id)
+        if existing_event is not None:
+            if _event_payload_identity(
+                existing_event
+            ) != _event_payload_identity(event):
+                raise HTTPException(
+                    status_code=409,
+                    detail="STRATEGY_EVENT_CONFLICT",
+                )
+            return
         self.upsert(policy)
-        self._events[event.event_id] = event
+        self._events.setdefault(event.event_id, event)
 
     def clear(self) -> None:
         self._policies.clear()
@@ -360,6 +370,32 @@ class PostgresStrategyPolicyRepository:
                     ),
                 )
                 event_inserted = cursor.fetchone() is not None
+                if not event_inserted:
+                    cursor.execute(
+                        """
+                        select event_payload
+                        from strategy_policy_events
+                        where id = %s
+                        for update
+                        """,
+                        (event.event_id,),
+                    )
+                    existing_event_row = cursor.fetchone()
+                    if existing_event_row is None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="STRATEGY_EVENT_CONFLICT_RETRY",
+                        )
+                    existing_event = StrategyLifecycleEventResponse.model_validate(
+                        existing_event_row[0]
+                    )
+                    if _event_payload_identity(
+                        existing_event
+                    ) != _event_payload_identity(event):
+                        raise HTTPException(
+                            status_code=409,
+                            detail="STRATEGY_EVENT_CONFLICT",
+                        )
                 if audit_event is not None and event_inserted:
                     cursor.execute(
                         """
@@ -422,15 +458,20 @@ def _event_id(
     policy: StrategyPolicyResponse,
     event_type: str,
     policy_version: int,
-    reason: str,
+    from_lifecycle: StrategyLifecycleStatus | None,
+    to_lifecycle: StrategyLifecycleStatus,
+    event_sequence: int,
 ) -> str:
     return "spe-" + _stable_key(
         [
             policy.platform_account_id,
             policy.strategy_id,
+            policy.strategy_version_id,
             event_type,
             str(policy_version),
-            reason,
+            from_lifecycle or "none",
+            to_lifecycle,
+            str(event_sequence),
         ]
     )
 
@@ -496,6 +537,12 @@ def _persisted_policy_identity(policy: StrategyPolicyResponse) -> dict[str, obje
         mode="json",
         exclude={"approval_history", "updated_at"},
     )
+
+
+def _event_payload_identity(
+    event: StrategyLifecycleEventResponse,
+) -> dict[str, object]:
+    return event.model_dump(mode="json", exclude={"created_at"})
 
 
 def _risk_policy(platform_account_id: str):
@@ -571,7 +618,9 @@ def _record_event(
             policy=policy,
             event_type=event_type,
             policy_version=policy_version,
-            reason=reason,
+            from_lifecycle=from_lifecycle,
+            to_lifecycle=to_lifecycle,
+            event_sequence=len(policy.approval_history),
         ),
         platform_account_id=policy.platform_account_id,
         strategy_id=policy.strategy_id,
