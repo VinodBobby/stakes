@@ -1098,9 +1098,19 @@ def _schwab_oauth_secret_values(
             status_code=503,
             detail="SCHWAB_CREDENTIAL_MATERIAL_INVALID",
         ) from error
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=503,
+            detail="SCHWAB_CREDENTIAL_MATERIAL_INVALID",
+        )
     app_secret = payload.get("app_secret")
     refresh_token = payload.get("refresh_token")
-    if not isinstance(app_secret, str) or not isinstance(refresh_token, str):
+    if (
+        not isinstance(app_secret, str)
+        or not app_secret.strip()
+        or not isinstance(refresh_token, str)
+        or not refresh_token.strip()
+    ):
         raise HTTPException(
             status_code=503,
             detail="SCHWAB_CREDENTIAL_MATERIAL_INVALID",

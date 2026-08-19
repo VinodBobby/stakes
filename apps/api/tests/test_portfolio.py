@@ -1172,6 +1172,48 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(snapshot.sync_errors, ["SCHWAB_TOKEN_REFRESH_FAILED"])
         self.assertEqual(snapshot.provider_account_id, material.provider_account_id)
 
+    def test_refresh_broker_credential_rejects_malformed_schwab_oauth_material(
+        self,
+    ) -> None:
+        malformed_materials = (
+            "[]",
+            "null",
+            '"scalar"',
+            '{"app_secret":"","refresh_token":"refresh-token"}',
+            '{"app_secret":"app-secret","refresh_token":""}',
+        )
+
+        for secondary_secret in malformed_materials:
+            with self.subTest(secondary_secret=secondary_secret):
+                material = BrokerCredentialSecretMaterial(
+                    broker_credential_id="11111111-1111-1111-1111-111111111111",
+                    connected_broker_account_id="22222222-2222-2222-2222-222222222222",
+                    provider="schwab",
+                    environment="live",
+                    provider_account_id="hash-ira",
+                    status="active",
+                    is_default=True,
+                    primary_key="schwab-app-key",
+                    secondary_secret=secondary_secret,
+                )
+                with patch(
+                    "app.portfolio.get_broker_credential_secret_material",
+                    return_value=material,
+                ):
+                    with self.assertRaises(HTTPException) as error:
+                        refresh_broker_credential_portfolio(
+                            PROFILE,
+                            PROFILE.accessible_platform_account_ids[0],
+                            material.broker_credential_id,
+                            store=MemoryPortfolioSnapshotStore(),
+                        )
+
+                self.assertEqual(error.exception.status_code, 503)
+                self.assertEqual(
+                    error.exception.detail,
+                    "SCHWAB_CREDENTIAL_MATERIAL_INVALID",
+                )
+
     def test_sync_broker_credential_endpoint_returns_portfolio_snapshot(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
         snapshot = build_portfolio_snapshot(
