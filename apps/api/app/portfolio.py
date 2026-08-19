@@ -440,17 +440,29 @@ class SchwabBrokerPortfolioSyncAdapter:
         material: BrokerCredentialSecretMaterial,
         platform_account_id: str,
     ) -> PortfolioSnapshotResponse:
-        app_secret, refresh_token = _schwab_oauth_secret_values(material)
-        if not material.provider_account_id:
-            raise HTTPException(
-                status_code=503,
-                detail="SCHWAB_CREDENTIAL_ACCOUNT_HASH_MISSING",
+        sync_started_at = datetime.now(UTC)
+        try:
+            app_secret, refresh_token = _schwab_oauth_secret_values(material)
+            if not material.provider_account_id:
+                raise HTTPException(
+                    status_code=503,
+                    detail="SCHWAB_CREDENTIAL_ACCOUNT_HASH_MISSING",
+                )
+            tokens = refresh_schwab_access_token(
+                app_key=material.primary_key,
+                app_secret=app_secret,
+                refresh_token=refresh_token,
             )
-        tokens = refresh_schwab_access_token(
-            app_key=material.primary_key,
-            app_secret=app_secret,
-            refresh_token=refresh_token,
-        )
+        except Exception as error:
+            _persist_schwab_sync_failure(
+                platform_account_id=platform_account_id,
+                connected_financial_account_id=material.connected_broker_account_id,
+                provider_account_id=material.provider_account_id,
+                sync_started_at=sync_started_at,
+                error=error,
+                store=self.store,
+            )
+            raise
         return refresh_schwab_portfolio(
             platform_account_id,
             material.connected_broker_account_id,
@@ -728,6 +740,61 @@ def _sync_error_code(
     return f"{provider}_{section.upper()}_SYNC_FAILED"
 
 
+def _persist_schwab_sync_failure(
+    *,
+    platform_account_id: str,
+    connected_financial_account_id: str,
+    provider_account_id: str | None,
+    sync_started_at: datetime,
+    error: Exception,
+    store: PortfolioSnapshotRepository | None,
+) -> PortfolioSnapshotResponse:
+    previous = (
+        store.get_snapshot(platform_account_id, connected_financial_account_id)
+        if store is not None
+        else None
+    )
+    sync_error = _sync_error_code("portfolio", error, provider="SCHWAB")
+    snapshot = build_portfolio_snapshot(
+        platform_account_id=platform_account_id,
+        connected_financial_account_id=connected_financial_account_id,
+        provider="Charles Schwab",
+        provider_environment="live_read_only",
+        total_equity=previous.total_equity if previous else 0,
+        cash_balance=previous.cash_balance if previous else 0,
+        currency=previous.currency if previous else "USD",
+        positions=_positions_from_snapshot(previous) if previous else [],
+        as_of=datetime.now(UTC),
+        sync_started_at=sync_started_at,
+        request_metadata=previous.request_metadata if previous else [],
+        extra_warnings=[sync_error],
+        source="schwab_account_sync",
+        provider_account_id=(
+            provider_account_id
+            or (previous.provider_account_id if previous else None)
+        ),
+        buying_power=previous.buying_power if previous else 0,
+        broker_capabilities=_portfolio_capabilities(
+            "Charles Schwab", "live_read_only"
+        ),
+        orders=_orders_from_snapshot(previous) if previous else [],
+        cash_data_status="stale" if previous else "missing",
+        sync_status="failed",
+        last_successful_refresh_at=(
+            previous.last_successful_refresh_at if previous else None
+        ),
+        sync_errors=[sync_error],
+    )
+    if store is not None:
+        store.upsert(
+            snapshot,
+            nickname="Charles Schwab",
+            last_attempted_refresh_at=snapshot.sync_started_at or snapshot.as_of,
+            sync_error=sync_error,
+        )
+    return snapshot
+
+
 def refresh_alpaca_portfolio(
     platform_account_id: str,
     connected_financial_account_id: str,
@@ -909,11 +976,6 @@ def refresh_schwab_portfolio(
     store: PortfolioSnapshotRepository | None = None,
 ) -> PortfolioSnapshotResponse:
     sync_started_at = datetime.now(UTC)
-    previous = (
-        store.get_snapshot(platform_account_id, connected_financial_account_id)
-        if store is not None
-        else None
-    )
     adapter = gateway or SchwabPortfolioGateway()
     try:
         account, positions, metadata, warnings = adapter.fetch_account_positions(
@@ -921,42 +983,14 @@ def refresh_schwab_portfolio(
             account_hash=account_hash,
         )
     except Exception as error:
-        sync_error = _sync_error_code("portfolio", error, provider="SCHWAB")
-        snapshot = build_portfolio_snapshot(
+        return _persist_schwab_sync_failure(
             platform_account_id=platform_account_id,
             connected_financial_account_id=connected_financial_account_id,
-            provider="Charles Schwab",
-            provider_environment="live_read_only",
-            total_equity=previous.total_equity if previous else 0,
-            cash_balance=previous.cash_balance if previous else 0,
-            currency=previous.currency if previous else "USD",
-            positions=_positions_from_snapshot(previous) if previous else [],
-            as_of=datetime.now(UTC),
+            provider_account_id=None,
             sync_started_at=sync_started_at,
-            request_metadata=previous.request_metadata if previous else [],
-            extra_warnings=[sync_error],
-            source="schwab_account_sync",
-            provider_account_id=previous.provider_account_id if previous else None,
-            buying_power=previous.buying_power if previous else 0,
-            broker_capabilities=_portfolio_capabilities(
-                "Charles Schwab", "live_read_only"
-            ),
-            orders=_orders_from_snapshot(previous) if previous else [],
-            cash_data_status="stale" if previous else "missing",
-            sync_status="failed",
-            last_successful_refresh_at=(
-                previous.last_successful_refresh_at if previous else None
-            ),
-            sync_errors=[sync_error],
+            error=error,
+            store=store,
         )
-        if store is not None:
-            store.upsert(
-                snapshot,
-                nickname="Charles Schwab",
-                last_attempted_refresh_at=snapshot.sync_started_at or snapshot.as_of,
-                sync_error=sync_error,
-            )
-        return snapshot
 
     snapshot = build_portfolio_snapshot(
         platform_account_id=platform_account_id,

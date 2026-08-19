@@ -1078,6 +1078,8 @@ class PortfolioTests(unittest.TestCase):
     def test_refresh_broker_credential_rejects_invalid_schwab_secret_material(
         self,
     ) -> None:
+        store = MemoryPortfolioSnapshotStore()
+
         def fake_material(*_args, **_kwargs) -> BrokerCredentialSecretMaterial:
             return BrokerCredentialSecretMaterial(
                 broker_credential_id="11111111-1111-1111-1111-111111111111",
@@ -1100,6 +1102,7 @@ class PortfolioTests(unittest.TestCase):
                     PROFILE,
                     "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
                     "11111111-1111-1111-1111-111111111111",
+                    store=store,
                 )
 
         self.assertEqual(error.exception.status_code, 503)
@@ -1107,6 +1110,67 @@ class PortfolioTests(unittest.TestCase):
             error.exception.detail,
             "SCHWAB_CREDENTIAL_MATERIAL_INVALID",
         )
+        snapshot = store.get_snapshot(
+            PROFILE.accessible_platform_account_ids[0],
+            "22222222-2222-2222-2222-222222222222",
+        )
+        self.assertIsNotNone(snapshot)
+        self.assertEqual(snapshot.sync_status, "failed")
+        self.assertEqual(
+            snapshot.sync_errors,
+            ["SCHWAB_CREDENTIAL_MATERIAL_INVALID"],
+        )
+        self.assertEqual(snapshot.provider_account_id, "hash-ira")
+
+    def test_refresh_broker_credential_persists_schwab_token_refresh_failure(
+        self,
+    ) -> None:
+        material = BrokerCredentialSecretMaterial(
+            broker_credential_id="11111111-1111-1111-1111-111111111111",
+            connected_broker_account_id="22222222-2222-2222-2222-222222222222",
+            provider="schwab",
+            environment="live",
+            provider_account_id="hash-ira",
+            status="active",
+            is_default=True,
+            primary_key="schwab-app-key",
+            secondary_secret='{"app_secret":"schwab-app-secret","refresh_token":"refresh-token"}',
+        )
+        store = MemoryPortfolioSnapshotStore()
+
+        with (
+            patch(
+                "app.portfolio.get_broker_credential_secret_material",
+                return_value=material,
+            ),
+            patch(
+                "app.portfolio.refresh_schwab_access_token",
+                side_effect=HTTPException(
+                    status_code=502,
+                    detail={"code": "SCHWAB_TOKEN_REFRESH_FAILED"},
+                ),
+            ),
+        ):
+            with self.assertRaises(HTTPException) as error:
+                refresh_broker_credential_portfolio(
+                    PROFILE,
+                    PROFILE.accessible_platform_account_ids[0],
+                    material.broker_credential_id,
+                    store=store,
+                )
+
+        self.assertEqual(
+            error.exception.detail,
+            {"code": "SCHWAB_TOKEN_REFRESH_FAILED"},
+        )
+        snapshot = store.get_snapshot(
+            PROFILE.accessible_platform_account_ids[0],
+            material.connected_broker_account_id,
+        )
+        self.assertIsNotNone(snapshot)
+        self.assertEqual(snapshot.sync_status, "failed")
+        self.assertEqual(snapshot.sync_errors, ["SCHWAB_TOKEN_REFRESH_FAILED"])
+        self.assertEqual(snapshot.provider_account_id, material.provider_account_id)
 
     def test_sync_broker_credential_endpoint_returns_portfolio_snapshot(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
