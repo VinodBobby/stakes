@@ -1089,6 +1089,12 @@ def transition_strategy_lifecycle(
         )
     if target == "approved" and current != "review":
         raise HTTPException(status_code=422, detail="STRATEGY_REVIEW_REQUIRED")
+    if target == "approved":
+        _require_backtest_approval_evidence(
+            platform_account_id=platform_account_id,
+            strategy_version_id=policy.execution_version_id,
+            evidence=request.evidence,
+        )
     if target in APPROVED_LIFECYCLES:
         _enforce_policy_risk_limits(policy)
     event = _record_event(
@@ -1111,6 +1117,36 @@ def transition_strategy_lifecycle(
     )
     _save_event(repository=active_repository, policy=updated, event=event)
     return updated
+
+
+def _require_backtest_approval_evidence(
+    *,
+    platform_account_id: str,
+    strategy_version_id: str,
+    evidence: list[str],
+) -> None:
+    from app.backtests import get_persisted_backtest_result
+
+    for evidence_id in evidence:
+        try:
+            result = get_persisted_backtest_result(platform_account_id, evidence_id)
+        except HTTPException:
+            continue
+        if (
+            result.strategy_version_id == strategy_version_id
+            and result.status == "completed"
+            and result.completed_at is not None
+            and not result.missing_data_flags
+            and not result.failure_cases
+        ):
+            return
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "code": "BACKTEST_APPROVAL_EVIDENCE_REQUIRED",
+            "strategy_version_id": strategy_version_id,
+        },
+    )
 
 
 def revise_strategy_policy(
@@ -1335,6 +1371,31 @@ def ensure_strategy_can_execute(
             },
         )
     return policy
+
+
+def require_persisted_backtest_for_execution(
+    *,
+    platform_account_id: str,
+    strategy_version_id: str,
+) -> None:
+    from app.backtests import list_persisted_backtest_results
+
+    for result in list_persisted_backtest_results(platform_account_id):
+        if (
+            result.strategy_version_id == strategy_version_id
+            and result.status == "completed"
+            and result.completed_at is not None
+            and not result.missing_data_flags
+            and not result.failure_cases
+        ):
+            return
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "code": "BACKTEST_APPROVAL_EVIDENCE_REQUIRED",
+            "strategy_version_id": strategy_version_id,
+        },
+    )
 
 
 def ensure_current_strategy_can_execute(

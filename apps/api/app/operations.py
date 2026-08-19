@@ -43,6 +43,7 @@ from app.schemas import (
 )
 from app.strategy_lifecycle import (
     ensure_strategy_can_execute,
+    require_persisted_backtest_for_execution,
     strategy_id_from_version_id,
 )
 
@@ -728,6 +729,10 @@ def create_automation_deployment(
             strategy_id,
             strategy_version_id=request.strategy_version_id,
             policy_version=request.strategy_policy_version,
+        )
+        require_persisted_backtest_for_execution(
+            platform_account_id=platform_account_id,
+            strategy_version_id=policy.execution_version_id,
         )
         risk_policy = get_risk_policy(platform_account_id, store=store)
         portfolio = get_current_portfolio(platform_account_id)

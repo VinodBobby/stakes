@@ -34,8 +34,7 @@ class EvaluationScorecardTests(unittest.TestCase):
         settings.evaluation_scorecard_store = "memory"
         settings.backtest_store = "memory"
         reset_backtest_store()
-        persist_backtest_result(
-            run_single_stock_backtest(
+        persisted_backtest = run_single_stock_backtest(
                 self.platform_account_id,
                 CreateBacktestRequest(
                     strategy_version_id="strat-aapl-cash-v1",
@@ -45,8 +44,15 @@ class EvaluationScorecardTests(unittest.TestCase):
                     initial_capital=100000,
                     benchmark_symbol="SPY",
                 ),
-            )
         )
+        self.backtest = persisted_backtest.model_copy(
+            update={
+                "max_drawdown_pct": -8.4,
+                "benchmark_return_pct": 7.0,
+            }
+        )
+        self.backtest_run_id = self.backtest.backtest_id
+        persist_backtest_result(self.backtest)
 
     def tearDown(self) -> None:
         settings.auth_mode = self.original_auth_mode
@@ -63,7 +69,7 @@ class EvaluationScorecardTests(unittest.TestCase):
             strategy_id="strat-aapl-cash",
             strategy_version_id="strat-aapl-cash-v1",
             request=CreateEvaluationScorecardRequest(
-                backtest_run_id="bt-strat-aapl-cash-v1-aapl",
+                backtest_run_id=self.backtest_run_id,
                 optimization_run_id="opt-strat-aapl-cash-v1",
                 reviewer_decision="approved",
                 reviewer_notes="Approved for paper evaluation.",
@@ -82,20 +88,22 @@ class EvaluationScorecardTests(unittest.TestCase):
         )
 
     def test_failed_gates_block_passed_verdict(self) -> None:
-        metrics = self.passing_metrics().model_copy(
+        failed_backtest = self.backtest.model_copy(
             update={
+                "backtest_id": "bt-incomplete-aapl-cash-v1",
                 "max_drawdown_pct": -25,
                 "missing_data_flags": ["AAPL_MISSING_2024_01_02"],
             }
         )
+        persist_backtest_result(failed_backtest)
         scorecard = build_evaluation_scorecard(
             platform_account_id=self.platform_account_id,
             strategy_id="strat-aapl-cash",
             strategy_version_id="strat-aapl-cash-v1",
             request=CreateEvaluationScorecardRequest(
-                backtest_run_id="bt-strat-aapl-cash-v1-aapl",
+                backtest_run_id=failed_backtest.backtest_id,
                 reviewer_decision="approved",
-                metrics=metrics,
+                metrics=self.passing_metrics(),
             ),
             reviewer=current_user_profile(),
         )
@@ -131,13 +139,47 @@ class EvaluationScorecardTests(unittest.TestCase):
         self.assertEqual(evidence_gate.status, "fail")
         self.assertIn("BACKTEST_EVIDENCE_REQUIRED", evidence_gate.reason_codes)
 
+    def test_evaluation_uses_persisted_backtest_metrics(self) -> None:
+        scorecard = build_evaluation_scorecard(
+            platform_account_id=self.platform_account_id,
+            strategy_id="strat-aapl-cash",
+            strategy_version_id="strat-aapl-cash-v1",
+            request=CreateEvaluationScorecardRequest(
+                backtest_run_id=self.backtest_run_id,
+                reviewer_decision="approved",
+                metrics=self.passing_metrics().model_copy(
+                    update={
+                        "total_return_pct": -99,
+                        "annualized_return_pct": -99,
+                        "max_drawdown_pct": 0,
+                        "turnover_pct": 0,
+                        "bar_count": 0,
+                        "trade_count": 0,
+                        "benchmark_return_pct": -99,
+                        "missing_data_flags": ["FABRICATED_INPUT"],
+                    }
+                ),
+            ),
+            reviewer=current_user_profile(),
+        )
+
+        quality_gate = next(
+            gate for gate in scorecard.gates if gate.section == "backtest_quality"
+        )
+        data_gate = next(
+            gate for gate in scorecard.gates if gate.section == "data_sufficiency"
+        )
+        self.assertEqual(quality_gate.actual_value, self.backtest.total_return_pct)
+        self.assertEqual(data_gate.actual_value, self.backtest.bar_count)
+        self.assertNotIn("FABRICATED_INPUT", data_gate.reason_codes)
+
     def test_approval_rejects_backtest_for_other_strategy_version(self) -> None:
         scorecard = build_evaluation_scorecard(
             platform_account_id=self.platform_account_id,
             strategy_id="strat-spy-cash",
             strategy_version_id="strat-spy-cash-v2",
             request=CreateEvaluationScorecardRequest(
-                backtest_run_id="bt-strat-aapl-cash-v1-aapl",
+                backtest_run_id=self.backtest_run_id,
                 reviewer_decision="approved",
                 metrics=self.passing_metrics(),
             ),
@@ -201,7 +243,7 @@ class EvaluationScorecardTests(unittest.TestCase):
             f"/accounts/{self.platform_account_id}/strategies/strat-aapl-cash/"
             "versions/strat-aapl-cash-v1/evaluation",
             json={
-                "backtest_run_id": "bt-strat-aapl-cash-v1-aapl",
+                "backtest_run_id": self.backtest_run_id,
                 "optimization_run_id": "opt-strat-aapl-cash-v1",
                 "reviewer_decision": "approved",
                 "reviewer_notes": "Approved for paper mode.",

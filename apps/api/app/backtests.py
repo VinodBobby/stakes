@@ -253,6 +253,10 @@ def _strategy_metadata(strategy_version_id: str, symbol: str) -> dict[str, str]:
     )
 
 
+def _backtest_id(platform_account_id: str, input_hash: str) -> str:
+    return f"bt-{platform_account_id[:8]}-{input_hash[:32]}"
+
+
 def _max_drawdown_pct(bars: list[AlpacaBarRecord]) -> float:
     peak = bars[0].close
     max_drawdown = 0.0
@@ -286,6 +290,22 @@ def _volatility_pct(bars: list[AlpacaBarRecord]) -> float:
         if previous.close > 0
     ]
     return round(pstdev(returns) * math.sqrt(252) * 100, 2) if returns else 0
+
+
+def _transaction_cost_drag_pct(
+    *,
+    initial_capital: float,
+    first_close: float,
+    last_close: float,
+    fees_pct: float,
+    slippage_pct: float,
+) -> float:
+    stock_notional = initial_capital * 0.95
+    exit_notional = stock_notional / first_close * last_close
+    transaction_costs = (stock_notional + exit_notional) * (
+        fees_pct + slippage_pct
+    ) / 100
+    return round(transaction_costs / initial_capital * 100, 2)
 
 
 def _backtest_row(result: BacktestResultResponse) -> dict[str, object]:
@@ -340,9 +360,12 @@ def build_backtest_trades(
     last_bar = bars[-1]
     stock_notional = round(result.initial_capital * 0.95, 2)
     quantity = round(stock_notional / first_bar.close, 6)
-    starting_cash = round(result.initial_capital - stock_notional, 2)
+    cost_rate = (result.fees_pct + result.slippage_pct) / 100
+    entry_cost = round(stock_notional * cost_rate, 2)
+    starting_cash = round(result.initial_capital - stock_notional - entry_cost, 2)
     exit_notional = round(quantity * last_bar.close, 2)
-    ending_cash = round(starting_cash + exit_notional, 2)
+    exit_cost = round(exit_notional * cost_rate, 2)
+    ending_cash = round(starting_cash + exit_notional - exit_cost, 2)
 
     return [
         BacktestTradeResponse(
@@ -392,7 +415,9 @@ def build_backtest_equity_curve(
     bars = _bars_for_backtest(result, gateway=gateway)
     stock_notional = round(result.initial_capital * 0.95, 2)
     quantity = stock_notional / bars[0].close
-    cash_balance = round(result.initial_capital - stock_notional, 2)
+    cost_rate = (result.fees_pct + result.slippage_pct) / 100
+    entry_cost = round(stock_notional * cost_rate, 2)
+    cash_balance = round(result.initial_capital - stock_notional - entry_cost, 2)
     peak_equity = result.initial_capital
     curve: list[BacktestEquityCurvePointResponse] = []
 
@@ -400,7 +425,12 @@ def build_backtest_equity_curve(
         is_last_bar = index == len(bars) - 1
         stock_market_value = 0 if is_last_bar else round(quantity * bar.close, 2)
         cash_value = (
-            round(cash_balance + quantity * bar.close, 2)
+            round(
+                cash_balance
+                + quantity * bar.close
+                - quantity * bar.close * cost_rate,
+                2,
+            )
             if is_last_bar
             else cash_balance
         )
@@ -455,6 +485,23 @@ def run_single_stock_backtest(
     )
     if len(bars) < 2:
         raise HTTPException(status_code=422, detail="BACKTEST_BARS_INSUFFICIENT")
+    benchmark_bars, _benchmark_metadata = adapter.fetch_bars(
+        symbol=benchmark_symbol,
+        start_date=request.start_date,
+        end_date=request.end_date,
+        timeframe=request.timeframe,
+        adjustment=request.adjustment,
+    )
+    benchmark_return_pct = (
+        round(
+            ((benchmark_bars[-1].close - benchmark_bars[0].close)
+             / benchmark_bars[0].close)
+            * 100,
+            2,
+        )
+        if len(benchmark_bars) >= 2 and benchmark_bars[0].close > 0
+        else None
+    )
 
     stock_return_pct = ((bars[-1].close - bars[0].close) / bars[0].close) * 100
     decision_counts = BacktestDecisionCountsResponse(
@@ -466,14 +513,21 @@ def run_single_stock_backtest(
         pause=0,
     )
     turnover_pct = round((decision_counts.buy + decision_counts.sell) * 6.0, 2)
-    cost_drag_pct = (request.fees_pct + request.slippage_pct) * turnover_pct / 100
+    cost_drag_pct = _transaction_cost_drag_pct(
+        initial_capital=request.initial_capital,
+        first_close=bars[0].close,
+        last_close=bars[-1].close,
+        fees_pct=request.fees_pct,
+        slippage_pct=request.slippage_pct,
+    )
     total_return_pct = round(stock_return_pct * 0.95 - cost_drag_pct, 2)
     time_in_cash_pct = round((decision_counts.hold_cash / len(bars)) * 100, 2)
     time_in_stock_pct = round(100 - time_in_cash_pct, 2)
     strategy_metadata = _strategy_metadata(request.strategy_version_id, symbol)
+    input_hash = _input_hash(platform_account_id, request)
 
     return BacktestResultResponse(
-        backtest_id=f"bt-{request.strategy_version_id}-{symbol.lower()}",
+        backtest_id=_backtest_id(platform_account_id, input_hash),
         platform_account_id=platform_account_id,
         strategy_id=strategy_metadata["strategy_id"],
         strategy_version_id=request.strategy_version_id,
@@ -486,7 +540,7 @@ def run_single_stock_backtest(
         timeframe=request.timeframe,
         adjustment=request.adjustment,
         status="completed",
-        input_hash=_input_hash(platform_account_id, request),
+        input_hash=input_hash,
         initial_capital=request.initial_capital,
         total_return_pct=total_return_pct,
         annualized_return_pct=_annualized_return_pct(
@@ -494,6 +548,7 @@ def run_single_stock_backtest(
             request.start_date,
             request.end_date,
         ),
+        benchmark_return_pct=benchmark_return_pct,
         max_drawdown_pct=_max_drawdown_pct(bars),
         turnover_pct=turnover_pct,
         time_in_stock_pct=time_in_stock_pct,
@@ -528,7 +583,7 @@ def run_single_stock_backtest(
 
 def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResponse]:
     asset_gateway = StaticAlpacaAssetGateway()
-    return [
+    results = [
         run_single_stock_backtest(
             platform_account_id,
             CreateBacktestRequest(
@@ -554,6 +609,16 @@ def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResp
             asset_gateway=asset_gateway,
         )
     ]
+    return [
+        result.model_copy(
+            update={
+                "backtest_id": (
+                    f"bt-{result.strategy_version_id}-{result.symbol.lower()}"
+                )
+            }
+        )
+        for result in results
+    ]
 
 
 def persist_backtest_result(
@@ -570,12 +635,20 @@ def list_backtest_results(
     store: BacktestRepository | None = None,
 ) -> list[BacktestResultResponse]:
     results = {
-        result.backtest_id: result
+        result.input_hash: result
         for result in sample_backtest_results(platform_account_id)
     }
     for result in (store or default_backtest_store()).list(platform_account_id):
-        results[result.backtest_id] = result
+        results[result.input_hash] = result
     return list(results.values())
+
+
+def list_persisted_backtest_results(
+    platform_account_id: str,
+    *,
+    store: BacktestRepository | None = None,
+) -> list[BacktestResultResponse]:
+    return (store or default_backtest_store()).list(platform_account_id)
 
 
 def get_backtest_result(

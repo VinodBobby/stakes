@@ -92,6 +92,24 @@ class BacktestTests(unittest.TestCase):
 
         self.assertEqual(context.exception.status_code, 409)
 
+    def test_backtest_ids_are_unique_per_account_and_input(self) -> None:
+        request = CreateBacktestRequest(
+            strategy_version_id="strat-aapl-cash-v1",
+            symbol="AAPL",
+            start_date="2021-01-01",
+            end_date="2025-12-31",
+            initial_capital=100000,
+            benchmark_symbol="SPY",
+        )
+        account_result = run_single_stock_backtest(self.platform_account_id, request)
+        alternate_input = run_single_stock_backtest(
+            "another-account",
+            request.model_copy(update={"fees_pct": 0.1}),
+        )
+
+        self.assertNotEqual(account_result.backtest_id, alternate_input.backtest_id)
+        self.assertNotEqual(account_result.input_hash, alternate_input.input_hash)
+
     def test_create_backtest_endpoint(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 

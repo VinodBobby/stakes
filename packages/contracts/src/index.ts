@@ -2497,6 +2497,7 @@ export const BacktestResultSchema = z.object({
   initialCapital: z.number().positive(),
   totalReturnPct: z.number(),
   annualizedReturnPct: z.number(),
+  benchmarkReturnPct: z.number().nullable().default(null),
   maxDrawdownPct: z.number().max(0),
   turnoverPct: z.number().nonnegative(),
   timeInStockPct: z.number().min(0).max(100),

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import UTC, datetime
 from typing import Literal, Protocol
 
 import psycopg
@@ -12,6 +13,7 @@ from app.config import settings
 from app.schemas import (
     CreateEvaluationScorecardRequest,
     EvaluationGateResponse,
+    EvaluationMetricSnapshotRequest,
     EvaluationReviewerDecisionResponse,
     EvaluationScorecardResponse,
     UserProfileResponse,
@@ -22,7 +24,6 @@ MAX_TURNOVER_PCT = 100.0
 MIN_BAR_COUNT = 2
 MIN_TRADE_COUNT = 2
 MIN_CONFIDENCE_SCORE = 55
-CREATED_AT = "2026-05-13T15:40:00Z"
 EvaluationSection = Literal[
     "backtest_evidence",
     "backtest_quality",
@@ -38,12 +39,22 @@ EvaluationSection = Literal[
 EvaluationStatus = Literal["pass", "watch", "fail"]
 
 
+def _timestamp() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
 class EvaluationScorecardRepository(Protocol):
     def get(
         self,
         platform_account_id: str,
         evaluation_id: str,
     ) -> EvaluationScorecardResponse | None: ...
+
+    def list(
+        self,
+        platform_account_id: str,
+        strategy_version_id: str,
+    ) -> list[EvaluationScorecardResponse]: ...
 
     def upsert(self, scorecard: EvaluationScorecardResponse) -> None: ...
 
@@ -65,7 +76,27 @@ class EvaluationScorecardStore:
         return scorecard
 
     def upsert(self, scorecard: EvaluationScorecardResponse) -> None:
+        existing = self._scorecards.get(scorecard.evaluation_id)
+        if existing is not None:
+            if existing.model_dump(mode="json") != scorecard.model_dump(mode="json"):
+                raise HTTPException(
+                    status_code=409,
+                    detail="EVALUATION_SCORECARD_IMMUTABLE_CONFLICT",
+                )
+            return
         self._scorecards[scorecard.evaluation_id] = scorecard
+
+    def list(
+        self,
+        platform_account_id: str,
+        strategy_version_id: str,
+    ) -> list[EvaluationScorecardResponse]:
+        return [
+            scorecard
+            for scorecard in self._scorecards.values()
+            if scorecard.platform_account_id == platform_account_id
+            and scorecard.strategy_version_id == strategy_version_id
+        ]
 
 
 class PostgresEvaluationScorecardStore:
@@ -93,6 +124,26 @@ class PostgresEvaluationScorecardStore:
         if row is None:
             return None
         return EvaluationScorecardResponse.model_validate(row[0])
+
+    def list(
+        self,
+        platform_account_id: str,
+        strategy_version_id: str,
+    ) -> list[EvaluationScorecardResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select scorecard
+                    from evaluation_scorecards
+                    where platform_account_id = %s
+                      and strategy_version_id = %s
+                    order by created_at desc, id desc
+                    """,
+                    (platform_account_id, strategy_version_id),
+                )
+                rows = cursor.fetchall()
+        return [EvaluationScorecardResponse.model_validate(row[0]) for row in rows]
 
     def upsert(self, scorecard: EvaluationScorecardResponse) -> None:
         row = _scorecard_row(scorecard)
@@ -128,15 +179,31 @@ class PostgresEvaluationScorecardStore:
                       %(created_by_user_id)s,
                       %(created_at)s
                     )
-                    on conflict (id) do update
-                    set score = excluded.score,
-                        verdict = excluded.verdict,
-                        scorecard = excluded.scorecard,
-                        created_by_user_id = excluded.created_by_user_id,
-                        created_at = excluded.created_at
+                    on conflict (id) do nothing
                     """,
                     row,
                 )
+                if cursor.rowcount == 0:
+                    cursor.execute(
+                        "select scorecard from evaluation_scorecards where id = %s",
+                        (scorecard.evaluation_id,),
+                    )
+                    existing_row = cursor.fetchone()
+                    if existing_row is None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="EVALUATION_SCORECARD_IMMUTABLE_CONFLICT",
+                        )
+                    existing = EvaluationScorecardResponse.model_validate(
+                        existing_row[0]
+                    )
+                    if existing.model_dump(mode="json") != scorecard.model_dump(
+                        mode="json"
+                    ):
+                        raise HTTPException(
+                            status_code=409,
+                            detail="EVALUATION_SCORECARD_IMMUTABLE_CONFLICT",
+                        )
 
     def _connect(self) -> psycopg.Connection:
         return psycopg.connect(self.database_url, connect_timeout=2)
@@ -203,41 +270,88 @@ def build_evaluation_scorecard(
     request: CreateEvaluationScorecardRequest,
     reviewer: UserProfileResponse,
 ) -> EvaluationScorecardResponse:
+    evaluation_request = request.model_copy(
+        update={
+            "metrics": _metrics_from_persisted_backtest(
+                platform_account_id=platform_account_id,
+                strategy_version_id=strategy_version_id,
+                request=request,
+            )
+        }
+    )
     gates = _evaluation_gates(
         platform_account_id=platform_account_id,
         strategy_version_id=strategy_version_id,
-        request=request,
+        request=evaluation_request,
     )
     score = _score(gates)
     verdict = _verdict(gates)
     reviewer_decision = EvaluationReviewerDecisionResponse(
-        decision=request.reviewer_decision,
+        decision=evaluation_request.reviewer_decision,
         decided_by_user_id=reviewer.user_id,
-        notes=request.reviewer_notes,
-        decided_at=CREATED_AT,
+        notes=evaluation_request.reviewer_notes,
+        decided_at=_timestamp(),
     )
     evaluation_id = _evaluation_id(
         platform_account_id=platform_account_id,
         strategy_version_id=strategy_version_id,
-        backtest_run_id=request.backtest_run_id,
-        optimization_run_id=request.optimization_run_id,
+        backtest_run_id=evaluation_request.backtest_run_id,
+        optimization_run_id=evaluation_request.optimization_run_id,
     )
     response = EvaluationScorecardResponse(
         evaluation_id=evaluation_id,
         platform_account_id=platform_account_id,
         strategy_id=strategy_id,
         strategy_version_id=strategy_version_id,
-        backtest_run_id=request.backtest_run_id,
-        optimization_run_id=request.optimization_run_id,
+        backtest_run_id=evaluation_request.backtest_run_id,
+        optimization_run_id=evaluation_request.optimization_run_id,
         score=score,
         verdict=verdict,
         gates=gates,
         reviewer_decision=reviewer_decision,
         scorecard={},
-        created_at=CREATED_AT,
+        created_at=reviewer_decision.decided_at,
     )
     return response.model_copy(
-        update={"scorecard": _scorecard_payload(response, request)}
+        update={"scorecard": _scorecard_payload(response, evaluation_request)}
+    )
+
+
+def _metrics_from_persisted_backtest(
+    *,
+    platform_account_id: str,
+    strategy_version_id: str,
+    request: CreateEvaluationScorecardRequest,
+) -> EvaluationMetricSnapshotRequest:
+    if not request.backtest_run_id:
+        return request.metrics
+
+    from app.backtests import get_persisted_backtest_result
+
+    try:
+        result = get_persisted_backtest_result(
+            platform_account_id,
+            request.backtest_run_id,
+        )
+    except HTTPException:
+        return request.metrics
+    if result.strategy_version_id != strategy_version_id:
+        return request.metrics
+
+    return request.metrics.model_copy(
+        update={
+            "total_return_pct": result.total_return_pct,
+            "annualized_return_pct": result.annualized_return_pct,
+            "max_drawdown_pct": result.max_drawdown_pct,
+            "turnover_pct": result.turnover_pct,
+            "time_in_stock_pct": result.time_in_stock_pct,
+            "time_in_cash_pct": result.time_in_cash_pct,
+            "bar_count": result.bar_count,
+            "trade_count": result.decision_counts.buy
+            + result.decision_counts.sell,
+            "benchmark_return_pct": result.benchmark_return_pct,
+            "missing_data_flags": result.missing_data_flags,
+        }
     )
 
 
