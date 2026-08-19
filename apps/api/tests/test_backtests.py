@@ -70,6 +70,44 @@ class BacktestTests(unittest.TestCase):
         self.assertTrue(result.limitations)
         self.assertEqual(result.failure_cases, [])
 
+    def test_stored_strategy_definition_controls_backtest_allocation(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            strategy_definition={
+                "strategy_version_id": "strat-aapl-cash-v1",
+                "target_stock_allocation_pct": 8,
+                "entry_moving_average_days": 2,
+                "exit_moving_average_days": 2,
+            },
+        )
+
+        trades = build_backtest_trades(result)
+
+        self.assertEqual(result.target_stock_allocation_pct, 8)
+        self.assertEqual(result.strategy_definition["target_stock_allocation_pct"], 8)
+        self.assertEqual(trades[0].notional, 8000)
+        self.assertEqual(trades[0].stock_allocation_after_pct, 8)
+        default_result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        self.assertLess(result.turnover_pct, default_result.turnover_pct)
+
     def test_incomplete_benchmark_is_failed_and_flagged(self) -> None:
         gateway = StaticAlpacaHistoricalBarsGateway(
             bars={

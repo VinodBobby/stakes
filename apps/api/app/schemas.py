@@ -1898,6 +1898,8 @@ class BacktestResultResponse(BaseModel):
     started_at: str
     completed_at: str | None
     universe_symbols: list[str] = Field(default_factory=list)
+    target_stock_allocation_pct: float = Field(default=95, ge=0, le=100)
+    strategy_definition: dict[str, object] = Field(default_factory=dict)
     fees_pct: float = Field(default=0, ge=0, le=100)
     slippage_pct: float = Field(default=0, ge=0, le=100)
     volatility_pct: float = 0

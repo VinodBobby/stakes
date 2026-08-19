@@ -946,6 +946,34 @@ def validate_backtest_strategy(
     return policy
 
 
+def backtest_strategy_definition(
+    policy: StrategyPolicyResponse,
+) -> dict[str, object]:
+    entry_rule = policy.execution_rules.entry
+    exit_rule = policy.execution_rules.exit
+    rebalance_rule = policy.execution_rules.rebalance
+    return {
+        "strategy_id": policy.strategy_id,
+        "strategy_version_id": policy.execution_version_id,
+        "strategy_type": policy.strategy_type,
+        "symbols": list(policy.symbols),
+        "execution_rules_applied": policy.owner_user_id != "system",
+        "position_size_by_symbol": dict(policy.position_size_by_symbol),
+        "target_stock_allocation_pct": policy.position_size_by_symbol[
+            policy.symbols[0]
+        ],
+        "entry_moving_average_days": (
+            entry_rule.moving_average_days if entry_rule else None
+        ),
+        "exit_moving_average_days": (
+            exit_rule.moving_average_days if exit_rule else None
+        ),
+        "rebalance_drift_threshold_pct": (
+            rebalance_rule.drift_threshold_pct if rebalance_rule else None
+        ),
+    }
+
+
 def strategy_for_execution(
     policy: StrategyPolicyResponse,
 ) -> StrategyVersionResponse:
@@ -1214,6 +1242,7 @@ def _backtest_matches_strategy_policy(
         and policy.strategy_id == result.strategy_id
         and policy.symbols == [result.symbol]
         and result.universe_symbols == [result.symbol, "CASH"]
+        and result.strategy_definition == backtest_strategy_definition(policy)
     )
 
 

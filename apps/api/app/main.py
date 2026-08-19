@@ -231,6 +231,7 @@ from app.strategies import (
     validate_strategy_assets,
 )
 from app.strategy_lifecycle import (
+    backtest_strategy_definition,
     get_strategy_policy,
     list_strategy_policy_events,
     list_strategy_versions,
@@ -1400,6 +1401,7 @@ def create_backtest(
         request,
         strategy_id=policy.strategy_id,
         strategy_name=policy.name,
+        strategy_definition=backtest_strategy_definition(policy),
     )
     return persist_backtest_result(result)
 

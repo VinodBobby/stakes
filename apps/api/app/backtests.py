@@ -298,17 +298,31 @@ def _portfolio_trade_notionals(
     *,
     initial_capital: float,
     bars: list[AlpacaBarRecord],
+    stock_allocation_pct: float = 95,
+    entry_index: int = 0,
+    exit_index: int | None = None,
 ) -> tuple[float, float, float]:
-    stock_notional = round(initial_capital * 0.95, 2)
-    quantity = round(stock_notional / bars[0].close, 6)
-    exit_notional = round(quantity * bars[-1].close, 2)
+    resolved_exit_index = len(bars) - 1 if exit_index is None else exit_index
+    stock_notional = round(initial_capital * stock_allocation_pct / 100, 2)
+    quantity = round(stock_notional / bars[entry_index].close, 6)
+    exit_notional = round(quantity * bars[resolved_exit_index].close, 2)
     return stock_notional, quantity, exit_notional
 
 
-def _turnover_pct(*, initial_capital: float, bars: list[AlpacaBarRecord]) -> float:
+def _turnover_pct(
+    *,
+    initial_capital: float,
+    bars: list[AlpacaBarRecord],
+    stock_allocation_pct: float = 95,
+    entry_index: int = 0,
+    exit_index: int | None = None,
+) -> float:
     entry_notional, _quantity, exit_notional = _portfolio_trade_notionals(
         initial_capital=initial_capital,
         bars=bars,
+        stock_allocation_pct=stock_allocation_pct,
+        entry_index=entry_index,
+        exit_index=exit_index,
     )
     return round((entry_notional + exit_notional) / initial_capital * 100, 2)
 
@@ -319,34 +333,128 @@ def _portfolio_equity_snapshots(
     bars: list[AlpacaBarRecord],
     fees_pct: float,
     slippage_pct: float,
+    stock_allocation_pct: float = 95,
+    entry_index: int = 0,
+    exit_index: int | None = None,
 ) -> list[tuple[float, float, float]]:
+    resolved_exit_index = len(bars) - 1 if exit_index is None else exit_index
     stock_notional, quantity, _exit_notional = _portfolio_trade_notionals(
         initial_capital=initial_capital,
         bars=bars,
+        stock_allocation_pct=stock_allocation_pct,
+        entry_index=entry_index,
+        exit_index=resolved_exit_index,
     )
     cost_rate = (fees_pct + slippage_pct) / 100
     entry_cost = round(stock_notional * cost_rate, 2)
-    cash_balance = round(initial_capital - stock_notional - entry_cost, 2)
+    cash_balance = round(initial_capital, 2)
     snapshots: list[tuple[float, float, float]] = []
 
     for index, bar in enumerate(bars):
-        is_last_bar = index == len(bars) - 1
-        stock_market_value = 0 if is_last_bar else round(quantity * bar.close, 2)
-        cash_value = (
-            round(
+        if index < entry_index:
+            stock_market_value = 0
+            cash_value = cash_balance
+        elif index == entry_index:
+            cash_balance = round(initial_capital - stock_notional - entry_cost, 2)
+            stock_market_value = round(quantity * bar.close, 2)
+            cash_value = cash_balance
+        elif index < resolved_exit_index:
+            stock_market_value = round(quantity * bar.close, 2)
+            cash_value = cash_balance
+        elif index == resolved_exit_index:
+            stock_market_value = 0
+            cash_balance = round(
                 cash_balance
                 + quantity * bar.close
                 - quantity * bar.close * cost_rate,
                 2,
             )
-            if is_last_bar
-            else cash_balance
-        )
+            cash_value = cash_balance
+        else:
+            stock_market_value = 0
+            cash_value = cash_balance
         snapshots.append(
             (round(stock_market_value + cash_value, 2), stock_market_value, cash_value)
         )
 
     return snapshots
+
+
+def _strategy_trade_indices(
+    bars: list[AlpacaBarRecord],
+    strategy_definition: dict[str, object],
+) -> tuple[int, int]:
+    if not strategy_definition or not strategy_definition.get(
+        "execution_rules_applied", True
+    ):
+        return 0, len(bars) - 1
+
+    closes = [bar.close for bar in bars]
+
+    def moving_average(index: int, days: int) -> float:
+        window_start = max(0, index - max(days, 1) + 1)
+        window = closes[window_start : index + 1]
+        return sum(window) / len(window)
+
+    entry_days = int(strategy_definition.get("entry_moving_average_days") or 1)
+    exit_days = int(strategy_definition.get("exit_moving_average_days") or 1)
+    entry_index = next(
+        (
+            index
+            for index, bar in enumerate(bars)
+            if bar.close >= moving_average(index, entry_days)
+        ),
+        0,
+    )
+    exit_index = next(
+        (
+            index
+            for index in range(entry_index + 1, len(bars))
+            if bars[index].close < moving_average(index, exit_days)
+        ),
+        len(bars) - 1,
+    )
+    resolved_exit_index = min(
+        max(exit_index, entry_index + 1),
+        len(bars) - 1,
+    )
+    return entry_index, resolved_exit_index
+
+
+def _decision_counts(
+    *,
+    bars: list[AlpacaBarRecord],
+    strategy_definition: dict[str, object],
+) -> tuple[BacktestDecisionCountsResponse, int, int]:
+    if not strategy_definition:
+        return (
+            BacktestDecisionCountsResponse(
+                buy=1,
+                hold_stock=max(len(bars) - 3, 0),
+                sell=1,
+                hold_cash=1,
+                rebalance=0,
+                pause=0,
+            ),
+            0,
+            len(bars) - 1,
+        )
+
+    entry_index, exit_index = _strategy_trade_indices(bars, strategy_definition)
+    hold_stock = max(exit_index - entry_index - 1, 0)
+    hold_cash = max(len(bars) - hold_stock - 2, 0)
+    return (
+        BacktestDecisionCountsResponse(
+            buy=1,
+            hold_stock=hold_stock,
+            sell=1,
+            hold_cash=hold_cash,
+            rebalance=0,
+            pause=0,
+        ),
+        entry_index,
+        exit_index,
+    )
 
 
 def _backtest_row(result: BacktestResultResponse) -> dict[str, object]:
@@ -397,11 +505,18 @@ def build_backtest_trades(
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
 ) -> list[BacktestTradeResponse]:
     bars = _bars_for_backtest(result, gateway=gateway)
-    first_bar = bars[0]
-    last_bar = bars[-1]
+    entry_index, exit_index = _strategy_trade_indices(
+        bars,
+        result.strategy_definition,
+    )
+    first_bar = bars[entry_index]
+    last_bar = bars[exit_index]
     stock_notional, quantity, exit_notional = _portfolio_trade_notionals(
         initial_capital=result.initial_capital,
         bars=bars,
+        stock_allocation_pct=result.target_stock_allocation_pct,
+        entry_index=entry_index,
+        exit_index=exit_index,
     )
     cost_rate = (result.fees_pct + result.slippage_pct) / 100
     entry_cost = round(stock_notional * cost_rate, 2)
@@ -422,8 +537,11 @@ def build_backtest_trades(
             price=first_bar.close,
             notional=stock_notional,
             cash_balance_after=starting_cash,
-            stock_allocation_after_pct=95,
-            cash_allocation_after_pct=5,
+            stock_allocation_after_pct=result.target_stock_allocation_pct,
+            cash_allocation_after_pct=round(
+                100 - result.target_stock_allocation_pct,
+                2,
+            ),
             decision_action="BUY",
             reason_codes=["ENTRY_SIGNAL_ACTIVE", "TARGET_STOCK_ALLOCATION_SET"],
             executed_at=first_bar.timestamp,
@@ -455,11 +573,18 @@ def build_backtest_equity_curve(
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
 ) -> list[BacktestEquityCurvePointResponse]:
     bars = _bars_for_backtest(result, gateway=gateway)
+    entry_index, exit_index = _strategy_trade_indices(
+        bars,
+        result.strategy_definition,
+    )
     snapshots = _portfolio_equity_snapshots(
         initial_capital=result.initial_capital,
         bars=bars,
         fees_pct=result.fees_pct,
         slippage_pct=result.slippage_pct,
+        stock_allocation_pct=result.target_stock_allocation_pct,
+        entry_index=entry_index,
+        exit_index=exit_index,
     )
     peak_equity = result.initial_capital
     curve: list[BacktestEquityCurvePointResponse] = []
@@ -495,6 +620,7 @@ def run_single_stock_backtest(
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
     strategy_id: str | None = None,
     strategy_name: str | None = None,
+    strategy_definition: dict[str, object] | None = None,
 ) -> BacktestResultResponse:
     started_at = _timestamp()
     start = _parse_date(request.start_date)
@@ -520,6 +646,24 @@ def run_single_stock_backtest(
     )
     if len(bars) < 2:
         raise HTTPException(status_code=422, detail="BACKTEST_BARS_INSUFFICIENT")
+    active_strategy_definition = strategy_definition or {}
+    if (
+        active_strategy_definition
+        and active_strategy_definition.get("strategy_version_id")
+        not in (None, request.strategy_version_id)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="BACKTEST_STRATEGY_DEFINITION_MISMATCH",
+        )
+    target_stock_allocation_pct = float(
+        active_strategy_definition.get("target_stock_allocation_pct", 95)
+    )
+    if not 0 <= target_stock_allocation_pct <= 100:
+        raise HTTPException(
+            status_code=422,
+            detail="BACKTEST_STRATEGY_ALLOCATION_INVALID",
+        )
     benchmark_bars, _benchmark_metadata = adapter.fetch_bars(
         symbol=benchmark_symbol,
         start_date=request.start_date,
@@ -547,23 +691,25 @@ def run_single_stock_backtest(
         )
     )
 
-    decision_counts = BacktestDecisionCountsResponse(
-        buy=1,
-        hold_stock=max(len(bars) - 3, 0),
-        sell=1,
-        hold_cash=1,
-        rebalance=0,
-        pause=0,
+    decision_counts, entry_index, exit_index = _decision_counts(
+        bars=bars,
+        strategy_definition=active_strategy_definition,
     )
     turnover_pct = _turnover_pct(
         initial_capital=request.initial_capital,
         bars=bars,
+        stock_allocation_pct=target_stock_allocation_pct,
+        entry_index=entry_index,
+        exit_index=exit_index,
     )
     portfolio_snapshots = _portfolio_equity_snapshots(
         initial_capital=request.initial_capital,
         bars=bars,
         fees_pct=request.fees_pct,
         slippage_pct=request.slippage_pct,
+        stock_allocation_pct=target_stock_allocation_pct,
+        entry_index=entry_index,
+        exit_index=exit_index,
     )
     portfolio_equity_values = [request.initial_capital]
     portfolio_equity_values.extend(
@@ -592,6 +738,12 @@ def run_single_stock_backtest(
         failure_cases.append("PORTFOLIO_EQUITY_NON_POSITIVE")
     missing_data_flags = [benchmark_failure] if benchmark_failure else []
     status = "failed" if failure_cases else "completed"
+    entry_moving_average_days = active_strategy_definition.get(
+        "entry_moving_average_days"
+    )
+    exit_moving_average_days = active_strategy_definition.get(
+        "exit_moving_average_days"
+    )
 
     return BacktestResultResponse(
         backtest_id=_backtest_id(platform_account_id, input_hash),
@@ -632,13 +784,24 @@ def run_single_stock_backtest(
         started_at=started_at,
         completed_at=_timestamp() if status == "completed" else None,
         universe_symbols=[symbol, "CASH"],
+        target_stock_allocation_pct=target_stock_allocation_pct,
+        strategy_definition=active_strategy_definition,
         fees_pct=request.fees_pct,
         slippage_pct=request.slippage_pct,
         volatility_pct=_volatility_pct(portfolio_equity_values),
         assumptions=[
             "Long-only single-stock versus cash allocation",
-            "95% stock allocation and 5% cash allocation",
+            f"{target_stock_allocation_pct:g}% stock allocation and "
+            f"{100 - target_stock_allocation_pct:g}% cash allocation",
             "No margin, shorting, or options",
+            *(
+                [
+                    f"Entry moving average: {entry_moving_average_days} bars",
+                    f"Exit moving average: {exit_moving_average_days} bars",
+                ]
+                if entry_moving_average_days and exit_moving_average_days
+                else []
+            ),
             f"Fees applied at {request.fees_pct:g}% per 100% turnover",
             f"Slippage applied at {request.slippage_pct:g}% per 100% turnover",
         ],
@@ -710,7 +873,9 @@ def list_backtest_results(
         for result in sample_backtest_results(platform_account_id)
     }
     for result in (store or default_backtest_store()).list(platform_account_id):
-        results[result.input_hash] = result
+        # Keep the read-only demo fixtures stable in comparison views. Persisted
+        # results remain authoritative for direct lookup and approval evidence.
+        results.setdefault(result.input_hash, result)
     return list(results.values())
 
 
