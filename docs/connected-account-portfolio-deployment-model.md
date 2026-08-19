@@ -139,6 +139,14 @@ for compatibility. The canonical write and persistence field is
 and reject a name-only deployment when the migration is implemented. This
 keeps current clients usable while making account identity unambiguous.
 
+There is no separate `/deployments/paper`, pause/resume, or rebalance route in
+the current contract. `environment`, `status`, `caps`, and `allocation_policy`
+belong to the deployment resource. Future pause, resume, and rebalance actions
+must update that resource or add explicit action routes without creating a
+second deployment identity. `/portfolio/current` remains the read endpoint for
+the latest snapshot, optionally filtered by `connected_financial_account_id`;
+`/portfolio/snapshots` is the account-level list endpoint.
+
 ## Capability and freshness rules
 
 Capabilities are provider facts, not inferred permissions. Examples include
@@ -175,6 +183,66 @@ Deployment responses should include the strategy version, connected account
 identity, allocation, status, risk limits, capability gaps, freshness status,
 and safe sync warnings. They should not include broker credentials or raw
 provider payloads.
+
+### Canonical deployment contract
+
+The implementation contract is:
+
+```json
+{
+  "strategy_version_id": "string",
+  "connected_financial_account_id": "string",
+  "allocation_policy": {
+    "mode": "percent_of_equity",
+    "value": 25.0,
+    "currency": null
+  },
+  "environment": "paper",
+  "mode": "supervised",
+  "schedule": "manual",
+  "status": "ready",
+  "risk_limits": {
+    "max_position_allocation_pct": 25.0,
+    "max_order_notional": 50000.0,
+    "daily_loss_limit": 1000.0,
+    "cash_buffer_pct": 10.0
+  },
+  "permissions": {
+    "read_account": true,
+    "read_positions": true,
+    "read_orders": true,
+    "submit_paper_orders": true,
+    "submit_live_orders": false
+  }
+}
+```
+
+`allocation_policy.mode` is `percent_of_equity` or `notional`. Its `value` is a
+finite positive number; percentage values are at most 100, and notional values
+require a three-letter `currency`. `environment` is `paper` or `live`, while
+`mode` is `supervised` or `automatic`. Deployment status is `ready`, `running`,
+or `paused` in the current API; future `reconciling`, `failed`, or `disabled`
+states must remain backward-compatible additions.
+
+The response adds `connected_financial_account_id`, the resolved provider and
+environment, `freshness_status`, `reconciliation_status`, a list of
+`capability_gaps` with `{code, message, required_action}`, and `gate_summary`.
+Nullable operational fields are `approved_by_user_id`, `last_run`, `next_run`,
+and `sync_error`. Safe error responses use the existing HTTP status classes and
+stable codes: `401 AUTH_REQUIRED`, `403 ACCOUNT_ACCESS_DENIED` or
+`CAPABILITY_NOT_SUPPORTED`, `404 CONNECTED_ACCOUNT_NOT_FOUND`, and `422
+DEPLOYMENT_VALIDATION_FAILED` or `RISK_LIMIT_EXCEEDED`. Errors never include
+credentials or raw provider payloads.
+
+`permissions` is an allow-list requested by the deployment. Each requested
+permission must be supported by the connected account capability set and by the
+environment: `submit_live_orders` is always false for paper accounts and for
+accounts without `orders_write`; `submit_paper_orders` requires paper
+environment plus paper-order capability. Read permissions do not grant write
+permissions. The effective permissions are the intersection of deployment
+permissions, provider capabilities, platform-account policy, and the kill-switch
+state. A failed intersection pauses or rejects the deployment with a capability
+gap; it never silently downgrades to another account.
 
 The UI should present these concepts in separate surfaces:
 
