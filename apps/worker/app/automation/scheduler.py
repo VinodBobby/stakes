@@ -209,7 +209,7 @@ class PostgresAutomationDeploymentRepository:
         deployment: AutomationDeploymentRecord,
     ) -> tuple[bool, str]:
         policy_version = deployment.deployment_config.get("strategy_policy_version")
-        if not isinstance(policy_version, int):
+        if not isinstance(policy_version, int) or isinstance(policy_version, bool):
             return False, "STRATEGY_POLICY_VERSION_REQUIRED"
         strategy_id = _strategy_id_from_version_id(deployment.strategy_version_id)
         with self._connect() as connection:
