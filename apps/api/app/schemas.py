@@ -2313,6 +2313,7 @@ class RiskPolicyResponse(BaseModel):
 class RiskCheckResponse(BaseModel):
     id: str
     platform_account_id: str
+    scope: Literal["account", "aggregate"]
     gate: Literal[
         "decision",
         "confidence",

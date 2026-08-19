@@ -1139,6 +1139,8 @@ def list_risk_checks(
     store: OperationsRepository | None = None,
 ) -> list[RiskCheckResponse]:
     get_platform_account(platform_account_id)
+    risk_scope = "account" if connected_financial_account_id else "aggregate"
+    risk_scope_key = connected_financial_account_id or "all"
     snapshots = list_portfolio_snapshots(
         platform_account_id,
         include_sample=False,
@@ -1176,8 +1178,12 @@ def list_risk_checks(
     portfolio_reason_codes = list(dict.fromkeys(portfolio_reason_codes))
     checks = [
         RiskCheckResponse(
-            id=f"risk-portfolio-{platform_account_id[:8]}",
+            id=(
+                f"risk-portfolio-{platform_account_id[:8]}"
+                f"-{risk_scope}-{risk_scope_key}"
+            ),
             platform_account_id=platform_account_id,
+            scope=risk_scope,
             gate="portfolio",
             status="blocked" if portfolio_reason_codes else "passed",
             object_type="portfolio_snapshot",
@@ -1190,8 +1196,12 @@ def list_risk_checks(
             evaluated_at=_timestamp(),
         ),
         RiskCheckResponse(
-            id=f"risk-cash-{platform_account_id[:8]}",
+            id=(
+                f"risk-cash-{platform_account_id[:8]}"
+                f"-{risk_scope}-{risk_scope_key}"
+            ),
             platform_account_id=platform_account_id,
+            scope=risk_scope,
             gate="cash",
             status="blocked",
             object_type="order_preview",
@@ -1311,8 +1321,12 @@ def list_risk_checks(
         checks.extend(
             [
                 RiskCheckResponse(
-                    id=f"risk-allocation-{deployment.id}",
+                    id=(
+                        f"risk-allocation-{deployment.id}"
+                        f"-{risk_scope}-{risk_scope_key}"
+                    ),
                     platform_account_id=platform_account_id,
+                    scope=risk_scope,
                     gate="strategy_allocation",
                     status=(
                         "passed"
@@ -1341,8 +1355,12 @@ def list_risk_checks(
                     ),
                 ),
                 RiskCheckResponse(
-                    id=f"risk-drawdown-{deployment.id}",
+                    id=(
+                        f"risk-drawdown-{deployment.id}"
+                        f"-{risk_scope}-{risk_scope_key}"
+                    ),
                     platform_account_id=platform_account_id,
+                    scope=risk_scope,
                     gate="strategy_drawdown",
                     status=(
                         "passed"

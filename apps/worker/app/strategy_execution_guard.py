@@ -227,6 +227,34 @@ def _ensure_current_risk_limits(
         or snapshot.get("sync_status") != "succeeded"
     ):
         raise StrategyExecutionBlockedError("PORTFOLIO_RISK_DATA_NOT_ELIGIBLE")
+    cursor.execute(
+        """
+        select coalesce(
+                 jsonb_agg(snapshot_payload order by sync_started_at desc nulls last,
+                           as_of desc, id),
+                 '[]'::jsonb
+               )
+        from portfolio_snapshots
+        where platform_account_id = %s
+        """,
+        (platform_account_id,),
+    )
+    aggregate_row = cursor.fetchone()
+    if aggregate_row is None or not isinstance(aggregate_row[0], list):
+        raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_REQUIRED")
+    aggregate_snapshots = aggregate_row[0]
+    if not aggregate_snapshots or any(
+        not isinstance(aggregate_snapshot, Mapping)
+        for aggregate_snapshot in aggregate_snapshots
+    ):
+        raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_REQUIRED")
+    for aggregate_snapshot in aggregate_snapshots:
+        if (
+            aggregate_snapshot.get("freshness_status") != "fresh"
+            or aggregate_snapshot.get("reconciliation_status") != "reconciled"
+            or aggregate_snapshot.get("sync_status") != "succeeded"
+        ):
+            raise StrategyExecutionBlockedError("PORTFOLIO_RISK_DATA_NOT_ELIGIBLE")
     total_equity = snapshot.get("total_equity")
     holdings = snapshot.get("holdings")
     if (
@@ -257,8 +285,54 @@ def _ensure_current_risk_limits(
             current_strategy_value += float(market_value)
     current_allocation_pct = current_strategy_value / float(total_equity) * 100
 
+    aggregate_total_equity = 0.0
+    aggregate_strategy_value = 0.0
+    aggregate_holdings: list[object] = []
+    for aggregate_snapshot in aggregate_snapshots:
+        aggregate_equity = aggregate_snapshot.get("total_equity")
+        aggregate_snapshot_holdings = aggregate_snapshot.get("holdings")
+        if (
+            isinstance(aggregate_equity, bool)
+            or not isinstance(aggregate_equity, int | float)
+            or not math.isfinite(float(aggregate_equity))
+            or aggregate_equity <= 0
+            or not isinstance(aggregate_snapshot_holdings, list)
+        ):
+            raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+        aggregate_total_equity += float(aggregate_equity)
+        aggregate_holdings.extend(aggregate_snapshot_holdings)
+        for holding in aggregate_snapshot_holdings:
+            if not isinstance(holding, Mapping):
+                raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+            symbol = holding.get("symbol")
+            market_value = holding.get("market_value")
+            if not isinstance(symbol, str):
+                raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+            if symbol.upper() in strategy_symbols:
+                if (
+                    not isinstance(market_value, int | float)
+                    or isinstance(market_value, bool)
+                    or not math.isfinite(float(market_value))
+                    or market_value < 0
+                ):
+                    raise StrategyExecutionBlockedError(
+                        "PORTFOLIO_RISK_CONTEXT_INVALID"
+                    )
+                aggregate_strategy_value += float(market_value)
+    if aggregate_total_equity <= 0:
+        raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_INVALID")
+    aggregate_allocation_pct = (
+        aggregate_strategy_value / aggregate_total_equity * 100
+    )
+
     drawdown_pct = _live_strategy_drawdown_pct(holdings, strategy_symbols)
     if drawdown_pct is None:
+        raise StrategyExecutionBlockedError("STRATEGY_DRAWDOWN_CONTEXT_REQUIRED")
+    aggregate_drawdown_pct = _live_strategy_drawdown_pct(
+        aggregate_holdings,
+        strategy_symbols,
+    )
+    if aggregate_drawdown_pct is None:
         raise StrategyExecutionBlockedError("STRATEGY_DRAWDOWN_CONTEXT_REQUIRED")
 
     cursor.execute(
@@ -271,8 +345,7 @@ def _ensure_current_risk_limits(
               and strategy_id = %s
               and scope in ('allocation', 'both')
               and expires_at > now()
-              and (connected_financial_account_id is null
-                   or connected_financial_account_id = %s)
+              and connected_financial_account_id is null
           ),
           exists(
             select 1
@@ -281,11 +354,32 @@ def _ensure_current_risk_limits(
               and strategy_id = %s
               and scope in ('drawdown', 'both')
               and expires_at > now()
-              and (connected_financial_account_id is null
-                   or connected_financial_account_id = %s)
+              and connected_financial_account_id is null
+          ),
+          exists(
+            select 1
+            from risk_limit_overrides
+            where platform_account_id = %s
+              and strategy_id = %s
+              and scope in ('allocation', 'both')
+              and expires_at > now()
+              and connected_financial_account_id = %s
+          ),
+          exists(
+            select 1
+            from risk_limit_overrides
+            where platform_account_id = %s
+              and strategy_id = %s
+              and scope in ('drawdown', 'both')
+              and expires_at > now()
+              and connected_financial_account_id = %s
           )
         """,
         (
+            platform_account_id,
+            strategy_id,
+            platform_account_id,
+            strategy_id,
             platform_account_id,
             strategy_id,
             connected_financial_account_id,
@@ -295,14 +389,32 @@ def _ensure_current_risk_limits(
         ),
     )
     override_row = cursor.fetchone()
-    allocation_override = bool(override_row and override_row[0])
-    drawdown_override = bool(override_row and len(override_row) > 1 and override_row[1])
+    global_allocation_override = bool(override_row and override_row[0])
+    global_drawdown_override = bool(override_row and override_row[1])
+    account_allocation_override = bool(
+        override_row and len(override_row) > 2 and override_row[2]
+    )
+    account_drawdown_override = bool(
+        override_row and len(override_row) > 3 and override_row[3]
+    )
+    allocation_override = global_allocation_override or account_allocation_override
+    drawdown_override = global_drawdown_override or account_drawdown_override
     if (
         current_allocation_pct > limits["max_strategy_allocation_pct"]
         and not allocation_override
     ):
         raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
     if float(drawdown_pct) > float(drawdown_limit) and not drawdown_override:
+        raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
+    if (
+        aggregate_allocation_pct > limits["max_strategy_allocation_pct"]
+        and not global_allocation_override
+    ):
+        raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
+    if (
+        float(aggregate_drawdown_pct) > float(drawdown_limit)
+        and not global_drawdown_override
+    ):
         raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
 
 

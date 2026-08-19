@@ -166,3 +166,44 @@ class RiskLimitTests(unittest.TestCase):
             drawdown_check.reason_codes,
             ["STRATEGY_DRAWDOWN_LIMIT_EXCEEDED"],
         )
+
+    def test_monitoring_keeps_account_and_aggregate_checks_distinct(self) -> None:
+        snapshots = [
+            build_portfolio_snapshot(
+                platform_account_id=self.account_id,
+                connected_financial_account_id="cfa-paper-lab",
+                provider_environment="paper",
+                total_equity=100_000,
+                cash_balance=92_000,
+                positions=[PortfolioPosition("AAPL", 100, 8_000, 80)],
+                as_of=datetime.now(UTC),
+            ),
+            build_portfolio_snapshot(
+                platform_account_id=self.account_id,
+                connected_financial_account_id="cfa-etf-paper",
+                provider_environment="paper",
+                total_equity=100_000,
+                cash_balance=85_000,
+                positions=[PortfolioPosition("AAPL", 150, 15_000, 100)],
+                as_of=datetime.now(UTC),
+            ),
+        ]
+        with patch("app.operations.list_portfolio_snapshots", return_value=snapshots):
+            aggregate_checks = list_risk_checks(self.account_id)
+            account_checks = list_risk_checks(self.account_id, "cfa-paper-lab")
+
+        aggregate_allocation = next(
+            check
+            for check in aggregate_checks
+            if check.gate == "strategy_allocation"
+        )
+        account_allocation = next(
+            check
+            for check in account_checks
+            if check.gate == "strategy_allocation"
+        )
+        self.assertEqual(aggregate_allocation.scope, "aggregate")
+        self.assertEqual(account_allocation.scope, "account")
+        self.assertNotEqual(aggregate_allocation.id, account_allocation.id)
+        self.assertEqual(aggregate_allocation.status, "blocked")
+        self.assertEqual(account_allocation.status, "passed")

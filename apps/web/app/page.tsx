@@ -19719,6 +19719,7 @@ function OperationsManagementScreen({
         ? [
             {
               id: "risk-definition-cash",
+              scope: "account",
               gate: "cash",
               status: "blocked",
               objectType: "order_preview",
@@ -19987,7 +19988,11 @@ function OperationsManagementScreen({
             </div>
             {visibleRiskChecks.map((riskCheck) => (
               <div className="table-row" key={riskCheck.id}>
-                <span>{riskCheck.gate}</span>
+                <span>
+                  {riskCheck.scope === "aggregate"
+                    ? "Aggregate"
+                    : `Account ${riskCheck.connectedFinancialAccountId ?? "unknown"}`} · {riskCheck.gate}
+                </span>
                 <span>
                   <StatusChip
                     label={riskCheck.status}
@@ -20282,6 +20287,7 @@ function RiskGuardrailsScreen({
       : [
           {
             id: "risk-definition-cash",
+            scope: "account",
             gate: "cash",
             status: "blocked",
             objectType: "order_preview",
@@ -20437,7 +20443,11 @@ function RiskGuardrailsScreen({
           </div>
           {visibleRiskChecks.map((riskCheck) => (
             <div className="table-row" key={riskCheck.id}>
-              <span>{riskCheck.gate}</span>
+              <span>
+                {riskCheck.scope === "aggregate"
+                  ? "Aggregate"
+                  : `Account ${riskCheck.connectedFinancialAccountId ?? "unknown"}`} · {riskCheck.gate}
+              </span>
               <span>
                 <StatusChip
                   label={riskCheck.status}

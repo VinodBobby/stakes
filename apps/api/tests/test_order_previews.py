@@ -12,6 +12,57 @@ from fastapi.testclient import TestClient
 
 
 class OrderPreviewTests(unittest.TestCase):
+    def test_rejects_preview_when_aggregate_allocation_exceeds_limit(self) -> None:
+        platform_account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+        strategy = sample_strategy_versions(platform_account_id)[0].model_copy(
+            update={
+                "target_stock_allocation_pct": 9,
+                "target_cash_allocation_pct": 91,
+                "max_stock_allocation_pct": 20,
+            }
+        )
+        selected_portfolio = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id="cfa-paper-lab",
+            provider_environment="paper",
+            total_equity=100_000,
+            cash_balance=92_000,
+            positions=[PortfolioPosition("AAPL", 100, 8_000, 80)],
+            as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
+        )
+        other_portfolio = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id="cfa-etf-paper",
+            provider_environment="paper",
+            total_equity=100_000,
+            cash_balance=85_000,
+            positions=[PortfolioPosition("AAPL", 150, 15_000, 100)],
+            as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
+        )
+        decision = build_single_stock_decision(
+            platform_account_id=platform_account_id,
+            strategy=strategy,
+            portfolio=selected_portfolio,
+        )
+
+        with patch(
+            "app.order_previews.list_portfolio_snapshots",
+            return_value=[selected_portfolio, other_portfolio],
+        ):
+            preview = build_paper_order_preview(
+                platform_account_id=platform_account_id,
+                connected_financial_account_id="cfa-paper-lab",
+                strategy=strategy,
+                decision=decision,
+                portfolio=selected_portfolio,
+            )
+
+        self.assertEqual(preview.status, "rejected")
+        self.assertIn(
+            "STRATEGY_AGGREGATE_ALLOCATION_LIMIT_EXCEEDED",
+            preview.rejection_reasons,
+        )
+
     def test_active_allocation_override_passes_risk_gate_without_rejection(
         self,
     ) -> None:
@@ -41,7 +92,7 @@ class OrderPreviewTests(unittest.TestCase):
             id="risk-override-preview",
             platform_account_id=platform_account_id,
             strategy_id=strategy.strategy_id,
-            connected_financial_account_id="cfa-paper-lab",
+            connected_financial_account_id=None,
             scope="allocation",
             actor_user_id="usr-admin",
             reason="Approved paper validation",

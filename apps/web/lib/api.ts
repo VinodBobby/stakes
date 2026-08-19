@@ -244,6 +244,7 @@ export type RiskPolicy = {
 export type RiskCheck = {
   id: string;
   platformAccountId: string;
+  scope: "account" | "aggregate";
   gate:
     | "decision"
     | "confidence"

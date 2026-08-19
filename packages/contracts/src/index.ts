@@ -2669,6 +2669,7 @@ export type RiskPolicy = z.infer<typeof RiskPolicySchema>;
 export const RiskCheckSchema = z.object({
   id: z.string().min(1),
   platformAccountId: z.string().min(1),
+  scope: z.enum(["account", "aggregate"]),
   gate: z.enum([
     "decision",
     "confidence",
