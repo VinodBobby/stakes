@@ -41,6 +41,7 @@ from app.schemas import (
     SupportedStrategySymbolsResponse,
     SupportedStrategySymbolsUpdateRequest,
 )
+from app.strategy_lifecycle import ensure_strategy_can_execute
 
 
 def _timestamp() -> str:
@@ -708,6 +709,9 @@ def create_automation_deployment(
     approved_by_user_id: str | None = None,
     store: OperationsRepository | None = None,
 ) -> DeploymentResponse:
+    if request.status == "running":
+        strategy_id = request.strategy_version_id.rsplit("-v", maxsplit=1)[0]
+        ensure_strategy_can_execute(platform_account_id, strategy_id)
     account = get_platform_account(platform_account_id)
     deployment = DeploymentResponse(
         id=_deployment_id(

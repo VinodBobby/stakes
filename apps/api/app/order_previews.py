@@ -17,6 +17,7 @@ from app.schemas import (
     SingleStockStrategyVersionResponse,
 )
 from app.strategies import sample_strategy_versions
+from app.strategy_lifecycle import ensure_strategy_can_execute
 
 MIN_PREVIEW_CONFIDENCE_SCORE = 40
 
@@ -199,6 +200,7 @@ def sample_paper_order_preview(
     connected_financial_account_id: str | None = None,
 ) -> PaperOrderPreviewResponse:
     strategy = _strategy_for(platform_account_id, strategy_id)
+    ensure_strategy_can_execute(platform_account_id, strategy_id)
     portfolio = get_current_portfolio(
         platform_account_id,
         connected_financial_account_id,

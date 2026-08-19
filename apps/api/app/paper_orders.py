@@ -25,6 +25,7 @@ from app.schemas import (
     PaperOrderPreviewResponse,
     PaperOrderResponse,
 )
+from app.strategy_lifecycle import ensure_strategy_can_execute
 
 PreviewBuilder = Callable[[str, str], PaperOrderPreviewResponse]
 
@@ -303,6 +304,7 @@ def submit_paper_order(
     store: PaperOrderRepository | None = None,
     gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
 ) -> PaperOrderResponse:
+    ensure_strategy_can_execute(platform_account_id, strategy_id)
     require_kill_switch_inactive(
         platform_account_id,
         blocked_action="paper_order.submit",

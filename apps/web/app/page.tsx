@@ -423,6 +423,8 @@ type AuditEvent = {
   action:
     | "strategy.created"
     | "strategy.validation_completed"
+    | "strategy.lifecycle_changed"
+    | "strategy.policy_revised"
     | "decision.evaluated"
     | "backtest.completed"
     | "confidence.changed"
@@ -900,7 +902,7 @@ const initialStrategies: Strategy[] = [
     name: "AAPL vs Cash Momentum",
     version: "v1",
     strategyType: "single_stock_vs_cash",
-    lifecycle: "validated",
+    lifecycle: "approved",
     source: "AI_GENERATED",
     universeSymbols: ["AAPL", "CASH"],
     cashBufferPct: 5,
@@ -975,7 +977,7 @@ const initialStrategies: Strategy[] = [
     name: "AAPL MSFT Relative Strength",
     version: "v1",
     strategyType: "two_stock_relative_strength_vs_cash",
-    lifecycle: "validated",
+    lifecycle: "approved",
     source: "MANUAL",
     universeSymbols: ["AAPL", "MSFT", "CASH"],
     cashBufferPct: 5,
@@ -1080,7 +1082,7 @@ const initialStrategies: Strategy[] = [
     name: "SPY Cash Defense",
     version: "v2",
     strategyType: "single_stock_vs_cash",
-    lifecycle: "validated",
+    lifecycle: "approved",
     source: "MANUAL",
     universeSymbols: ["SPY", "CASH"],
     cashBufferPct: 10,
@@ -1155,7 +1157,7 @@ const initialStrategies: Strategy[] = [
     name: "QQQ vs Cash Trend",
     version: "v1",
     strategyType: "single_stock_vs_cash",
-    lifecycle: "validated",
+    lifecycle: "approved",
     source: "AI_GENERATED",
     universeSymbols: ["QQQ", "CASH"],
     cashBufferPct: 8,

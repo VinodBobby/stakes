@@ -1365,9 +1365,36 @@ class PortfolioSnapshotResponse(BaseModel):
     sync_errors: list[str] = Field(default_factory=list)
 
 
-class CreateSingleStockStrategyRequest(BaseModel):
+StrategyLifecycleStatus = Literal[
+    "draft",
+    "review",
+    "approved",
+    "pilot",
+    "active",
+    "paused",
+    "retired",
+]
+
+
+class StrategyPolicyFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    thesis: str = Field(
+        default="Strategy thesis pending.", min_length=1, max_length=2000
+    )
+    cadence: Literal["long_term", "daily", "weekly"] = "long_term"
+    review_date: str | None = Field(default=None, max_length=32)
+    target_value: float | None = Field(default=None, ge=0)
+    target_range_min: float | None = Field(default=None, ge=0)
+    target_range_max: float | None = Field(default=None, ge=0)
+    sentiment_triggers: list[str] = Field(default_factory=list, max_length=12)
+    condition_triggers: list[str] = Field(default_factory=list, max_length=12)
+    position_size_pct: float | None = Field(default=None, gt=0, le=100)
+    exit_plan: list[str] = Field(default_factory=list, max_length=12)
+    owner_user_id: str | None = Field(default=None, min_length=1, max_length=160)
+
+
+class CreateSingleStockStrategyRequest(StrategyPolicyFields):
     name: str = Field(min_length=1, max_length=120)
     symbol: str = Field(min_length=1, max_length=10)
     ai_generated: bool = False
@@ -1378,9 +1405,7 @@ class CreateSingleStockStrategyRequest(BaseModel):
     rebalance_drift_threshold_pct: float = Field(default=5, gt=0, le=50)
 
 
-class CreateTwoStockStrategyRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class CreateTwoStockStrategyRequest(StrategyPolicyFields):
     name: str = Field(min_length=1, max_length=120)
     symbols: list[str] = Field(min_length=2, max_length=2)
     ai_generated: bool = False
@@ -1435,6 +1460,76 @@ class StrategyRuleResponse(BaseModel):
     drift_threshold_pct: float | None = None
 
 
+class StrategyTargetResponse(BaseModel):
+    value: float | None
+    range_min: float | None
+    range_max: float | None
+
+
+class StrategyTriggersResponse(BaseModel):
+    sentiment: list[str]
+    conditions: list[str]
+
+
+class StrategyLifecycleEventResponse(BaseModel):
+    event_id: str
+    platform_account_id: str
+    strategy_id: str
+    strategy_version_id: str
+    event_type: Literal["created", "lifecycle_changed", "policy_revised"]
+    from_lifecycle: StrategyLifecycleStatus | None
+    to_lifecycle: StrategyLifecycleStatus
+    policy_version: int
+    changed_fields: list[str]
+    reason: str
+    evidence: list[str]
+    actor_user_id: str
+    created_at: str
+
+
+class StrategyPolicyResponse(BaseModel):
+    strategy_id: str
+    strategy_version_id: str
+    platform_account_id: str
+    name: str
+    strategy_type: Literal[
+        "single_stock_vs_cash",
+        "two_stock_relative_strength_vs_cash",
+    ]
+    lifecycle: StrategyLifecycleStatus
+    cadence: Literal["long_term", "daily", "weekly"]
+    thesis: str
+    symbols: list[str] = Field(min_length=1, max_length=2)
+    target: StrategyTargetResponse
+    review_date: str | None
+    triggers: StrategyTriggersResponse
+    position_size_pct: float | None
+    exit_plan: list[str]
+    owner_user_id: str
+    policy_version: int
+    approval_history: list[StrategyLifecycleEventResponse]
+    version_immutable: bool
+    updated_at: str
+
+
+class StrategyPolicyRevisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_value: float | None = Field(default=None, ge=0)
+    target_range_min: float | None = Field(default=None, ge=0)
+    target_range_max: float | None = Field(default=None, ge=0)
+    exit_plan: list[str] | None = Field(default=None, max_length=12)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class StrategyLifecycleTransitionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lifecycle: StrategyLifecycleStatus
+    reason: str = Field(min_length=1, max_length=500)
+    evidence: list[str] = Field(default_factory=list, max_length=12)
+
+
 class ConfidenceEvidenceResponse(BaseModel):
     evidence_id: str
     evidence_type: Literal[
@@ -1485,7 +1580,7 @@ class SingleStockStrategyVersionResponse(BaseModel):
     name: str
     version: str
     strategy_type: Literal["single_stock_vs_cash"]
-    lifecycle: Literal["draft", "validated"]
+    lifecycle: StrategyLifecycleStatus | Literal["validated"]
     source: Literal["AI_GENERATED", "MANUAL"]
     universe_symbols: list[str]
     cash_buffer_pct: float
@@ -1509,7 +1604,7 @@ class TwoStockStrategyVersionResponse(BaseModel):
     name: str
     version: str
     strategy_type: Literal["two_stock_relative_strength_vs_cash"]
-    lifecycle: Literal["draft", "validated"]
+    lifecycle: StrategyLifecycleStatus | Literal["validated"]
     source: Literal["AI_GENERATED", "MANUAL"]
     universe_symbols: list[str]
     cash_buffer_pct: float
@@ -1948,6 +2043,8 @@ class AuditEventResponse(BaseModel):
     action: Literal[
         "strategy.created",
         "strategy.validation_completed",
+        "strategy.lifecycle_changed",
+        "strategy.policy_revised",
         "decision.evaluated",
         "backtest.completed",
         "confidence.changed",

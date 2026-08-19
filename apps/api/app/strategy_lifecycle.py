@@ -1,0 +1,712 @@
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import Protocol
+
+import psycopg
+from fastapi import HTTPException
+from psycopg.types.json import Jsonb
+
+from app.audit_events import record_audit_event
+from app.config import settings
+from app.schemas import (
+    CreateStrategyRequest,
+    StrategyLifecycleEventResponse,
+    StrategyLifecycleStatus,
+    StrategyLifecycleTransitionRequest,
+    StrategyPolicyResponse,
+    StrategyPolicyRevisionRequest,
+    StrategyTargetResponse,
+    StrategyTriggersResponse,
+    StrategyVersionResponse,
+)
+
+APPROVED_LIFECYCLES = frozenset({"approved", "pilot", "active"})
+_TRANSITIONS: dict[str, frozenset[str]] = {
+    "draft": frozenset({"review", "retired"}),
+    "review": frozenset({"draft", "approved", "retired"}),
+    "approved": frozenset({"pilot", "active", "paused", "retired"}),
+    "pilot": frozenset({"active", "paused", "retired"}),
+    "active": frozenset({"paused", "retired"}),
+    "paused": frozenset({"pilot", "active", "retired"}),
+    "retired": frozenset(),
+}
+
+
+def _timestamp() -> str:
+    return datetime(2026, 8, 19, 7, 30, tzinfo=UTC).isoformat().replace(
+        "+00:00", "Z"
+    )
+
+
+class StrategyPolicyRepository(Protocol):
+    def get(
+        self,
+        platform_account_id: str,
+        strategy_id: str,
+    ) -> StrategyPolicyResponse | None: ...
+
+    def upsert(self, policy: StrategyPolicyResponse) -> None: ...
+
+    def list_events(
+        self,
+        platform_account_id: str,
+        strategy_id: str,
+    ) -> list[StrategyLifecycleEventResponse]: ...
+
+    def append_event(self, event: StrategyLifecycleEventResponse) -> None: ...
+
+
+class MemoryStrategyPolicyRepository:
+    """In-process strategy policy store for local auth mode and unit tests."""
+
+    def __init__(self) -> None:
+        self._policies: dict[tuple[str, str], StrategyPolicyResponse] = {}
+        self._events: dict[str, StrategyLifecycleEventResponse] = {}
+
+    def get(
+        self,
+        platform_account_id: str,
+        strategy_id: str,
+    ) -> StrategyPolicyResponse | None:
+        return self._policies.get((platform_account_id, strategy_id))
+
+    def upsert(self, policy: StrategyPolicyResponse) -> None:
+        self._policies[(policy.platform_account_id, policy.strategy_id)] = policy
+
+    def list_events(
+        self,
+        platform_account_id: str,
+        strategy_id: str,
+    ) -> list[StrategyLifecycleEventResponse]:
+        return sorted(
+            (
+                event
+                for event in self._events.values()
+                if event.platform_account_id == platform_account_id
+                and event.strategy_id == strategy_id
+            ),
+            key=lambda event: (event.policy_version, event.created_at, event.event_id),
+        )
+
+    def append_event(self, event: StrategyLifecycleEventResponse) -> None:
+        self._events.setdefault(event.event_id, event)
+
+    def clear(self) -> None:
+        self._policies.clear()
+        self._events.clear()
+
+
+class PostgresStrategyPolicyRepository:
+    """Postgres-backed version store with append-only policy events."""
+
+    def __init__(self, database_url: str) -> None:
+        self.database_url = database_url
+
+    def get(
+        self,
+        platform_account_id: str,
+        strategy_id: str,
+    ) -> StrategyPolicyResponse | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select policy
+                    from strategy_policy_versions
+                    where platform_account_id = %s
+                      and strategy_id = %s
+                    order by policy_version desc
+                    limit 1
+                    """,
+                    (platform_account_id, strategy_id),
+                )
+                row = cursor.fetchone()
+        return StrategyPolicyResponse.model_validate(row[0]) if row else None
+
+    def upsert(self, policy: StrategyPolicyResponse) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into strategy_policy_versions (
+                      id,
+                      platform_account_id,
+                      strategy_id,
+                      strategy_version_id,
+                      policy_version,
+                      lifecycle_status,
+                      policy,
+                      owner_user_id
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s, %s)
+                    on conflict (id) do update
+                    set lifecycle_status = excluded.lifecycle_status,
+                        policy = excluded.policy,
+                        owner_user_id = excluded.owner_user_id,
+                        updated_at = now()
+                    """,
+                    (
+                        _policy_row_id(policy),
+                        policy.platform_account_id,
+                        policy.strategy_id,
+                        policy.strategy_version_id,
+                        policy.policy_version,
+                        policy.lifecycle,
+                        Jsonb(policy.model_dump(mode="json")),
+                        policy.owner_user_id,
+                    ),
+                )
+
+    def list_events(
+        self,
+        platform_account_id: str,
+        strategy_id: str,
+    ) -> list[StrategyLifecycleEventResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select event_payload
+                    from strategy_policy_events
+                    where platform_account_id = %s
+                      and strategy_id = %s
+                    order by policy_version, created_at, id
+                    """,
+                    (platform_account_id, strategy_id),
+                )
+                rows = cursor.fetchall()
+        return [StrategyLifecycleEventResponse.model_validate(row[0]) for row in rows]
+
+    def append_event(self, event: StrategyLifecycleEventResponse) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into strategy_policy_events (
+                      id,
+                      platform_account_id,
+                      strategy_id,
+                      strategy_version_id,
+                      policy_version,
+                      event_type,
+                      event_payload
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s)
+                    on conflict (id) do nothing
+                    """,
+                    (
+                        event.event_id,
+                        event.platform_account_id,
+                        event.strategy_id,
+                        event.strategy_version_id,
+                        event.policy_version,
+                        event.event_type,
+                        Jsonb(event.model_dump(mode="json")),
+                    ),
+                )
+
+    def _connect(self) -> psycopg.Connection:
+        return psycopg.connect(self.database_url, connect_timeout=2)
+
+
+_memory_repository = MemoryStrategyPolicyRepository()
+_postgres_repository: PostgresStrategyPolicyRepository | None = None
+
+
+def default_strategy_policy_repository() -> StrategyPolicyRepository:
+    if settings.strategy_policy_store == "memory":
+        return _memory_repository
+    if settings.strategy_policy_store != "postgres":
+        raise RuntimeError("STAKES_STRATEGY_POLICY_STORE must be memory or postgres")
+
+    global _postgres_repository
+    if _postgres_repository is None:
+        _postgres_repository = PostgresStrategyPolicyRepository(settings.database_url)
+    return _postgres_repository
+
+
+def reset_strategy_policy_repository() -> None:
+    _memory_repository.clear()
+
+
+def _policy_row_id(policy: StrategyPolicyResponse) -> str:
+    return "sp-" + _stable_key(
+        [policy.platform_account_id, policy.strategy_id, str(policy.policy_version)]
+    )
+
+
+def _stable_key(parts: Sequence[str]) -> str:
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:24]
+
+
+def _event_id(
+    *,
+    policy: StrategyPolicyResponse,
+    event_type: str,
+    policy_version: int,
+    reason: str,
+) -> str:
+    return "spe-" + _stable_key(
+        [
+            policy.platform_account_id,
+            policy.strategy_id,
+            event_type,
+            str(policy_version),
+            reason,
+        ]
+    )
+
+
+def _validate_target_range(
+    target_range_min: float | None,
+    target_range_max: float | None,
+) -> None:
+    if (target_range_min is None) != (target_range_max is None):
+        raise HTTPException(
+            status_code=422,
+            detail="TARGET_RANGE_REQUIRES_MIN_AND_MAX",
+        )
+    if (
+        target_range_min is not None
+        and target_range_max is not None
+        and target_range_min > target_range_max
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="TARGET_RANGE_MIN_EXCEEDS_MAX",
+        )
+
+
+def _record_event(
+    *,
+    policy: StrategyPolicyResponse,
+    event_type: str,
+    from_lifecycle: StrategyLifecycleStatus | None,
+    to_lifecycle: StrategyLifecycleStatus,
+    policy_version: int,
+    changed_fields: list[str],
+    reason: str,
+    evidence: list[str],
+    actor_user_id: str,
+    repository: StrategyPolicyRepository,
+) -> StrategyLifecycleEventResponse:
+    event = StrategyLifecycleEventResponse(
+        event_id=_event_id(
+            policy=policy,
+            event_type=event_type,
+            policy_version=policy_version,
+            reason=reason,
+        ),
+        platform_account_id=policy.platform_account_id,
+        strategy_id=policy.strategy_id,
+        strategy_version_id=policy.strategy_version_id,
+        event_type=event_type,  # type: ignore[arg-type]
+        from_lifecycle=from_lifecycle,
+        to_lifecycle=to_lifecycle,
+        policy_version=policy_version,
+        changed_fields=changed_fields,
+        reason=reason,
+        evidence=evidence,
+        actor_user_id=actor_user_id,
+        created_at=_timestamp(),
+    )
+    repository.append_event(event)
+    if event_type == "lifecycle_changed":
+        record_audit_event(
+            platform_account_id=policy.platform_account_id,
+            actor_type="user",
+            actor_id=actor_user_id,
+            action="strategy.lifecycle_changed",
+            object_type="strategy",
+            object_id=event.event_id,
+            reason_codes=[f"STRATEGY_LIFECYCLE_{to_lifecycle.upper()}"],
+            occurred_at=event.created_at,
+        )
+    elif event_type == "policy_revised":
+        record_audit_event(
+            platform_account_id=policy.platform_account_id,
+            actor_type="user",
+            actor_id=actor_user_id,
+            action="strategy.policy_revised",
+            object_type="strategy",
+            object_id=event.event_id,
+            reason_codes=["STRATEGY_POLICY_VERSION_CREATED", *changed_fields],
+            occurred_at=event.created_at,
+        )
+    return event
+
+
+def _policy_from_version(
+    version: StrategyVersionResponse,
+    *,
+    platform_account_id: str,
+    thesis: str,
+    cadence: str,
+    review_date: str | None,
+    target_value: float | None,
+    target_range_min: float | None,
+    target_range_max: float | None,
+    sentiment_triggers: list[str],
+    condition_triggers: list[str],
+    position_size_pct: float | None,
+    exit_plan: list[str],
+    owner_user_id: str,
+    lifecycle: StrategyLifecycleStatus,
+) -> StrategyPolicyResponse:
+    _validate_target_range(target_range_min, target_range_max)
+    symbols = [symbol for symbol in version.universe_symbols if symbol != "CASH"]
+    if len(symbols) not in {1, 2}:
+        raise HTTPException(status_code=422, detail="STOCK_SCOPE_MUST_BE_ONE_OR_TWO")
+    if target_value is not None and (
+        target_range_min is not None or target_range_max is not None
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="TARGET_VALUE_AND_RANGE_ARE_MUTUALLY_EXCLUSIVE",
+        )
+    if position_size_pct is None:
+        if version.strategy_type == "single_stock_vs_cash":
+            position_size_pct = version.target_stock_allocation_pct
+        else:
+            position_size_pct = sum(version.target_stock_allocations_pct)
+    if not exit_plan:
+        exit_plan = (
+            [version.exit_rule.condition] if hasattr(version, "exit_rule") else []
+        )
+
+    return StrategyPolicyResponse(
+        strategy_id=version.strategy_id,
+        strategy_version_id=version.strategy_version_id,
+        platform_account_id=platform_account_id,
+        name=version.name,
+        strategy_type=version.strategy_type,
+        lifecycle=lifecycle,
+        cadence=cadence,  # type: ignore[arg-type]
+        thesis=thesis,
+        symbols=symbols,
+        target=StrategyTargetResponse(
+            value=target_value,
+            range_min=target_range_min,
+            range_max=target_range_max,
+        ),
+        review_date=review_date,
+        triggers=StrategyTriggersResponse(
+            sentiment=sentiment_triggers,
+            conditions=condition_triggers,
+        ),
+        position_size_pct=position_size_pct,
+        exit_plan=exit_plan,
+        owner_user_id=owner_user_id,
+        policy_version=1,
+        approval_history=[],
+        version_immutable=True,
+        updated_at=_timestamp(),
+    )
+
+
+def register_strategy_policy(
+    platform_account_id: str,
+    version: StrategyVersionResponse,
+    request: CreateStrategyRequest,
+    *,
+    owner_user_id: str,
+    repository: StrategyPolicyRepository | None = None,
+) -> StrategyPolicyResponse:
+    active_repository = repository or default_strategy_policy_repository()
+    existing = active_repository.get(platform_account_id, version.strategy_id)
+    if existing is not None:
+        return existing
+
+    policy = _policy_from_version(
+        version,
+        platform_account_id=platform_account_id,
+        thesis=request.thesis,
+        cadence=request.cadence,
+        review_date=request.review_date,
+        target_value=request.target_value,
+        target_range_min=request.target_range_min,
+        target_range_max=request.target_range_max,
+        sentiment_triggers=request.sentiment_triggers,
+        condition_triggers=request.condition_triggers,
+        position_size_pct=request.position_size_pct,
+        exit_plan=request.exit_plan,
+        owner_user_id=request.owner_user_id or owner_user_id,
+        lifecycle="draft",
+    )
+    event = _record_event(
+        policy=policy,
+        event_type="created",
+        from_lifecycle=None,
+        to_lifecycle="draft",
+        policy_version=1,
+        changed_fields=[],
+        reason="STRATEGY_POLICY_CREATED",
+        evidence=[],
+        actor_user_id=owner_user_id,
+        repository=active_repository,
+    )
+    policy = policy.model_copy(update={"approval_history": [event]})
+    active_repository.upsert(policy)
+    return policy
+
+
+def _sample_policy(
+    platform_account_id: str,
+    strategy_id: str,
+    repository: StrategyPolicyRepository,
+) -> StrategyPolicyResponse | None:
+    from app.strategies import sample_strategy_versions
+
+    strategy = next(
+        (
+            version
+            for version in sample_strategy_versions(platform_account_id)
+            if version.strategy_id == strategy_id
+        ),
+        None,
+    )
+    if strategy is None:
+        return None
+    policy = _policy_from_version(
+        strategy,
+        platform_account_id=platform_account_id,
+        thesis="Approved sample strategy for paper-only workflow.",
+        cadence="long_term",
+        review_date=None,
+        target_value=None,
+        target_range_min=None,
+        target_range_max=None,
+        sentiment_triggers=[],
+        condition_triggers=[],
+        position_size_pct=None,
+        exit_plan=[],
+        owner_user_id="system",
+        lifecycle="approved",
+    )
+    event = _record_event(
+        policy=policy,
+        event_type="created",
+        from_lifecycle=None,
+        to_lifecycle="approved",
+        policy_version=1,
+        changed_fields=[],
+        reason="APPROVED_SAMPLE_STRATEGY",
+        evidence=[],
+        actor_user_id="system",
+        repository=repository,
+    )
+    policy = policy.model_copy(update={"approval_history": [event]})
+    repository.upsert(policy)
+    return policy
+
+
+def get_strategy_policy(
+    platform_account_id: str,
+    strategy_id: str,
+    *,
+    repository: StrategyPolicyRepository | None = None,
+) -> StrategyPolicyResponse:
+    active_repository = repository or default_strategy_policy_repository()
+    policy = active_repository.get(platform_account_id, strategy_id)
+    if policy is not None:
+        return policy
+    policy = _sample_policy(platform_account_id, strategy_id, active_repository)
+    if policy is None:
+        raise HTTPException(status_code=404, detail="STRATEGY_NOT_FOUND")
+    return policy
+
+
+def list_strategy_policy_events(
+    platform_account_id: str,
+    strategy_id: str,
+    *,
+    repository: StrategyPolicyRepository | None = None,
+) -> list[StrategyLifecycleEventResponse]:
+    active_repository = repository or default_strategy_policy_repository()
+    policy = get_strategy_policy(
+        platform_account_id,
+        strategy_id,
+        repository=active_repository,
+    )
+    events = active_repository.list_events(platform_account_id, strategy_id)
+    return events or policy.approval_history
+
+
+def transition_strategy_lifecycle(
+    platform_account_id: str,
+    strategy_id: str,
+    request: StrategyLifecycleTransitionRequest,
+    *,
+    actor_user_id: str,
+    repository: StrategyPolicyRepository | None = None,
+) -> StrategyPolicyResponse:
+    active_repository = repository or default_strategy_policy_repository()
+    policy = get_strategy_policy(
+        platform_account_id,
+        strategy_id,
+        repository=active_repository,
+    )
+    current = policy.lifecycle
+    target = request.lifecycle
+    if target == current:
+        return policy
+    if target not in _TRANSITIONS[current]:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "INVALID_STRATEGY_LIFECYCLE_TRANSITION",
+                "from": current,
+                "to": target,
+            },
+        )
+    if target == "approved" and current != "review":
+        raise HTTPException(status_code=422, detail="STRATEGY_REVIEW_REQUIRED")
+    event = _record_event(
+        policy=policy,
+        event_type="lifecycle_changed",
+        from_lifecycle=current,
+        to_lifecycle=target,
+        policy_version=policy.policy_version,
+        changed_fields=["lifecycle"],
+        reason=request.reason,
+        evidence=request.evidence,
+        actor_user_id=actor_user_id,
+        repository=active_repository,
+    )
+    updated = policy.model_copy(
+        update={
+            "lifecycle": target,
+            "approval_history": [*policy.approval_history, event],
+            "updated_at": event.created_at,
+        }
+    )
+    active_repository.upsert(updated)
+    return updated
+
+
+def revise_strategy_policy(
+    platform_account_id: str,
+    strategy_id: str,
+    request: StrategyPolicyRevisionRequest,
+    *,
+    actor_user_id: str,
+    repository: StrategyPolicyRepository | None = None,
+) -> StrategyPolicyResponse:
+    active_repository = repository or default_strategy_policy_repository()
+    policy = get_strategy_policy(
+        platform_account_id,
+        strategy_id,
+        repository=active_repository,
+    )
+    changed_fields = [
+        field
+        for field in (
+            "target_value",
+            "target_range_min",
+            "target_range_max",
+            "exit_plan",
+        )
+        if field in request.model_fields_set
+    ]
+    if not changed_fields:
+        raise HTTPException(
+            status_code=422,
+            detail="TARGET_OR_EXIT_RULE_CHANGE_REQUIRED",
+        )
+
+    target_value = (
+        request.target_value
+        if "target_value" in request.model_fields_set
+        else policy.target.value
+    )
+    target_range_min = (
+        request.target_range_min
+        if "target_range_min" in request.model_fields_set
+        else policy.target.range_min
+    )
+    target_range_max = (
+        request.target_range_max
+        if "target_range_max" in request.model_fields_set
+        else policy.target.range_max
+    )
+    if "target_value" in request.model_fields_set:
+        target_range_min = None
+        target_range_max = None
+    elif "target_range_min" in request.model_fields_set or (
+        "target_range_max" in request.model_fields_set
+    ):
+        target_value = None
+    _validate_target_range(target_range_min, target_range_max)
+    if target_value is not None and (
+        target_range_min is not None or target_range_max is not None
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="TARGET_VALUE_AND_RANGE_ARE_MUTUALLY_EXCLUSIVE",
+        )
+
+    new_lifecycle = (
+        "review"
+        if policy.lifecycle in APPROVED_LIFECYCLES or policy.lifecycle == "paused"
+        else policy.lifecycle
+    )
+    next_version = policy.policy_version + 1
+    updated_base = policy.model_copy(
+        update={
+            "lifecycle": new_lifecycle,
+            "target": StrategyTargetResponse(
+                value=target_value,
+                range_min=target_range_min,
+                range_max=target_range_max,
+            ),
+            "exit_plan": (
+                request.exit_plan
+                if "exit_plan" in request.model_fields_set
+                else policy.exit_plan
+            ),
+            "policy_version": next_version,
+            "updated_at": _timestamp(),
+        }
+    )
+    event = _record_event(
+        policy=updated_base,
+        event_type="policy_revised",
+        from_lifecycle=policy.lifecycle,
+        to_lifecycle=new_lifecycle,
+        policy_version=next_version,
+        changed_fields=changed_fields,
+        reason=request.reason,
+        evidence=[],
+        actor_user_id=actor_user_id,
+        repository=active_repository,
+    )
+    updated = updated_base.model_copy(
+        update={"approval_history": [*policy.approval_history, event]}
+    )
+    active_repository.upsert(updated)
+    return updated
+
+
+def ensure_strategy_can_execute(
+    platform_account_id: str,
+    strategy_id: str,
+    *,
+    repository: StrategyPolicyRepository | None = None,
+) -> StrategyPolicyResponse:
+    policy = get_strategy_policy(
+        platform_account_id,
+        strategy_id,
+        repository=repository,
+    )
+    if policy.lifecycle not in APPROVED_LIFECYCLES:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "STRATEGY_APPROVAL_REQUIRED",
+                "lifecycle": policy.lifecycle,
+            },
+        )
+    return policy

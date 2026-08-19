@@ -17,6 +17,8 @@ from app.schemas import (
 AuditAction = Literal[
     "strategy.created",
     "strategy.validation_completed",
+    "strategy.lifecycle_changed",
+    "strategy.policy_revised",
     "decision.evaluated",
     "backtest.completed",
     "confidence.changed",
