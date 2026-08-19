@@ -29,9 +29,9 @@ execution.
 - Crypto and prediction markets remain separate research lanes.
 - Schwab is live-only in the current integration. Its route must be labeled
   `live / read-only`; no Schwab order is submitted by this journey.
-- Manual or approved order actions use Alpaca `paper`, a mock adapter, or a
-  dry-run until live gates pass. The selected environment must be visible at
-  every action boundary.
+- Manual or approved order actions use Alpaca `paper` until live gates pass.
+  Mock and dry-run adapters are future test routes, not current broker routes.
+  The selected environment must be visible at every action boundary.
 
 ### Journey checkpoints
 
@@ -42,28 +42,41 @@ execution.
 | Review strategy | Show the selected strategy deployment, target, current performance, risk budget, and status. | Strategy and version identifiers, target values, risk policy, and freshness state. |
 | Review recommendation | Show the bot or user recommendation with confidence, reason codes, data freshness, and risk-gate status. | Decision ID, confidence evidence, risk checks, and evaluated timestamp. |
 | Confirm action | Require an explicit human confirmation before a manual trade or approved eligible action. | Actor, reason, confirmation time, selected environment, and linked preview. |
-| Execute safely | Send only to Alpaca paper, a mock adapter, or a dry-run while live gates are incomplete. | Client order ID, provider request metadata, environment, and audit event. |
+| Execute safely | Send only to Alpaca paper while live gates are incomplete; add mock or dry-run adapters only after they are implemented. | Client order ID, provider request metadata, environment, and audit event. |
 | Reconcile | Show order status, fills, reconciliation state, and the resulting portfolio change or warning. | Order, fill, portfolio snapshot, source, refresh time, and unresolved exceptions. |
+
+The table defines target behavior and evidence for the slice. It does not
+claim that every checkpoint is wired in the current release. Current source and
+refresh metadata is available at the snapshot level, while the approval
+contract does not yet capture a human reason. Those gaps are follow-up work.
 
 ### Acceptance test
 
-An operator can connect one Schwab stock account, confirm that the account is
-marked `live / read-only`, review its normalized portfolio and source timestamps,
-review a stock/cash strategy recommendation and its risk evidence, then approve
-an eligible action only through an Alpaca paper, mock, or dry-run route. The
-operator can follow the resulting order through status, fills, reconciliation,
-and portfolio impact. A Schwab live order is never sent. A stale, partial,
-unreconciled, kill-switched, or otherwise blocked state stops the action and
-leaves a visible reason.
+The intended acceptance journey is that an operator can connect one Schwab
+stock account, confirm that the account is marked `live / read-only`, review its
+normalized portfolio and source timestamps, review a stock/cash strategy
+recommendation and its risk evidence, then approve an eligible action only
+through Alpaca `paper`. Future mock or dry-run adapters may cover the same
+action boundary after they are implemented. The intended journey then follows
+the resulting order through status, fills, reconciliation, and portfolio
+impact. A Schwab live order is never sent. A stale, partial, unreconciled,
+kill-switched, or otherwise blocked state stops the action and leaves a visible
+reason.
 
 ### Known limitations for this slice
 
 - Schwab paper trading is unavailable, so Schwab is read-only for this journey.
 - Schwab live order submission, cancellation, replacement, fill persistence,
   and reconciliation remain disabled until the live gates are implemented.
-- The web still has scaffolded actions for backtest submission, order-preview
-  submission, and paper-order approval. The API contracts and safety boundary
-  above are the source of truth for the follow-up wiring work.
+- The current web action controls remain scaffolded for backtest submission,
+  order-preview submission, and paper-order approval. The current API
+  reconciliation path updates order data but does not yet apply the resulting
+  portfolio change.
+- Provider source and refresh data are currently snapshot-level, and approval
+  records do not yet include a human reason. The checkpoint evidence is a
+  follow-up requirement for the completed journey.
+- The API contracts and safety boundary above are the source of truth for the
+  follow-up wiring work.
 
 ## 1. Product shape
 
