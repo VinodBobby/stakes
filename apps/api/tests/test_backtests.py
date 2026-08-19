@@ -2,16 +2,21 @@ import unittest
 
 from app.alpaca import StaticAlpacaHistoricalBarsGateway
 from app.backtests import (
+    MemoryBacktestStore,
     build_backtest_equity_curve,
     build_backtest_trades,
+    persist_backtest_result,
     run_single_stock_backtest,
 )
 from app.main import app
 from app.schemas import CreateBacktestRequest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 
 class BacktestTests(unittest.TestCase):
+    platform_account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
     def test_run_single_stock_backtest_returns_summary_only(self) -> None:
         result = run_single_stock_backtest(
             "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
@@ -40,6 +45,52 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(result.warnings, ["RAW_ALPACA_BARS_NOT_STORED"])
         self.assertEqual(len(result.input_hash), 64)
         self.assertNotIn("secret", result.model_dump_json().lower())
+
+    def test_backtest_captures_approval_evidence_inputs(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+                fees_pct=0.1,
+                slippage_pct=0.2,
+            ),
+        )
+
+        self.assertEqual(result.universe_symbols, ["AAPL", "CASH"])
+        self.assertEqual(result.fees_pct, 0.1)
+        self.assertEqual(result.slippage_pct, 0.2)
+        self.assertGreaterEqual(result.volatility_pct, 0)
+        self.assertTrue(result.assumptions)
+        self.assertTrue(result.limitations)
+        self.assertEqual(result.failure_cases, [])
+
+    def test_persisted_backtest_result_is_immutable(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        store = MemoryBacktestStore()
+        persist_backtest_result(result, store=store)
+
+        with self.assertRaises(HTTPException) as context:
+            persist_backtest_result(
+                result.model_copy(update={"fees_pct": 0.1}),
+                store=store,
+            )
+
+        self.assertEqual(context.exception.status_code, 409)
 
     def test_create_backtest_endpoint(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})

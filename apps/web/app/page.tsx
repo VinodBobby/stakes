@@ -359,6 +359,13 @@ type Backtest = {
   sharpe: string;
   maxDrawdown: string;
   turnover: string;
+  volatility: string;
+  fees: string;
+  slippage: string;
+  universe: string;
+  assumptions: string[];
+  limitations: string[];
+  failureCases: string[];
   benchmarkDelta: string;
   timeInCash: string;
   decisionCounts: string;
@@ -1262,6 +1269,13 @@ const backtests: Backtest[] = [
     sharpe: "1.18",
     maxDrawdown: "-8.7%",
     turnover: "34%",
+    volatility: "14.6%",
+    fees: "0%",
+    slippage: "0%",
+    universe: "SPY + CASH",
+    assumptions: ["95% stock allocation and 5% cash allocation"],
+    limitations: ["Raw historical bars are not persisted"],
+    failureCases: [],
     benchmarkDelta: "+3.2%",
     timeInCash: "16.7%",
     decisionCounts: "1 buy, 3 hold, 1 sell, 1 cash",
@@ -1284,6 +1298,13 @@ const backtests: Backtest[] = [
     sharpe: "0.94",
     maxDrawdown: "-4.1%",
     turnover: "12%",
+    volatility: "11.8%",
+    fees: "0%",
+    slippage: "0%",
+    universe: "AAPL + CASH",
+    assumptions: ["95% stock allocation and 5% cash allocation"],
+    limitations: ["Raw historical bars are not persisted"],
+    failureCases: [],
     benchmarkDelta: "-1.4%",
     timeInCash: "16.7%",
     decisionCounts: "1 buy, 3 hold, 1 sell, 1 cash",
@@ -1306,6 +1327,13 @@ const backtests: Backtest[] = [
     sharpe: "Pending",
     maxDrawdown: "Pending",
     turnover: "Pending",
+    volatility: "Pending",
+    fees: "Pending",
+    slippage: "Pending",
+    universe: "QQQ + CASH",
+    assumptions: [],
+    limitations: [],
+    failureCases: ["RUNNING"],
     benchmarkDelta: "Pending",
     timeInCash: "Pending",
     decisionCounts: "Pending",
@@ -2740,6 +2768,13 @@ function backtestFromApi(backtest: BacktestResult): Backtest {
     sharpe: "n/a",
     maxDrawdown: formatPercent(backtest.maxDrawdownPct),
     turnover: formatPercent(backtest.turnoverPct),
+    volatility: formatPercent(backtest.volatilityPct),
+    fees: formatPercent(backtest.feesPct),
+    slippage: formatPercent(backtest.slippagePct),
+    universe: backtest.universeSymbols.join(" + "),
+    assumptions: backtest.assumptions,
+    limitations: backtest.limitations,
+    failureCases: backtest.failureCases,
     benchmarkDelta: "n/a",
     timeInCash: formatPercent(backtest.timeInCashPct),
     decisionCounts: `${backtest.decisionCounts.buy} buy, ${backtest.decisionCounts.holdStock} hold, ${backtest.decisionCounts.sell} sell, ${backtest.decisionCounts.holdCash} cash`,
@@ -10157,6 +10192,7 @@ function BacktestLabScreen({
             <span>Total return</span>
             <span>Drawdown</span>
             <span>Turnover</span>
+            <span>Volatility</span>
             <span>Cash time</span>
             <span>Warning</span>
           </div>
@@ -10167,6 +10203,7 @@ function BacktestLabScreen({
               <span>{backtest.totalReturn}</span>
               <span>{backtest.maxDrawdown}</span>
               <span>{backtest.turnover}</span>
+              <span>{backtest.volatility}</span>
               <span>{backtest.timeInCash}</span>
               <span>{backtest.warning}</span>
             </div>
@@ -10182,6 +10219,8 @@ function BacktestLabScreen({
             <span>Input hash</span>
             <span>Bars</span>
             <span>Decisions</span>
+            <span>Costs</span>
+            <span>Scope</span>
           </div>
           {backtests.map((backtest) => (
             <div className="table-row" key={`${backtest.id}-evidence`}>
@@ -10190,6 +10229,8 @@ function BacktestLabScreen({
               <span>{backtest.inputHash}</span>
               <span>{backtest.barCount}</span>
               <span>{backtest.decisionCounts}</span>
+              <span>{backtest.fees} fees + {backtest.slippage} slippage</span>
+              <span>{backtest.universe}</span>
             </div>
           ))}
         </div>
@@ -10205,6 +10246,21 @@ function BacktestLabScreen({
             )),
           )}
           <span>Raw Alpaca bars not stored</span>
+        </div>
+      </section>
+      <section className="surface">
+        <h3>Approval Evidence</h3>
+        <div className="data-list wide">
+          {backtests.flatMap((backtest) => {
+            const evidence = [
+              ...backtest.assumptions.map((item) => `${backtest.id}: assumption - ${item}`),
+              ...backtest.limitations.map((item) => `${backtest.id}: limitation - ${item}`),
+              ...backtest.failureCases.map((item) => `${backtest.id}: blocked - ${item}`),
+            ];
+            return evidence.length > 0
+              ? evidence.map((item) => <span key={item}>{item}</span>)
+              : [<span key={`${backtest.id}-complete`}>{backtest.id}: evidence complete</span>];
+          })}
         </div>
       </section>
     </div>

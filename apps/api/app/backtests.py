@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import UTC, date, datetime
+from statistics import pstdev
+from typing import Protocol
 
+import psycopg
 from fastapi import HTTPException
+from psycopg.types.json import Jsonb
 
 from app.alpaca import (
     AlpacaBarRecord,
@@ -12,6 +17,7 @@ from app.alpaca import (
     StaticAlpacaHistoricalBarsGateway,
     validate_tradable_alpaca_asset,
 )
+from app.config import settings
 from app.schemas import (
     BacktestDecisionCountsResponse,
     BacktestEquityCurvePointResponse,
@@ -30,6 +36,180 @@ SAMPLE_BACKTEST_STRATEGIES = {
         "strategy_name": "SPY Cash Defense v2",
     },
 }
+
+
+class BacktestRepository(Protocol):
+    def list(self, platform_account_id: str) -> list[BacktestResultResponse]: ...
+
+    def get(
+        self,
+        platform_account_id: str,
+        backtest_id: str,
+    ) -> BacktestResultResponse | None: ...
+
+    def save(self, result: BacktestResultResponse) -> BacktestResultResponse: ...
+
+
+class MemoryBacktestStore:
+    """Immutable in-process backtest evidence for local auth and unit tests."""
+
+    def __init__(self) -> None:
+        self._results: dict[str, BacktestResultResponse] = {}
+
+    def list(self, platform_account_id: str) -> list[BacktestResultResponse]:
+        return [
+            result
+            for result in self._results.values()
+            if result.platform_account_id == platform_account_id
+        ]
+
+    def get(
+        self,
+        platform_account_id: str,
+        backtest_id: str,
+    ) -> BacktestResultResponse | None:
+        result = self._results.get(backtest_id)
+        if result is None or result.platform_account_id != platform_account_id:
+            return None
+        return result
+
+    def save(self, result: BacktestResultResponse) -> BacktestResultResponse:
+        existing = self._results.get(result.backtest_id)
+        if existing is not None:
+            if existing.model_dump(mode="json") != result.model_dump(mode="json"):
+                raise HTTPException(
+                    status_code=409,
+                    detail="BACKTEST_RESULT_IMMUTABLE_CONFLICT",
+                )
+            return existing
+        self._results[result.backtest_id] = result
+        return result
+
+
+class PostgresBacktestStore:
+    """Postgres-backed immutable snapshots using the existing backtest_runs table."""
+
+    def __init__(self, database_url: str) -> None:
+        self.database_url = database_url
+
+    def list(self, platform_account_id: str) -> list[BacktestResultResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select metrics
+                    from backtest_runs
+                    where platform_account_id = %s
+                    order by created_at, id
+                    """,
+                    (platform_account_id,),
+                )
+                rows = cursor.fetchall()
+        return [BacktestResultResponse.model_validate(row[0]) for row in rows]
+
+    def get(
+        self,
+        platform_account_id: str,
+        backtest_id: str,
+    ) -> BacktestResultResponse | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select metrics
+                    from backtest_runs
+                    where id = %s and platform_account_id = %s
+                    """,
+                    (backtest_id, platform_account_id),
+                )
+                row = cursor.fetchone()
+        return BacktestResultResponse.model_validate(row[0]) if row else None
+
+    def save(self, result: BacktestResultResponse) -> BacktestResultResponse:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into backtest_runs (
+                      id,
+                      platform_account_id,
+                      supabase_user_id,
+                      supabase_profile_id,
+                      connected_broker_account_id,
+                      broker_credential_id,
+                      credential_source,
+                      strategy_version_id,
+                      engine,
+                      status,
+                      started_at,
+                      completed_at,
+                      metrics,
+                      error_message
+                    )
+                    values (
+                      %(id)s,
+                      %(platform_account_id)s,
+                      null,
+                      null,
+                      null,
+                      null,
+                      'none',
+                      %(strategy_version_id)s,
+                      'static_alpaca',
+                      %(status)s,
+                      %(started_at)s,
+                      %(completed_at)s,
+                      %(metrics)s,
+                      %(error_message)s
+                    )
+                    on conflict (id) do nothing
+                    """,
+                    _backtest_row(result),
+                )
+                if cursor.rowcount == 0:
+                    cursor.execute(
+                        "select metrics from backtest_runs where id = %s",
+                        (result.backtest_id,),
+                    )
+                    row = cursor.fetchone()
+                    if row is None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="BACKTEST_RESULT_IMMUTABLE_CONFLICT",
+                        )
+                    existing = BacktestResultResponse.model_validate(row[0])
+                    if existing.model_dump(mode="json") != result.model_dump(
+                        mode="json"
+                    ):
+                        raise HTTPException(
+                            status_code=409,
+                            detail="BACKTEST_RESULT_IMMUTABLE_CONFLICT",
+                        )
+                    return existing
+        return result
+
+    def _connect(self) -> psycopg.Connection:
+        return psycopg.connect(self.database_url, connect_timeout=2)
+
+
+_memory_store = MemoryBacktestStore()
+_postgres_store: PostgresBacktestStore | None = None
+
+
+def default_backtest_store() -> BacktestRepository:
+    if settings.backtest_store == "memory":
+        return _memory_store
+    if settings.backtest_store != "postgres":
+        raise RuntimeError("STAKES_BACKTEST_STORE must be memory or postgres")
+
+    global _postgres_store
+    if _postgres_store is None:
+        _postgres_store = PostgresBacktestStore(settings.database_url)
+    return _postgres_store
+
+
+def reset_backtest_store() -> None:
+    _memory_store._results.clear()
 
 
 def _timestamp() -> str:
@@ -56,6 +236,8 @@ def _input_hash(platform_account_id: str, request: CreateBacktestRequest) -> str
         "initial_capital": request.initial_capital,
         "timeframe": request.timeframe,
         "adjustment": request.adjustment,
+        "fees_pct": request.fees_pct,
+        "slippage_pct": request.slippage_pct,
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
@@ -95,6 +277,39 @@ def _annualized_return_pct(
     days = max((_parse_date(end_date) - _parse_date(start_date)).days, 1)
     years = days / 365.25
     return round(((1 + total_return_pct / 100) ** (1 / years) - 1) * 100, 2)
+
+
+def _volatility_pct(bars: list[AlpacaBarRecord]) -> float:
+    returns = [
+        (current.close - previous.close) / previous.close
+        for previous, current in zip(bars, bars[1:], strict=False)
+        if previous.close > 0
+    ]
+    return round(pstdev(returns) * math.sqrt(252) * 100, 2) if returns else 0
+
+
+def _backtest_row(result: BacktestResultResponse) -> dict[str, object]:
+    status = {
+        "queued": "queued",
+        "running": "running",
+        "completed": "succeeded",
+        "failed": "failed",
+        "cancelled": "canceled",
+    }[result.status]
+    return {
+        "id": result.backtest_id,
+        "platform_account_id": result.platform_account_id,
+        "strategy_version_id": result.strategy_version_id,
+        "status": status,
+        "started_at": datetime.fromisoformat(result.started_at.replace("Z", "+00:00")),
+        "completed_at": (
+            datetime.fromisoformat(result.completed_at.replace("Z", "+00:00"))
+            if result.completed_at
+            else None
+        ),
+        "metrics": Jsonb(result.model_dump(mode="json")),
+        "error_message": ";".join(result.failure_cases) or None,
+    }
 
 
 def _bars_for_backtest(
@@ -242,7 +457,6 @@ def run_single_stock_backtest(
         raise HTTPException(status_code=422, detail="BACKTEST_BARS_INSUFFICIENT")
 
     stock_return_pct = ((bars[-1].close - bars[0].close) / bars[0].close) * 100
-    total_return_pct = round(stock_return_pct * 0.95, 2)
     decision_counts = BacktestDecisionCountsResponse(
         buy=1,
         hold_stock=max(len(bars) - 3, 0),
@@ -251,6 +465,9 @@ def run_single_stock_backtest(
         rebalance=0,
         pause=0,
     )
+    turnover_pct = round((decision_counts.buy + decision_counts.sell) * 6.0, 2)
+    cost_drag_pct = (request.fees_pct + request.slippage_pct) * turnover_pct / 100
+    total_return_pct = round(stock_return_pct * 0.95 - cost_drag_pct, 2)
     time_in_cash_pct = round((decision_counts.hold_cash / len(bars)) * 100, 2)
     time_in_stock_pct = round(100 - time_in_cash_pct, 2)
     strategy_metadata = _strategy_metadata(request.strategy_version_id, symbol)
@@ -278,7 +495,7 @@ def run_single_stock_backtest(
             request.end_date,
         ),
         max_drawdown_pct=_max_drawdown_pct(bars),
-        turnover_pct=round((decision_counts.buy + decision_counts.sell) * 6.0, 2),
+        turnover_pct=turnover_pct,
         time_in_stock_pct=time_in_stock_pct,
         time_in_cash_pct=time_in_cash_pct,
         decision_counts=decision_counts,
@@ -288,6 +505,24 @@ def run_single_stock_backtest(
         warnings=["RAW_ALPACA_BARS_NOT_STORED"],
         started_at=_timestamp(),
         completed_at=_timestamp(),
+        universe_symbols=[symbol, "CASH"],
+        fees_pct=request.fees_pct,
+        slippage_pct=request.slippage_pct,
+        volatility_pct=_volatility_pct(bars),
+        assumptions=[
+            "Long-only single-stock versus cash allocation",
+            "95% stock allocation and 5% cash allocation",
+            "No margin, shorting, or options",
+            f"Fees applied at {request.fees_pct:g}% per 100% turnover",
+            f"Slippage applied at {request.slippage_pct:g}% per 100% turnover",
+        ],
+        limitations=[
+            "Raw historical bars are not persisted; request metadata and input hash "
+            "are retained",
+            "The static adapter uses deterministic fixture bars for local and test "
+            "execution",
+        ],
+        failure_cases=[],
     )
 
 
@@ -321,14 +556,56 @@ def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResp
     ]
 
 
+def persist_backtest_result(
+    result: BacktestResultResponse,
+    *,
+    store: BacktestRepository | None = None,
+) -> BacktestResultResponse:
+    return (store or default_backtest_store()).save(result)
+
+
+def list_backtest_results(
+    platform_account_id: str,
+    *,
+    store: BacktestRepository | None = None,
+) -> list[BacktestResultResponse]:
+    results = {
+        result.backtest_id: result
+        for result in sample_backtest_results(platform_account_id)
+    }
+    for result in (store or default_backtest_store()).list(platform_account_id):
+        results[result.backtest_id] = result
+    return list(results.values())
+
+
 def get_backtest_result(
     platform_account_id: str,
     backtest_id: str,
 ) -> BacktestResultResponse:
+    persisted = _get_persisted_backtest_result(platform_account_id, backtest_id)
+    if persisted is not None:
+        return persisted
     for result in sample_backtest_results(platform_account_id):
         if result.backtest_id == backtest_id:
             return result
     raise HTTPException(status_code=404, detail="BACKTEST_NOT_FOUND")
+
+
+def get_persisted_backtest_result(
+    platform_account_id: str,
+    backtest_id: str,
+) -> BacktestResultResponse:
+    result = _get_persisted_backtest_result(platform_account_id, backtest_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="BACKTEST_NOT_FOUND")
+    return result
+
+
+def _get_persisted_backtest_result(
+    platform_account_id: str,
+    backtest_id: str,
+) -> BacktestResultResponse | None:
+    return default_backtest_store().get(platform_account_id, backtest_id)
 
 
 def get_backtest_trades(

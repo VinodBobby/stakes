@@ -2460,6 +2460,8 @@ export const CreateBacktestRequestSchema = z.object({
   benchmarkSymbol: z.string().min(1).max(10).default("SPY"),
   timeframe: z.enum(["1Day", "1Hour"]).default("1Day"),
   adjustment: z.enum(["raw", "split", "dividend", "all"]).default("all"),
+  feesPct: z.number().min(0).max(100).default(0),
+  slippagePct: z.number().min(0).max(100).default(0),
 });
 export type CreateBacktestRequest = z.infer<
   typeof CreateBacktestRequestSchema
@@ -2506,6 +2508,13 @@ export const BacktestResultSchema = z.object({
   warnings: z.array(z.string()),
   startedAt: z.string().datetime(),
   completedAt: z.string().datetime().nullable(),
+  universeSymbols: z.array(z.string().min(1)).default([]),
+  feesPct: z.number().min(0).max(100).default(0),
+  slippagePct: z.number().min(0).max(100).default(0),
+  volatilityPct: z.number().default(0),
+  assumptions: z.array(z.string()).default([]),
+  limitations: z.array(z.string()).default([]),
+  failureCases: z.array(z.string()).default([]),
 });
 export type BacktestResult = z.infer<typeof BacktestResultSchema>;
 
@@ -2540,6 +2549,7 @@ export type CreateEvaluationScorecardRequest = z.infer<
 
 export const EvaluationGateSchema = z.object({
   section: z.enum([
+    "backtest_evidence",
     "backtest_quality",
     "risk_policy",
     "turnover_cost",

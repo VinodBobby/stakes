@@ -1,10 +1,16 @@
 import unittest
 
+from app.backtests import (
+    persist_backtest_result,
+    reset_backtest_store,
+    run_single_stock_backtest,
+)
 from app.config import settings
 from app.evaluations import build_evaluation_scorecard
 from app.identity import current_user_profile
 from app.main import app
 from app.schemas import (
+    CreateBacktestRequest,
     CreateEvaluationScorecardRequest,
     EvaluationMetricSnapshotRequest,
 )
@@ -20,11 +26,27 @@ class EvaluationScorecardTests(unittest.TestCase):
         self.original_local_auth_user_id = settings.local_auth_user_id
         self.original_local_auth_email = settings.local_auth_email
         self.original_evaluation_scorecard_store = settings.evaluation_scorecard_store
+        self.original_backtest_store = settings.backtest_store
         settings.auth_mode = "local"
         settings.local_auth_token = "local-test-token"
         settings.local_auth_user_id = "usr-admin"
         settings.local_auth_email = "admin@stakes.example.com"
         settings.evaluation_scorecard_store = "memory"
+        settings.backtest_store = "memory"
+        reset_backtest_store()
+        persist_backtest_result(
+            run_single_stock_backtest(
+                self.platform_account_id,
+                CreateBacktestRequest(
+                    strategy_version_id="strat-aapl-cash-v1",
+                    symbol="AAPL",
+                    start_date="2021-01-01",
+                    end_date="2025-12-31",
+                    initial_capital=100000,
+                    benchmark_symbol="SPY",
+                ),
+            )
+        )
 
     def tearDown(self) -> None:
         settings.auth_mode = self.original_auth_mode
@@ -32,6 +54,8 @@ class EvaluationScorecardTests(unittest.TestCase):
         settings.local_auth_user_id = self.original_local_auth_user_id
         settings.local_auth_email = self.original_local_auth_email
         settings.evaluation_scorecard_store = self.original_evaluation_scorecard_store
+        reset_backtest_store()
+        settings.backtest_store = self.original_backtest_store
 
     def test_builds_passed_scorecard_with_reviewer_decision(self) -> None:
         scorecard = build_evaluation_scorecard(
@@ -87,6 +111,88 @@ class EvaluationScorecardTests(unittest.TestCase):
         self.assertIn("MAX_DRAWDOWN_LIMIT_EXCEEDED", risk_gate.reason_codes)
         self.assertEqual(data_gate.status, "fail")
         self.assertIn("BACKTEST_DATA_MISSING", data_gate.reason_codes)
+
+    def test_approval_requires_backtest_evidence(self) -> None:
+        scorecard = build_evaluation_scorecard(
+            platform_account_id=self.platform_account_id,
+            strategy_id="strat-aapl-cash",
+            strategy_version_id="strat-aapl-cash-v1",
+            request=CreateEvaluationScorecardRequest(
+                reviewer_decision="approved",
+                metrics=self.passing_metrics(),
+            ),
+            reviewer=current_user_profile(),
+        )
+
+        evidence_gate = next(
+            gate for gate in scorecard.gates if gate.section == "backtest_evidence"
+        )
+        self.assertEqual(scorecard.verdict, "fail")
+        self.assertEqual(evidence_gate.status, "fail")
+        self.assertIn("BACKTEST_EVIDENCE_REQUIRED", evidence_gate.reason_codes)
+
+    def test_approval_rejects_backtest_for_other_strategy_version(self) -> None:
+        scorecard = build_evaluation_scorecard(
+            platform_account_id=self.platform_account_id,
+            strategy_id="strat-spy-cash",
+            strategy_version_id="strat-spy-cash-v2",
+            request=CreateEvaluationScorecardRequest(
+                backtest_run_id="bt-strat-aapl-cash-v1-aapl",
+                reviewer_decision="approved",
+                metrics=self.passing_metrics(),
+            ),
+            reviewer=current_user_profile(),
+        )
+
+        evidence_gate = next(
+            gate for gate in scorecard.gates if gate.section == "backtest_evidence"
+        )
+        self.assertEqual(scorecard.verdict, "fail")
+        self.assertIn(
+            "BACKTEST_STRATEGY_VERSION_MISMATCH",
+            evidence_gate.reason_codes,
+        )
+
+    def test_approval_rejects_failed_backtest(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        failed_result = result.model_copy(
+            update={
+                "backtest_id": "bt-failed-aapl-cash-v1",
+                "status": "failed",
+                "completed_at": None,
+                "failure_cases": ["BACKTEST_ENGINE_ERROR"],
+            }
+        )
+        persist_backtest_result(failed_result)
+
+        scorecard = build_evaluation_scorecard(
+            platform_account_id=self.platform_account_id,
+            strategy_id="strat-aapl-cash",
+            strategy_version_id="strat-aapl-cash-v1",
+            request=CreateEvaluationScorecardRequest(
+                backtest_run_id=failed_result.backtest_id,
+                reviewer_decision="approved",
+                metrics=self.passing_metrics(),
+            ),
+            reviewer=current_user_profile(),
+        )
+
+        evidence_gate = next(
+            gate for gate in scorecard.gates if gate.section == "backtest_evidence"
+        )
+        self.assertEqual(scorecard.verdict, "fail")
+        self.assertIn("BACKTEST_NOT_COMPLETED", evidence_gate.reason_codes)
+        self.assertIn("BACKTEST_FAILURE_CASES_PRESENT", evidence_gate.reason_codes)
 
     def test_create_and_read_evaluation_scorecard_endpoint(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})

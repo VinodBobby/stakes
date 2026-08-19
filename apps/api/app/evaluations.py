@@ -24,6 +24,7 @@ MIN_TRADE_COUNT = 2
 MIN_CONFIDENCE_SCORE = 55
 CREATED_AT = "2026-05-13T15:40:00Z"
 EvaluationSection = Literal[
+    "backtest_evidence",
     "backtest_quality",
     "risk_policy",
     "turnover_cost",
@@ -202,7 +203,11 @@ def build_evaluation_scorecard(
     request: CreateEvaluationScorecardRequest,
     reviewer: UserProfileResponse,
 ) -> EvaluationScorecardResponse:
-    gates = _evaluation_gates(request)
+    gates = _evaluation_gates(
+        platform_account_id=platform_account_id,
+        strategy_version_id=strategy_version_id,
+        request=request,
+    )
     score = _score(gates)
     verdict = _verdict(gates)
     reviewer_decision = EvaluationReviewerDecisionResponse(
@@ -237,10 +242,18 @@ def build_evaluation_scorecard(
 
 
 def _evaluation_gates(
+    *,
+    platform_account_id: str,
+    strategy_version_id: str,
     request: CreateEvaluationScorecardRequest,
 ) -> list[EvaluationGateResponse]:
     metrics = request.metrics
     gates = [
+        _backtest_evidence_gate(
+            platform_account_id=platform_account_id,
+            strategy_version_id=strategy_version_id,
+            request=request,
+        ),
         _gate(
             "backtest_quality",
             "pass"
@@ -281,6 +294,62 @@ def _evaluation_gates(
         _paper_mode_gate(request),
     ]
     return gates
+
+
+def _backtest_evidence_gate(
+    *,
+    platform_account_id: str,
+    strategy_version_id: str,
+    request: CreateEvaluationScorecardRequest,
+) -> EvaluationGateResponse:
+    if not request.backtest_run_id:
+        return _gate(
+            "backtest_evidence",
+            "fail",
+            ["BACKTEST_EVIDENCE_REQUIRED"],
+            metric="backtest_run_id",
+            threshold=(
+                "backtest_run_id references a completed backtest for this "
+                "strategy version"
+            ),
+        )
+
+    from app.backtests import get_persisted_backtest_result
+
+    try:
+        result = get_persisted_backtest_result(
+            platform_account_id,
+            request.backtest_run_id,
+        )
+    except HTTPException:
+        return _gate(
+            "backtest_evidence",
+            "fail",
+            ["BACKTEST_EVIDENCE_NOT_FOUND"],
+            metric="backtest_run_id",
+            threshold=(
+                "backtest_run_id references a completed backtest for this "
+                "strategy version"
+            ),
+        )
+
+    reason_codes: list[str] = []
+    if result.strategy_version_id != strategy_version_id:
+        reason_codes.append("BACKTEST_STRATEGY_VERSION_MISMATCH")
+    if result.status != "completed" or result.completed_at is None:
+        reason_codes.append("BACKTEST_NOT_COMPLETED")
+    if result.missing_data_flags:
+        reason_codes.append("BACKTEST_DATA_MISSING")
+    if result.failure_cases:
+        reason_codes.append("BACKTEST_FAILURE_CASES_PRESENT")
+
+    return _gate(
+        "backtest_evidence",
+        "fail" if reason_codes else "pass",
+        reason_codes,
+        metric="backtest_run_id",
+        threshold="completed backtest with no missing data or failure cases",
+    )
 
 
 def _data_sufficiency_gate(

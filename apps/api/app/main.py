@@ -18,8 +18,9 @@ from app.backtests import (
     get_backtest_equity_curve,
     get_backtest_result,
     get_backtest_trades,
+    list_backtest_results,
+    persist_backtest_result,
     run_single_stock_backtest,
-    sample_backtest_results,
 )
 from app.broker_integrations import list_broker_integration_setups
 from app.comparisons import compare_strategies
@@ -1388,7 +1389,8 @@ def create_backtest(
     platform_account_id: str,
     request: CreateBacktestRequest,
 ) -> BacktestResultResponse:
-    return run_single_stock_backtest(platform_account_id, request)
+    result = run_single_stock_backtest(platform_account_id, request)
+    return persist_backtest_result(result)
 
 
 @app.get(
@@ -1397,7 +1399,7 @@ def create_backtest(
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def backtests(platform_account_id: str) -> list[BacktestResultResponse]:
-    return sample_backtest_results(platform_account_id)
+    return list_backtest_results(platform_account_id)
 
 
 @app.post(

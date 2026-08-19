@@ -16,7 +16,7 @@ from app.alpaca import (
     validate_tradable_alpaca_asset,
 )
 from app.audit_events import list_audit_events
-from app.backtests import sample_backtest_results
+from app.backtests import list_backtest_results
 from app.config import settings
 from app.identity import get_platform_account
 from app.kill_switch import KILL_SWITCH_REASON_CODE
@@ -881,7 +881,7 @@ def list_risk_checks(
 def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResponse]:
     get_platform_account(platform_account_id)
     snapshot = get_current_portfolio(platform_account_id)
-    backtests = sample_backtest_results(platform_account_id)
+    backtests = list_backtest_results(platform_account_id)
     audits = list_audit_events(platform_account_id)
     requests: list[ProviderRequestResponse] = []
 

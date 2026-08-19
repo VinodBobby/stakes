@@ -34,6 +34,10 @@ class Settings:
             "STAKES_EVALUATION_SCORECARD_STORE",
             "memory" if self.auth_mode == "local" else "postgres",
         ).lower()
+        self.backtest_store = os.getenv(
+            "STAKES_BACKTEST_STORE",
+            "memory" if self.auth_mode == "local" else "postgres",
+        ).lower()
         self.trade_call_store = os.getenv(
             "STAKES_TRADE_CALL_STORE",
             "memory" if self.auth_mode == "local" else "postgres",
