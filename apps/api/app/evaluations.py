@@ -11,6 +11,7 @@ from psycopg.types.json import Jsonb
 
 from app.config import settings
 from app.schemas import (
+    BacktestResultResponse,
     CreateEvaluationScorecardRequest,
     EvaluationGateResponse,
     EvaluationMetricSnapshotRequest,
@@ -281,6 +282,7 @@ def build_evaluation_scorecard(
     )
     gates = _evaluation_gates(
         platform_account_id=platform_account_id,
+        strategy_id=strategy_id,
         strategy_version_id=strategy_version_id,
         request=evaluation_request,
     )
@@ -358,6 +360,7 @@ def _metrics_from_persisted_backtest(
 def _evaluation_gates(
     *,
     platform_account_id: str,
+    strategy_id: str,
     strategy_version_id: str,
     request: CreateEvaluationScorecardRequest,
 ) -> list[EvaluationGateResponse]:
@@ -365,6 +368,7 @@ def _evaluation_gates(
     gates = [
         _backtest_evidence_gate(
             platform_account_id=platform_account_id,
+            strategy_id=strategy_id,
             strategy_version_id=strategy_version_id,
             request=request,
         ),
@@ -413,6 +417,7 @@ def _evaluation_gates(
 def _backtest_evidence_gate(
     *,
     platform_account_id: str,
+    strategy_id: str,
     strategy_version_id: str,
     request: CreateEvaluationScorecardRequest,
 ) -> EvaluationGateResponse:
@@ -450,6 +455,14 @@ def _backtest_evidence_gate(
     reason_codes: list[str] = []
     if result.strategy_version_id != strategy_version_id:
         reason_codes.append("BACKTEST_STRATEGY_VERSION_MISMATCH")
+    for reason_code in _backtest_policy_mismatch_codes(
+        platform_account_id=platform_account_id,
+        strategy_id=strategy_id,
+        strategy_version_id=strategy_version_id,
+        result=result,
+    ):
+        if reason_code not in reason_codes:
+            reason_codes.append(reason_code)
     if result.status != "completed" or result.completed_at is None:
         reason_codes.append("BACKTEST_NOT_COMPLETED")
     if result.missing_data_flags:
@@ -464,6 +477,39 @@ def _backtest_evidence_gate(
         metric="backtest_run_id",
         threshold="completed backtest with no missing data or failure cases",
     )
+
+
+def _backtest_policy_mismatch_codes(
+    *,
+    platform_account_id: str,
+    strategy_id: str,
+    strategy_version_id: str,
+    result: BacktestResultResponse,
+) -> list[str]:
+    from app.strategy_lifecycle import (
+        backtest_strategy_definition,
+        get_strategy_policy,
+    )
+
+    try:
+        policy = get_strategy_policy(platform_account_id, strategy_id)
+    except HTTPException:
+        return ["BACKTEST_STRATEGY_POLICY_NOT_FOUND"]
+
+    reason_codes: list[str] = []
+    if policy.execution_version_id != strategy_version_id:
+        reason_codes.append("BACKTEST_STRATEGY_VERSION_MISMATCH")
+    if result.strategy_id != policy.strategy_id:
+        reason_codes.append("BACKTEST_STRATEGY_ID_MISMATCH")
+    if result.strategy_type != policy.strategy_type:
+        reason_codes.append("BACKTEST_STRATEGY_TYPE_MISMATCH")
+    if policy.symbols != [result.symbol]:
+        reason_codes.append("BACKTEST_SYMBOL_MISMATCH")
+    if result.universe_symbols != [*policy.symbols, "CASH"]:
+        reason_codes.append("BACKTEST_UNIVERSE_MISMATCH")
+    if result.strategy_definition != backtest_strategy_definition(policy):
+        reason_codes.append("BACKTEST_STRATEGY_DEFINITION_MISMATCH")
+    return reason_codes
 
 
 def _data_sufficiency_gate(

@@ -2510,6 +2510,8 @@ export const BacktestResultSchema = z.object({
   startedAt: z.string().datetime(),
   completedAt: z.string().datetime().nullable(),
   universeSymbols: z.array(z.string().min(1)).default([]),
+  targetStockAllocationPct: z.number().min(0).max(100).default(95),
+  strategyDefinition: z.record(z.unknown()).default({}),
   feesPct: z.number().min(0).max(100).default(0),
   slippagePct: z.number().min(0).max(100).default(0),
   volatilityPct: z.number().default(0),

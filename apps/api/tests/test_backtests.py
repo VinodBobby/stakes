@@ -6,6 +6,7 @@ from app.backtests import (
     MemoryBacktestStore,
     build_backtest_equity_curve,
     build_backtest_trades,
+    list_backtest_results,
     persist_backtest_result,
     run_single_stock_backtest,
 )
@@ -107,6 +108,31 @@ class BacktestTests(unittest.TestCase):
             ),
         )
         self.assertLess(result.turnover_pct, default_result.turnover_pct)
+
+    def test_list_prefers_persisted_result_over_matching_demo_fixture(self) -> None:
+        store = MemoryBacktestStore()
+        persisted_result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        ).model_copy(update={"backtest_id": "bt-persisted-aapl-cash-v1"})
+        persist_backtest_result(persisted_result, store=store)
+
+        results = list_backtest_results(self.platform_account_id, store=store)
+
+        matching_results = [
+            result
+            for result in results
+            if result.input_hash == persisted_result.input_hash
+        ]
+        self.assertEqual(len(matching_results), 1)
+        self.assertEqual(matching_results[0].backtest_id, persisted_result.backtest_id)
 
     def test_incomplete_benchmark_is_failed_and_flagged(self) -> None:
         gateway = StaticAlpacaHistoricalBarsGateway(

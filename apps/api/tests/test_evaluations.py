@@ -15,6 +15,7 @@ from app.schemas import (
     CreateEvaluationScorecardRequest,
     EvaluationMetricSnapshotRequest,
 )
+from app.strategy_lifecycle import backtest_strategy_definition, get_strategy_policy
 from fastapi.testclient import TestClient
 
 
@@ -35,16 +36,23 @@ class EvaluationScorecardTests(unittest.TestCase):
         settings.evaluation_scorecard_store = "memory"
         settings.backtest_store = "memory"
         reset_backtest_store()
+        self.policy = get_strategy_policy(
+            self.platform_account_id,
+            "strat-aapl-cash",
+        )
         persisted_backtest = run_single_stock_backtest(
-                self.platform_account_id,
-                CreateBacktestRequest(
-                    strategy_version_id="strat-aapl-cash-v1",
-                    symbol="AAPL",
-                    start_date="2021-01-01",
-                    end_date="2025-12-31",
-                    initial_capital=100000,
-                    benchmark_symbol="SPY",
-                ),
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            strategy_id=self.policy.strategy_id,
+            strategy_name=self.policy.name,
+            strategy_definition=backtest_strategy_definition(self.policy),
         )
         self.backtest = persisted_backtest.model_copy(
             update={
@@ -182,7 +190,7 @@ class EvaluationScorecardTests(unittest.TestCase):
                 "AAPL": [
                     AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
                     AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 80),
-                    AlpacaBarRecord("AAPL", "2024-01-04T21:00:00Z", 120),
+                    AlpacaBarRecord("AAPL", "2024-01-04T21:00:00Z", 1000),
                 ],
                 "SPY": [
                     AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
@@ -201,6 +209,9 @@ class EvaluationScorecardTests(unittest.TestCase):
                 initial_capital=100000,
                 benchmark_symbol="SPY",
             ),
+            strategy_id=self.policy.strategy_id,
+            strategy_name=self.policy.name,
+            strategy_definition=backtest_strategy_definition(self.policy),
             gateway=gateway,
         )
         persist_backtest_result(result)
@@ -220,7 +231,7 @@ class EvaluationScorecardTests(unittest.TestCase):
         turnover_gate = next(
             gate for gate in scorecard.gates if gate.section == "turnover_cost"
         )
-        self.assertEqual(result.turnover_pct, 209.0)
+        self.assertEqual(result.turnover_pct, 110.0)
         self.assertEqual(turnover_gate.status, "fail")
         self.assertIn("TURNOVER_LIMIT_EXCEEDED", turnover_gate.reason_codes)
 
@@ -246,19 +257,48 @@ class EvaluationScorecardTests(unittest.TestCase):
             evidence_gate.reason_codes,
         )
 
-    def test_approval_rejects_failed_backtest(self) -> None:
-        result = run_single_stock_backtest(
-            self.platform_account_id,
-            CreateBacktestRequest(
-                strategy_version_id="strat-aapl-cash-v1",
-                symbol="AAPL",
-                start_date="2021-01-01",
-                end_date="2025-12-31",
-                initial_capital=100000,
-                benchmark_symbol="SPY",
-            ),
+    def test_approval_rejects_backtest_with_identity_mismatch(self) -> None:
+        mismatched_result = self.backtest.model_copy(
+            update={
+                "backtest_id": "bt-mismatched-identity-aapl-cash-v1",
+                "strategy_id": "strat-other",
+                "symbol": "MSFT",
+                "universe_symbols": ["MSFT", "CASH"],
+                "strategy_definition": {
+                    **self.backtest.strategy_definition,
+                    "strategy_id": "strat-other",
+                    "symbols": ["MSFT"],
+                },
+            }
         )
-        failed_result = result.model_copy(
+        persist_backtest_result(mismatched_result)
+
+        scorecard = build_evaluation_scorecard(
+            platform_account_id=self.platform_account_id,
+            strategy_id="strat-aapl-cash",
+            strategy_version_id="strat-aapl-cash-v1",
+            request=CreateEvaluationScorecardRequest(
+                backtest_run_id=mismatched_result.backtest_id,
+                reviewer_decision="approved",
+                metrics=self.passing_metrics(),
+            ),
+            reviewer=current_user_profile(),
+        )
+
+        evidence_gate = next(
+            gate for gate in scorecard.gates if gate.section == "backtest_evidence"
+        )
+        self.assertEqual(scorecard.verdict, "fail")
+        self.assertIn("BACKTEST_STRATEGY_ID_MISMATCH", evidence_gate.reason_codes)
+        self.assertIn("BACKTEST_SYMBOL_MISMATCH", evidence_gate.reason_codes)
+        self.assertIn("BACKTEST_UNIVERSE_MISMATCH", evidence_gate.reason_codes)
+        self.assertIn(
+            "BACKTEST_STRATEGY_DEFINITION_MISMATCH",
+            evidence_gate.reason_codes,
+        )
+
+    def test_approval_rejects_failed_backtest(self) -> None:
+        failed_result = self.backtest.model_copy(
             update={
                 "backtest_id": "bt-failed-aapl-cash-v1",
                 "status": "failed",
@@ -286,6 +326,39 @@ class EvaluationScorecardTests(unittest.TestCase):
         self.assertEqual(scorecard.verdict, "fail")
         self.assertIn("BACKTEST_NOT_COMPLETED", evidence_gate.reason_codes)
         self.assertIn("BACKTEST_FAILURE_CASES_PRESENT", evidence_gate.reason_codes)
+
+    def test_approval_rejects_backtest_with_mismatched_definition(self) -> None:
+        mismatched_result = self.backtest.model_copy(
+            update={
+                "backtest_id": "bt-mismatched-policy-aapl-cash-v1",
+                "strategy_definition": {
+                    **self.backtest.strategy_definition,
+                    "target_stock_allocation_pct": 11,
+                },
+            }
+        )
+        persist_backtest_result(mismatched_result)
+
+        scorecard = build_evaluation_scorecard(
+            platform_account_id=self.platform_account_id,
+            strategy_id="strat-aapl-cash",
+            strategy_version_id="strat-aapl-cash-v1",
+            request=CreateEvaluationScorecardRequest(
+                backtest_run_id=mismatched_result.backtest_id,
+                reviewer_decision="approved",
+                metrics=self.passing_metrics(),
+            ),
+            reviewer=current_user_profile(),
+        )
+
+        evidence_gate = next(
+            gate for gate in scorecard.gates if gate.section == "backtest_evidence"
+        )
+        self.assertEqual(scorecard.verdict, "fail")
+        self.assertIn(
+            "BACKTEST_STRATEGY_DEFINITION_MISMATCH",
+            evidence_gate.reason_codes,
+        )
 
     def test_create_and_read_evaluation_scorecard_endpoint(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})

@@ -873,9 +873,10 @@ def list_backtest_results(
         for result in sample_backtest_results(platform_account_id)
     }
     for result in (store or default_backtest_store()).list(platform_account_id):
-        # Keep the read-only demo fixtures stable in comparison views. Persisted
-        # results remain authoritative for direct lookup and approval evidence.
-        results.setdefault(result.input_hash, result)
+        # A persisted result is the immutable source of truth for its input.
+        # Keep non-overlapping read-only demo fixtures available for comparison
+        # views, but never let one hide stored evidence.
+        results[result.input_hash] = result
     return list(results.values())
 
 
