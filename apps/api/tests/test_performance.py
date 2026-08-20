@@ -1,0 +1,181 @@
+import unittest
+from datetime import UTC, datetime
+
+from app.audit_events import MemoryAuditEventStore, record_audit_event
+from app.main import app
+from app.paper_orders import PaperOrderStore
+from app.performance import get_performance_attribution
+from app.portfolio import (
+    MemoryPortfolioSnapshotStore,
+    PortfolioPosition,
+    build_portfolio_snapshot,
+)
+from app.schemas import (
+    PaperOrderApprovalResponse,
+    PaperOrderFillResponse,
+    PaperOrderResponse,
+    PortfolioSnapshotResponse,
+)
+from fastapi.testclient import TestClient
+
+ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
+
+def _snapshot(
+    connected_account_id: str,
+    *,
+    equity: float,
+    baseline_equity: float | None,
+) -> PortfolioSnapshotResponse:
+    return build_portfolio_snapshot(
+        platform_account_id=ACCOUNT_ID,
+        connected_financial_account_id=connected_account_id,
+        provider_environment="paper",
+        total_equity=equity,
+        cash_balance=equity - 60,
+        positions=[PortfolioPosition("AAPL", 1, 60, 50)],
+        as_of=datetime(2026, 8, 20, 14, 0, tzinfo=UTC),
+        period_baseline_equity=baseline_equity,
+        period_start="2026-08-19T14:00:00Z" if baseline_equity else None,
+    )
+
+
+def _order(account_id: str, order_id: str) -> PaperOrderResponse:
+    return PaperOrderResponse(
+        paper_order_id=order_id,
+        client_order_id=f"client-{order_id}",
+        provider_order_id=f"provider-{order_id}",
+        platform_account_id=ACCOUNT_ID,
+        strategy_id="strategy-shared",
+        strategy_version_id="strategy-shared-v1",
+        decision_id=f"decision-{order_id}",
+        preview_id=f"preview-{order_id}",
+        confidence_id=f"confidence-{order_id}",
+        connected_financial_account_id=account_id,
+        symbol="AAPL",
+        side="buy",
+        notional=15,
+        status="filled",
+        filled=PaperOrderFillResponse(
+            filled_quantity=1,
+            average_fill_price=15,
+            filled_at="2026-08-20T14:01:00Z",
+        ),
+        risk_check_status="passed",
+        gate_summary=[],
+        approval=PaperOrderApprovalResponse(
+            approval_id=f"approval-{order_id}",
+            approver_user_id="operator-1",
+            approved_at="2026-08-20T14:00:30Z",
+        ),
+        provider_request_metadata=[],
+        submitted_at="2026-08-20T14:00:45Z",
+        reconciled_at="2026-08-20T14:01:00Z",
+    )
+
+
+class PerformanceAttributionTests(unittest.TestCase):
+    def test_endpoint_exposes_traceable_attribution_and_audit_metadata(self) -> None:
+        response = TestClient(
+            app,
+            headers={"Authorization": "Bearer local-test-token"},
+        ).get(f"/accounts/{ACCOUNT_ID}/performance/attribution")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertGreater(len(body["account_attributions"]), 0)
+        self.assertGreater(len(body["position_attributions"]), 0)
+        self.assertTrue(body["source_data"][0]["source_id"])
+        self.assertTrue(body["audit_coverage"]["append_only"])
+
+    def test_keeps_account_and_strategy_attribution_scoped(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        for account_id, equity, nickname in [
+            ("cfa-paper-lab", 100, "Paper A"),
+            ("cfa-etf-paper", 200, "Paper B"),
+        ]:
+            current = _snapshot(
+                account_id,
+                equity=equity,
+                baseline_equity=equity - 10,
+            )
+            snapshots.upsert(
+                current,
+                nickname=nickname,
+                last_attempted_refresh_at=current.as_of,
+                sync_error=None,
+            )
+
+        orders = PaperOrderStore()
+        orders.upsert(_order("cfa-paper-lab", "order-a"))
+        orders.upsert(_order("cfa-etf-paper", "order-b"))
+        audits = MemoryAuditEventStore()
+        for action, object_id in [
+            ("paper_order.approved", "order-a"),
+            ("paper_order.reconciled", "order-a"),
+            ("risk.override_created", "override-1"),
+        ]:
+            record_audit_event(
+                platform_account_id=ACCOUNT_ID,
+                action=action,  # type: ignore[arg-type]
+                object_type=(
+                    "risk_override"
+                    if action == "risk.override_created"
+                    else "paper_order"
+                ),
+                object_id=object_id,
+                occurred_at="2026-08-20T14:02:00Z",
+                store=audits,
+            )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=audits,
+        )
+
+        self.assertEqual(result.total_equity, 300)
+        self.assertEqual(result.net_pnl, 20)
+        self.assertEqual(len(result.account_attributions), 2)
+        self.assertEqual(
+            {row.connected_financial_account_id for row in result.account_attributions},
+            {"cfa-paper-lab", "cfa-etf-paper"},
+        )
+        self.assertEqual(len(result.strategy_attributions), 1)
+        self.assertEqual(
+            result.strategy_attributions[0].connected_financial_account_ids,
+            ["cfa-etf-paper", "cfa-paper-lab"],
+        )
+        self.assertEqual(result.strategy_attributions[0].activity_count, 2)
+        self.assertEqual(result.audit_coverage.approval_count, 1)
+        self.assertEqual(result.audit_coverage.fill_count, 1)
+        self.assertEqual(result.audit_coverage.override_count, 1)
+        self.assertIn("ps-", result.position_attributions[0].source_ids[0])
+
+    def test_reports_missing_baseline_and_unavailable_cost_data(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=None,
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=PaperOrderStore(),
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertIsNone(result.net_pnl)
+        self.assertIn("PERFORMANCE_BASELINE_UNAVAILABLE", result.limitations)
+        self.assertIsNone(result.realized_pnl)
+        self.assertIsNone(result.cash_flows)
+        self.assertIsNone(result.fees)

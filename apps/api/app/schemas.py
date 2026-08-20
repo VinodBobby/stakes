@@ -1329,6 +1329,78 @@ class PortfolioPerformanceResponse(BaseModel):
     period_source: Literal["snapshot_history", "unavailable"] = "unavailable"
 
 
+class PerformanceSourceResponse(BaseModel):
+    source_id: str
+    source_type: Literal["portfolio_snapshot", "paper_order"]
+    connected_financial_account_id: str | None = None
+    recorded_at: str
+    data_status: Literal["fresh", "stale", "incomplete", "missing"]
+
+
+class PerformanceAttributionRowResponse(BaseModel):
+    attribution_type: Literal["account", "strategy", "position"]
+    id: str
+    label: str
+    connected_financial_account_id: str | None = None
+    connected_financial_account_ids: list[str] = Field(default_factory=list)
+    strategy_id: str | None = None
+    strategy_version_ids: list[str] = Field(default_factory=list)
+    symbol: str | None = None
+    quantity: float | None = None
+    market_value: float | None = None
+    allocation_pct: float | None = None
+    activity_count: int = Field(default=0, ge=0)
+    activity_notional: float = Field(default=0, ge=0)
+    realized_pnl: float | None = None
+    unrealized_pnl: float | None = None
+    cash_flows: float | None = None
+    fees: float | None = None
+    net_pnl: float | None = None
+    net_pnl_pct: float | None = None
+    data_status: Literal["fresh", "stale", "incomplete", "missing"]
+    attribution_status: Literal["complete", "partial", "unavailable"]
+    source_ids: list[str] = Field(default_factory=list)
+    source_times: list[str] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+
+
+class PerformanceAuditCoverageResponse(BaseModel):
+    event_count: int = Field(ge=0)
+    recommendation_count: int = Field(ge=0)
+    approval_count: int = Field(ge=0)
+    risk_decision_count: int = Field(ge=0)
+    order_count: int = Field(ge=0)
+    fill_count: int = Field(ge=0)
+    override_count: int = Field(ge=0)
+    operator_action_count: int = Field(ge=0)
+    append_only: Literal[True] = True
+    raw_payloads_stored: Literal[False] = False
+    missing_event_types: list[str] = Field(default_factory=list)
+
+
+class PerformanceAttributionResponse(BaseModel):
+    platform_account_id: str
+    period_start: str | None = None
+    period_end: str | None = None
+    generated_at: str
+    total_equity: float
+    realized_pnl: float | None = None
+    unrealized_pnl: float | None = None
+    cash_flows: float | None = None
+    fees: float | None = None
+    net_pnl: float | None = None
+    net_pnl_pct: float | None = None
+    freshness_status: Literal["fresh", "stale", "incomplete", "missing"]
+    attribution_status: Literal["complete", "partial", "unavailable"]
+    account_attributions: list[PerformanceAttributionRowResponse]
+    strategy_attributions: list[PerformanceAttributionRowResponse]
+    position_attributions: list[PerformanceAttributionRowResponse]
+    source_data: list[PerformanceSourceResponse]
+    audit_coverage: PerformanceAuditCoverageResponse
+    audit_events: list[AuditEventResponse] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+
+
 class PortfolioSnapshotResponse(BaseModel):
     id: str
     platform_account_id: str
@@ -2094,8 +2166,10 @@ class AuditEventResponse(BaseModel):
         "decision.evaluated",
         "backtest.completed",
         "confidence.changed",
+        "paper_order.approved",
         "order_preview.created",
         "paper_order.submitted",
+        "paper_order.reconciled",
         "paper_order.cancelled",
         "paper_order.replaced",
         "execution.emergency_stop_armed",
@@ -2144,6 +2218,9 @@ class AuditEventResponse(BaseModel):
     request_metadata: ProviderRequestMetadataResponse | None
     idempotency_key: str
     occurred_at: str
+
+
+PerformanceAttributionResponse.model_rebuild()
 
 
 class PaperOrderApprovalRequest(BaseModel):

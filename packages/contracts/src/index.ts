@@ -2972,8 +2972,10 @@ export const AuditEventActionSchema = z.enum([
   "decision.evaluated",
   "backtest.completed",
   "confidence.changed",
+  "paper_order.approved",
   "order_preview.created",
   "paper_order.submitted",
+  "paper_order.reconciled",
   "paper_order.cancelled",
   "paper_order.replaced",
   "execution.emergency_stop_armed",
@@ -2991,6 +2993,7 @@ export const AuditEventActionSchema = z.enum([
   "prediction_market.watchlist_item_added",
   "prediction_market.watchlist_item_removed",
   "prediction_market.watchlist_research_updated",
+  "risk.override_created",
 ]);
 export type AuditEventAction = z.infer<typeof AuditEventActionSchema>;
 
@@ -3014,6 +3017,7 @@ export const AuditEventObjectTypeSchema = z.enum([
   "prediction_market_resolution_sync",
   "prediction_market_risk_evaluation",
   "prediction_market_watchlist_item",
+  "risk_override",
 ]);
 export type AuditEventObjectType = z.infer<
   typeof AuditEventObjectTypeSchema
@@ -3035,6 +3039,86 @@ export const AuditEventSchema = z.object({
   occurredAt: z.string().datetime(),
 });
 export type AuditEvent = z.infer<typeof AuditEventSchema>;
+
+export const PerformanceSourceSchema = z.object({
+  sourceId: z.string().min(1),
+  sourceType: z.enum(["portfolio_snapshot", "paper_order"]),
+  connectedFinancialAccountId: z.string().nullable().default(null),
+  recordedAt: z.string().datetime(),
+  dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
+});
+export type PerformanceSource = z.infer<typeof PerformanceSourceSchema>;
+
+export const PerformanceAttributionRowSchema = z.object({
+  attributionType: z.enum(["account", "strategy", "position"]),
+  id: z.string().min(1),
+  label: z.string().min(1),
+  connectedFinancialAccountId: z.string().nullable().default(null),
+  connectedFinancialAccountIds: z.array(z.string()).default([]),
+  strategyId: z.string().nullable().default(null),
+  strategyVersionIds: z.array(z.string()).default([]),
+  symbol: z.string().nullable().default(null),
+  quantity: z.number().nullable().default(null),
+  marketValue: z.number().nullable().default(null),
+  allocationPct: z.number().nullable().default(null),
+  activityCount: z.number().int().nonnegative().default(0),
+  activityNotional: z.number().nonnegative().default(0),
+  realizedPnl: z.number().nullable().default(null),
+  unrealizedPnl: z.number().nullable().default(null),
+  cashFlows: z.number().nullable().default(null),
+  fees: z.number().nullable().default(null),
+  netPnl: z.number().nullable().default(null),
+  netPnlPct: z.number().nullable().default(null),
+  dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
+  attributionStatus: z.enum(["complete", "partial", "unavailable"]),
+  sourceIds: z.array(z.string()).default([]),
+  sourceTimes: z.array(z.string().datetime()).default([]),
+  limitations: z.array(z.string()).default([]),
+});
+export type PerformanceAttributionRow = z.infer<
+  typeof PerformanceAttributionRowSchema
+>;
+
+export const PerformanceAuditCoverageSchema = z.object({
+  eventCount: z.number().int().nonnegative(),
+  recommendationCount: z.number().int().nonnegative(),
+  approvalCount: z.number().int().nonnegative(),
+  riskDecisionCount: z.number().int().nonnegative(),
+  orderCount: z.number().int().nonnegative(),
+  fillCount: z.number().int().nonnegative(),
+  overrideCount: z.number().int().nonnegative(),
+  operatorActionCount: z.number().int().nonnegative(),
+  appendOnly: z.literal(true),
+  rawPayloadsStored: z.literal(false),
+  missingEventTypes: z.array(z.string()).default([]),
+});
+export type PerformanceAuditCoverage = z.infer<
+  typeof PerformanceAuditCoverageSchema
+>;
+
+export const PerformanceAttributionSchema = z.object({
+  platformAccountId: z.string().min(1),
+  periodStart: z.string().datetime().nullable().default(null),
+  periodEnd: z.string().datetime().nullable().default(null),
+  generatedAt: z.string().datetime(),
+  totalEquity: z.number(),
+  realizedPnl: z.number().nullable().default(null),
+  unrealizedPnl: z.number().nullable().default(null),
+  cashFlows: z.number().nullable().default(null),
+  fees: z.number().nullable().default(null),
+  netPnl: z.number().nullable().default(null),
+  netPnlPct: z.number().nullable().default(null),
+  freshnessStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
+  attributionStatus: z.enum(["complete", "partial", "unavailable"]),
+  accountAttributions: z.array(PerformanceAttributionRowSchema),
+  strategyAttributions: z.array(PerformanceAttributionRowSchema),
+  positionAttributions: z.array(PerformanceAttributionRowSchema),
+  sourceData: z.array(PerformanceSourceSchema),
+  auditCoverage: PerformanceAuditCoverageSchema,
+  auditEvents: z.array(AuditEventSchema).default([]),
+  limitations: z.array(z.string()).default([]),
+});
+export type PerformanceAttribution = z.infer<typeof PerformanceAttributionSchema>;
 
 export const HealthResponseSchema = z.object({
   service: z.string(),

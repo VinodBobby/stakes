@@ -450,6 +450,16 @@ def submit_paper_order(
         platform_account_id=platform_account_id,
         actor_type="user",
         actor_id=request.approver_user_id,
+        action="paper_order.approved",
+        object_type="paper_order",
+        object_id=order.paper_order_id,
+        reason_codes=["PAPER_ORDER_APPROVED", "RISK_CHECK_PASSED"],
+        occurred_at=request.approved_at,
+    )
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        actor_type="user",
+        actor_id=request.approver_user_id,
         action="paper_order.submitted",
         object_type="paper_order",
         object_id=order.paper_order_id,
@@ -487,6 +497,25 @@ def reconcile_paper_order(
         }
     )
     active_store.upsert(updated)
+    reconciliation_outcome = (
+        "succeeded"
+        if updated.status in {"filled", "partially_filled"}
+        else "failed"
+        if updated.status == "rejected"
+        else "blocked"
+    )
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="paper_order.reconciled",
+        object_type="paper_order",
+        object_id=updated.paper_order_id,
+        outcome=reconciliation_outcome,  # type: ignore[arg-type]
+        reason_codes=[
+            "PAPER_ORDER_RECONCILED",
+            f"PAPER_ORDER_STATUS_{updated.status.upper()}",
+        ],
+        occurred_at=updated.reconciled_at,
+    )
     return updated
 
 
