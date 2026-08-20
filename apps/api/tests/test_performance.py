@@ -229,3 +229,88 @@ class PerformanceAttributionTests(unittest.TestCase):
         self.assertIsNone(result.realized_pnl)
         self.assertIsNone(result.cash_flows)
         self.assertIsNone(result.fees)
+
+    def test_uses_one_reported_period_for_all_account_orders(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        account_a = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=90,
+        )
+        account_b = _snapshot(
+            "cfa-etf-paper",
+            equity=200,
+            baseline_equity=190,
+        )
+        account_b = account_b.model_copy(
+            update={
+                "performance": account_b.performance.model_copy(
+                    update={"period_start": "2026-08-20T14:01:00Z"}
+                )
+            }
+        )
+        for snapshot in [account_a, account_b]:
+            snapshots.upsert(
+                snapshot,
+                nickname=snapshot.connected_financial_account_id,
+                last_attempted_refresh_at=snapshot.as_of,
+                sync_error=None,
+            )
+
+        orders = PaperOrderStore()
+        orders.upsert(_order("cfa-paper-lab", "order-before-aggregate-period"))
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertEqual(result.period_start, "2026-08-20T14:01:00Z")
+        self.assertIn("PERIOD_ALIGNMENT_UNAVAILABLE", result.limitations)
+        self.assertEqual(
+            next(
+                row
+                for row in result.account_attributions
+                if row.connected_financial_account_id == "cfa-paper-lab"
+            ).activity_count,
+            0,
+        )
+        self.assertEqual(result.strategy_attributions, [])
+
+    def test_filters_orders_by_submission_time(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=90,
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "order-submitted-in-period").model_copy(
+                update={"reconciled_at": "2026-08-01T14:01:00Z"}
+            )
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertEqual(result.account_attributions[0].activity_count, 1)
+        self.assertEqual(result.strategy_attributions[0].activity_count, 1)
+        order_source = next(
+            source
+            for source in result.source_data
+            if source.source_id == "order-submitted-in-period"
+        )
+        self.assertEqual(order_source.recorded_at, "2026-08-20T14:00:45Z")

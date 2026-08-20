@@ -75,6 +75,19 @@ class FailingAuditStore:
         return []
 
 
+class FailingSubmittedAuditStore:
+    def __init__(self) -> None:
+        self.events = []
+
+    def upsert(self, event) -> None:
+        if len(self.events) == 1:
+            raise RuntimeError("submitted audit store unavailable")
+        self.events.append(event)
+
+    def list_for_account(self, _platform_account_id: str) -> list:
+        return list(self.events)
+
+
 class PaperOrderSubmitTests(unittest.TestCase):
     def setUp(self) -> None:
         reset_audit_event_store()
@@ -131,6 +144,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
     def test_audit_failure_prevents_local_order_persistence(self) -> None:
         preview = _approved_preview()
         store = PaperOrderStore()
+        gateway = StaticAlpacaPaperOrdersGateway()
 
         with self.assertRaisesRegex(RuntimeError, "audit store unavailable"):
             submit_paper_order(
@@ -141,9 +155,38 @@ class PaperOrderSubmitTests(unittest.TestCase):
                 preview_builder=lambda *_a, **_k: preview,
                 store=store,
                 audit_store=FailingAuditStore(),
-                gateway=StaticAlpacaPaperOrdersGateway(),
+                gateway=gateway,
             )
 
+        self.assertEqual(gateway.submitted_orders, {})
+        self.assertEqual(
+            list_paper_orders(preview.platform_account_id, store=store),
+            [],
+        )
+
+    def test_submitted_audit_failure_cancels_provider_order(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+        gateway = StaticAlpacaPaperOrdersGateway()
+
+        with self.assertRaisesRegex(
+            RuntimeError, "submitted audit store unavailable"
+        ):
+            submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: preview,
+                store=store,
+                audit_store=FailingSubmittedAuditStore(),
+                gateway=gateway,
+            )
+
+        self.assertEqual(
+            gateway.submitted_orders[f"co-{preview.preview_id}"].status,
+            "cancelled",
+        )
         self.assertEqual(
             list_paper_orders(preview.platform_account_id, store=store),
             [],

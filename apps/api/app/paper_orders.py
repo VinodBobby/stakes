@@ -409,6 +409,31 @@ def submit_paper_order(
     if existing is not None:
         return existing
 
+    approved_at = _timestamp()
+    paper_order_id = f"po-{preview.preview_id}"
+    risk_reason_codes = [
+        reason_code
+        for gate in preview.gates
+        if gate.gate == "risk"
+        for reason_code in gate.reason_codes
+    ]
+    risk_was_overridden = "RISK_OVERRIDE_ACTIVE" in risk_reason_codes
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        actor_type="user",
+        actor_id=actor_user_id,
+        action="paper_order.approved",
+        object_type="paper_order",
+        object_id=paper_order_id,
+        reason_codes=[
+            "PAPER_ORDER_APPROVED",
+            "RISK_LIMIT_OVERRIDDEN" if risk_was_overridden else "RISK_CHECK_PASSED",
+            *risk_reason_codes,
+        ],
+        occurred_at=approved_at,
+        store=audit_store,
+    )
+
     record, metadata = active_gateway.submit_order(
         client_order_id=client_order_id,
         symbol=preview.symbol,
@@ -416,9 +441,8 @@ def submit_paper_order(
         notional=preview.estimated_notional,
     )
 
-    approved_at = _timestamp()
     order = PaperOrderResponse(
-        paper_order_id=f"po-{preview.preview_id}",
+        paper_order_id=paper_order_id,
         client_order_id=client_order_id,
         provider_order_id=record.provider_order_id,
         platform_account_id=platform_account_id,
@@ -448,39 +472,26 @@ def submit_paper_order(
         submitted_at=record.submitted_at,
         reconciled_at=None,
     )
-    risk_reason_codes = [
-        reason_code
-        for gate in preview.gates
-        if gate.gate == "risk"
-        for reason_code in gate.reason_codes
-    ]
-    risk_was_overridden = "RISK_OVERRIDE_ACTIVE" in risk_reason_codes
-    record_audit_event(
-        platform_account_id=platform_account_id,
-        actor_type="user",
-        actor_id=actor_user_id,
-        action="paper_order.approved",
-        object_type="paper_order",
-        object_id=order.paper_order_id,
-        reason_codes=[
-            "PAPER_ORDER_APPROVED",
-            "RISK_LIMIT_OVERRIDDEN" if risk_was_overridden else "RISK_CHECK_PASSED",
-            *risk_reason_codes,
-        ],
-        occurred_at=approved_at,
-        store=audit_store,
-    )
-    record_audit_event(
-        platform_account_id=platform_account_id,
-        actor_type="user",
-        actor_id=actor_user_id,
-        action="paper_order.submitted",
-        object_type="paper_order",
-        object_id=order.paper_order_id,
-        reason_codes=["CLIENT_ORDER_ID_RECORDED"],
-        occurred_at=order.submitted_at,
-        store=audit_store,
-    )
+    try:
+        record_audit_event(
+            platform_account_id=platform_account_id,
+            actor_type="user",
+            actor_id=actor_user_id,
+            action="paper_order.submitted",
+            object_type="paper_order",
+            object_id=order.paper_order_id,
+            reason_codes=["CLIENT_ORDER_ID_RECORDED"],
+            occurred_at=order.submitted_at,
+            store=audit_store,
+        )
+    except Exception:
+        try:
+            active_gateway.cancel_order(order.client_order_id)
+        except Exception as cancel_error:
+            raise RuntimeError(
+                "paper order audit failed and provider cancellation failed"
+            ) from cancel_error
+        raise
     active_store.upsert(order)
     return order
 

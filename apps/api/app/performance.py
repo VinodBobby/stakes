@@ -71,7 +71,7 @@ def _order_status(order) -> str:
 
 
 def _order_timestamp(order) -> str:
-    return order.reconciled_at or order.submitted_at
+    return order.submitted_at
 
 
 def _within_period(
@@ -431,45 +431,64 @@ def get_performance_attribution(
             ordered[1] if len(ordered) > 1 else None,
         )
 
-    periods_by_account = {
+    account_periods_by_account = {
         account_id: _period_for_account(snapshot, previous)
         for account_id, (snapshot, previous) in latest_by_account.items()
     }
-    account_rows, position_rows, sources, limitations = _account_rows(
+    period_pairs = [
+        period
+        for period in account_periods_by_account.values()
+        if period[0] is not None and period[1] is not None
+    ]
+    all_periods_bounded = (
+        bool(account_periods_by_account)
+        and len(period_pairs) == len(account_periods_by_account)
+    )
+    period_aligned = (
+        all_periods_bounded
+        and bool(period_pairs)
+        and len(set(period_pairs)) == 1
+    )
+    period_start = (
+        max(period[0] for period in period_pairs)
+        if all_periods_bounded
+        else None
+    )
+    period_end = (
+        min(period[1] for period in period_pairs)
+        if all_periods_bounded
+        else None
+    )
+    limitations: list[str] = []
+    if latest_by_account and not period_aligned:
+        limitations.append("PERIOD_ALIGNMENT_UNAVAILABLE")
+    if period_start is not None and period_end is not None:
+        if _parse_timestamp(period_start) >= _parse_timestamp(period_end):
+            period_start = None
+            period_end = None
+            period_aligned = False
+            limitations.append("PERIOD_ALIGNMENT_UNAVAILABLE")
+
+    periods_by_account = {
+        account_id: (period_start, period_end)
+        for account_id in account_periods_by_account
+    }
+    account_rows, position_rows, sources, account_limitations = _account_rows(
         latest_by_account, orders, periods_by_account
     )
+    limitations.extend(account_limitations)
     period_orders = [
         order
         for order in orders
         if order.connected_financial_account_id in periods_by_account
         and _within_period(
             _order_timestamp(order),
-            period_start=periods_by_account[order.connected_financial_account_id][0],
-            period_end=periods_by_account[order.connected_financial_account_id][1],
+            period_start=period_start,
+            period_end=period_end,
         )
     ]
     strategy_rows, strategy_limitations = _strategy_rows(period_orders)
     limitations.extend(strategy_limitations)
-
-    period_pairs = [
-        period
-        for period in periods_by_account.values()
-        if period[0] is not None and period[1] is not None
-    ]
-    period_aligned = bool(period_pairs) and len(set(period_pairs)) == 1
-    if period_pairs and not period_aligned:
-        limitations.append("PERIOD_ALIGNMENT_UNAVAILABLE")
-    period_start = (
-        max(period[0] for period in period_pairs) if period_pairs else None
-    )
-    period_end = (
-        min(period[1] for period in period_pairs) if period_pairs else None
-    )
-    if period_start is not None and period_end is not None:
-        if _parse_timestamp(period_start) >= _parse_timestamp(period_end):
-            period_start = None
-            period_end = None
-            limitations.append("PERIOD_ALIGNMENT_UNAVAILABLE")
 
     audits = list_audit_events(platform_account_id, store=audit_store)
     if period_start is not None and period_end is not None:
