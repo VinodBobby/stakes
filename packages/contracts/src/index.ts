@@ -2352,6 +2352,38 @@ export type AutomationDeploymentEnvironment = z.infer<
   typeof AutomationDeploymentEnvironmentSchema
 >;
 
+export const AutomationCycleStatusSchema = z.enum([
+  "queued",
+  "running",
+  "completed",
+  "failed",
+  "skipped",
+]);
+export type AutomationCycleStatus = z.infer<typeof AutomationCycleStatusSchema>;
+
+export const AutomationCycleSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  automationDeploymentId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  environment: AutomationDeploymentEnvironmentSchema,
+  mode: AutomationDeploymentModeSchema,
+  schedule: z.string().min(1),
+  tickWindow: z.string().min(1),
+  idempotencyKey: z.string().min(1),
+  status: AutomationCycleStatusSchema,
+  attempt: z.number().int().nonnegative(),
+  inputSnapshot: z.record(z.unknown()).default({}),
+  decision: z.record(z.unknown()).default({}),
+  action: z.record(z.unknown()).default({}),
+  result: z.record(z.unknown()).default({}),
+  queuedAt: z.string().datetime(),
+  startedAt: z.string().datetime().nullable(),
+  completedAt: z.string().datetime().nullable(),
+  updatedAt: z.string().datetime(),
+});
+export type AutomationCycle = z.infer<typeof AutomationCycleSchema>;
+
 export const AutomationDeploymentStatusSchema = z.enum([
   "running",
   "paused",

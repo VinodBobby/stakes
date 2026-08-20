@@ -36,6 +36,10 @@ RISK_LIMIT_OVERRIDES_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608190005_add_risk_limit_overrides.py"
 )
+AUTOMATION_CYCLES_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202608200001_add_automation_cycles.py"
+)
 
 
 class PersistenceSchemaTests(unittest.TestCase):
@@ -151,6 +155,22 @@ class PersistenceSchemaTests(unittest.TestCase):
             '"caps"',
             "automation_deployments_mode_check",
             "automation_deployments_schedule_idx",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+    def test_automation_cycles_persist_lifecycle_and_idempotency(self) -> None:
+        migration = AUTOMATION_CYCLES_MIGRATION.read_text()
+
+        for expected in (
+            '"automation_cycles"',
+            '"input_snapshot"',
+            '"decision"',
+            '"action"',
+            '"result"',
+            '"idempotency_key"',
+            '"automation_cycles_deployment_window_key"',
+            '"automation_cycles_status_idx"',
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, migration)

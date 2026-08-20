@@ -4,6 +4,7 @@ import time
 
 import redis
 
+from app.automation.cycles import PostgresAutomationCycleStore
 from app.automation.scheduler import (
     AutomationScheduler,
     PostgresAutomationDeploymentRepository,
@@ -42,6 +43,7 @@ def main() -> None:
         max_attempts=settings.worker_max_attempts,
         lock_ttl_seconds=settings.worker_lock_ttl_seconds,
         job_store=PostgresWorkerJobStore(settings.database_url),
+        automation_cycle_store=PostgresAutomationCycleStore(settings.database_url),
         kill_switch_guard=SupabaseKillSwitchGuard(
             supabase_url=settings.supabase_url,
             service_role_key=settings.supabase_service_role_key,

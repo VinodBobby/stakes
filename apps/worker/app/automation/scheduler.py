@@ -28,6 +28,7 @@ class AutomationDeploymentRecord:
 
 @dataclass(frozen=True)
 class AutomationTick:
+    cycle_id: str
     event_id: str
     queue_name: str
     job_payload: dict[str, object]
@@ -48,11 +49,6 @@ class AutomationDeploymentRepository(Protocol):
 
     def record_tick_enqueued(self, tick: AutomationTick) -> None: ...
 
-    def strategy_execution_allowed(
-        self,
-        deployment: AutomationDeploymentRecord,
-    ) -> tuple[bool, str]: ...
-
     def record_tick_blocked(
         self,
         deployment: AutomationDeploymentRecord,
@@ -60,6 +56,17 @@ class AutomationDeploymentRepository(Protocol):
         reason: str,
     ) -> None: ...
 
+    def record_tick_skipped(
+        self,
+        deployment: AutomationDeploymentRecord,
+        now: datetime,
+        reason: str,
+    ) -> None: ...
+
+    def strategy_execution_allowed(
+        self,
+        deployment: AutomationDeploymentRecord,
+    ) -> tuple[bool, str]: ...
 
 class RedisPushClient(Protocol):
     def rpush(self, name: str, value: str) -> object: ...
@@ -73,6 +80,8 @@ class MemoryAutomationDeploymentRepository:
         self.deployments = deployments or []
         self.events: dict[str, AutomationTick] = {}
         self.blocked_events: list[dict[str, object]] = []
+        self.skipped_events: list[dict[str, object]] = []
+        self.cycles: dict[str, dict[str, object]] = {}
 
     def list_due_deployments(
         self,
@@ -89,6 +98,21 @@ class MemoryAutomationDeploymentRepository:
 
     def record_tick_enqueued(self, tick: AutomationTick) -> None:
         self.events[tick.event_id] = tick
+        self.cycles.setdefault(
+            tick.cycle_id,
+            _cycle_record(
+                tick.cycle_id,
+                tick.platform_account_id,
+                tick.automation_deployment_id,
+                tick.job_payload["payload"],
+                status="queued",
+                decision={"status": "eligible", "reason_codes": []},
+                action={
+                    "status": "queued",
+                    "type": "paper_execution",
+                },
+            ),
+        )
 
     def strategy_execution_allowed(
         self,
@@ -118,6 +142,52 @@ class MemoryAutomationDeploymentRepository:
                 "reason": reason,
                 "blocked_at": now.astimezone(UTC).isoformat(),
             }
+        )
+        cycle_id, _, _ = _cycle_identity(deployment, now)
+        self.cycles.setdefault(
+            cycle_id,
+            _cycle_record(
+                cycle_id,
+                deployment.platform_account_id,
+                deployment.id,
+                _deployment_input_snapshot(deployment, now),
+                status="skipped",
+                decision={"status": "blocked", "reason_codes": [reason]},
+                action={"status": "skipped", "type": "paper_execution"},
+                result={"status": "skipped", "reason": reason},
+            ),
+        )
+
+    def record_tick_skipped(
+        self,
+        deployment: AutomationDeploymentRecord,
+        now: datetime,
+        reason: str,
+    ) -> None:
+        self.skipped_events.append(
+            {
+                "deployment_id": deployment.id,
+                "reason": reason,
+                "skipped_at": now.astimezone(UTC).isoformat(),
+            }
+        )
+        cycle_id, _, _ = _cycle_identity(deployment, now)
+        self.cycles.setdefault(
+            cycle_id,
+            _cycle_record(
+                cycle_id,
+                deployment.platform_account_id,
+                deployment.id,
+                _deployment_input_snapshot(deployment, now),
+                status="skipped",
+                decision={"status": "eligible", "reason_codes": []},
+                action={
+                    "status": "skipped",
+                    "type": "paper_execution",
+                    "reason": reason,
+                },
+                result={"status": "skipped", "reason": reason},
+            ),
         )
 
 
@@ -177,6 +247,16 @@ class PostgresAutomationDeploymentRepository:
     def record_tick_enqueued(self, tick: AutomationTick) -> None:
         with self._connect() as connection:
             with connection.cursor() as cursor:
+                _insert_cycle(
+                    cursor,
+                    tick,
+                    status="queued",
+                    decision={"status": "eligible", "reason_codes": []},
+                    action={
+                        "status": "queued",
+                        "type": "paper_execution",
+                    },
+                )
                 cursor.execute(
                     """
                     insert into automation_events (
@@ -201,6 +281,116 @@ class PostgresAutomationDeploymentRepository:
                         "automation_tick_enqueued",
                         "info",
                         Jsonb(tick.event_payload),
+                    ),
+                )
+
+    def record_tick_blocked(
+        self,
+        deployment: AutomationDeploymentRecord,
+        now: datetime,
+        reason: str,
+    ) -> None:
+        cycle_id, _, tick_window = _cycle_identity(deployment, now)
+        event_id = f"evt-{_digest(f'{cycle_id}:{reason}')}"
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                _insert_cycle(
+                    cursor,
+                    build_automation_tick(
+                        deployment,
+                        now,
+                        cycle_id=cycle_id,
+                        event_id=event_id,
+                        tick_window=tick_window,
+                    ),
+                    status="skipped",
+                    decision={"status": "blocked", "reason_codes": [reason]},
+                    action={"status": "skipped", "type": "paper_execution"},
+                    result={"status": "skipped", "reason": reason},
+                )
+                cursor.execute(
+                    """
+                    insert into automation_events (
+                      id, platform_account_id, supabase_user_id,
+                      supabase_profile_id, automation_deployment_id,
+                      event_type, severity, payload
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s, %s)
+                    on conflict (id) do nothing
+                    """,
+                    (
+                        event_id,
+                        deployment.platform_account_id,
+                        deployment.supabase_user_id,
+                        deployment.supabase_profile_id,
+                        deployment.id,
+                        "automation_tick_blocked",
+                        "warning",
+                        Jsonb(
+                            {
+                                "strategy_version_id": deployment.strategy_version_id,
+                                "reason": reason,
+                                "blocked_at": now.astimezone(UTC).isoformat(),
+                                "automation_cycle_id": cycle_id,
+                            }
+                        ),
+                    ),
+                )
+
+    def record_tick_skipped(
+        self,
+        deployment: AutomationDeploymentRecord,
+        now: datetime,
+        reason: str,
+    ) -> None:
+        cycle_id, _, tick_window = _cycle_identity(deployment, now)
+        event_id = f"evt-{_digest(f'{cycle_id}:{reason}')}"
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                _insert_cycle(
+                    cursor,
+                    build_automation_tick(
+                        deployment,
+                        now,
+                        cycle_id=cycle_id,
+                        event_id=event_id,
+                        tick_window=tick_window,
+                    ),
+                    status="skipped",
+                    decision={"status": "eligible", "reason_codes": []},
+                    action={
+                        "status": "skipped",
+                        "type": "paper_execution",
+                        "reason": reason,
+                    },
+                    result={"status": "skipped", "reason": reason},
+                )
+                cursor.execute(
+                    """
+                    insert into automation_events (
+                      id, platform_account_id, supabase_user_id,
+                      supabase_profile_id, automation_deployment_id,
+                      event_type, severity, payload
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s, %s)
+                    on conflict (id) do nothing
+                    """,
+                    (
+                        event_id,
+                        deployment.platform_account_id,
+                        deployment.supabase_user_id,
+                        deployment.supabase_profile_id,
+                        deployment.id,
+                        "automation_tick_skipped",
+                        "info",
+                        Jsonb(
+                            {
+                                "strategy_version_id": deployment.strategy_version_id,
+                                "reason": reason,
+                                "skipped_at": now.astimezone(UTC).isoformat(),
+                                "automation_cycle_id": cycle_id,
+                            }
+                        ),
                     ),
                 )
 
@@ -238,44 +428,6 @@ class PostgresAutomationDeploymentRepository:
             return False, "STRATEGY_EXECUTION_VERSION_STALE"
         return True, ""
 
-    def record_tick_blocked(
-        self,
-        deployment: AutomationDeploymentRecord,
-        now: datetime,
-        reason: str,
-    ) -> None:
-        tick_window = _tick_window(deployment.schedule, now)
-        event_id = f"evt-{_digest(f'{deployment.id}:{tick_window}:{reason}')}"
-        with self._connect() as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    insert into automation_events (
-                      id, platform_account_id, supabase_user_id,
-                      supabase_profile_id, automation_deployment_id,
-                      event_type, severity, payload
-                    )
-                    values (%s, %s, %s, %s, %s, %s, %s, %s)
-                    on conflict (id) do nothing
-                    """,
-                    (
-                        event_id,
-                        deployment.platform_account_id,
-                        deployment.supabase_user_id,
-                        deployment.supabase_profile_id,
-                        deployment.id,
-                        "automation_tick_blocked",
-                        "warning",
-                        Jsonb(
-                            {
-                                "strategy_version_id": deployment.strategy_version_id,
-                                "reason": reason,
-                                "blocked_at": now.astimezone(UTC).isoformat(),
-                            }
-                        ),
-                    ),
-                )
-
     def _connect(self) -> psycopg.Connection:
         return psycopg.connect(self.database_url, connect_timeout=2)
 
@@ -300,6 +452,13 @@ class AutomationScheduler:
             if not allowed:
                 self.repository.record_tick_blocked(deployment, now, reason)
                 continue
+            if deployment.mode != "automatic":
+                self.repository.record_tick_skipped(
+                    deployment,
+                    now,
+                    "SUPERVISED_APPROVAL_REQUIRED",
+                )
+                continue
             tick = build_automation_tick(deployment, now, self.queue_name)
             if self.repository.tick_was_enqueued(tick.event_id):
                 continue
@@ -317,15 +476,20 @@ def build_automation_tick(
     deployment: AutomationDeploymentRecord,
     now: datetime,
     queue_name: str = "stakes:paper_execution",
+    *,
+    cycle_id: str | None = None,
+    event_id: str | None = None,
+    tick_window: str | None = None,
 ) -> AutomationTick:
-    tick_window = _tick_window(deployment.schedule, now)
+    tick_window = tick_window or _tick_window(deployment.schedule, now)
     request_key = (
         f"{deployment.platform_account_id}:"
         f"{deployment.id}:"
         f"{tick_window}:automation_tick"
     )
     job_id = f"job-{_digest(request_key)}"
-    event_id = f"evt-{_digest(request_key)}"
+    event_id = event_id or f"evt-{_digest(request_key)}"
+    cycle_id = cycle_id or f"cycle-{_digest(request_key)}"
     trace_id = f"auto-{deployment.id}-{tick_window}"
     requested_by_user_id = deployment.supabase_user_id or "system"
     payload = {
@@ -336,6 +500,8 @@ def build_automation_tick(
         "schedule": deployment.schedule,
         "tick_window": tick_window,
         "trigger": "automation_scheduler",
+        "automation_cycle_id": cycle_id,
+        "caps": deployment.caps,
     }
     policy_version = deployment.deployment_config.get("strategy_policy_version")
     if policy_version is not None:
@@ -358,6 +524,7 @@ def build_automation_tick(
         "enqueued_at": now.astimezone(UTC).isoformat().replace("+00:00", "Z"),
     }
     return AutomationTick(
+        cycle_id=cycle_id,
         event_id=event_id,
         queue_name=queue_name,
         job_payload=job_payload,
@@ -375,7 +542,10 @@ def _is_due_deployment(
 ) -> bool:
     if deployment.environment != "paper":
         return False
-    if deployment.schedule.strip().lower() == "manual":
+    normalized_schedule = deployment.schedule.strip().lower()
+    if normalized_schedule == "manual":
+        return False
+    if not normalized_schedule.startswith(("hourly", "daily", "weekly")):
         return False
     return bool(_tick_window(deployment.schedule, now))
 
@@ -387,6 +557,8 @@ def _tick_window(schedule: str, now: datetime) -> str:
         window = utc_now.strftime("%Y-%m-%d")
     elif normalized_schedule.startswith("hourly"):
         window = utc_now.strftime("%Y-%m-%dT%H")
+    elif normalized_schedule.startswith("weekly"):
+        window = utc_now.strftime("%G-W%V")
     else:
         window = utc_now.strftime("%Y-%m-%dT%H:%M")
     return f"{_schedule_slug(normalized_schedule)}:{window}"
@@ -424,4 +596,105 @@ def _deployment_from_row(row: dict[str, object]) -> AutomationDeploymentRecord:
         schedule=str(row["schedule"]),
         caps=dict(row["caps"] or {}),
         deployment_config=dict(row["deployment_config"] or {}),
+    )
+
+
+def _cycle_identity(
+    deployment: AutomationDeploymentRecord,
+    now: datetime,
+) -> tuple[str, str, str]:
+    tick_window = _tick_window(deployment.schedule, now)
+    request_key = (
+        f"{deployment.platform_account_id}:"
+        f"{deployment.id}:"
+        f"{tick_window}:automation_tick"
+    )
+    digest = _digest(request_key)
+    return f"cycle-{digest}", f"evt-{digest}", tick_window
+
+
+def _deployment_input_snapshot(
+    deployment: AutomationDeploymentRecord,
+    now: datetime,
+) -> dict[str, object]:
+    return {
+        "automation_deployment_id": deployment.id,
+        "strategy_version_id": deployment.strategy_version_id,
+        "environment": deployment.environment,
+        "mode": deployment.mode,
+        "schedule": deployment.schedule,
+        "tick_window": _tick_window(deployment.schedule, now),
+        "caps": deployment.caps,
+        "strategy_policy_version": deployment.deployment_config.get(
+            "strategy_policy_version"
+        ),
+    }
+
+
+def _cycle_record(
+    cycle_id: str,
+    platform_account_id: str,
+    deployment_id: str,
+    input_snapshot: object,
+    *,
+    status: str,
+    decision: dict[str, object],
+    action: dict[str, object],
+    result: dict[str, object] | None = None,
+) -> dict[str, object]:
+    return {
+        "id": cycle_id,
+        "platform_account_id": platform_account_id,
+        "automation_deployment_id": deployment_id,
+        "status": status,
+        "input_snapshot": input_snapshot,
+        "decision": decision,
+        "action": action,
+        "result": result or {},
+    }
+
+
+def _insert_cycle(
+    cursor: object,
+    tick: AutomationTick,
+    *,
+    status: str,
+    decision: dict[str, object],
+    action: dict[str, object],
+    result: dict[str, object] | None = None,
+) -> None:
+    cursor.execute(  # type: ignore[attr-defined]
+        """
+        insert into automation_cycles (
+          id, platform_account_id, supabase_user_id, supabase_profile_id,
+          automation_deployment_id, strategy_version_id, environment, mode,
+          schedule, tick_window, idempotency_key, status, input_snapshot,
+          decision, action, result, completed_at
+        )
+        values (
+          %s, %s, %s, %s, %s, %s, %s, %s,
+          %s, %s, %s, %s, %s, %s, %s, %s,
+          case when %s = 'skipped' then now() else null end
+        )
+        on conflict (id) do nothing
+        """,
+        (
+            tick.cycle_id,
+            tick.platform_account_id,
+            tick.supabase_user_id,
+            tick.supabase_profile_id,
+            tick.automation_deployment_id,
+            tick.job_payload["payload"]["strategy_version_id"],
+            tick.job_payload["payload"]["environment"],
+            tick.job_payload["payload"]["mode"],
+            tick.job_payload["payload"]["schedule"],
+            tick.job_payload["payload"]["tick_window"],
+            tick.job_payload["request_key"],
+            status,
+            Jsonb(tick.job_payload["payload"]),
+            Jsonb(decision),
+            Jsonb(action),
+            Jsonb(result or {}),
+            status,
+        ),
     )

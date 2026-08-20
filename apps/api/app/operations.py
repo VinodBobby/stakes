@@ -39,6 +39,7 @@ from app.schemas import (
     AccountSettingsResponse,
     AccountSettingsUpdateRequest,
     AlertResponse,
+    AutomationCycleResponse,
     ConnectedAccountPositionResponse,
     CreateDeploymentRequest,
     CreateRiskOverrideRequest,
@@ -72,6 +73,16 @@ def _timestamp() -> str:
 
 def _parse_timestamp(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _timestamp_value(value: object) -> str:
+    if isinstance(value, datetime):
+        return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    return str(value)
+
+
+def _optional_timestamp_value(value: object) -> str | None:
+    return None if value is None else _timestamp_value(value)
 
 
 def _expires_at(minutes: int = 15) -> str:
@@ -138,6 +149,11 @@ def _normalize_supported_strategy_symbols(symbols: list[str]) -> list[str]:
 
 
 class OperationsRepository(Protocol):
+    def list_automation_cycles(
+        self,
+        platform_account_id: str,
+    ) -> list[AutomationCycleResponse]: ...
+
     def list_deployments(
         self,
         platform_account_id: str,
@@ -176,6 +192,7 @@ class OperationsRepository(Protocol):
 
 class MemoryOperationsStore:
     def __init__(self) -> None:
+        self.automation_cycles: dict[str, AutomationCycleResponse] = {}
         self.deployments: dict[str, DeploymentResponse] = {}
         self.account_settings: dict[str, AccountSettingsResponse] = {}
         self.risk_policies: dict[str, RiskPolicyResponse] = {}
@@ -190,6 +207,20 @@ class MemoryOperationsStore:
                 if deployment.platform_account_id == platform_account_id
             ),
             key=lambda deployment: deployment.id,
+        )
+
+    def list_automation_cycles(
+        self,
+        platform_account_id: str,
+    ) -> list[AutomationCycleResponse]:
+        return sorted(
+            (
+                cycle
+                for cycle in self.automation_cycles.values()
+                if cycle.platform_account_id == platform_account_id
+            ),
+            key=lambda cycle: (cycle.queued_at, cycle.id),
+            reverse=True,
         )
 
     def upsert_deployment(self, deployment: DeploymentResponse) -> None:
@@ -262,6 +293,67 @@ class PostgresOperationsStore:
                     )
                     or row[0],
                 }
+            )
+            for row in rows
+        ]
+
+    def list_automation_cycles(
+        self,
+        platform_account_id: str,
+    ) -> list[AutomationCycleResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select
+                      id,
+                      platform_account_id,
+                      automation_deployment_id,
+                      strategy_version_id,
+                      environment,
+                      mode,
+                      schedule,
+                      tick_window,
+                      idempotency_key,
+                      status,
+                      attempt,
+                      input_snapshot,
+                      decision,
+                      action,
+                      result,
+                      queued_at,
+                      started_at,
+                      completed_at,
+                      updated_at
+                    from automation_cycles
+                    where platform_account_id = %s
+                    order by queued_at desc, id desc
+                    limit 100
+                    """,
+                    (platform_account_id,),
+                )
+                rows = cursor.fetchall()
+        return [
+            AutomationCycleResponse(
+                id=row[0],
+                platform_account_id=row[1],
+                automation_deployment_id=row[2],
+                strategy_version_id=row[3],
+                environment=row[4],
+                mode=row[5],
+                schedule=row[6],
+                tick_window=row[7],
+                idempotency_key=row[8],
+                status=row[9],
+                attempt=row[10],
+                input_snapshot=row[11] or {},
+                decision=row[12] or {},
+                action=row[13] or {},
+                result=row[14] or {},
+                queued_at=_timestamp_value(row[15]),
+                started_at=_optional_timestamp_value(row[16]),
+                completed_at=_optional_timestamp_value(row[17]),
+                updated_at=_timestamp_value(row[18]),
             )
             for row in rows
         ]
@@ -625,6 +717,15 @@ def list_jobs(platform_account_id: str) -> list[JobResponse]:
             },
         ),
     ]
+
+
+def list_automation_cycles(
+    platform_account_id: str,
+    *,
+    store: OperationsRepository | None = None,
+) -> list[AutomationCycleResponse]:
+    get_platform_account(platform_account_id)
+    return _active_store(store).list_automation_cycles(platform_account_id)
 
 
 def list_alerts(platform_account_id: str) -> list[AlertResponse]:

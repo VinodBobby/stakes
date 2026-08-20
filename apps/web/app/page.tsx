@@ -9,6 +9,7 @@ import {
 } from "react";
 import type {
   AuditEvent as ApiAuditEvent,
+  AutomationCycle,
   BacktestResult,
   BrokerCapability,
   BrokerCredential,
@@ -2954,6 +2955,8 @@ export default function Home() {
   const [accountDeploymentsState, setAccountDeploymentsState] = useState<
     Deployment[]
   >([]);
+  const [accountAutomationCyclesState, setAccountAutomationCyclesState] =
+    useState<AutomationCycle[]>([]);
   const [accountJobsState, setAccountJobsState] = useState<Job[]>([]);
   const [isPollingProgress, setIsPollingProgress] = useState(false);
   const [progressLastUpdatedAt, setProgressLastUpdatedAt] = useState("");
@@ -3074,6 +3077,7 @@ export default function Home() {
         backtestRows,
         tradeCallRows,
         deploymentRows,
+        automationCycleRows,
         jobRows,
         alertRows,
         riskPolicy,
@@ -3111,6 +3115,7 @@ export default function Home() {
         stakesApi.backtests(accountId, token),
         tradeCallsRequest,
         stakesApi.deployments(accountId, token),
+        stakesApi.automationCycles(accountId, token),
         stakesApi.jobs(accountId, token),
         stakesApi.alerts(accountId, token),
         stakesApi.riskPolicy(accountId, token),
@@ -3171,6 +3176,7 @@ export default function Home() {
           ? (deploymentRows as Deployment[])
           : deploymentsFromPaperOrders(paperOrderRows),
       );
+      setAccountAutomationCyclesState(automationCycleRows);
       setAccountJobsState(jobRows as Job[]);
       setProgressLastUpdatedAt(new Date().toISOString());
       setProgressPollError("");
@@ -3210,6 +3216,7 @@ export default function Home() {
       setAccountBacktestsState([]);
       setAccountTradeCallsState([]);
       setAccountDeploymentsState([]);
+      setAccountAutomationCyclesState([]);
       setAccountJobsState([]);
       setIsPollingProgress(false);
       setProgressLastUpdatedAt("");
@@ -4834,6 +4841,7 @@ export default function Home() {
               )}
               {activeScreenId === "paper-deployments" && (
                 <PaperDeploymentsScreen
+                  automationCycles={accountAutomationCyclesState}
                   deployments={accountDeployments}
                   onNavigate={handleNavigate}
                 />
@@ -11234,9 +11242,11 @@ function ExecutionManagementScreen({
 }
 
 function PaperDeploymentsScreen({
+  automationCycles,
   deployments,
   onNavigate,
 }: {
+  automationCycles: AutomationCycle[];
   deployments: Deployment[];
   onNavigate: (screen: ScreenId) => void;
 }) {
@@ -11386,6 +11396,10 @@ function PaperDeploymentsScreen({
   const nextDeploymentItem = deploymentReadinessItems.find(
     (item) => item.status !== "complete",
   );
+  const cycleDetail = (value: Record<string, unknown>, key: string) => {
+    const detail = value[key];
+    return typeof detail === "string" ? detail : "";
+  };
 
   return (
     <div className="stack">
@@ -11416,6 +11430,59 @@ function PaperDeploymentsScreen({
             </button>
           )}
         </div>
+      </section>
+      <section className="surface">
+        <div className="panel-heading">
+          <h3>Scheduled Strategy Cycles</h3>
+          <span className="step-indicator">
+            {automationCycles.length} recorded
+          </span>
+        </div>
+        {automationCycles.length === 0 ? (
+          <EmptyState label="No scheduled cycles have been recorded yet." />
+        ) : (
+          <div className="table">
+            <div className="table-row table-head">
+              <span>Window</span>
+              <span>Schedule</span>
+              <span>Mode</span>
+              <span>Status</span>
+              <span>Attempt</span>
+              <span>Decision</span>
+              <span>Action</span>
+              <span>Result</span>
+            </div>
+            {automationCycles.map((cycle) => (
+              <div className="table-row" key={cycle.id}>
+                <span>{cycle.tickWindow}</span>
+                <span>{cycle.schedule}</span>
+                <span>{formatDeploymentMode(cycle.mode)}</span>
+                <span>
+                  <StatusChip
+                    label={cycle.status}
+                    tone={
+                      cycle.status === "completed"
+                        ? "good"
+                        : cycle.status === "failed" || cycle.status === "skipped"
+                          ? "warn"
+                          : "neutral"
+                    }
+                  />
+                </span>
+                <span>{cycle.attempt}</span>
+                <span>{cycleDetail(cycle.decision, "status")}</span>
+                <span>{cycleDetail(cycle.action, "status")}</span>
+                <span>
+                  {cycleDetail(cycle.result, "reason") ||
+                    cycleDetail(cycle.result, "error") ||
+                    cycleDetail(cycle.result, "error_type") ||
+                    cycleDetail(cycle.result, "status") ||
+                    "-"}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
       <section className="surface">
         <h3>Paper Deployment Runs</h3>

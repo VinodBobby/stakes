@@ -29,24 +29,28 @@ class AutomationSchedulerTests(unittest.TestCase):
         self.assertEqual(payload["job_name"], "paper_execution")
         self.assertEqual(payload["platform_account_id"], "platform-account-id")
         self.assertEqual(payload["requested_by_user_id"], "usr-admin")
+        self.assertTrue(payload["payload"]["automation_cycle_id"].startswith("cycle-"))
         self.assertEqual(
             payload["request_key"],
             "platform-account-id:dep-1:daily-market-open:2026-05-27:automation_tick",
         )
+        self.assertEqual(payload["payload"]["automation_deployment_id"], "dep-1")
         self.assertEqual(
-            payload["payload"],
-            {
-                "automation_deployment_id": "dep-1",
-                "strategy_version_id": "strat-aapl-cash-v1",
-                "environment": "paper",
-                "mode": "automatic",
-                "schedule": "daily market open",
-                "tick_window": "daily-market-open:2026-05-27",
-                "trigger": "automation_scheduler",
-                "strategy_policy_version": 1,
-            },
+            payload["payload"]["strategy_version_id"],
+            "strat-aapl-cash-v1",
         )
+        self.assertEqual(payload["payload"]["environment"], "paper")
+        self.assertEqual(payload["payload"]["mode"], "automatic")
+        self.assertEqual(payload["payload"]["schedule"], "daily market open")
+        self.assertEqual(
+            payload["payload"]["tick_window"],
+            "daily-market-open:2026-05-27",
+        )
+        self.assertEqual(payload["payload"]["trigger"], "automation_scheduler")
+        self.assertEqual(payload["payload"]["strategy_policy_version"], 1)
+        self.assertEqual(payload["payload"]["caps"]["max_daily_orders"], 2)
         self.assertEqual(len(repository.events), 1)
+        self.assertEqual(next(iter(repository.cycles.values()))["status"], "queued")
 
     def test_scheduler_skips_manual_and_live_deployments(self) -> None:
         repository = MemoryAutomationDeploymentRepository(
@@ -95,6 +99,7 @@ class AutomationSchedulerTests(unittest.TestCase):
             repository.blocked_events[0]["reason"],
             "STRATEGY_LIFECYCLE_NOT_EXECUTABLE",
         )
+        self.assertEqual(next(iter(repository.cycles.values()))["status"], "skipped")
 
     def test_scheduler_blocks_stale_execution_version(self) -> None:
         deployment = _deployment(
@@ -117,6 +122,35 @@ class AutomationSchedulerTests(unittest.TestCase):
             "STRATEGY_EXECUTION_VERSION_STALE",
         )
 
+    def test_supervised_schedule_records_skip_without_queueing(self) -> None:
+        repository = MemoryAutomationDeploymentRepository(
+            [_deployment(deployment_config={
+                "strategy_lifecycle": "approved",
+                "strategy_execution_version_id": "strat-aapl-cash-v1",
+                "strategy_policy_version": 1,
+            }, mode="supervised")]
+        )
+        queue = FakeRedisPushClient()
+
+        self.assertEqual(
+            AutomationScheduler(repository=repository, queue_client=queue)
+            .enqueue_due_ticks(self.now),
+            0,
+        )
+        self.assertEqual(queue.items, [])
+        self.assertEqual(
+            repository.skipped_events[0]["reason"],
+            "SUPERVISED_APPROVAL_REQUIRED",
+        )
+        self.assertEqual(next(iter(repository.cycles.values()))["status"], "skipped")
+
+    def test_weekly_schedule_uses_iso_week_window(self) -> None:
+        deployment = _deployment(schedule="weekly rebalance")
+
+        tick = build_automation_tick(deployment, self.now)
+
+        self.assertEqual(tick.event_payload["tick_window"], "weekly-rebalance:2026-W22")
+
 
 class FakeRedisPushClient:
     def __init__(self) -> None:
@@ -131,6 +165,7 @@ def _deployment(
     *,
     deployment_id: str = "dep-1",
     environment: str = "paper",
+    mode: str = "automatic",
     schedule: str = "daily market open",
     supabase_user_id: str | None = "usr-admin",
     deployment_config: dict[str, object] | None = None,
@@ -142,7 +177,7 @@ def _deployment(
         supabase_profile_id="profile-id" if supabase_user_id else None,
         strategy_version_id="strat-aapl-cash-v1",
         environment=environment,
-        mode="automatic",
+        mode=mode,
         schedule=schedule,
         caps={
             "max_notional_per_order": 25_000,
