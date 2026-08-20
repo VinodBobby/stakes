@@ -160,6 +160,7 @@ class PerformanceAttributionTests(unittest.TestCase):
         self.assertEqual(result.strategy_attributions[0].activity_count, 2)
         self.assertEqual(result.account_attributions[0].activity_count, 1)
         self.assertEqual(result.audit_coverage.approval_count, 1)
+        self.assertEqual(result.audit_coverage.order_count, 1)
         self.assertEqual(result.audit_coverage.fill_count, 1)
         self.assertEqual(result.audit_coverage.override_count, 1)
         self.assertEqual(
@@ -200,15 +201,31 @@ class PerformanceAttributionTests(unittest.TestCase):
             sync_error=None,
         )
 
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "order-old").model_copy(
+                update={
+                    "submitted_at": "2026-08-01T14:00:00Z",
+                    "reconciled_at": "2026-08-01T14:01:00Z",
+                }
+            )
+        )
+
         result = get_performance_attribution(
             ACCOUNT_ID,
             snapshot_store=snapshots,
-            order_store=PaperOrderStore(),
+            order_store=orders,
             audit_store=MemoryAuditEventStore(),
         )
 
         self.assertIsNone(result.net_pnl)
         self.assertIn("PERFORMANCE_BASELINE_UNAVAILABLE", result.limitations)
+        self.assertIn("ORDER_PERIOD_FILTER_UNAVAILABLE", result.limitations)
+        self.assertEqual(result.account_attributions[0].activity_count, 0)
+        self.assertNotIn(
+            "order-old",
+            {source.source_id for source in result.source_data},
+        )
         self.assertIsNone(result.realized_pnl)
         self.assertIsNone(result.cash_flows)
         self.assertIsNone(result.fees)

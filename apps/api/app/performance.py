@@ -81,7 +81,7 @@ def _within_period(
     period_end: str | None,
 ) -> bool:
     if period_start is None or period_end is None:
-        return True
+        return False
     timestamp = _parse_timestamp(value)
     return _parse_timestamp(period_start) <= timestamp <= _parse_timestamp(period_end)
 
@@ -107,7 +107,7 @@ def _audit_coverage(
         "risk.override_created",
         "prediction_market.risk_evaluated",
     }
-    order_actions = {
+    aggregate_order_actions = {
         "paper_order.submitted",
         "paper_order.cancelled",
         "paper_order.replaced",
@@ -125,7 +125,7 @@ def _audit_coverage(
         ("recommendation", recommendation_actions),
         ("approval", approval_actions),
         ("risk decision", risk_actions),
-        ("order", order_actions),
+        ("order", aggregate_order_actions),
         ("fill", fill_actions),
         ("override", {"risk.override_created"}),
         ("operator action", operator_actions),
@@ -134,7 +134,7 @@ def _audit_coverage(
         if not any(event.action in actions for event in events):
             missing_event_types.append(label)
     for order in orders:
-        order_actions = {
+        observed_actions = {
             event.action
             for event in events
             if event.object_type == "paper_order"
@@ -145,7 +145,7 @@ def _audit_coverage(
             required_actions.add("paper_order.reconciled")
         missing_object_ids.extend(
             f"{order.paper_order_id}:{action}"
-            for action in sorted(required_actions - order_actions)
+            for action in sorted(required_actions - observed_actions)
         )
 
     return PerformanceAuditCoverageResponse(
@@ -155,7 +155,9 @@ def _audit_coverage(
         ),
         approval_count=sum(event.action in approval_actions for event in events),
         risk_decision_count=sum(event.action in risk_actions for event in events),
-        order_count=sum(event.action in order_actions for event in events),
+        order_count=sum(
+            event.action in aggregate_order_actions for event in events
+        ),
         fill_count=sum(event.action in fill_actions for event in events),
         override_count=sum(
             event.action == "risk.override_created" for event in events
@@ -202,6 +204,9 @@ def _account_rows(
             "CASH_FLOW_LEDGER_NOT_AVAILABLE",
             "FEES_NOT_REPORTED",
         ]
+        period_start, period_end = periods_by_account[account_id]
+        if period_start is None or period_end is None:
+            account_limitations.append("ORDER_PERIOD_FILTER_UNAVAILABLE")
         baseline_equity: float | None = None
         observed_equity_change = snapshot.performance.period_change
         if observed_equity_change is not None:
