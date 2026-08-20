@@ -129,12 +129,13 @@ class MemoryAutomationDeploymentRepository:
         error: Exception,
     ) -> None:
         cycle = self.cycles.get(tick.cycle_id)
-        if cycle is not None:
-            cycle["status"] = "queued"
-            cycle["result"] = {
-                "status": "enqueue_retry_pending",
-                "error": str(error),
-            }
+        if cycle is None or cycle.get("status") not in {"queued", "running"}:
+            return
+        cycle["status"] = "queued"
+        cycle["result"] = {
+            "status": "enqueue_retry_pending",
+            "error": str(error),
+        }
 
     def strategy_execution_allowed(
         self,
@@ -337,6 +338,7 @@ class PostgresAutomationDeploymentRepository:
                         result = %s,
                         updated_at = now()
                     where id = %s
+                      and status in ('queued', 'running')
                     """,
                     (
                         Jsonb(

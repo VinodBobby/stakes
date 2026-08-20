@@ -164,6 +164,25 @@ class AutomationSchedulerTests(unittest.TestCase):
         self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
         self.assertEqual(len(queue.items), 1)
 
+    def test_accepted_enqueue_failure_does_not_reopen_completed_cycle(self) -> None:
+        repository = MemoryAutomationDeploymentRepository([_deployment()])
+        queue = AcceptedThenFailRedisPushClient()
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
+        cycle = next(iter(repository.cycles.values()))
+        cycle["status"] = "completed"
+        cycle["result"] = {"status": "accepted", "simulated": True}
+        tick = next(iter(repository.events.values()))
+
+        repository.record_tick_enqueue_failed(
+            tick,
+            RuntimeError("late enqueue failure"),
+        )
+
+        self.assertEqual(cycle["status"], "completed")
+        self.assertEqual(cycle["result"], {"status": "accepted", "simulated": True})
+
     def test_eligible_cycle_replaces_previous_policy_block(self) -> None:
         deployment = _deployment(
             deployment_config={
@@ -205,6 +224,12 @@ class FailingOnceRedisPushClient(FakeRedisPushClient):
             self.failed = True
             raise RuntimeError("redis unavailable")
         return super().rpush(name, value)
+
+
+class AcceptedThenFailRedisPushClient(FakeRedisPushClient):
+    def rpush(self, name: str, value: str) -> int:
+        super().rpush(name, value)
+        raise RuntimeError("redis acknowledgement unavailable")
 
 
 def _deployment(
