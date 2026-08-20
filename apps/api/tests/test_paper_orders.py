@@ -80,6 +80,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
             platform_account_id=preview.platform_account_id,
             strategy_id=preview.strategy_id,
             request=_approval(preview.preview_id),
+            actor_user_id="usr-admin",
             preview_builder=lambda *_a, **_k: preview,
             store=store,
             gateway=gateway,
@@ -94,7 +95,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
         self.assertEqual(order.decision_id, preview.decision_id)
         self.assertEqual(order.strategy_version_id, preview.strategy_version_id)
         self.assertEqual(order.preview_id, preview.preview_id)
-        self.assertEqual(order.approval.approver_user_id, "user-admin-operator")
+        self.assertEqual(order.approval.approver_user_id, "usr-admin")
         self.assertEqual(order.approval.approval_id, f"appr-{preview.preview_id}")
         self.assertEqual(order.risk_check_status, "passed")
         self.assertEqual(len(order.gate_summary), len(preview.gates))
@@ -108,6 +109,12 @@ class PaperOrderSubmitTests(unittest.TestCase):
             [event.object_id for event in audit_events],
             [order.paper_order_id],
         )
+        approval_events = list_audit_events(
+            preview.platform_account_id,
+            action="paper_order.approved",
+        )
+        self.assertEqual(approval_events[0].actor_id, "usr-admin")
+        self.assertIn("RISK_CHECK_PASSED", approval_events[0].reason_codes)
 
     def test_submit_is_idempotent_for_same_preview(self) -> None:
         preview = _approved_preview()
@@ -119,6 +126,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
             platform_account_id=preview.platform_account_id,
             strategy_id=preview.strategy_id,
             request=_approval(preview.preview_id),
+            actor_user_id="usr-admin",
             preview_builder=builder,
             store=store,
             gateway=gateway,
@@ -127,6 +135,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
             platform_account_id=preview.platform_account_id,
             strategy_id=preview.strategy_id,
             request=_approval(preview.preview_id),
+            actor_user_id="usr-admin",
             preview_builder=builder,
             store=store,
             gateway=gateway,
@@ -150,6 +159,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
                 platform_account_id=preview.platform_account_id,
                 strategy_id=preview.strategy_id,
                 request=_approval("op-stale-preview-id"),
+                actor_user_id="usr-admin",
                 preview_builder=lambda *_a, **_k: preview,
                 store=store,
                 gateway=gateway,
@@ -172,6 +182,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
                 platform_account_id="7e15af42-8e5c-471f-bb25-8ef38cdd6887",
                 strategy_id="strat-aapl-cash",
                 request=_approval("op-dec-strat-aapl-cash-v1"),
+                actor_user_id="usr-admin",
                 preview_builder=fail_if_called,
                 store=store,
                 gateway=gateway,
@@ -195,6 +206,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["strategy_version_id"], "strat-aapl-cash-v1")
+        self.assertEqual(response.json()["approval"]["approver_user_id"], "usr-admin")
 
 
 class PaperOrderReconcileTests(unittest.TestCase):
@@ -223,6 +235,7 @@ class PaperOrderReconcileTests(unittest.TestCase):
             platform_account_id=preview.platform_account_id,
             strategy_id=preview.strategy_id,
             request=_approval(preview.preview_id),
+            actor_user_id="usr-admin",
             preview_builder=lambda *_a, **_k: preview,
             store=store,
             gateway=gateway,
@@ -250,6 +263,7 @@ class PaperOrderReconcileTests(unittest.TestCase):
             platform_account_id=preview.platform_account_id,
             strategy_id=preview.strategy_id,
             request=_approval(preview.preview_id),
+            actor_user_id="usr-admin",
             preview_builder=lambda *_a, **_k: preview,
             store=store,
             gateway=gateway,
@@ -323,6 +337,7 @@ class PostgresPaperOrderStoreTests(unittest.TestCase):
                 platform_account_id=preview.platform_account_id,
                 strategy_id=preview.strategy_id,
                 request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
                 preview_builder=builder,
                 store=store,
                 gateway=gateway,
@@ -331,6 +346,7 @@ class PostgresPaperOrderStoreTests(unittest.TestCase):
                 platform_account_id=preview.platform_account_id,
                 strategy_id=preview.strategy_id,
                 request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
                 preview_builder=builder,
                 store=store,
                 gateway=gateway,

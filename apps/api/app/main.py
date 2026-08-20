@@ -1843,6 +1843,7 @@ def submit_strategy_paper_order(
         platform_account_id=platform_account_id,
         strategy_id=strategy_id,
         request=request,
+        actor_user_id=current_user_profile().user_id,
         connected_financial_account_id=connected_financial_account_id,
     )
 

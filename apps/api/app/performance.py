@@ -70,6 +70,32 @@ def _order_status(order) -> str:
     return "incomplete"
 
 
+def _order_timestamp(order) -> str:
+    return order.reconciled_at or order.submitted_at
+
+
+def _within_period(
+    value: str,
+    *,
+    period_start: str | None,
+    period_end: str | None,
+) -> bool:
+    if period_start is None or period_end is None:
+        return True
+    timestamp = _parse_timestamp(value)
+    return _parse_timestamp(period_start) <= timestamp <= _parse_timestamp(period_end)
+
+
+def _period_for_account(
+    snapshot: PortfolioSnapshotResponse,
+    previous: PortfolioSnapshotResponse | None,
+) -> tuple[str | None, str | None]:
+    return (
+        snapshot.performance.period_start or (previous.as_of if previous else None),
+        snapshot.performance.period_end or snapshot.as_of,
+    )
+
+
 def _audit_coverage(
     events: list[AuditEventResponse],
 ) -> PerformanceAuditCoverageResponse:
@@ -130,6 +156,7 @@ def _account_rows(
         str, tuple[PortfolioSnapshotResponse, PortfolioSnapshotResponse | None]
     ],
     orders,
+    periods_by_account: dict[str, tuple[str | None, str | None]],
 ) -> tuple[
     list[PerformanceAttributionRowResponse],
     list[PerformanceAttributionRowResponse],
@@ -142,7 +169,14 @@ def _account_rows(
     limitations: list[str] = []
     orders_by_account: dict[str, list] = defaultdict(list)
     for order in orders:
-        orders_by_account[order.connected_financial_account_id].append(order)
+        account_id = order.connected_financial_account_id
+        period_start, period_end = periods_by_account.get(account_id, (None, None))
+        if _within_period(
+            _order_timestamp(order),
+            period_start=period_start,
+            period_end=period_end or None,
+        ):
+            orders_by_account[account_id].append(order)
 
     for account_id, (snapshot, previous) in latest_by_account.items():
         account_orders = orders_by_account.get(account_id, [])
@@ -152,12 +186,14 @@ def _account_rows(
             "FEES_NOT_REPORTED",
         ]
         baseline_equity: float | None = None
-        net_pnl = snapshot.performance.period_change
-        if net_pnl is not None:
-            baseline_equity = snapshot.total_equity - net_pnl
+        observed_equity_change = snapshot.performance.period_change
+        if observed_equity_change is not None:
+            baseline_equity = snapshot.total_equity - observed_equity_change
         elif previous is not None:
             baseline_equity = previous.total_equity
-            net_pnl = round(snapshot.total_equity - previous.total_equity, 2)
+            observed_equity_change = round(
+                snapshot.total_equity - previous.total_equity, 2
+            )
         if baseline_equity is None:
             account_limitations.append("PERFORMANCE_BASELINE_UNAVAILABLE")
 
@@ -165,9 +201,21 @@ def _account_rows(
         account_unrealized_known = True
         account_source_ids = [snapshot.id]
         account_source_times = [snapshot.as_of]
+        if previous is not None:
+            account_source_ids.insert(0, previous.id)
+            account_source_times.insert(0, previous.as_of)
+            sources.append(
+                PerformanceSourceResponse(
+                    source_id=previous.id,
+                    source_type="portfolio_snapshot",
+                    connected_financial_account_id=account_id,
+                    recorded_at=previous.as_of,
+                    data_status=previous.freshness_status,
+                )
+            )
         for order in account_orders:
             account_source_ids.append(order.paper_order_id)
-            account_source_times.append(order.reconciled_at or order.submitted_at)
+            account_source_times.append(_order_timestamp(order))
         sources.append(
             PerformanceSourceResponse(
                 source_id=snapshot.id,
@@ -183,7 +231,7 @@ def _account_rows(
                     source_id=order.paper_order_id,
                     source_type="paper_order",
                     connected_financial_account_id=account_id,
-                    recorded_at=order.reconciled_at or order.submitted_at,
+                    recorded_at=_order_timestamp(order),
                     data_status=_order_status(order),
                 )
             )
@@ -217,7 +265,7 @@ def _account_rows(
                     market_value=holding.market_value,
                     allocation_pct=holding.allocation_pct,
                     unrealized_pnl=unrealized_pnl,
-                    net_pnl=unrealized_pnl,
+                    net_pnl=None,
                     net_pnl_pct=unrealized_pnl_pct,
                     data_status=_worse_status(
                         snapshot.freshness_status, holding.data_status
@@ -256,10 +304,14 @@ def _account_rows(
                     sum(order.notional for order in account_orders), 2
                 ),
                 unrealized_pnl=account_unrealized,
-                net_pnl=net_pnl,
+                net_pnl=None,
                 net_pnl_pct=(
-                    round(net_pnl / baseline_equity * 100, 2)
-                    if net_pnl is not None and baseline_equity
+                    None
+                ),
+                observed_equity_change=observed_equity_change,
+                observed_equity_change_pct=(
+                    round(observed_equity_change / baseline_equity * 100, 2)
+                    if observed_equity_change is not None and baseline_equity
                     else None
                 ),
                 data_status=account_status,
@@ -298,6 +350,7 @@ def _strategy_rows(orders) -> tuple[list[PerformanceAttributionRowResponse], lis
             "REALIZED_PNL_REQUIRES_LOT_HISTORY",
             "CASH_FLOW_LEDGER_NOT_AVAILABLE",
             "FEES_NOT_REPORTED",
+            "NET_PNL_REQUIRES_COMPONENT_LEDGERS",
         ]
         rows.append(
             PerformanceAttributionRowResponse(
@@ -314,10 +367,7 @@ def _strategy_rows(orders) -> tuple[list[PerformanceAttributionRowResponse], lis
                 data_status=data_status,
                 attribution_status="partial",
                 source_ids=[order.paper_order_id for order in strategy_orders],
-                source_times=[
-                    order.reconciled_at or order.submitted_at
-                    for order in strategy_orders
-                ],
+                source_times=[_order_timestamp(order) for order in strategy_orders],
                 limitations=row_limitations,
             )
         )
@@ -341,7 +391,6 @@ def get_performance_attribution(
         include_sample=snapshot_store is None,
     )
     orders = list_paper_orders(platform_account_id, store=order_store)
-    audits = list_audit_events(platform_account_id, store=audit_store)
 
     grouped_snapshots: dict[str, list[PortfolioSnapshotResponse]] = defaultdict(list)
     for snapshot in snapshots:
@@ -360,19 +409,68 @@ def get_performance_attribution(
             ordered[1] if len(ordered) > 1 else None,
         )
 
+    periods_by_account = {
+        account_id: _period_for_account(snapshot, previous)
+        for account_id, (snapshot, previous) in latest_by_account.items()
+    }
     account_rows, position_rows, sources, limitations = _account_rows(
-        latest_by_account, orders
+        latest_by_account, orders, periods_by_account
     )
-    strategy_rows, strategy_limitations = _strategy_rows(orders)
+    period_orders = [
+        order
+        for order in orders
+        if order.connected_financial_account_id in periods_by_account
+        and _within_period(
+            _order_timestamp(order),
+            period_start=periods_by_account[order.connected_financial_account_id][0],
+            period_end=periods_by_account[order.connected_financial_account_id][1],
+        )
+    ]
+    strategy_rows, strategy_limitations = _strategy_rows(period_orders)
     limitations.extend(strategy_limitations)
-    limitations = _unique(limitations)
 
-    account_net_pnl = [row.net_pnl for row in account_rows]
+    period_pairs = [
+        period
+        for period in periods_by_account.values()
+        if period[0] is not None and period[1] is not None
+    ]
+    period_aligned = bool(period_pairs) and len(set(period_pairs)) == 1
+    if period_pairs and not period_aligned:
+        limitations.append("PERIOD_ALIGNMENT_UNAVAILABLE")
+    period_start = (
+        max(period[0] for period in period_pairs) if period_pairs else None
+    )
+    period_end = (
+        min(period[1] for period in period_pairs) if period_pairs else None
+    )
+    if period_start is not None and period_end is not None:
+        if _parse_timestamp(period_start) >= _parse_timestamp(period_end):
+            period_start = None
+            period_end = None
+            limitations.append("PERIOD_ALIGNMENT_UNAVAILABLE")
+
+    audits = list_audit_events(platform_account_id, store=audit_store)
+    if period_start is not None and period_end is not None:
+        audits = [
+            event
+            for event in audits
+            if _within_period(
+                event.occurred_at,
+                period_start=period_start,
+                period_end=period_end,
+            )
+        ]
+    elif latest_by_account:
+        limitations.append("AUDIT_PERIOD_FILTER_UNAVAILABLE")
+
+    observed_changes = [row.observed_equity_change for row in account_rows]
     account_unrealized = [row.unrealized_pnl for row in account_rows]
     total_equity = round(sum(row.market_value or 0 for row in account_rows), 2)
-    net_pnl = (
-        round(sum(value for value in account_net_pnl if value is not None), 2)
-        if account_net_pnl and all(value is not None for value in account_net_pnl)
+    observed_equity_change = (
+        round(sum(value for value in observed_changes if value is not None), 2)
+        if period_aligned
+        and observed_changes
+        and all(value is not None for value in observed_changes)
         else None
     )
     unrealized_pnl = (
@@ -381,7 +479,11 @@ def get_performance_attribution(
         and all(value is not None for value in account_unrealized)
         else None
     )
-    baseline_equity = total_equity - net_pnl if net_pnl is not None else None
+    baseline_equity = (
+        total_equity - observed_equity_change
+        if observed_equity_change is not None
+        else None
+    )
     freshness_status = (
         _worse_status(*(row.data_status for row in account_rows))
         if account_rows
@@ -389,17 +491,9 @@ def get_performance_attribution(
     )
     if not account_rows:
         limitations.append("PORTFOLIO_SNAPSHOT_UNAVAILABLE")
-    period_starts = [
-        snapshot.performance.period_start
-        for snapshot, _previous in latest_by_account.values()
-        if snapshot.performance.period_start
-    ]
-    period_ends = [
-        snapshot.performance.period_end or snapshot.as_of
-        for snapshot, _previous in latest_by_account.values()
-    ]
-    period_start = min(period_starts) if period_starts else None
-    period_end = max(period_ends) if period_ends else None
+    if observed_equity_change is None and account_rows:
+        limitations.append("OBSERVED_EQUITY_CHANGE_UNAVAILABLE")
+    limitations.append("NET_PNL_REQUIRES_COMPONENT_LEDGERS")
     coverage = _audit_coverage(audits)
     limitations.extend(
         f"AUDIT_{event_type.upper().replace(' ', '_')}_NOT_RECORDED"
@@ -417,10 +511,14 @@ def get_performance_attribution(
         unrealized_pnl=unrealized_pnl,
         cash_flows=None,
         fees=None,
-        net_pnl=net_pnl,
+        net_pnl=None,
         net_pnl_pct=(
-            round(net_pnl / baseline_equity * 100, 2)
-            if net_pnl is not None and baseline_equity
+            None
+        ),
+        observed_equity_change=observed_equity_change,
+        observed_equity_change_pct=(
+            round(observed_equity_change / baseline_equity * 100, 2)
+            if observed_equity_change is not None and baseline_equity
             else None
         ),
         freshness_status=freshness_status,  # type: ignore[arg-type]

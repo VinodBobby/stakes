@@ -34,7 +34,7 @@ def _snapshot(
         total_equity=equity,
         cash_balance=equity - 60,
         positions=[PortfolioPosition("AAPL", 1, 60, 50)],
-        as_of=datetime(2026, 8, 20, 14, 0, tzinfo=UTC),
+        as_of=datetime(2026, 8, 20, 14, 5, tzinfo=UTC),
         period_baseline_equity=baseline_equity,
         period_start="2026-08-19T14:00:00Z" if baseline_equity else None,
     )
@@ -109,6 +109,14 @@ class PerformanceAttributionTests(unittest.TestCase):
         orders = PaperOrderStore()
         orders.upsert(_order("cfa-paper-lab", "order-a"))
         orders.upsert(_order("cfa-etf-paper", "order-b"))
+        orders.upsert(
+            _order("cfa-paper-lab", "order-old").model_copy(
+                update={
+                    "submitted_at": "2026-08-01T14:00:00Z",
+                    "reconciled_at": "2026-08-01T14:01:00Z",
+                }
+            )
+        )
         audits = MemoryAuditEventStore()
         for action, object_id in [
             ("paper_order.approved", "order-a"),
@@ -136,7 +144,8 @@ class PerformanceAttributionTests(unittest.TestCase):
         )
 
         self.assertEqual(result.total_equity, 300)
-        self.assertEqual(result.net_pnl, 20)
+        self.assertIsNone(result.net_pnl)
+        self.assertEqual(result.observed_equity_change, 20)
         self.assertEqual(len(result.account_attributions), 2)
         self.assertEqual(
             {row.connected_financial_account_id for row in result.account_attributions},
@@ -148,9 +157,24 @@ class PerformanceAttributionTests(unittest.TestCase):
             ["cfa-etf-paper", "cfa-paper-lab"],
         )
         self.assertEqual(result.strategy_attributions[0].activity_count, 2)
+        self.assertEqual(result.account_attributions[0].activity_count, 1)
         self.assertEqual(result.audit_coverage.approval_count, 1)
         self.assertEqual(result.audit_coverage.fill_count, 1)
         self.assertEqual(result.audit_coverage.override_count, 1)
+        self.assertEqual(
+            {source.source_type for source in result.source_data},
+            {"portfolio_snapshot", "paper_order"},
+        )
+        self.assertEqual(
+            len(
+                [
+                    source
+                    for source in result.source_data
+                    if source.source_type == "portfolio_snapshot"
+                ]
+            ),
+            2,
+        )
         self.assertIn("ps-", result.position_attributions[0].source_ids[0])
 
     def test_reports_missing_baseline_and_unavailable_cost_data(self) -> None:

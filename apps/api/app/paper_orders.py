@@ -358,6 +358,7 @@ def submit_paper_order(
     platform_account_id: str,
     strategy_id: str,
     request: PaperOrderApprovalRequest,
+    actor_user_id: str,
     connected_financial_account_id: str | None = None,
     preview_builder: PreviewBuilder | None = None,
     store: PaperOrderRepository | None = None,
@@ -414,6 +415,7 @@ def submit_paper_order(
         notional=preview.estimated_notional,
     )
 
+    approved_at = _timestamp()
     order = PaperOrderResponse(
         paper_order_id=f"po-{preview.preview_id}",
         client_order_id=client_order_id,
@@ -438,28 +440,39 @@ def submit_paper_order(
         gate_summary=preview.gates,
         approval=PaperOrderApprovalResponse(
             approval_id=f"appr-{preview.preview_id}",
-            approver_user_id=request.approver_user_id,
-            approved_at=request.approved_at,
+            approver_user_id=actor_user_id,
+            approved_at=approved_at,
         ),
         provider_request_metadata=[metadata],
         submitted_at=record.submitted_at,
         reconciled_at=None,
     )
     active_store.upsert(order)
+    risk_reason_codes = [
+        reason_code
+        for gate in preview.gates
+        if gate.gate == "risk"
+        for reason_code in gate.reason_codes
+    ]
+    risk_was_overridden = "RISK_OVERRIDE_ACTIVE" in risk_reason_codes
     record_audit_event(
         platform_account_id=platform_account_id,
         actor_type="user",
-        actor_id=request.approver_user_id,
+        actor_id=actor_user_id,
         action="paper_order.approved",
         object_type="paper_order",
         object_id=order.paper_order_id,
-        reason_codes=["PAPER_ORDER_APPROVED", "RISK_CHECK_PASSED"],
-        occurred_at=request.approved_at,
+        reason_codes=[
+            "PAPER_ORDER_APPROVED",
+            "RISK_LIMIT_OVERRIDDEN" if risk_was_overridden else "RISK_CHECK_PASSED",
+            *risk_reason_codes,
+        ],
+        occurred_at=approved_at,
     )
     record_audit_event(
         platform_account_id=platform_account_id,
         actor_type="user",
-        actor_id=request.approver_user_id,
+        actor_id=actor_user_id,
         action="paper_order.submitted",
         object_type="paper_order",
         object_id=order.paper_order_id,
@@ -497,13 +510,7 @@ def reconcile_paper_order(
         }
     )
     active_store.upsert(updated)
-    reconciliation_outcome = (
-        "succeeded"
-        if updated.status in {"filled", "partially_filled"}
-        else "failed"
-        if updated.status == "rejected"
-        else "blocked"
-    )
+    reconciliation_outcome = "failed" if updated.status == "rejected" else "succeeded"
     record_audit_event(
         platform_account_id=platform_account_id,
         action="paper_order.reconciled",

@@ -1357,6 +1357,8 @@ class PerformanceAttributionRowResponse(BaseModel):
     fees: float | None = None
     net_pnl: float | None = None
     net_pnl_pct: float | None = None
+    observed_equity_change: float | None = None
+    observed_equity_change_pct: float | None = None
     data_status: Literal["fresh", "stale", "incomplete", "missing"]
     attribution_status: Literal["complete", "partial", "unavailable"]
     source_ids: list[str] = Field(default_factory=list)
@@ -1390,6 +1392,8 @@ class PerformanceAttributionResponse(BaseModel):
     fees: float | None = None
     net_pnl: float | None = None
     net_pnl_pct: float | None = None
+    observed_equity_change: float | None = None
+    observed_equity_change_pct: float | None = None
     freshness_status: Literal["fresh", "stale", "incomplete", "missing"]
     attribution_status: Literal["complete", "partial", "unavailable"]
     account_attributions: list[PerformanceAttributionRowResponse]

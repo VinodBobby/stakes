@@ -5873,6 +5873,12 @@ function UnifiedStockTradeDesk({
             <>
               <div className="summary-grid trade-desk-metrics">
                 <Metric
+                  label="Observed equity change"
+                  value={formatNullableCurrency(
+                    performanceAttribution.observedEquityChange,
+                  )}
+                />
+                <Metric
                   label="Net P&L"
                   value={formatNullableCurrency(performanceAttribution.netPnl)}
                 />
@@ -5896,7 +5902,7 @@ function UnifiedStockTradeDesk({
               <div className="table trade-desk-order-table">
                 <div className="table-row table-head">
                   <span>Account</span>
-                  <span>Net P&L</span>
+                  <span>Observed change</span>
                   <span>Unrealized</span>
                   <span>Activity</span>
                   <span>Sources</span>
@@ -5904,7 +5910,9 @@ function UnifiedStockTradeDesk({
                 {performanceAttribution.accountAttributions.map((row) => (
                   <div className="table-row" key={row.id}>
                     <span>{row.label}</span>
-                    <span>{formatNullableCurrency(row.netPnl)}</span>
+                    <span>
+                      {formatNullableCurrency(row.observedEquityChange)}
+                    </span>
                     <span>{formatNullableCurrency(row.unrealizedPnl)}</span>
                     <span>
                       {row.activityCount} · {formatCurrency(row.activityNotional)}
@@ -5917,16 +5925,22 @@ function UnifiedStockTradeDesk({
                 <div className="table-row table-head">
                   <span>Strategy</span>
                   <span>Accounts</span>
+                  <span>Observed change</span>
                   <span>Orders</span>
                   <span>Notional</span>
+                  <span>Attribution</span>
                   <span>Limitations</span>
                 </div>
                 {performanceAttribution.strategyAttributions.map((row) => (
                   <div className="table-row" key={row.id}>
                     <span>{row.label}</span>
                     <span>{row.connectedFinancialAccountIds.join(", ")}</span>
+                    <span>
+                      {formatNullableCurrency(row.observedEquityChange)}
+                    </span>
                     <span>{row.activityCount}</span>
                     <span>{formatCurrency(row.activityNotional)}</span>
+                    <span>{row.attributionStatus}</span>
                     <span>{row.limitations.join(", ")}</span>
                   </div>
                 ))}
