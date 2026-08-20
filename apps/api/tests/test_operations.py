@@ -128,7 +128,10 @@ class OperationsTests(unittest.TestCase):
             }
         )
 
-        with patch("app.operations.get_current_portfolio", return_value=portfolio):
+        with (
+            patch("app.operations.get_current_portfolio", return_value=portfolio),
+            patch("app.operations.list_portfolio_snapshots", return_value=[]),
+        ):
             checks = list_risk_checks(self.account_id)
 
         portfolio_check = checks[0]

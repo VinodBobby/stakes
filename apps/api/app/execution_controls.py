@@ -225,6 +225,16 @@ def _refresh_reconciliation_snapshot(
 ):
     connected_account_id = connected_account.id
     snapshot_store = default_portfolio_snapshot_store()
+    existing = snapshot_store.get_snapshot(
+        platform_account_id,
+        connected_account_id,
+    )
+    if existing is not None and (
+        existing.freshness_status != "fresh"
+        or existing.reconciliation_status != "reconciled"
+        or existing.sync_status != "succeeded"
+    ):
+        return existing
     if settings.auth_mode == "local":
         return refresh_alpaca_portfolio(
             platform_account_id,
