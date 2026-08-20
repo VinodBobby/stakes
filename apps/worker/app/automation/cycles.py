@@ -52,7 +52,7 @@ class MemoryAutomationCycleStore:
         result: dict[str, Any] | None,
     ) -> None:
         cycle = self._cycle(envelope)
-        if cycle is None:
+        if cycle is None or cycle.get("status") not in {"queued", "running"}:
             return
         decision = result.get("decision") if result else None
         action = result.get("action") if result else None
@@ -80,7 +80,7 @@ class MemoryAutomationCycleStore:
         final: bool,
     ) -> None:
         cycle = self._cycle(envelope)
-        if cycle is None:
+        if cycle is None or cycle.get("status") not in {"queued", "running"}:
             return
         cycle["status"] = "failed" if final else "queued"
         cycle["attempt"] = attempts
@@ -154,6 +154,7 @@ class PostgresAutomationCycleStore:
                         completed_at = now(),
                         updated_at = now()
                     where id = %s
+                      and status in ('queued', 'running')
                     """,
                     (
                         cycle_status,
@@ -192,6 +193,7 @@ class PostgresAutomationCycleStore:
                         completed_at = case when %s then now() else null end,
                         updated_at = now()
                     where id = %s
+                      and status in ('queued', 'running')
                     """,
                     (
                         "failed" if final else "queued",

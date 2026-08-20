@@ -29,6 +29,18 @@ class AutomationExecutionTests(unittest.TestCase):
 
         self.assertEqual(store.cycles["cycle-1"]["status"], "failed")
 
+    def test_terminal_cycle_cannot_be_completed_or_failed(self) -> None:
+        store = MemoryAutomationCycleStore()
+        store.seed("cycle-1", status="skipped", result={"status": "skipped"})
+        envelope = _envelope()
+        envelope.payload["automation_cycle_id"] = "cycle-1"
+
+        store.complete(envelope, {"status": "completed"})
+        store.fail(envelope, RuntimeError("late failure"), attempts=4, final=True)
+
+        self.assertEqual(store.cycles["cycle-1"]["status"], "skipped")
+        self.assertEqual(store.cycles["cycle-1"]["result"], {"status": "skipped"})
+
     def test_evaluates_fresh_account_data_into_paper_buy_action(self) -> None:
         result = evaluate_paper_cycle(
             _envelope(),

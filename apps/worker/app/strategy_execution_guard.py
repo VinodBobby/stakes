@@ -123,27 +123,30 @@ def _ensure_current_risk_limits(
     connected_financial_account_id: object,
     policy: object,
     deployment_config: object,
+    *,
+    risk_policy: Mapping[str, object] | None = None,
 ) -> None:
     if (
         not isinstance(connected_financial_account_id, str)
         or not connected_financial_account_id
     ):
         raise StrategyExecutionBlockedError("PORTFOLIO_RISK_CONTEXT_REQUIRED")
-    cursor.execute(
-        """
-        select policy
-        from risk_policy_versions
-        where platform_account_id = %s
-          and status = 'active'
-        order by version_number desc
-        limit 1
-        """,
-        (platform_account_id,),
-    )
-    row = cursor.fetchone()
-    if row is None or not isinstance(row[0], Mapping):
-        raise StrategyExecutionBlockedError("RISK_POLICY_CONTEXT_REQUIRED")
-    risk_policy = row[0]
+    if risk_policy is None:
+        cursor.execute(
+            """
+            select policy
+            from risk_policy_versions
+            where platform_account_id = %s
+              and status = 'active'
+            order by version_number desc
+            limit 1
+            """,
+            (platform_account_id,),
+        )
+        row = cursor.fetchone()
+        if row is None or not isinstance(row[0], Mapping):
+            raise StrategyExecutionBlockedError("RISK_POLICY_CONTEXT_REQUIRED")
+        risk_policy = row[0]
 
     limits: dict[str, float] = {}
     for field in (

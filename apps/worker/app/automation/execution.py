@@ -11,6 +11,10 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from app.jobs import WorkerJobEnvelope
+from app.strategy_execution_guard import (
+    StrategyExecutionBlockedError,
+    _ensure_current_risk_limits,
+)
 
 
 class PaperExecutionEngine(Protocol):
@@ -36,6 +40,7 @@ class PostgresPaperExecutionEngine:
 
         with self._connect() as connection:
             with connection.cursor() as cursor:
+                cursor.execute("set transaction isolation level serializable")
                 (
                     account_id,
                     deployment_environment,
@@ -209,12 +214,22 @@ def _load_cycle_context(
     Mapping[str, Any],
     Mapping[str, Any],
 ]:
+    strategy_id = _strategy_id_from_version_id(strategy_version_id)
+    cursor.execute(
+        "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
+        (
+            f"stakes:strategy-policy:{envelope.platform_account_id}:"
+            f"{strategy_id}",
+        ),
+    )
     cursor.execute(
         """
-        select connected_broker_account_id, environment, mode, caps
+        select strategy_version_id, connected_broker_account_id,
+               environment, status, mode, caps, deployment_config
         from automation_deployments
         where id = %s and platform_account_id = %s
         limit 1
+        for update
         """,
         (deployment_id, envelope.platform_account_id),
     )
@@ -224,34 +239,78 @@ def _load_cycle_context(
         or not isinstance(deployment_row[0], str)
         or not isinstance(deployment_row[1], str)
         or not isinstance(deployment_row[2], str)
-        or not isinstance(deployment_row[3], Mapping)
+        or not isinstance(deployment_row[3], str)
+        or not isinstance(deployment_row[4], str)
+        or not isinstance(deployment_row[5], Mapping)
+        or not isinstance(deployment_row[6], Mapping)
     ):
-        raise RuntimeError("AUTOMATION_DEPLOYMENT_ACCOUNT_REQUIRED")
-    account_id = deployment_row[0]
-    deployment_environment = deployment_row[1]
-    deployment_mode = deployment_row[2]
-    persisted_caps = deployment_row[3]
-    strategy_id = _strategy_id_from_version_id(strategy_version_id)
+        raise RuntimeError("AUTOMATION_DEPLOYMENT_AUTHORIZATION_REQUIRED")
+    (
+        deployed_version_id,
+        account_id,
+        deployment_environment,
+        deployment_status,
+        deployment_mode,
+        persisted_caps,
+        deployment_config,
+    ) = deployment_row
+    if deployed_version_id != strategy_version_id:
+        raise RuntimeError("AUTOMATION_DEPLOYMENT_STRATEGY_MISMATCH")
+    if deployment_environment != "paper":
+        raise RuntimeError("PAPER_EXECUTION_REQUIRED")
+    if deployment_status != "active":
+        raise RuntimeError("AUTOMATION_DEPLOYMENT_NOT_EXECUTABLE")
     cursor.execute(
         """
-        select policy
+        select policy_version, lifecycle_status,
+               policy->>'execution_version_id', policy
         from strategy_policy_versions
         where platform_account_id = %s
           and strategy_id = %s
-          and strategy_version_id = %s
-          and policy_version = %s
+        order by policy_version desc
         limit 1
+        for update
         """,
         (
             envelope.platform_account_id,
             strategy_id,
-            strategy_version_id,
-            policy_version,
         ),
     )
     policy_row = cursor.fetchone()
-    if policy_row is None or not isinstance(policy_row[0], Mapping):
-        raise RuntimeError("STRATEGY_POLICY_CONTEXT_REQUIRED")
+    if (
+        policy_row is None
+        or policy_row[0] != policy_version
+        or policy_row[1] not in {"approved", "pilot", "active"}
+        or policy_row[2] != strategy_version_id
+        or not isinstance(policy_row[3], Mapping)
+    ):
+        raise RuntimeError("STRATEGY_POLICY_CONTEXT_NOT_EXECUTABLE")
+    policy = policy_row[3]
+    if deployment_mode == "automatic":
+        cursor.execute(
+            """
+            select policy
+            from risk_policy_versions
+            where platform_account_id = %s
+              and status = 'active'
+            order by version_number desc
+            limit 1
+            for update
+            """,
+            (envelope.platform_account_id,),
+        )
+        risk_policy_row = cursor.fetchone()
+        if risk_policy_row is None or not isinstance(risk_policy_row[0], Mapping):
+            raise StrategyExecutionBlockedError("RISK_POLICY_CONTEXT_REQUIRED")
+        _ensure_current_risk_limits(
+            cursor,
+            envelope.platform_account_id,
+            strategy_id,
+            account_id,
+            policy,
+            deployment_config,
+            risk_policy=risk_policy_row[0],
+        )
     cursor.execute(
         """
         select snapshot_payload, as_of
@@ -273,7 +332,7 @@ def _load_cycle_context(
         deployment_environment,
         deployment_mode,
         persisted_caps,
-        policy_row[0],
+        policy,
         snapshot,
     )
 
