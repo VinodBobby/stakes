@@ -5,6 +5,7 @@ import time
 import redis
 
 from app.automation.cycles import PostgresAutomationCycleStore
+from app.automation.execution import PostgresPaperExecutionEngine
 from app.automation.scheduler import (
     AutomationScheduler,
     PostgresAutomationDeploymentRepository,
@@ -37,7 +38,12 @@ def main() -> None:
     consumer = RedisQueueConsumer(
         client=client,
         queues=supported_queue_names(),
-        handlers=default_job_handlers(logger),
+        handlers=default_job_handlers(
+            logger,
+            paper_execution_engine=PostgresPaperExecutionEngine(
+                settings.database_url,
+            ),
+        ),
         poll_timeout_seconds=settings.worker_poll_timeout_seconds,
         worker_id=settings.worker_id,
         max_attempts=settings.worker_max_attempts,

@@ -49,6 +49,14 @@ class AutomationDeploymentRepository(Protocol):
 
     def record_tick_enqueued(self, tick: AutomationTick) -> None: ...
 
+    def record_tick_published(self, tick: AutomationTick) -> None: ...
+
+    def record_tick_enqueue_failed(
+        self,
+        tick: AutomationTick,
+        error: Exception,
+    ) -> None: ...
+
     def record_tick_blocked(
         self,
         deployment: AutomationDeploymentRecord,
@@ -82,6 +90,7 @@ class MemoryAutomationDeploymentRepository:
         self.blocked_events: list[dict[str, object]] = []
         self.skipped_events: list[dict[str, object]] = []
         self.cycles: dict[str, dict[str, object]] = {}
+        self.published_event_ids: set[str] = set()
 
     def list_due_deployments(
         self,
@@ -94,25 +103,38 @@ class MemoryAutomationDeploymentRepository:
         ]
 
     def tick_was_enqueued(self, event_id: str) -> bool:
-        return event_id in self.events
+        return event_id in self.published_event_ids
 
     def record_tick_enqueued(self, tick: AutomationTick) -> None:
         self.events[tick.event_id] = tick
-        self.cycles.setdefault(
+        cycle = _cycle_record(
             tick.cycle_id,
-            _cycle_record(
-                tick.cycle_id,
-                tick.platform_account_id,
-                tick.automation_deployment_id,
-                tick.job_payload["payload"],
-                status="queued",
-                decision={"status": "eligible", "reason_codes": []},
-                action={
-                    "status": "queued",
-                    "type": "paper_execution",
-                },
-            ),
+            tick.platform_account_id,
+            tick.automation_deployment_id,
+            tick.job_payload["payload"],
+            status="queued",
+            decision={"status": "eligible", "reason_codes": []},
+            action={"status": "queued", "type": "paper_execution"},
         )
+        existing = self.cycles.get(tick.cycle_id)
+        if existing is None or existing["status"] in {"queued", "skipped", "failed"}:
+            self.cycles[tick.cycle_id] = cycle
+
+    def record_tick_published(self, tick: AutomationTick) -> None:
+        self.published_event_ids.add(tick.event_id)
+
+    def record_tick_enqueue_failed(
+        self,
+        tick: AutomationTick,
+        error: Exception,
+    ) -> None:
+        cycle = self.cycles.get(tick.cycle_id)
+        if cycle is not None:
+            cycle["status"] = "queued"
+            cycle["result"] = {
+                "status": "enqueue_retry_pending",
+                "error": str(error),
+            }
 
     def strategy_execution_allowed(
         self,
@@ -238,6 +260,8 @@ class PostgresAutomationDeploymentRepository:
                     select 1
                     from automation_events
                     where id = %s
+                      and event_type = 'automation_tick_enqueued'
+                      and coalesce(payload->>'published', 'false') = 'true'
                     limit 1
                     """,
                     (event_id,),
@@ -280,7 +304,48 @@ class PostgresAutomationDeploymentRepository:
                         tick.automation_deployment_id,
                         "automation_tick_enqueued",
                         "info",
-                        Jsonb(tick.event_payload),
+                        Jsonb({**tick.event_payload, "published": False}),
+                    ),
+                )
+
+    def record_tick_published(self, tick: AutomationTick) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update automation_events
+                    set payload = payload || jsonb_build_object(
+                      'published', true,
+                      'published_at', now()
+                    )
+                    where id = %s
+                    """,
+                    (tick.event_id,),
+                )
+
+    def record_tick_enqueue_failed(
+        self,
+        tick: AutomationTick,
+        error: Exception,
+    ) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update automation_cycles
+                    set status = 'queued',
+                        result = %s,
+                        updated_at = now()
+                    where id = %s
+                    """,
+                    (
+                        Jsonb(
+                            {
+                                "status": "enqueue_retry_pending",
+                                "error": str(error),
+                            }
+                        ),
+                        tick.cycle_id,
                     ),
                 )
 
@@ -463,11 +528,16 @@ class AutomationScheduler:
             if self.repository.tick_was_enqueued(tick.event_id):
                 continue
 
-            self.queue_client.rpush(
-                tick.queue_name,
-                json.dumps(tick.job_payload, sort_keys=True),
-            )
             self.repository.record_tick_enqueued(tick)
+            try:
+                self.queue_client.rpush(
+                    tick.queue_name,
+                    json.dumps(tick.job_payload, sort_keys=True),
+                )
+                self.repository.record_tick_published(tick)
+            except Exception as error:
+                self.repository.record_tick_enqueue_failed(tick, error)
+                continue
             enqueued += 1
         return enqueued
 
@@ -676,7 +746,15 @@ def _insert_cycle(
           %s, %s, %s, %s, %s, %s, %s, %s,
           case when %s = 'skipped' then now() else null end
         )
-        on conflict (id) do nothing
+        on conflict (id) do update
+        set status = excluded.status,
+            input_snapshot = excluded.input_snapshot,
+            decision = excluded.decision,
+            action = excluded.action,
+            result = excluded.result,
+            completed_at = excluded.completed_at,
+            updated_at = now()
+        where automation_cycles.status in ('queued', 'skipped', 'failed')
         """,
         (
             tick.cycle_id,

@@ -151,6 +151,40 @@ class AutomationSchedulerTests(unittest.TestCase):
 
         self.assertEqual(tick.event_payload["tick_window"], "weekly-rebalance:2026-W22")
 
+    def test_queue_failure_leaves_cycle_retryable_before_next_publish(self) -> None:
+        repository = MemoryAutomationDeploymentRepository([_deployment()])
+        queue = FailingOnceRedisPushClient()
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
+        self.assertEqual(
+            next(iter(repository.cycles.values()))["result"]["status"],
+            "enqueue_retry_pending",
+        )
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+        self.assertEqual(len(queue.items), 1)
+
+    def test_eligible_cycle_replaces_previous_policy_block(self) -> None:
+        deployment = _deployment(
+            deployment_config={
+                "strategy_lifecycle": "paused",
+                "strategy_execution_version_id": "strat-aapl-cash-v1",
+                "strategy_policy_version": 1,
+            }
+        )
+        repository = MemoryAutomationDeploymentRepository([deployment])
+        queue = FakeRedisPushClient()
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
+        deployment.deployment_config["strategy_lifecycle"] = "approved"
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+
+        cycle = next(iter(repository.cycles.values()))
+        self.assertEqual(cycle["status"], "queued")
+        self.assertEqual(cycle["decision"]["status"], "eligible")
+        self.assertEqual(cycle["action"]["status"], "queued")
+
 
 class FakeRedisPushClient:
     def __init__(self) -> None:
@@ -159,6 +193,18 @@ class FakeRedisPushClient:
     def rpush(self, name: str, value: str) -> int:
         self.items.append((name, value))
         return len(self.items)
+
+
+class FailingOnceRedisPushClient(FakeRedisPushClient):
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = False
+
+    def rpush(self, name: str, value: str) -> int:
+        if not self.failed:
+            self.failed = True
+            raise RuntimeError("redis unavailable")
+        return super().rpush(name, value)
 
 
 def _deployment(

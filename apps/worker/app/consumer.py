@@ -10,6 +10,7 @@ from typing import Any, Protocol
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from app.automation.cycles import AutomationCycleStore
+from app.automation.execution import PaperExecutionEngine
 from app.job_store import WorkerJobStore
 from app.jobs import (
     JobName,
@@ -322,7 +323,11 @@ class RedisQueueConsumer:
         self.strategy_execution_guard.ensure_allowed(envelope)
 
 
-def default_job_handlers(logger: logging.Logger) -> dict[JobName, JobHandler]:
+def default_job_handlers(
+    logger: logging.Logger,
+    *,
+    paper_execution_engine: PaperExecutionEngine | None = None,
+) -> dict[JobName, JobHandler]:
     def handle(envelope: WorkerJobEnvelope) -> dict[str, Any] | None:
         logger.info(
             "accepted worker job job_id=%s job_name=%s trace_id=%s",
@@ -355,7 +360,11 @@ def default_job_handlers(logger: logging.Logger) -> dict[JobName, JobHandler]:
         "data_ingestion": handle,
         "notification": handle,
         "optimization": handle,
-        "paper_execution": handle,
+        "paper_execution": (
+            paper_execution_engine.execute
+            if paper_execution_engine is not None
+            else handle
+        ),
         "reconciliation": handle,
         "strategy_validation": handle_strategy_validation,
     }

@@ -51,8 +51,21 @@ class MemoryAutomationCycleStore:
         cycle = self._cycle(envelope)
         if cycle is None:
             return
-        cycle["status"] = "completed"
-        cycle["result"] = result or {"status": "completed"}
+        decision = result.get("decision") if result else None
+        action = result.get("action") if result else None
+        persisted_result = result.get("result", result) if result else None
+        if isinstance(decision, dict):
+            cycle["decision"] = decision
+        if isinstance(action, dict):
+            cycle["action"] = action
+        persisted_result = persisted_result or {"status": "completed"}
+        cycle["status"] = (
+            "skipped"
+            if isinstance(persisted_result, dict)
+            and persisted_result.get("status") == "skipped"
+            else "completed"
+        )
+        cycle["result"] = persisted_result
         cycle["completed_at"] = _timestamp()
 
     def fail(
@@ -114,18 +127,36 @@ class PostgresAutomationCycleStore:
         cycle_id = _cycle_id(envelope)
         if cycle_id is None:
             return
+        decision = result.get("decision") if result else None
+        action = result.get("action") if result else None
+        persisted_result = result.get("result", result) if result else None
+        persisted_result = persisted_result or {"status": "completed"}
+        cycle_status = (
+            "skipped"
+            if isinstance(persisted_result, dict)
+            and persisted_result.get("status") == "skipped"
+            else "completed"
+        )
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
                     update automation_cycles
-                    set status = 'completed',
+                    set status = %s,
+                        decision = coalesce(%s, decision),
+                        action = coalesce(%s, action),
                         result = %s,
                         completed_at = now(),
                         updated_at = now()
                     where id = %s
                     """,
-                    (Jsonb(result or {"status": "completed"}), cycle_id),
+                    (
+                        cycle_status,
+                        Jsonb(decision) if isinstance(decision, dict) else None,
+                        Jsonb(action) if isinstance(action, dict) else None,
+                        Jsonb(persisted_result),
+                        cycle_id,
+                    ),
                 )
 
     def fail(
