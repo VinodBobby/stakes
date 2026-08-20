@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import HTTPException
 
 from app.auth import get_current_auth_context
@@ -14,6 +16,7 @@ from app.supabase_profiles import (
     list_accessible_platform_accounts,
     list_account_membership_profiles,
     resolve_or_create_profile,
+    update_platform_account_kill_switch,
 )
 
 PLATFORM_ACCOUNTS = [
@@ -50,6 +53,8 @@ PLATFORM_ACCOUNTS = [
         kill_switch="armed",
     ),
 ]
+
+_KILL_SWITCH_OVERRIDES: dict[str, Literal["inactive", "armed"]] = {}
 
 USER_PROFILES = [
     UserProfileResponse(
@@ -172,13 +177,25 @@ def set_active_platform_account(platform_account_id: str) -> MeResponse:
 def list_platform_accounts() -> list[PlatformAccountResponse]:
     auth_context = get_current_auth_context()
     if settings.auth_mode == "supabase" and auth_context is not None:
-        return list_accessible_platform_accounts(auth_context)
+        accounts = list_accessible_platform_accounts(auth_context)
+    else:
+        profile = current_user_profile()
+        accounts = [
+            account
+            for account in PLATFORM_ACCOUNTS
+            if account.id in profile.accessible_platform_account_ids
+        ]
 
-    profile = current_user_profile()
     return [
-        account
-        for account in PLATFORM_ACCOUNTS
-        if account.id in profile.accessible_platform_account_ids
+        account.model_copy(
+            update={
+                "kill_switch": _KILL_SWITCH_OVERRIDES.get(
+                    account.id,
+                    account.kill_switch,
+                )
+            }
+        )
+        for account in accounts
     ]
 
 
@@ -187,6 +204,23 @@ def get_platform_account(platform_account_id: str) -> PlatformAccountResponse:
         if account.id == platform_account_id:
             return account
     raise HTTPException(status_code=404, detail="PLATFORM_ACCOUNT_NOT_FOUND")
+
+
+def set_platform_account_kill_switch(
+    platform_account_id: str,
+    *,
+    armed: bool,
+) -> PlatformAccountResponse:
+    get_platform_account(platform_account_id)
+    if settings.auth_mode == "supabase" and get_current_auth_context() is not None:
+        update_platform_account_kill_switch(platform_account_id, armed=armed)
+        return get_platform_account(platform_account_id)
+    _KILL_SWITCH_OVERRIDES[platform_account_id] = "armed" if armed else "inactive"
+    return get_platform_account(platform_account_id)
+
+
+def reset_platform_account_kill_switch_overrides() -> None:
+    _KILL_SWITCH_OVERRIDES.clear()
 
 
 def list_platform_account_users(platform_account_id: str) -> list[UserProfileResponse]:

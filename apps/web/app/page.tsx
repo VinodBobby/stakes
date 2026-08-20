@@ -18,6 +18,9 @@ import type {
   BrokerProvider,
   ConnectedFinancialAccountKind,
   Decision,
+  EmergencyStopRequest,
+  ExecutionControls,
+  ManualPaperOrderRequest,
   JobStatus,
   PaperOrder,
   PriceHistory,
@@ -463,6 +466,10 @@ type AuditEvent = {
     | "confidence.changed"
     | "order_preview.created"
     | "paper_order.submitted"
+    | "paper_order.cancelled"
+    | "paper_order.replaced"
+    | "execution.emergency_stop_armed"
+    | "execution.emergency_stop_released"
     | "alpaca.request_recorded"
     | "broker_fallback.used"
     | "prediction_market.position_sync_blocked"
@@ -484,6 +491,7 @@ type AuditEvent = {
     | "confidence"
     | "order_preview"
     | "paper_order"
+    | "execution_control"
     | "alpaca_request"
     | "broker_fallback_policy"
     | "prediction_market_position_sync"
@@ -498,6 +506,7 @@ type AuditEvent = {
   objectId: string;
   outcome: "succeeded" | "blocked" | "failed";
   reasonCodes: string[];
+  reason?: string | null;
   requestId?: string;
   occurredAt: string;
 };
@@ -2806,6 +2815,7 @@ function auditEventFromApi(event: ApiAuditEvent): AuditEvent {
     objectId: event.objectId,
     outcome: event.outcome,
     reasonCodes: event.reasonCodes,
+    reason: event.reason,
     requestId: event.requestMetadata?.requestId,
     occurredAt: event.occurredAt,
   };
@@ -2980,6 +2990,8 @@ export default function Home() {
   const [accountAuditEventsState, setAccountAuditEventsState] = useState<
     AuditEvent[]
   >([]);
+  const [accountExecutionControlsState, setAccountExecutionControlsState] =
+    useState<ExecutionControls | null>(null);
   const [isAccountDataLoading, setIsAccountDataLoading] = useState(true);
   const [dataError, setDataError] = useState("");
   const [profileType, setProfileType] = useState<ProfileType>("admin");
@@ -3054,6 +3066,9 @@ export default function Home() {
       const tradeCallsRequest = stakesApi
         .tradeCalls(accountId, token)
         .catch(() => [] as TradeCall[]);
+      const executionControlsRequest = stakesApi
+        .executionControls(accountId, token)
+        .catch(() => null);
       const [
         account,
         users,
@@ -3088,6 +3103,7 @@ export default function Home() {
         retentionPolicy,
         paperOrderRows,
         auditRows,
+        executionControls,
       ] = await Promise.all([
         stakesApi.platformAccount(accountId, token),
         stakesApi.platformAccountUsers(accountId, token),
@@ -3126,6 +3142,7 @@ export default function Home() {
         stakesApi.retentionPolicy(accountId, token),
         stakesApi.paperOrders(accountId, token),
         stakesApi.auditEvents(accountId, token),
+        executionControlsRequest,
       ]);
 
       setActiveAccountState(account);
@@ -3188,6 +3205,7 @@ export default function Home() {
       setAccountSupportedStrategySymbolsState(supportedStrategySymbols);
       setAccountRetentionPolicyState(retentionPolicy);
       setAccountAuditEventsState(auditRows.map(auditEventFromApi));
+      setAccountExecutionControlsState(executionControls);
     } catch (error) {
       setDataError(
         error instanceof Error ? error.message : "Unable to load account data.",
@@ -3229,8 +3247,41 @@ export default function Home() {
       setAccountSettingsState(null);
       setAccountRetentionPolicyState(null);
       setAccountAuditEventsState([]);
+      setAccountExecutionControlsState(null);
     } finally {
       setIsAccountDataLoading(false);
+    }
+  }
+
+  async function handleManualPaperOrder(request: ManualPaperOrderRequest) {
+    if (!activeAccountState) return;
+    try {
+      await stakesApi.manualPaperOrder(
+        activeAccountState.id,
+        request,
+        sessionToken,
+      );
+      await loadAccountResources(activeAccountState.id, sessionToken);
+    } catch (error) {
+      setDataError(
+        error instanceof Error ? error.message : "Manual paper action failed.",
+      );
+    }
+  }
+
+  async function handleEmergencyStop(request: EmergencyStopRequest) {
+    if (!activeAccountState) return;
+    try {
+      await stakesApi.updateEmergencyStop(
+        activeAccountState.id,
+        request,
+        sessionToken,
+      );
+      await loadAccountResources(activeAccountState.id, sessionToken);
+    } catch (error) {
+      setDataError(
+        error instanceof Error ? error.message : "Emergency stop update failed.",
+      );
     }
   }
 
@@ -4834,6 +4885,9 @@ export default function Home() {
                 <ExecutionManagementScreen
                   connectedAccount={accountConnectedAccounts[0]}
                   deployments={accountDeployments}
+                  executionControls={accountExecutionControlsState}
+                  onEmergencyStop={handleEmergencyStop}
+                  onManualPaperOrder={handleManualPaperOrder}
                   onNavigate={handleNavigate}
                   profile={profile}
                   strategy={accountStrategies[0]}
@@ -10795,14 +10849,167 @@ function ExecutionPreflightPanel({
   );
 }
 
+function ExecutionControlsPanel({
+  connectedAccount,
+  controls,
+  onEmergencyStop,
+  onManualPaperOrder,
+}: {
+  connectedAccount?: ConnectedAccount;
+  controls: ExecutionControls | null;
+  onEmergencyStop: (request: EmergencyStopRequest) => Promise<void>;
+  onManualPaperOrder: (request: ManualPaperOrderRequest) => Promise<void>;
+}) {
+  const [symbol, setSymbol] = useState("AAPL");
+  const [side, setSide] = useState<"buy" | "sell">("buy");
+  const [notional, setNotional] = useState("1000");
+  const [reason, setReason] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [stopReason, setStopReason] = useState("");
+  const [stopConfirmed, setStopConfirmed] = useState(false);
+  const [message, setMessage] = useState("");
+
+  if (!controls) {
+    return (
+      <section className="surface">
+        <div className="panel-heading">
+          <h3>Execution controls</h3>
+          <StatusChip label="unavailable" tone="warn" />
+        </div>
+        <p>Execution controls could not be loaded for this account.</p>
+      </section>
+    );
+  }
+
+  const reconciliation = controls.reconciliation;
+  const stopArmed = controls.killSwitch === "armed";
+
+  async function submitManualAction(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!confirmed || !reason.trim()) return;
+    await onManualPaperOrder({
+      environment: "paper",
+      connectedFinancialAccountId: connectedAccount?.id ?? "cfa-paper-lab",
+      symbol,
+      side,
+      notional: Number(notional),
+      reason: reason.trim(),
+      confirmed: true,
+      idempotencyKey: `manual-ui-${Date.now()}`,
+    });
+    setMessage("Paper action submitted and recorded in the audit history.");
+    setConfirmed(false);
+  }
+
+  async function updateStop() {
+    if (!stopConfirmed || !stopReason.trim()) return;
+    await onEmergencyStop({
+      armed: !stopArmed,
+      reason: stopReason.trim(),
+      confirmed: true,
+    });
+    setMessage(stopArmed ? "Emergency stop released." : "Emergency stop armed.");
+    setStopConfirmed(false);
+  }
+
+  return (
+    <section className="surface">
+      <div className="panel-heading">
+        <div>
+          <h3>Execution controls</h3>
+          <p>Manual actions are paper-only and require a reason and confirmation.</p>
+        </div>
+        <StatusChip label={controls.liveExecutionLabel} tone="warn" />
+      </div>
+      <div className="summary-grid execution-mini-metrics">
+        <Metric label="Environment" value={controls.selectedEnvironment} />
+        <Metric
+          label="Automated orders"
+          value={controls.automatedOrdersEnabled ? "enabled" : "stopped"}
+        />
+        <Metric label="Emergency stop" value={controls.killSwitch} />
+        <Metric label="Reconciliation" value={reconciliation.status} />
+      </div>
+      <div className="two-column execution-grid">
+        <div>
+          <h4>Reconciliation blockers</h4>
+          {reconciliation.reasonCodes.length === 0 ? (
+            <p>Orders and positions are reconciled.</p>
+          ) : (
+            <div className="status-stack">
+              {reconciliation.reasonCodes.map((code) => (
+                <StatusChip key={code} label={code} tone="warn" />
+              ))}
+            </div>
+          )}
+          <p>
+            {reconciliation.missingOrderCount} missing, {reconciliation.staleOrderCount} stale, {reconciliation.rejectedOrderCount} rejected, {reconciliation.mismatchedOrderCount} mismatched orders.
+          </p>
+        </div>
+        <form className="form-grid" onSubmit={submitManualAction}>
+          <h4>Confirmed paper action</h4>
+          <label>
+            Symbol
+            <input value={symbol} onChange={(event) => setSymbol(event.target.value)} />
+          </label>
+          <label>
+            Side
+            <select value={side} onChange={(event) => setSide(event.target.value as "buy" | "sell")}>
+              <option value="buy">Buy</option>
+              <option value="sell">Sell</option>
+            </select>
+          </label>
+          <label>
+            Notional
+            <input min="0.01" step="0.01" type="number" value={notional} onChange={(event) => setNotional(event.target.value)} />
+          </label>
+          <label>
+            Reason
+            <textarea required value={reason} onChange={(event) => setReason(event.target.value)} />
+          </label>
+          <label>
+            <input checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} type="checkbox" />
+            I confirm this paper action.
+          </label>
+          <button disabled={!confirmed || !reason.trim() || stopArmed} type="submit">
+            Submit paper action
+          </button>
+        </form>
+      </div>
+      <div className="action-row">
+        <input
+          aria-label="Emergency stop reason"
+          placeholder="Emergency stop reason"
+          value={stopReason}
+          onChange={(event) => setStopReason(event.target.value)}
+        />
+        <label>
+          <input checked={stopConfirmed} onChange={(event) => setStopConfirmed(event.target.checked)} type="checkbox" />
+          Confirm stop change
+        </label>
+        <button className="secondary-action" disabled={!stopConfirmed || !stopReason.trim()} onClick={updateStop} type="button">
+          {stopArmed ? "Release emergency stop" : "Arm emergency stop"}
+        </button>
+      </div>
+      {message && <p>{message}</p>}
+    </section>
+  );
+}
+
 function ExecutionManagementScreen({
   connectedAccount,
+  executionControls,
+  onEmergencyStop,
+  onManualPaperOrder,
   deployments,
   onNavigate,
   profile,
   strategy,
 }: {
   connectedAccount?: ConnectedAccount;
+  executionControls: ExecutionControls | null;
+  onEmergencyStop: (request: EmergencyStopRequest) => Promise<void>;
+  onManualPaperOrder: (request: ManualPaperOrderRequest) => Promise<void>;
   deployments: Deployment[];
   onNavigate: (screen: ScreenId) => void;
   profile: UserProfile;
@@ -10984,6 +11191,13 @@ function ExecutionManagementScreen({
       <ExecutionPreflightPanel
         gates={executionGateItems}
         onNavigate={onNavigate}
+      />
+
+      <ExecutionControlsPanel
+        connectedAccount={connectedAccount}
+        controls={executionControls}
+        onEmergencyStop={onEmergencyStop}
+        onManualPaperOrder={onManualPaperOrder}
       />
 
       <TaskViewTabs
@@ -11758,6 +11972,7 @@ function AuditHealthScreen({
           {auditEvents.map((event) => (
             <span key={`${event.auditEventId}-reason`}>
               {event.auditEventId}: {event.reasonCodes.join(", ")}
+              {event.reason ? ` - ${event.reason}` : ""}
             </span>
           ))}
           <span>Raw Alpaca payloads omitted</span>

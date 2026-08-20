@@ -9,6 +9,7 @@ from app.supabase_profiles import (
     list_accessible_platform_accounts,
     list_account_membership_profiles,
     resolve_or_create_profile,
+    update_platform_account_kill_switch,
 )
 from fastapi import HTTPException
 
@@ -113,6 +114,47 @@ class SupabaseProfileTests(unittest.TestCase):
             [PLATFORM_ACCOUNTS[0].id],
         )
         self.assertEqual(accounts[0].member_count, 1)
+
+    def test_persists_kill_switch_for_worker_guard(self) -> None:
+        calls: list[dict[str, object]] = []
+
+        class ProfileClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "ProfileClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def patch(
+                self,
+                path: str,
+                *,
+                params: dict[str, str],
+                json: dict[str, str],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                calls.append(
+                    {
+                        "path": path,
+                        "params": params,
+                        "json": json,
+                        "headers": headers,
+                    }
+                )
+                return httpx.Response(
+                    204,
+                    request=httpx.Request("PATCH", "https://project-ref.supabase.co"),
+                )
+
+        with patch("app.supabase_profiles.httpx.Client", ProfileClientStub):
+            update_platform_account_kill_switch(PLATFORM_ACCOUNTS[0].id, armed=True)
+
+        self.assertEqual(calls[0]["path"], "/rest/v1/platform_accounts")
+        self.assertEqual(calls[0]["params"], {"id": f"eq.{PLATFORM_ACCOUNTS[0].id}"})
+        self.assertEqual(calls[0]["json"], {"kill_switch": "armed"})
 
     def test_lists_account_users_from_memberships(self) -> None:
         class ProfileClientStub:

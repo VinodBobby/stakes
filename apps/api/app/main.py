@@ -31,6 +31,13 @@ from app.evaluations import (
     create_evaluation_scorecard,
     get_evaluation_scorecard,
 )
+from app.execution_controls import (
+    cancel_paper_order,
+    create_manual_paper_order,
+    get_execution_controls,
+    replace_paper_order,
+    update_emergency_stop,
+)
 from app.health import build_readiness
 from app.identity import (
     current_me,
@@ -157,12 +164,17 @@ from app.schemas import (
     CreateTradeCallRequest,
     DecisionResponse,
     DeploymentResponse,
+    EmergencyStopRequest,
     EvaluationScorecardResponse,
+    ExecutionControlsResponse,
     HealthResponse,
     JobResponse,
+    ManualPaperOrderRequest,
     MeResponse,
+    PaperOrderActionRequest,
     PaperOrderApprovalRequest,
     PaperOrderPreviewResponse,
+    PaperOrderReplaceRequest,
     PaperOrderResponse,
     PlatformAccountResponse,
     PortfolioSnapshotResponse,
@@ -1872,6 +1884,83 @@ def reconcile_account_paper_order(
 
 
 @app.get(
+    "/accounts/{platform_account_id}/execution-controls",
+    response_model=ExecutionControlsResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def execution_controls(platform_account_id: str) -> ExecutionControlsResponse:
+    return get_execution_controls(platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/execution-controls/manual-orders",
+    response_model=PaperOrderResponse,
+    dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+)
+def submit_manual_paper_order(
+    platform_account_id: str,
+    request: ManualPaperOrderRequest,
+) -> PaperOrderResponse:
+    return create_manual_paper_order(
+        platform_account_id,
+        request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/cancel",
+    response_model=PaperOrderResponse,
+    dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+)
+def cancel_account_paper_order(
+    platform_account_id: str,
+    paper_order_id: str,
+    request: PaperOrderActionRequest,
+) -> PaperOrderResponse:
+    return cancel_paper_order(
+        platform_account_id,
+        paper_order_id,
+        request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/replace",
+    response_model=PaperOrderResponse,
+    dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+)
+def replace_account_paper_order(
+    platform_account_id: str,
+    paper_order_id: str,
+    request: PaperOrderReplaceRequest,
+) -> PaperOrderResponse:
+    return replace_paper_order(
+        platform_account_id,
+        paper_order_id,
+        request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.patch(
+    "/accounts/{platform_account_id}/execution-controls/emergency-stop",
+    response_model=ExecutionControlsResponse,
+    dependencies=ACCOUNT_OPERATOR_DEPENDENCIES,
+)
+def set_account_emergency_stop(
+    platform_account_id: str,
+    request: EmergencyStopRequest,
+) -> ExecutionControlsResponse:
+    return update_emergency_stop(
+        platform_account_id,
+        request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.get(
     "/accounts/{platform_account_id}/audit-events",
     response_model=list[AuditEventResponse],
     dependencies=ACCOUNT_AUDITOR_DEPENDENCIES,
@@ -1888,6 +1977,10 @@ def audit_events(
         "confidence.changed",
         "order_preview.created",
         "paper_order.submitted",
+        "paper_order.cancelled",
+        "paper_order.replaced",
+        "execution.emergency_stop_armed",
+        "execution.emergency_stop_released",
         "alpaca.request_recorded",
         "broker_fallback.used",
         "prediction_market.position_sync_blocked",
@@ -1911,6 +2004,7 @@ def audit_events(
         "confidence",
         "order_preview",
         "paper_order",
+        "execution_control",
         "alpaca_request",
         "broker_fallback_policy",
         "prediction_market_position_sync",

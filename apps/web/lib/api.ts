@@ -21,6 +21,11 @@ import type {
   CreateRobinhoodBrokerCredentialsRequest,
   CreateSchwabBrokerCredentialRequest,
   CreateAutomationDeploymentRequest,
+  EmergencyStopRequest,
+  ExecutionControls,
+  ManualPaperOrderRequest,
+  PaperOrderActionRequest,
+  PaperOrderReplaceRequest,
   RobinhoodCryptoAccountDiscoveryRequest,
   RobinhoodCryptoAccountDiscoveryResponse,
   ValidateAlpacaBrokerCredentialRequest,
@@ -1137,6 +1142,49 @@ export const stakesApi = {
     ),
   paperOrders: (accountId: string, token?: string | null) =>
     apiFetch<PaperOrder[]>(`/accounts/${accountId}/paper-orders`, { token }),
+  executionControls: (accountId: string, token?: string | null) =>
+    apiFetch<ExecutionControls>(
+      `/accounts/${accountId}/execution-controls`,
+      { token },
+    ),
+  manualPaperOrder: (
+    accountId: string,
+    body: ManualPaperOrderRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<PaperOrder>(
+      `/accounts/${accountId}/execution-controls/manual-orders`,
+      { method: "POST", token, body },
+    ),
+  cancelPaperOrder: (
+    accountId: string,
+    paperOrderId: string,
+    body: PaperOrderActionRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<PaperOrder>(
+      `/accounts/${accountId}/paper-orders/${paperOrderId}/cancel`,
+      { method: "POST", token, body },
+    ),
+  replacePaperOrder: (
+    accountId: string,
+    paperOrderId: string,
+    body: PaperOrderReplaceRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<PaperOrder>(
+      `/accounts/${accountId}/paper-orders/${paperOrderId}/replace`,
+      { method: "POST", token, body },
+    ),
+  updateEmergencyStop: (
+    accountId: string,
+    body: EmergencyStopRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<ExecutionControls>(
+      `/accounts/${accountId}/execution-controls/emergency-stop`,
+      { method: "PATCH", token, body },
+    ),
   auditEvents: (accountId: string, token?: string | null) =>
     apiFetch<AuditEvent[]>(`/accounts/${accountId}/audit-events`, { token }),
 };

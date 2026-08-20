@@ -2096,6 +2096,10 @@ class AuditEventResponse(BaseModel):
         "confidence.changed",
         "order_preview.created",
         "paper_order.submitted",
+        "paper_order.cancelled",
+        "paper_order.replaced",
+        "execution.emergency_stop_armed",
+        "execution.emergency_stop_released",
         "alpaca.request_recorded",
         "broker_fallback.used",
         "prediction_market.position_sync_blocked",
@@ -2119,6 +2123,7 @@ class AuditEventResponse(BaseModel):
         "confidence",
         "order_preview",
         "paper_order",
+        "execution_control",
         "alpaca_request",
         "broker_fallback_policy",
         "prediction_market_position_sync",
@@ -2135,6 +2140,7 @@ class AuditEventResponse(BaseModel):
     object_id: str
     outcome: Literal["succeeded", "blocked", "failed"]
     reason_codes: list[str]
+    reason: str | None = None
     request_metadata: ProviderRequestMetadataResponse | None
     idempotency_key: str
     occurred_at: str
@@ -2188,6 +2194,102 @@ class PaperOrderResponse(BaseModel):
     provider_request_metadata: list[ProviderRequestMetadataResponse]
     submitted_at: str
     reconciled_at: str | None
+    order_source: Literal["strategy_deployment", "manual_action"] = (
+        "strategy_deployment"
+    )
+    manual_action_id: str | None = None
+    manual_reason: str | None = None
+
+
+class ManualPaperOrderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: Literal["paper", "live"] = "paper"
+    connected_financial_account_id: str = Field(min_length=1)
+    symbol: str = Field(min_length=1, max_length=12)
+    side: Literal["buy", "sell"]
+    notional: float = Field(gt=0)
+    reason: str = Field(min_length=1, max_length=500)
+    confirmed: Literal[True]
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+class PaperOrderActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=500)
+    confirmed: Literal[True]
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+class PaperOrderReplaceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: str = Field(min_length=1, max_length=12)
+    side: Literal["buy", "sell"]
+    notional: float = Field(gt=0)
+    reason: str = Field(min_length=1, max_length=500)
+    confirmed: Literal[True]
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+class EmergencyStopRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    armed: bool
+    reason: str = Field(min_length=1, max_length=500)
+    confirmed: Literal[True]
+
+
+class ExecutionReconciliationOrderResponse(BaseModel):
+    paper_order_id: str
+    client_order_id: str
+    provider_order_id: str | None
+    symbol: str
+    status: Literal[
+        "accepted",
+        "filled",
+        "partially_filled",
+        "rejected",
+        "cancelled",
+    ]
+    reconciliation_status: Literal[
+        "reconciled", "missing", "stale", "rejected", "mismatched"
+    ]
+    reason_codes: list[str]
+
+
+class ExecutionReconciliationPositionResponse(BaseModel):
+    connected_financial_account_id: str
+    symbol: str
+    quantity: float | None
+    market_value: float
+    data_status: Literal["fresh", "stale", "incomplete", "missing"]
+    reconciliation_status: Literal["reconciled", "missing", "stale", "mismatched"]
+    reason_codes: list[str]
+
+
+class ExecutionReconciliationResponse(BaseModel):
+    status: Literal["reconciled", "blocked"]
+    missing_order_count: int = Field(ge=0)
+    stale_order_count: int = Field(ge=0)
+    rejected_order_count: int = Field(ge=0)
+    mismatched_order_count: int = Field(ge=0)
+    orders: list[ExecutionReconciliationOrderResponse]
+    positions: list[ExecutionReconciliationPositionResponse]
+    reason_codes: list[str]
+    generated_at: str
+
+
+class ExecutionControlsResponse(BaseModel):
+    platform_account_id: str
+    selected_environment: Literal["paper"]
+    live_execution_enabled: Literal[False]
+    live_execution_label: Literal["Live execution disabled"]
+    manual_actions_enabled: Literal[True]
+    automated_orders_enabled: bool
+    kill_switch: Literal["inactive", "armed"]
+    reconciliation: ExecutionReconciliationResponse
 
 
 class DeploymentPaperOrderResponse(BaseModel):

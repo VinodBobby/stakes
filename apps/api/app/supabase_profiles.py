@@ -52,6 +52,24 @@ def list_accessible_platform_accounts(
     ]
 
 
+def update_platform_account_kill_switch(
+    platform_account_id: str,
+    *,
+    armed: bool,
+) -> None:
+    """Persist the execution stop where the worker guard reads it."""
+
+    _require_profile_store()
+    with _client() as client:
+        response = client.patch(
+            "/rest/v1/platform_accounts",
+            params={"id": f"eq.{platform_account_id}"},
+            json={"kill_switch": "armed" if armed else "inactive"},
+            headers={"Prefer": "return=minimal"},
+        )
+    _raise_profile_store_error(response)
+
+
 def list_account_membership_profiles(
     platform_account_id: str,
 ) -> list[UserProfileResponse]:
