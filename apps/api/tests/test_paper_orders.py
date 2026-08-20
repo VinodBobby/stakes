@@ -67,6 +67,14 @@ def _approval(preview_id: str) -> PaperOrderApprovalRequest:
     )
 
 
+class FailingAuditStore:
+    def upsert(self, _event) -> None:
+        raise RuntimeError("audit store unavailable")
+
+    def list_for_account(self, _platform_account_id: str) -> list:
+        return []
+
+
 class PaperOrderSubmitTests(unittest.TestCase):
     def setUp(self) -> None:
         reset_audit_event_store()
@@ -96,6 +104,10 @@ class PaperOrderSubmitTests(unittest.TestCase):
         self.assertEqual(order.strategy_version_id, preview.strategy_version_id)
         self.assertEqual(order.preview_id, preview.preview_id)
         self.assertEqual(order.approval.approver_user_id, "usr-admin")
+        self.assertNotEqual(
+            order.approval.approved_at,
+            _approval(preview.preview_id).approved_at,
+        )
         self.assertEqual(order.approval.approval_id, f"appr-{preview.preview_id}")
         self.assertEqual(order.risk_check_status, "passed")
         self.assertEqual(len(order.gate_summary), len(preview.gates))
@@ -115,6 +127,27 @@ class PaperOrderSubmitTests(unittest.TestCase):
         )
         self.assertEqual(approval_events[0].actor_id, "usr-admin")
         self.assertIn("RISK_CHECK_PASSED", approval_events[0].reason_codes)
+
+    def test_audit_failure_prevents_local_order_persistence(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+
+        with self.assertRaisesRegex(RuntimeError, "audit store unavailable"):
+            submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: preview,
+                store=store,
+                audit_store=FailingAuditStore(),
+                gateway=StaticAlpacaPaperOrdersGateway(),
+            )
+
+        self.assertEqual(
+            list_paper_orders(preview.platform_account_id, store=store),
+            [],
+        )
 
     def test_submit_is_idempotent_for_same_preview(self) -> None:
         preview = _approved_preview()

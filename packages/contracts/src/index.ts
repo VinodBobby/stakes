@@ -3093,6 +3093,7 @@ export const PerformanceAuditCoverageSchema = z.object({
   appendOnly: z.literal(true),
   rawPayloadsStored: z.literal(false),
   missingEventTypes: z.array(z.string()).default([]),
+  missingObjectIds: z.array(z.string()).default([]),
 });
 export type PerformanceAuditCoverage = z.infer<
   typeof PerformanceAuditCoverageSchema

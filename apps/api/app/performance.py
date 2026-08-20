@@ -98,6 +98,7 @@ def _period_for_account(
 
 def _audit_coverage(
     events: list[AuditEventResponse],
+    orders,
 ) -> PerformanceAuditCoverageResponse:
     recommendation_actions = {"decision.evaluated", "order_preview.created"}
     approval_actions = {"paper_order.approved"}
@@ -119,6 +120,7 @@ def _audit_coverage(
         "execution.emergency_stop_released",
     }
     missing_event_types: list[str] = []
+    missing_object_ids: list[str] = []
     checks = (
         ("recommendation", recommendation_actions),
         ("approval", approval_actions),
@@ -131,6 +133,20 @@ def _audit_coverage(
     for label, actions in checks:
         if not any(event.action in actions for event in events):
             missing_event_types.append(label)
+    for order in orders:
+        order_actions = {
+            event.action
+            for event in events
+            if event.object_type == "paper_order"
+            and event.object_id == order.paper_order_id
+        }
+        required_actions = {"paper_order.approved", "paper_order.submitted"}
+        if order.reconciled_at is not None:
+            required_actions.add("paper_order.reconciled")
+        missing_object_ids.extend(
+            f"{order.paper_order_id}:{action}"
+            for action in sorted(required_actions - order_actions)
+        )
 
     return PerformanceAuditCoverageResponse(
         event_count=len(events),
@@ -148,6 +164,7 @@ def _audit_coverage(
             event.action in operator_actions for event in events
         ),
         missing_event_types=missing_event_types,
+        missing_object_ids=missing_object_ids,
     )
 
 
@@ -494,7 +511,7 @@ def get_performance_attribution(
     if observed_equity_change is None and account_rows:
         limitations.append("OBSERVED_EQUITY_CHANGE_UNAVAILABLE")
     limitations.append("NET_PNL_REQUIRES_COMPONENT_LEDGERS")
-    coverage = _audit_coverage(audits)
+    coverage = _audit_coverage(audits, period_orders)
     limitations.extend(
         f"AUDIT_{event_type.upper().replace(' ', '_')}_NOT_RECORDED"
         for event_type in coverage.missing_event_types

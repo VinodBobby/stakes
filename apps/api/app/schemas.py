@@ -1378,6 +1378,7 @@ class PerformanceAuditCoverageResponse(BaseModel):
     append_only: Literal[True] = True
     raw_payloads_stored: Literal[False] = False
     missing_event_types: list[str] = Field(default_factory=list)
+    missing_object_ids: list[str] = Field(default_factory=list)
 
 
 class PerformanceAttributionResponse(BaseModel):

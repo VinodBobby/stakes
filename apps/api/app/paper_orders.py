@@ -15,7 +15,7 @@ from app.alpaca import (
     StaticAlpacaPaperOrdersGateway,
     default_alpaca_paper_orders_gateway,
 )
-from app.audit_events import record_audit_event
+from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
 from app.kill_switch import require_kill_switch_inactive
 from app.order_previews import sample_paper_order_preview
@@ -55,7 +55,7 @@ class PaperOrderRepository(Protocol):
 
 
 def _timestamp() -> str:
-    return datetime(2026, 5, 13, 15, 35, tzinfo=UTC).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 class PaperOrderStore:
@@ -362,6 +362,7 @@ def submit_paper_order(
     connected_financial_account_id: str | None = None,
     preview_builder: PreviewBuilder | None = None,
     store: PaperOrderRepository | None = None,
+    audit_store: AuditEventRepository | None = None,
     gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
 ) -> PaperOrderResponse:
     require_kill_switch_inactive(
@@ -447,7 +448,6 @@ def submit_paper_order(
         submitted_at=record.submitted_at,
         reconciled_at=None,
     )
-    active_store.upsert(order)
     risk_reason_codes = [
         reason_code
         for gate in preview.gates
@@ -468,6 +468,7 @@ def submit_paper_order(
             *risk_reason_codes,
         ],
         occurred_at=approved_at,
+        store=audit_store,
     )
     record_audit_event(
         platform_account_id=platform_account_id,
@@ -478,7 +479,9 @@ def submit_paper_order(
         object_id=order.paper_order_id,
         reason_codes=["CLIENT_ORDER_ID_RECORDED"],
         occurred_at=order.submitted_at,
+        store=audit_store,
     )
+    active_store.upsert(order)
     return order
 
 
@@ -487,6 +490,7 @@ def reconcile_paper_order(
     platform_account_id: str,
     paper_order_id: str,
     store: PaperOrderRepository | None = None,
+    audit_store: AuditEventRepository | None = None,
     gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
 ) -> PaperOrderResponse:
     active_store = _active_store(store)
@@ -509,7 +513,6 @@ def reconcile_paper_order(
             "reconciled_at": _timestamp(),
         }
     )
-    active_store.upsert(updated)
     reconciliation_outcome = "failed" if updated.status == "rejected" else "succeeded"
     record_audit_event(
         platform_account_id=platform_account_id,
@@ -522,7 +525,9 @@ def reconcile_paper_order(
             f"PAPER_ORDER_STATUS_{updated.status.upper()}",
         ],
         occurred_at=updated.reconciled_at,
+        store=audit_store,
     )
+    active_store.upsert(updated)
     return updated
 
 

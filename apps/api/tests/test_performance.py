@@ -120,6 +120,7 @@ class PerformanceAttributionTests(unittest.TestCase):
         audits = MemoryAuditEventStore()
         for action, object_id in [
             ("paper_order.approved", "order-a"),
+            ("paper_order.submitted", "order-a"),
             ("paper_order.reconciled", "order-a"),
             ("risk.override_created", "override-1"),
         ]:
@@ -161,6 +162,14 @@ class PerformanceAttributionTests(unittest.TestCase):
         self.assertEqual(result.audit_coverage.approval_count, 1)
         self.assertEqual(result.audit_coverage.fill_count, 1)
         self.assertEqual(result.audit_coverage.override_count, 1)
+        self.assertEqual(
+            result.audit_coverage.missing_object_ids,
+            [
+                "order-b:paper_order.approved",
+                "order-b:paper_order.reconciled",
+                "order-b:paper_order.submitted",
+            ],
+        )
         self.assertEqual(
             {source.source_type for source in result.source_data},
             {"portfolio_snapshot", "paper_order"},
