@@ -1,5 +1,6 @@
 import unittest
 
+from app.automation.cycles import MemoryAutomationCycleStore
 from app.automation.execution import evaluate_paper_cycle
 from app.jobs import WorkerJobEnvelope
 
@@ -18,6 +19,16 @@ def _envelope() -> WorkerJobEnvelope:
 
 
 class AutomationExecutionTests(unittest.TestCase):
+    def test_late_message_does_not_reopen_terminal_cycle(self) -> None:
+        store = MemoryAutomationCycleStore()
+        store.seed("cycle-1", status="failed", attempt=3)
+        envelope = _envelope()
+        envelope.payload["automation_cycle_id"] = "cycle-1"
+
+        store.start(envelope)
+
+        self.assertEqual(store.cycles["cycle-1"]["status"], "failed")
+
     def test_evaluates_fresh_account_data_into_paper_buy_action(self) -> None:
         result = evaluate_paper_cycle(
             _envelope(),

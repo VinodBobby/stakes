@@ -37,7 +37,7 @@ class MemoryAutomationCycleStore:
 
     def start(self, envelope: WorkerJobEnvelope) -> None:
         cycle = self._cycle(envelope)
-        if cycle is None:
+        if cycle is None or cycle.get("status") not in {"queued", "running"}:
             return
         cycle["status"] = "running"
         cycle["attempt"] = envelope.attempts + 1
@@ -115,6 +115,7 @@ class PostgresAutomationCycleStore:
                         started_at = coalesce(started_at, now()),
                         updated_at = now()
                     where id = %s
+                      and status in ('queued', 'running')
                     """,
                     (envelope.attempts + 1, cycle_id),
                 )

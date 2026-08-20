@@ -36,13 +36,41 @@ class PostgresPaperExecutionEngine:
 
         with self._connect() as connection:
             with connection.cursor() as cursor:
-                account_id, policy, snapshot = _load_cycle_context(
-                    cursor,
-                    envelope,
-                    deployment_id,
-                    strategy_version_id,
-                    policy_version,
+                (
+                    account_id,
+                    deployment_environment,
+                    deployment_mode,
+                    persisted_caps,
+                    policy,
+                    snapshot,
+                ) = (
+                    _load_cycle_context(
+                        cursor,
+                        envelope,
+                        deployment_id,
+                        strategy_version_id,
+                        policy_version,
+                    )
                 )
+                if deployment_environment != "paper":
+                    raise RuntimeError("PAPER_EXECUTION_REQUIRED")
+                if deployment_mode != "automatic":
+                    return {
+                        "decision": {
+                            "status": "blocked",
+                            "action": "REBALANCE",
+                            "reason_codes": ["AUTOMATION_DEPLOYMENT_SUPERVISED"],
+                        },
+                        "action": {
+                            "status": "skipped",
+                            "type": "paper_order",
+                            "reason": "AUTOMATION_DEPLOYMENT_SUPERVISED",
+                        },
+                        "result": {
+                            "status": "skipped",
+                            "simulated": True,
+                        },
+                    }
                 evaluation = evaluate_paper_cycle(
                     envelope,
                     policy=policy,
@@ -52,40 +80,28 @@ class PostgresPaperExecutionEngine:
                     return evaluation
 
                 notional = float(evaluation["action"]["notional"])
-                caps = payload.get("caps")
-                if not isinstance(caps, Mapping):
+                if not isinstance(persisted_caps, Mapping):
                     raise RuntimeError("DEPLOYMENT_CAPS_REQUIRED")
-                max_order = _positive_number(caps.get("max_notional_per_order"))
-                max_daily = _positive_number(caps.get("max_daily_notional"))
+                max_order = _positive_number(
+                    persisted_caps.get("max_notional_per_order")
+                )
                 if notional > max_order:
                     return _blocked_evaluation(
                         evaluation,
                         "MAX_NOTIONAL_PER_ORDER_EXCEEDED",
                     )
-                cursor.execute(
-                    """
-                    select coalesce(sum(notional), 0)
-                    from paper_orders
-                    where platform_account_id = %s
-                      and submitted_at >= current_date
-                      and status not in ('rejected', 'cancelled')
-                    """,
-                    (envelope.platform_account_id,),
-                )
-                daily_notional = float(cursor.fetchone()[0])
-                if daily_notional + notional > max_daily:
-                    return _blocked_evaluation(
-                        evaluation,
-                        "MAX_DAILY_NOTIONAL_EXCEEDED",
-                    )
-
-                order = _upsert_paper_order(
+                order, block_reason = _upsert_paper_order(
                     cursor,
                     envelope,
                     account_id=account_id,
                     strategy_version_id=strategy_version_id,
                     evaluation=evaluation,
+                    caps=persisted_caps,
                 )
+                if block_reason is not None:
+                    return _blocked_evaluation(evaluation, block_reason)
+                if order is None:
+                    raise RuntimeError("PAPER_ORDER_PERSISTENCE_FAILED")
                 evaluation["action"] = {
                     **evaluation["action"],
                     "status": "submitted",
@@ -194,10 +210,17 @@ def _load_cycle_context(
     deployment_id: str,
     strategy_version_id: str,
     policy_version: int,
-) -> tuple[str, Mapping[str, Any], Mapping[str, Any]]:
+) -> tuple[
+    str,
+    str,
+    str,
+    Mapping[str, Any],
+    Mapping[str, Any],
+    Mapping[str, Any],
+]:
     cursor.execute(
         """
-        select connected_broker_account_id
+        select connected_broker_account_id, environment, mode, caps
         from automation_deployments
         where id = %s and platform_account_id = %s
         limit 1
@@ -205,9 +228,18 @@ def _load_cycle_context(
         (deployment_id, envelope.platform_account_id),
     )
     deployment_row = cursor.fetchone()
-    if deployment_row is None or not isinstance(deployment_row[0], str):
+    if (
+        deployment_row is None
+        or not isinstance(deployment_row[0], str)
+        or not isinstance(deployment_row[1], str)
+        or not isinstance(deployment_row[2], str)
+        or not isinstance(deployment_row[3], Mapping)
+    ):
         raise RuntimeError("AUTOMATION_DEPLOYMENT_ACCOUNT_REQUIRED")
     account_id = deployment_row[0]
+    deployment_environment = deployment_row[1]
+    deployment_mode = deployment_row[2]
+    persisted_caps = deployment_row[3]
     strategy_id = _strategy_id_from_version_id(strategy_version_id)
     cursor.execute(
         """
@@ -245,7 +277,14 @@ def _load_cycle_context(
         raise RuntimeError("PORTFOLIO_RISK_CONTEXT_REQUIRED")
     snapshot = dict(snapshot_row[0])
     snapshot["as_of"] = snapshot_row[1].isoformat() if snapshot_row[1] else None
-    return account_id, policy_row[0], snapshot
+    return (
+        account_id,
+        deployment_environment,
+        deployment_mode,
+        persisted_caps,
+        policy_row[0],
+        snapshot,
+    )
 
 
 def _upsert_paper_order(
@@ -255,7 +294,8 @@ def _upsert_paper_order(
     account_id: str,
     strategy_version_id: str,
     evaluation: dict[str, Any],
-) -> dict[str, str]:
+    caps: Mapping[str, Any],
+) -> tuple[dict[str, str] | None, str | None]:
     action = evaluation["action"]
     digest = hashlib.sha256(envelope.idempotency_key.encode()).hexdigest()[:16]
     submitted_at = _timestamp()
@@ -263,6 +303,33 @@ def _upsert_paper_order(
         "paper_order_id": f"po-{digest}",
         "client_order_id": f"co-{digest}",
     }
+    max_daily = _positive_number(caps.get("max_daily_notional"))
+    max_daily_orders = _positive_integer(caps.get("max_daily_orders"))
+    cursor.execute(
+        "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
+        (envelope.platform_account_id,),
+    )
+    cursor.execute(
+        "select 1 from paper_orders where client_order_id = %s limit 1",
+        (order["client_order_id"],),
+    )
+    if cursor.fetchone() is not None:
+        return order, None
+    cursor.execute(
+        """
+        select coalesce(sum(notional), 0), count(*)
+        from paper_orders
+        where platform_account_id = %s
+          and submitted_at >= current_date
+          and status not in ('rejected', 'cancelled')
+        """,
+        (envelope.platform_account_id,),
+    )
+    daily_notional, daily_orders = cursor.fetchone()
+    if float(daily_notional) + float(action["notional"]) > max_daily:
+        return None, "MAX_DAILY_NOTIONAL_EXCEEDED"
+    if int(daily_orders) >= max_daily_orders:
+        return None, "MAX_DAILY_ORDERS_EXCEEDED"
     cursor.execute(
         """
         insert into paper_orders (
@@ -342,7 +409,7 @@ def _upsert_paper_order(
             ),
         ),
     )
-    return order
+    return order, None
 
 
 def _blocked_evaluation(evaluation: dict[str, Any], reason: str) -> dict[str, Any]:
@@ -389,6 +456,12 @@ def _positive_number(value: object, *, allow_zero: bool = False) -> float:
     if not math.isfinite(number) or number < 0 or (number == 0 and not allow_zero):
         raise RuntimeError("NUMERIC_EXECUTION_INPUT_INVALID")
     return number
+
+
+def _positive_integer(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise RuntimeError("NUMERIC_EXECUTION_INPUT_INVALID")
+    return value
 
 
 def _required_str(values: Mapping[str, Any], key: str) -> str:
