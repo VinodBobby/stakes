@@ -5,6 +5,7 @@ from unittest.mock import patch
 from app.alpaca import StaticAlpacaPaperOrdersGateway
 from app.audit_events import list_audit_events, reset_audit_event_store
 from app.execution_controls import (
+    _expected_position_quantities,
     _reconciliation_for_account,
     cancel_paper_order,
     create_manual_paper_order,
@@ -18,6 +19,7 @@ from app.schemas import (
     EmergencyStopRequest,
     ManualPaperOrderRequest,
     PaperOrderActionRequest,
+    PaperOrderFillResponse,
     PaperOrderReplaceRequest,
 )
 from fastapi import HTTPException
@@ -395,6 +397,69 @@ class ExecutionControlsTests(unittest.TestCase):
             context.exception.detail["code"],
             "MANUAL_BUY_EXCEEDS_POSITION_LIMIT",
         )
+
+    def test_manual_order_blocks_provider_account_safety_warning(self) -> None:
+        snapshot = sample_current_portfolio(ACCOUNT_ID).model_copy(
+            update={"warnings": ["ALPACA_TRADING_BLOCKED"]}
+        )
+        with (
+            patch(
+                "app.execution_controls.get_current_portfolio",
+                return_value=snapshot,
+            ),
+            self.assertRaises(HTTPException) as context,
+        ):
+            create_manual_paper_order(
+                ACCOUNT_ID,
+                _manual_request(idempotency_key="trading-blocked"),
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                gateway=StaticAlpacaPaperOrdersGateway(),
+            )
+
+        self.assertEqual(context.exception.status_code, 409)
+        self.assertEqual(
+            context.exception.detail["code"],
+            "PAPER_ACCOUNT_NOT_READY_FOR_MANUAL_ACTION",
+        )
+        self.assertEqual(
+            context.exception.detail["reason_codes"],
+            ["ALPACA_TRADING_BLOCKED"],
+        )
+
+    def test_reconciliation_omits_zero_net_positions(self) -> None:
+        store = PaperOrderStore()
+        order = create_manual_paper_order(
+            ACCOUNT_ID,
+            _manual_request(idempotency_key="zero-net-source"),
+            actor_user_id="usr-admin",
+            store=store,
+            gateway=StaticAlpacaPaperOrdersGateway(),
+        )
+        buy = order.model_copy(
+            update={
+                "status": "filled",
+                "side": "buy",
+                "filled": PaperOrderFillResponse(
+                    filled_quantity=10,
+                    average_fill_price=100,
+                    filled_at="2026-05-13T15:35:00Z",
+                ),
+            }
+        )
+        sell = order.model_copy(
+            update={
+                "status": "filled",
+                "side": "sell",
+                "filled": PaperOrderFillResponse(
+                    filled_quantity=10,
+                    average_fill_price=100,
+                    filled_at="2026-05-13T15:36:00Z",
+                ),
+            }
+        )
+
+        self.assertEqual(_expected_position_quantities([buy, sell]), {})
 
     def test_reconciliation_surfaces_missing_stale_rejected_and_mismatched_orders(
         self,

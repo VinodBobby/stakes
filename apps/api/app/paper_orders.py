@@ -51,6 +51,8 @@ class PaperOrderRepository(Protocol):
 
     def account_lock(self, platform_account_id: str) -> Iterator[None]: ...
 
+    def checkpoint(self) -> None: ...
+
 
 def _timestamp() -> str:
     return datetime(2026, 5, 13, 15, 35, tzinfo=UTC).isoformat().replace("+00:00", "Z")
@@ -96,6 +98,9 @@ class PaperOrderStore:
             lock = self._account_locks.setdefault(platform_account_id, RLock())
         with lock:
             yield
+
+    def checkpoint(self) -> None:
+        return None
 
 
 class PostgresPaperOrderStore:
@@ -243,7 +248,7 @@ class PostgresPaperOrderStore:
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    "select pg_advisory_lock(hashtextextended(%s, 0))",
                     (platform_account_id,),
                 )
             self._connection_state.connection = connection
@@ -255,7 +260,20 @@ class PostgresPaperOrderStore:
             else:
                 connection.commit()
             finally:
-                del self._connection_state.connection
+                try:
+                    with connection.cursor() as cursor:
+                        cursor.execute(
+                            "select pg_advisory_unlock(hashtextextended(%s, 0))",
+                            (platform_account_id,),
+                        )
+                    connection.commit()
+                finally:
+                    del self._connection_state.connection
+
+    def checkpoint(self) -> None:
+        connection = getattr(self._connection_state, "connection", None)
+        if connection is not None:
+            connection.commit()
 
 
 _memory_store = PaperOrderStore()

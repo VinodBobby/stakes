@@ -209,7 +209,11 @@ def _expected_position_quantities(
         expected[(order.connected_financial_account_id, order.symbol)] += (
             signed_quantity
         )
-    return dict(expected)
+    return {
+        key: quantity
+        for key, quantity in expected.items()
+        if not isclose(quantity, 0, rel_tol=0, abs_tol=0.000001)
+    }
 
 
 def _order_mismatch_reasons(
@@ -599,6 +603,24 @@ def _validate_manual_risk(
                 ],
             },
         )
+    account_safety_warnings = [
+        warning
+        for warning in snapshot.warnings
+        if warning
+        in {
+            "ALPACA_ACCOUNT_NOT_ACTIVE",
+            "ALPACA_TRADING_BLOCKED",
+            "ALPACA_ACCOUNT_BLOCKED",
+        }
+    ]
+    if account_safety_warnings:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "PAPER_ACCOUNT_NOT_READY_FOR_MANUAL_ACTION",
+                "reason_codes": account_safety_warnings,
+            },
+        )
 
     symbol = normalize_alpaca_symbol(request.symbol)
     validate_tradable_alpaca_asset(symbol)
@@ -784,37 +806,12 @@ def cancel_paper_order(
     gateway: PaperOrdersGateway | None = None,
 ) -> PaperOrderResponse:
     active_store = store or default_paper_order_store()
-    order = _get_account_order(platform_account_id, paper_order_id, active_store)
-    _paper_connected_account(
-        platform_account_id,
-        order.connected_financial_account_id,
-    )
-    existing = _action_result(
-        order,
-        action="cancel",
-        idempotency_key=request.idempotency_key,
-        store=active_store,
-    )
-    if existing is not None:
-        return existing
-    if order.status not in {"accepted", "partially_filled"}:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "PAPER_ORDER_NOT_CANCELLABLE", "status": order.status},
-        )
-    active_store.upsert(
-        _with_action_record(
-            order,
-            PaperOrderActionRecord(
-                action="cancel",
-                idempotency_key=request.idempotency_key,
-                result_paper_order_id=order.paper_order_id,
-                phase="started",
-            ),
-        )
-    )
     with _account_lock(active_store, platform_account_id):
         order = _get_account_order(platform_account_id, paper_order_id, active_store)
+        _paper_connected_account(
+            platform_account_id,
+            order.connected_financial_account_id,
+        )
         existing = _action_result(
             order,
             action="cancel",
@@ -823,6 +820,11 @@ def cancel_paper_order(
         )
         if existing is not None:
             return existing
+        if order.status not in {"accepted", "partially_filled"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "PAPER_ORDER_NOT_CANCELLABLE", "status": order.status},
+            )
         active_gateway = gateway or default_alpaca_paper_orders_gateway()
         action_record = _action_record(
             order,
@@ -830,10 +832,14 @@ def cancel_paper_order(
             idempotency_key=request.idempotency_key,
         )
         if action_record is None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={"code": "PAPER_ORDER_ACTION_NOT_DURABLE"},
+            action_record = PaperOrderActionRecord(
+                action="cancel",
+                idempotency_key=request.idempotency_key,
+                result_paper_order_id=order.paper_order_id,
+                phase="started",
             )
+            active_store.upsert(_with_action_record(order, action_record))
+            active_store.checkpoint()
         record, metadata = active_gateway.fetch_order(
             order.client_order_id,
             mode="paper",
@@ -929,79 +935,16 @@ def replace_paper_order(
     gateway: PaperOrdersGateway | None = None,
 ) -> PaperOrderResponse:
     active_store = store or default_paper_order_store()
-    require_kill_switch_inactive(
-        platform_account_id,
-        blocked_action="paper_order.replace",
-    )
-    order = _get_account_order(platform_account_id, paper_order_id, active_store)
-    _paper_connected_account(
-        platform_account_id,
-        order.connected_financial_account_id,
-    )
     replacement_client_order_id = _manual_client_order_id(
         platform_account_id,
         f"replace:{paper_order_id}:{request.idempotency_key}",
     )
-    existing = _action_result(
-        order,
-        action="replace",
-        idempotency_key=request.idempotency_key,
-        store=active_store,
-    )
-    if existing is not None:
-        return existing
-    action_record = _action_record(
-        order,
-        action="replace",
-        idempotency_key=request.idempotency_key,
-    )
-    if action_record is None:
-        if order.status not in {"accepted", "partially_filled"}:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={"code": "PAPER_ORDER_NOT_REPLACEABLE", "status": order.status},
-            )
-        manual_request = ManualPaperOrderRequest(
-            connected_financial_account_id=order.connected_financial_account_id,
-            symbol=request.symbol,
-            side=request.side,
-            notional=request.notional,
-            reason=request.reason,
-            confirmed=True,
-            idempotency_key=request.idempotency_key,
-        )
-        symbol = _validate_manual_risk(
-            manual_request,
-            platform_account_id,
-            connected_financial_account_id=order.connected_financial_account_id,
-            store=active_store,
-            exclude_paper_order_id=order.paper_order_id,
-        )
-        action_record = PaperOrderActionRecord(
-            action="replace",
-            idempotency_key=request.idempotency_key,
-            result_paper_order_id=f"po-{replacement_client_order_id}",
-            symbol=symbol,
-            side=request.side,
-            notional=request.notional,
-            reason=request.reason,
-            phase="started",
-        )
-        active_store.upsert(_with_action_record(order, action_record))
-    elif action_record.phase == "started":
-        normalized_request_symbol = normalize_alpaca_symbol(request.symbol)
-        if (
-            action_record.symbol != normalized_request_symbol
-            or action_record.side != request.side
-            or action_record.notional != request.notional
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={"code": "PAPER_ORDER_ACTION_IDEMPOTENCY_CONFLICT"},
-            )
-
     with _account_lock(active_store, platform_account_id):
         order = _get_account_order(platform_account_id, paper_order_id, active_store)
+        _paper_connected_account(
+            platform_account_id,
+            order.connected_financial_account_id,
+        )
         existing = _action_result(
             order,
             action="replace",
@@ -1015,11 +958,63 @@ def replace_paper_order(
             action="replace",
             idempotency_key=request.idempotency_key,
         )
-        if action_record is None or action_record.phase != "started":
+        if action_record is None:
+            if order.status not in {"accepted", "partially_filled"}:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "PAPER_ORDER_NOT_REPLACEABLE",
+                        "status": order.status,
+                    },
+                )
+            require_kill_switch_inactive(
+                platform_account_id,
+                blocked_action="paper_order.replace",
+            )
+            manual_request = ManualPaperOrderRequest(
+                connected_financial_account_id=order.connected_financial_account_id,
+                symbol=request.symbol,
+                side=request.side,
+                notional=request.notional,
+                reason=request.reason,
+                confirmed=True,
+                idempotency_key=request.idempotency_key,
+            )
+            symbol = _validate_manual_risk(
+                manual_request,
+                platform_account_id,
+                connected_financial_account_id=order.connected_financial_account_id,
+                store=active_store,
+                exclude_paper_order_id=order.paper_order_id,
+            )
+            action_record = PaperOrderActionRecord(
+                action="replace",
+                idempotency_key=request.idempotency_key,
+                result_paper_order_id=f"po-{replacement_client_order_id}",
+                symbol=symbol,
+                side=request.side,
+                notional=request.notional,
+                reason=request.reason,
+                phase="started",
+            )
+            active_store.upsert(_with_action_record(order, action_record))
+            active_store.checkpoint()
+        elif action_record.phase != "started":
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={"code": "PAPER_ORDER_ACTION_NOT_DURABLE"},
             )
+        else:
+            normalized_request_symbol = normalize_alpaca_symbol(request.symbol)
+            if (
+                action_record.symbol != normalized_request_symbol
+                or action_record.side != request.side
+                or action_record.notional != request.notional
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={"code": "PAPER_ORDER_ACTION_IDEMPOTENCY_CONFLICT"},
+                )
         if (
             action_record.symbol is None
             or action_record.side is None
@@ -1036,8 +1031,9 @@ def replace_paper_order(
             mode="paper",
         )
         metadata_items = [source_fetch_metadata]
+        replacement_record = None
         try:
-            record, replacement_fetch_metadata = active_gateway.fetch_order(
+            replacement_record, replacement_fetch_metadata = active_gateway.fetch_order(
                 replacement_client_order_id,
                 mode="paper",
             )
@@ -1050,6 +1046,27 @@ def replace_paper_order(
         except HTTPException as error:
             if error.status_code != 404:
                 raise
+        if replacement_record is None:
+            require_kill_switch_inactive(
+                platform_account_id,
+                blocked_action="paper_order.replace",
+            )
+            manual_request = ManualPaperOrderRequest(
+                connected_financial_account_id=order.connected_financial_account_id,
+                symbol=action_record.symbol,
+                side=action_record.side,
+                notional=action_record.notional,
+                reason=action_record.reason,
+                confirmed=True,
+                idempotency_key=action_record.idempotency_key,
+            )
+            _validate_manual_risk(
+                manual_request,
+                platform_account_id,
+                connected_financial_account_id=order.connected_financial_account_id,
+                store=active_store,
+                exclude_paper_order_id=order.paper_order_id,
+            )
             if source_record.status != "cancelled":
                 source_record, cancel_metadata = active_gateway.cancel_order(
                     order.client_order_id,
@@ -1064,6 +1081,8 @@ def replace_paper_order(
                 mode="paper",
             )
             metadata_items.append(submit_metadata)
+        else:
+            record = replacement_record
         completed_at = _timestamp()
         replacement = _replacement_order_from_provider(
             order,
