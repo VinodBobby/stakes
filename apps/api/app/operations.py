@@ -839,6 +839,7 @@ def _paper_order_rows(
             paper_order_id=order.paper_order_id,
             strategy_id=order.strategy_id,
             strategy_version_id=order.strategy_version_id,
+            automation_deployment_id=order.automation_deployment_id,
             decision_id=order.decision_id,
             preview_id=order.preview_id,
             confidence_id=order.confidence_id,

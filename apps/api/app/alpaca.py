@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 from urllib.error import HTTPError, URLError
@@ -954,6 +954,33 @@ class AlpacaPaperTradingGateway:
             ),
         )
 
+    def cancel_order(
+        self,
+        client_order_id: str,
+        mode: AlpacaMode = "paper",
+    ) -> tuple[AlpacaOrderRecord, AlpacaRequestMetadataResponse]:
+        if mode != "paper":
+            raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
+
+        current, _ = self.fetch_order(client_order_id, mode)
+        requested_at = _now_timestamp()
+        try:
+            _alpaca_http_json(
+                self._credentials(),
+                method="DELETE",
+                path=f"/v2/orders/{quote(current.provider_order_id)}",
+            )
+        except AlpacaRequestError as error:
+            raise _provider_error(error) from error
+        return (
+            replace(current, status="cancelled"),
+            _orders_cancel_request_metadata(
+                client_order_id,
+                mode,
+                requested_at=requested_at,
+            ),
+        )
+
 
 class StaticAlpacaAssetGateway:
     """Local Alpaca asset adapter shape used until authenticated calls are wired."""
@@ -1172,6 +1199,23 @@ class StaticAlpacaPaperOrdersGateway:
         return (
             self.submitted_orders[client_order_id],
             _orders_fetch_request_metadata(client_order_id, mode),
+        )
+
+    def cancel_order(
+        self,
+        client_order_id: str,
+        mode: AlpacaMode = "paper",
+    ) -> tuple[AlpacaOrderRecord, AlpacaRequestMetadataResponse]:
+        if mode != "paper":
+            raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
+        if client_order_id not in self.submitted_orders:
+            raise HTTPException(status_code=404, detail="PROVIDER_ORDER_NOT_FOUND")
+        current = self.submitted_orders[client_order_id]
+        cancelled = replace(current, status="cancelled")
+        self.submitted_orders[client_order_id] = cancelled
+        return (
+            cancelled,
+            _orders_cancel_request_metadata(client_order_id, mode),
         )
 
 
@@ -1452,6 +1496,22 @@ def _orders_fetch_request_metadata(
         provider_environment=mode,
         request_id=f"alpaca-orders-fetch-{mode}-{client_order_id}",
         endpoint=f"/v2/orders/by_client_order_id/{client_order_id}",
+        requested_at=requested_at or _timestamp(),
+        raw_payload_stored=False,
+    )
+
+
+def _orders_cancel_request_metadata(
+    client_order_id: str,
+    mode: AlpacaMode,
+    *,
+    requested_at: str | None = None,
+) -> AlpacaRequestMetadataResponse:
+    return AlpacaRequestMetadataResponse(
+        provider="ALPACA",
+        provider_environment=mode,
+        request_id=f"alpaca-orders-cancel-{mode}-{client_order_id}",
+        endpoint="/v2/orders/{order_id}",
         requested_at=requested_at or _timestamp(),
         raw_payload_stored=False,
     )

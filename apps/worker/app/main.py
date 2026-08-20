@@ -15,7 +15,7 @@ from app.consumer import RedisQueueConsumer, default_job_handlers
 from app.health import check_worker_readiness
 from app.job_store import PostgresWorkerJobStore
 from app.jobs import supported_queue_names
-from app.kill_switch import SupabaseKillSwitchGuard
+from app.kill_switch import SupabaseKillSwitchGuard, UnavailableKillSwitchGuard
 from app.strategy_execution_guard import PostgresStrategyExecutionGuard
 
 logging.basicConfig(level=logging.WARNING)
@@ -50,10 +50,14 @@ def main() -> None:
         lock_ttl_seconds=settings.worker_lock_ttl_seconds,
         job_store=PostgresWorkerJobStore(settings.database_url),
         automation_cycle_store=PostgresAutomationCycleStore(settings.database_url),
-        kill_switch_guard=SupabaseKillSwitchGuard(
-            supabase_url=settings.supabase_url,
-            service_role_key=settings.supabase_service_role_key,
-            timeout_seconds=settings.supabase_timeout_seconds,
+        kill_switch_guard=(
+            SupabaseKillSwitchGuard(
+                supabase_url=settings.supabase_url,
+                service_role_key=settings.supabase_service_role_key,
+                timeout_seconds=settings.supabase_timeout_seconds,
+            )
+            if settings.auth_mode == "supabase"
+            else UnavailableKillSwitchGuard("LOCAL_WORKER_EXECUTION_DISABLED")
         ),
         strategy_execution_guard=PostgresStrategyExecutionGuard(
             settings.database_url,

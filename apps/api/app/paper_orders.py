@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from threading import RLock, local
 from typing import Protocol
 
 import psycopg
@@ -47,6 +49,10 @@ class PaperOrderRepository(Protocol):
         platform_account_id: str,
     ) -> list[PaperOrderResponse]: ...
 
+    def account_lock(self, platform_account_id: str) -> Iterator[None]: ...
+
+    def checkpoint(self) -> None: ...
+
 
 def _timestamp() -> str:
     return datetime(2026, 5, 13, 15, 35, tzinfo=UTC).isoformat().replace("+00:00", "Z")
@@ -57,6 +63,8 @@ class PaperOrderStore:
 
     def __init__(self) -> None:
         self._orders: dict[str, PaperOrderResponse] = {}
+        self._account_locks: dict[str, RLock] = {}
+        self._account_locks_guard = RLock()
 
     def get_by_client_order_id(self, client_order_id: str) -> PaperOrderResponse | None:
         return self._orders.get(client_order_id)
@@ -84,15 +92,26 @@ class PaperOrderStore:
             key=lambda order: order.submitted_at,
         )
 
+    @contextmanager
+    def account_lock(self, platform_account_id: str) -> Iterator[None]:
+        with self._account_locks_guard:
+            lock = self._account_locks.setdefault(platform_account_id, RLock())
+        with lock:
+            yield
+
+    def checkpoint(self) -> None:
+        return None
+
 
 class PostgresPaperOrderStore:
     """Postgres-backed paper order store keyed by client_order_id."""
 
     def __init__(self, database_url: str) -> None:
         self.database_url = database_url
+        self._connection_state = local()
 
     def get_by_client_order_id(self, client_order_id: str) -> PaperOrderResponse | None:
-        with self._connect() as connection:
+        with self._connection_scope() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
@@ -106,7 +125,7 @@ class PostgresPaperOrderStore:
         return _order_from_row(row)
 
     def get_by_paper_order_id(self, paper_order_id: str) -> PaperOrderResponse | None:
-        with self._connect() as connection:
+        with self._connection_scope() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
@@ -121,7 +140,7 @@ class PostgresPaperOrderStore:
 
     def upsert(self, order: PaperOrderResponse) -> None:
         row = _paper_order_row(order)
-        with self._connect() as connection:
+        with self._connection_scope() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
@@ -198,7 +217,7 @@ class PostgresPaperOrderStore:
                 )
 
     def list_for_account(self, platform_account_id: str) -> list[PaperOrderResponse]:
-        with self._connect() as connection:
+        with self._connection_scope() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
@@ -214,6 +233,47 @@ class PostgresPaperOrderStore:
 
     def _connect(self) -> psycopg.Connection:
         return psycopg.connect(self.database_url, connect_timeout=2)
+
+    @contextmanager
+    def _connection_scope(self) -> Iterator[psycopg.Connection]:
+        connection = getattr(self._connection_state, "connection", None)
+        if connection is not None:
+            yield connection
+            return
+        with self._connect() as owned_connection:
+            yield owned_connection
+
+    @contextmanager
+    def account_lock(self, platform_account_id: str) -> Iterator[None]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "select pg_advisory_lock(hashtextextended(%s, 0))",
+                    (platform_account_id,),
+                )
+            self._connection_state.connection = connection
+            try:
+                yield
+            except Exception:
+                connection.rollback()
+                raise
+            else:
+                connection.commit()
+            finally:
+                try:
+                    with connection.cursor() as cursor:
+                        cursor.execute(
+                            "select pg_advisory_unlock(hashtextextended(%s, 0))",
+                            (platform_account_id,),
+                        )
+                    connection.commit()
+                finally:
+                    del self._connection_state.connection
+
+    def checkpoint(self) -> None:
+        connection = getattr(self._connection_state, "connection", None)
+        if connection is not None:
+            connection.commit()
 
 
 _memory_store = PaperOrderStore()

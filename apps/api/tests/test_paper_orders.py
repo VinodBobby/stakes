@@ -299,6 +299,18 @@ class PaperOrderReconcileTests(unittest.TestCase):
 
 
 class PostgresPaperOrderStoreTests(unittest.TestCase):
+    def test_account_lock_checkpoint_keeps_session_lock_until_exit(self) -> None:
+        state: dict[str, object] = {"orders": {}, "executed": []}
+        store = PostgresPaperOrderStore("postgresql://db/stakes")
+
+        with patch("app.paper_orders.psycopg.connect", _connect_stub(state)):
+            with store.account_lock("account-a"):
+                store.checkpoint()
+
+        queries = [query.lower() for query, _params in state["executed"]]
+        self.assertIn("pg_advisory_lock", " ".join(queries))
+        self.assertIn("pg_advisory_unlock", " ".join(queries))
+
     def test_submit_uses_postgres_store_for_idempotent_paper_orders(self) -> None:
         preview = _approved_preview()
         state: dict[str, object] = {"orders": {}, "executed": []}
@@ -426,6 +438,12 @@ class _ConnectionStub:
 
     def cursor(self) -> _CursorStub:
         return _CursorStub(self.state)
+
+    def commit(self) -> None:
+        self.state["commits"] = self.state.get("commits", 0) + 1
+
+    def rollback(self) -> None:
+        self.state["rollbacks"] = self.state.get("rollbacks", 0) + 1
 
 
 def _connect_stub(state: dict[str, object]):

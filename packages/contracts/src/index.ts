@@ -2422,6 +2422,7 @@ export const AutomationDeploymentPaperOrderSchema = z.object({
   paperOrderId: z.string().min(1).default("UNKNOWN"),
   strategyId: z.string().min(1).default("UNKNOWN"),
   strategyVersionId: z.string().min(1).default("UNKNOWN"),
+  automationDeploymentId: z.string().nullable().default(null),
   decisionId: z.string().min(1).default("UNKNOWN"),
   previewId: z.string().min(1).default("UNKNOWN"),
   confidenceId: z.string().min(1).default("UNKNOWN"),
@@ -2678,7 +2679,7 @@ export const OrderPreviewGateSchema = z.object({
     "asset",
     "risk",
   ]),
-  status: z.enum(["passed", "blocked"]),
+  status: z.enum(["passed", "blocked", "skipped"]),
   reasonCodes: z.array(z.string()),
 });
 export type OrderPreviewGate = z.infer<typeof OrderPreviewGateSchema>;
@@ -2818,6 +2819,19 @@ export const PaperOrderFillSchema = z.object({
 });
 export type PaperOrderFill = z.infer<typeof PaperOrderFillSchema>;
 
+export const PaperOrderActionRecordSchema = z.object({
+  action: z.enum(["cancel", "replace"]),
+  idempotencyKey: z.string().min(1),
+  resultPaperOrderId: z.string().min(1),
+  symbol: z.string().nullable().default(null),
+  side: z.enum(["buy", "sell"]).nullable().default(null),
+  notional: z.number().positive().nullable().default(null),
+  reason: z.string().nullable().default(null),
+  phase: z.enum(["started", "completed"]).default("completed"),
+  completedAt: z.string().datetime().nullable().default(null),
+});
+export type PaperOrderActionRecord = z.infer<typeof PaperOrderActionRecordSchema>;
+
 export const PaperOrderStatusSchema = z.enum([
   "accepted",
   "filled",
@@ -2837,6 +2851,7 @@ export const PaperOrderSchema = z.object({
   platformAccountId: z.string().min(1),
   strategyId: z.string().min(1),
   strategyVersionId: z.string().min(1),
+  automationDeploymentId: z.string().nullable().default(null),
   decisionId: z.string().min(1),
   previewId: z.string().min(1),
   confidenceId: z.string().min(1),
@@ -2852,8 +2867,102 @@ export const PaperOrderSchema = z.object({
   providerRequestMetadata: z.array(ProviderRequestMetadataSchema),
   submittedAt: z.string().datetime(),
   reconciledAt: z.string().datetime().nullable(),
+  orderSource: z.enum(["strategy_deployment", "manual_action"]).default("strategy_deployment"),
+  manualActionId: z.string().nullable().default(null),
+  manualReason: z.string().nullable().default(null),
+  actionHistory: z.array(PaperOrderActionRecordSchema).default([]),
 });
 export type PaperOrder = z.infer<typeof PaperOrderSchema>;
+
+export const ManualPaperOrderRequestSchema = z.object({
+  environment: z.enum(["paper", "live"]).default("paper"),
+  connectedFinancialAccountId: z.string().min(1),
+  symbol: z.string().min(1).max(12),
+  side: PaperOrderSideSchema,
+  notional: z.number().positive(),
+  reason: z.string().min(1).max(500),
+  confirmed: z.literal(true),
+  idempotencyKey: z.string().min(1).max(128),
+});
+export type ManualPaperOrderRequest = z.infer<typeof ManualPaperOrderRequestSchema>;
+
+export const PaperOrderActionRequestSchema = z.object({
+  reason: z.string().min(1).max(500),
+  confirmed: z.literal(true),
+  idempotencyKey: z.string().min(1).max(128),
+});
+export type PaperOrderActionRequest = z.infer<typeof PaperOrderActionRequestSchema>;
+
+export const PaperOrderReplaceRequestSchema = z.object({
+  symbol: z.string().min(1).max(12),
+  side: PaperOrderSideSchema,
+  notional: z.number().positive(),
+  reason: z.string().min(1).max(500),
+  confirmed: z.literal(true),
+  idempotencyKey: z.string().min(1).max(128),
+});
+export type PaperOrderReplaceRequest = z.infer<typeof PaperOrderReplaceRequestSchema>;
+
+export const EmergencyStopRequestSchema = z.object({
+  armed: z.boolean(),
+  reason: z.string().min(1).max(500),
+  confirmed: z.literal(true),
+});
+export type EmergencyStopRequest = z.infer<typeof EmergencyStopRequestSchema>;
+
+export const ExecutionReconciliationOrderSchema = z.object({
+  paperOrderId: z.string().min(1),
+  clientOrderId: z.string().min(1),
+  providerOrderId: z.string().nullable(),
+  symbol: z.string().min(1),
+  side: PaperOrderSideSchema,
+  notional: z.number().nonnegative(),
+  status: PaperOrderStatusSchema,
+  filled: PaperOrderFillSchema,
+  reconciliationStatus: z.enum(["reconciled", "missing", "stale", "rejected", "mismatched"]),
+  reasonCodes: z.array(z.string()),
+});
+export type ExecutionReconciliationOrder = z.infer<typeof ExecutionReconciliationOrderSchema>;
+
+export const ExecutionReconciliationPositionSchema = z.object({
+  connectedFinancialAccountId: z.string().min(1),
+  symbol: z.string().min(1),
+  expectedQuantity: z.number().nullable(),
+  quantity: z.number().nullable(),
+  marketValue: z.number(),
+  dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
+  reconciliationStatus: z.enum(["reconciled", "missing", "stale", "mismatched"]),
+  reasonCodes: z.array(z.string()),
+});
+export type ExecutionReconciliationPosition = z.infer<typeof ExecutionReconciliationPositionSchema>;
+
+export const ExecutionReconciliationSchema = z.object({
+  status: z.enum(["reconciled", "blocked"]),
+  missingOrderCount: z.number().int().nonnegative(),
+  staleOrderCount: z.number().int().nonnegative(),
+  rejectedOrderCount: z.number().int().nonnegative(),
+  mismatchedOrderCount: z.number().int().nonnegative(),
+  missingPositionCount: z.number().int().nonnegative(),
+  stalePositionCount: z.number().int().nonnegative(),
+  mismatchedPositionCount: z.number().int().nonnegative(),
+  orders: z.array(ExecutionReconciliationOrderSchema),
+  positions: z.array(ExecutionReconciliationPositionSchema),
+  reasonCodes: z.array(z.string()),
+  generatedAt: z.string().datetime(),
+});
+export type ExecutionReconciliation = z.infer<typeof ExecutionReconciliationSchema>;
+
+export const ExecutionControlsSchema = z.object({
+  platformAccountId: z.string().min(1),
+  selectedEnvironment: z.literal("paper"),
+  liveExecutionEnabled: z.literal(false),
+  liveExecutionLabel: z.literal("Live execution disabled"),
+  manualActionsEnabled: z.literal(true),
+  automatedOrdersEnabled: z.boolean(),
+  killSwitch: z.enum(["inactive", "armed"]),
+  reconciliation: ExecutionReconciliationSchema,
+});
+export type ExecutionControls = z.infer<typeof ExecutionControlsSchema>;
 
 export const AuditEventActionSchema = z.enum([
   "strategy.created",
@@ -2865,6 +2974,10 @@ export const AuditEventActionSchema = z.enum([
   "confidence.changed",
   "order_preview.created",
   "paper_order.submitted",
+  "paper_order.cancelled",
+  "paper_order.replaced",
+  "execution.emergency_stop_armed",
+  "execution.emergency_stop_released",
   "alpaca.request_recorded",
   "broker_fallback.used",
   "prediction_market.position_sync_blocked",
@@ -2889,6 +3002,7 @@ export const AuditEventObjectTypeSchema = z.enum([
   "confidence",
   "order_preview",
   "paper_order",
+  "execution_control",
   "alpaca_request",
   "broker_fallback_policy",
   "prediction_market_position_sync",
@@ -2915,6 +3029,7 @@ export const AuditEventSchema = z.object({
   objectId: z.string().min(1),
   outcome: z.enum(["succeeded", "blocked", "failed"]),
   reasonCodes: z.array(z.string()),
+  reason: z.string().nullable().default(null),
   requestMetadata: ProviderRequestMetadataSchema.nullable(),
   idempotencyKey: z.string().min(1),
   occurredAt: z.string().datetime(),

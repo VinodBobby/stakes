@@ -1,8 +1,12 @@
 import unittest
 
 from app.automation.cycles import MemoryAutomationCycleStore
-from app.automation.execution import evaluate_paper_cycle
+from app.automation.execution import (
+    _ensure_kill_switch_inactive,
+    evaluate_paper_cycle,
+)
 from app.jobs import WorkerJobEnvelope
+from app.kill_switch import KillSwitchActiveError
 
 
 def _envelope() -> WorkerJobEnvelope:
@@ -19,6 +23,25 @@ def _envelope() -> WorkerJobEnvelope:
 
 
 class AutomationExecutionTests(unittest.TestCase):
+    def test_worker_kill_switch_check_uses_account_lock_and_fails_closed(self) -> None:
+        class Cursor:
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            def execute(self, query: str, _params: object) -> None:
+                self.queries.append(query)
+
+            def fetchone(self) -> tuple[str]:
+                return ("armed",)
+
+        cursor = Cursor()
+
+        with self.assertRaisesRegex(KillSwitchActiveError, "KILL_SWITCH_ACTIVE"):
+            _ensure_kill_switch_inactive(cursor, "account-1")
+
+        self.assertIn("pg_advisory_xact_lock", cursor.queries[0])
+        self.assertIn("for update", cursor.queries[1].lower())
+
     def test_late_message_does_not_reopen_terminal_cycle(self) -> None:
         store = MemoryAutomationCycleStore()
         store.seed("cycle-1", status="failed", attempt=3)

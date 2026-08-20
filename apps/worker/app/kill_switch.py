@@ -25,6 +25,17 @@ class KillSwitchGuard(Protocol):
     def ensure_not_armed(self, platform_account_id: str) -> None: ...
 
 
+class UnavailableKillSwitchGuard:
+    """Fail closed when the worker cannot share the API kill-switch store."""
+
+    def __init__(self, reason: str = "WORKER_EXECUTION_STORE_UNAVAILABLE") -> None:
+        self.reason = reason
+
+    def ensure_not_armed(self, platform_account_id: str) -> None:
+        del platform_account_id
+        raise KillSwitchUnavailableError(self.reason)
+
+
 class SupabaseKillSwitchGuard:
     def __init__(
         self,
