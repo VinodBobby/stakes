@@ -1131,11 +1131,14 @@ def update_emergency_stop(
     request: EmergencyStopRequest,
     *,
     actor_user_id: str,
+    store: PaperOrderRepository | None = None,
 ) -> ExecutionControlsResponse:
-    account = set_platform_account_kill_switch(
-        platform_account_id,
-        armed=request.armed,
-    )
+    active_store = store or default_paper_order_store()
+    with _account_lock(active_store, platform_account_id):
+        account = set_platform_account_kill_switch(
+            platform_account_id,
+            armed=request.armed,
+        )
     record_audit_event(
         platform_account_id=platform_account_id,
         actor_type="user",

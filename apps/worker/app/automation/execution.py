@@ -11,6 +11,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from app.jobs import WorkerJobEnvelope
+from app.kill_switch import KillSwitchActiveError, KillSwitchUnavailableError
 from app.strategy_execution_guard import (
     StrategyExecutionBlockedError,
     _ensure_current_risk_limits,
@@ -215,6 +216,7 @@ def _load_cycle_context(
     Mapping[str, Any],
 ]:
     strategy_id = _strategy_id_from_version_id(strategy_version_id)
+    _ensure_kill_switch_inactive(cursor, envelope.platform_account_id)
     cursor.execute(
         "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
         (
@@ -335,6 +337,27 @@ def _load_cycle_context(
         policy,
         snapshot,
     )
+
+
+def _ensure_kill_switch_inactive(cursor: Any, platform_account_id: str) -> None:
+    cursor.execute(
+        "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
+        (platform_account_id,),
+    )
+    cursor.execute(
+        """
+        select kill_switch
+        from platform_accounts
+        where id = %s
+        for update
+        """,
+        (platform_account_id,),
+    )
+    account_row = cursor.fetchone()
+    if account_row is None or account_row[0] != "inactive":
+        if account_row is not None and account_row[0] == "armed":
+            raise KillSwitchActiveError(platform_account_id)
+        raise KillSwitchUnavailableError("KILL_SWITCH_UNAVAILABLE")
 
 
 def _upsert_paper_order(

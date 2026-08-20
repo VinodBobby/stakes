@@ -1,4 +1,5 @@
 import unittest
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -10,6 +11,7 @@ from app.execution_controls import (
     cancel_paper_order,
     create_manual_paper_order,
     replace_paper_order,
+    update_emergency_stop,
 )
 from app.identity import reset_platform_account_kill_switch_overrides
 from app.main import app
@@ -382,6 +384,31 @@ class ExecutionControlsTests(unittest.TestCase):
         )
         self.assertEqual(release_response.status_code, 200)
         self.assertEqual(release_response.json()["kill_switch"], "inactive")
+
+    def test_emergency_stop_waits_for_order_account_lock(self) -> None:
+        store = PaperOrderStore()
+        finished = Event()
+
+        def arm_stop() -> None:
+            update_emergency_stop(
+                ACCOUNT_ID,
+                EmergencyStopRequest(
+                    armed=True,
+                    reason="Serialize stop with paper execution",
+                    confirmed=True,
+                ),
+                actor_user_id="usr-admin",
+                store=store,
+            )
+            finished.set()
+
+        with store.account_lock(ACCOUNT_ID):
+            thread = Thread(target=arm_stop)
+            thread.start()
+            self.assertFalse(finished.wait(0.05))
+
+        thread.join(timeout=1)
+        self.assertTrue(finished.is_set())
 
     def test_manual_buy_respects_position_limit(self) -> None:
         with self.assertRaises(HTTPException) as context:
