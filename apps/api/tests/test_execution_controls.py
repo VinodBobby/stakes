@@ -60,7 +60,11 @@ class ExecutionControlsTests(unittest.TestCase):
         self.assertFalse(body["live_execution_enabled"])
         self.assertEqual(body["live_execution_label"], "Live execution disabled")
         self.assertEqual(body["selected_environment"], "paper")
-        self.assertEqual(body["reconciliation"]["status"], "reconciled")
+        self.assertEqual(body["reconciliation"]["status"], "blocked")
+        self.assertIn(
+            "UNEXPECTED_PROVIDER_POSITION",
+            body["reconciliation"]["reason_codes"],
+        )
         self.assertGreater(len(body["reconciliation"]["positions"]), 0)
 
     def test_live_manual_action_is_rejected_before_gateway(self) -> None:
@@ -207,6 +211,108 @@ class ExecutionControlsTests(unittest.TestCase):
             gateway=gateway,
         )
         self.assertEqual(replacement_again.paper_order_id, replacement.paper_order_id)
+
+    def test_cancel_recovers_after_provider_mutation_before_persistence(self) -> None:
+        class CrashAfterCancelGateway(StaticAlpacaPaperOrdersGateway):
+            crash_once = True
+
+            def cancel_order(self, client_order_id: str, mode: str = "paper"):
+                result = super().cancel_order(client_order_id, mode)
+                if self.crash_once:
+                    self.crash_once = False
+                    raise RuntimeError("simulated process crash")
+                return result
+
+        store = PaperOrderStore()
+        gateway = CrashAfterCancelGateway()
+        order = create_manual_paper_order(
+            ACCOUNT_ID,
+            _manual_request(idempotency_key="crash-safe-cancel"),
+            actor_user_id="usr-admin",
+            store=store,
+            gateway=gateway,
+        )
+        request = PaperOrderActionRequest(
+            reason="Recover cancelled paper order",
+            confirmed=True,
+            idempotency_key="crash-safe-cancel-action",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "simulated process crash"):
+            cancel_paper_order(
+                ACCOUNT_ID,
+                order.paper_order_id,
+                request,
+                actor_user_id="usr-admin",
+                store=store,
+                gateway=gateway,
+            )
+
+        recovered = cancel_paper_order(
+            ACCOUNT_ID,
+            order.paper_order_id,
+            request,
+            actor_user_id="usr-admin",
+            store=store,
+            gateway=gateway,
+        )
+        self.assertEqual(recovered.status, "cancelled")
+        action = store.get_by_paper_order_id(order.paper_order_id).action_history[0]
+        self.assertEqual(action.phase, "completed")
+
+    def test_replace_recovers_after_submission_before_persistence(self) -> None:
+        class CrashAfterReplacementSubmitGateway(StaticAlpacaPaperOrdersGateway):
+            crash_once = False
+
+            def submit_order(self, *, client_order_id: str, **kwargs):
+                result = super().submit_order(
+                    client_order_id=client_order_id,
+                    **kwargs,
+                )
+                if self.crash_once and client_order_id.startswith("manual-"):
+                    self.crash_once = False
+                    raise RuntimeError("simulated process crash")
+                return result
+
+        store = PaperOrderStore()
+        gateway = CrashAfterReplacementSubmitGateway()
+        source = create_manual_paper_order(
+            ACCOUNT_ID,
+            _manual_request(symbol="MSFT", idempotency_key="crash-safe-replace-source"),
+            actor_user_id="usr-admin",
+            store=store,
+            gateway=gateway,
+        )
+        gateway.crash_once = True
+        request = PaperOrderReplaceRequest(
+            symbol="IWM",
+            side="buy",
+            notional=1000,
+            reason="Recover replacement paper order",
+            confirmed=True,
+            idempotency_key="crash-safe-replace-action",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "simulated process crash"):
+            replace_paper_order(
+                ACCOUNT_ID,
+                source.paper_order_id,
+                request,
+                actor_user_id="usr-admin",
+                store=store,
+                gateway=gateway,
+            )
+
+        recovered = replace_paper_order(
+            ACCOUNT_ID,
+            source.paper_order_id,
+            request,
+            actor_user_id="usr-admin",
+            store=store,
+            gateway=gateway,
+        )
+        self.assertEqual(recovered.symbol, "IWM")
+        self.assertEqual(recovered.status, "accepted")
 
     def test_live_connected_account_cannot_use_paper_gateway(self) -> None:
         live_account = SimpleNamespace(

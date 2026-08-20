@@ -2422,6 +2422,7 @@ export const AutomationDeploymentPaperOrderSchema = z.object({
   paperOrderId: z.string().min(1).default("UNKNOWN"),
   strategyId: z.string().min(1).default("UNKNOWN"),
   strategyVersionId: z.string().min(1).default("UNKNOWN"),
+  automationDeploymentId: z.string().nullable().default(null),
   decisionId: z.string().min(1).default("UNKNOWN"),
   previewId: z.string().min(1).default("UNKNOWN"),
   confidenceId: z.string().min(1).default("UNKNOWN"),
@@ -2822,7 +2823,12 @@ export const PaperOrderActionRecordSchema = z.object({
   action: z.enum(["cancel", "replace"]),
   idempotencyKey: z.string().min(1),
   resultPaperOrderId: z.string().min(1),
-  completedAt: z.string().datetime(),
+  symbol: z.string().nullable().default(null),
+  side: z.enum(["buy", "sell"]).nullable().default(null),
+  notional: z.number().positive().nullable().default(null),
+  reason: z.string().nullable().default(null),
+  phase: z.enum(["started", "completed"]).default("completed"),
+  completedAt: z.string().datetime().nullable().default(null),
 });
 export type PaperOrderActionRecord = z.infer<typeof PaperOrderActionRecordSchema>;
 
@@ -2845,6 +2851,7 @@ export const PaperOrderSchema = z.object({
   platformAccountId: z.string().min(1),
   strategyId: z.string().min(1),
   strategyVersionId: z.string().min(1),
+  automationDeploymentId: z.string().nullable().default(null),
   decisionId: z.string().min(1),
   previewId: z.string().min(1),
   confidenceId: z.string().min(1),

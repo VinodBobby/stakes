@@ -352,6 +352,7 @@ def _upsert_paper_order(
     order = {
         "paper_order_id": f"po-{digest}",
         "client_order_id": f"co-{digest}",
+        "automation_deployment_id": envelope.payload["automation_deployment_id"],
     }
     max_daily = _positive_number(caps.get("max_daily_notional"))
     max_daily_orders = _positive_integer(caps.get("max_daily_orders"))
@@ -423,6 +424,9 @@ def _upsert_paper_order(
                     "platform_account_id": envelope.platform_account_id,
                     "strategy_id": _strategy_id_from_version_id(strategy_version_id),
                     "strategy_version_id": strategy_version_id,
+                    "automation_deployment_id": envelope.payload[
+                        "automation_deployment_id"
+                    ],
                     "decision_id": f"dec-{digest}",
                     "preview_id": f"preview-{digest}",
                     "confidence_id": f"confidence-{digest}",

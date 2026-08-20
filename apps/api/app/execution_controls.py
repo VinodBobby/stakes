@@ -138,15 +138,12 @@ def _action_result(
     idempotency_key: str,
     store: PaperOrderRepository,
 ) -> PaperOrderResponse | None:
-    action_record = next(
-        (
-            record
-            for record in order.action_history
-            if record.action == action and record.idempotency_key == idempotency_key
-        ),
-        None,
+    action_record = _action_record(
+        order,
+        action=action,
+        idempotency_key=idempotency_key,
     )
-    if action_record is None:
+    if action_record is None or action_record.phase != "completed":
         return None
     result = store.get_by_paper_order_id(action_record.result_paper_order_id)
     if result is None:
@@ -159,6 +156,43 @@ def _action_result(
             },
         )
     return result
+
+
+def _action_record(
+    order: PaperOrderResponse,
+    *,
+    action: Literal["cancel", "replace"],
+    idempotency_key: str,
+) -> PaperOrderActionRecord | None:
+    return next(
+        (
+            record
+            for record in order.action_history
+            if record.action == action and record.idempotency_key == idempotency_key
+        ),
+        None,
+    )
+
+
+def _with_action_record(
+    order: PaperOrderResponse,
+    action_record: PaperOrderActionRecord,
+) -> PaperOrderResponse:
+    return order.model_copy(
+        update={
+            "action_history": [
+                *[
+                    record
+                    for record in order.action_history
+                    if not (
+                        record.action == action_record.action
+                        and record.idempotency_key == action_record.idempotency_key
+                    )
+                ],
+                action_record,
+            ]
+        }
+    )
 
 
 def _expected_position_quantities(
@@ -307,9 +341,6 @@ def _reconciliation_for_account(
         elif order.status == "rejected":
             order_status = "rejected"
             order_reasons.append("PROVIDER_ORDER_REJECTED")
-        elif order.reconciled_at is None:
-            order_status = "stale"
-            order_reasons.append("ORDER_RECONCILIATION_STALE")
         else:
             snapshot = snapshots.get(order.connected_financial_account_id)
             if snapshot is None:
@@ -328,8 +359,14 @@ def _reconciliation_for_account(
                     None,
                 )
                 if provider_order is None:
-                    order_status = "mismatched"
-                    order_reasons.append("ORDER_NOT_PRESENT_IN_PORTFOLIO_SYNC")
+                    order_status = (
+                        "stale" if order.reconciled_at is None else "mismatched"
+                    )
+                    order_reasons.append(
+                        "ORDER_RECONCILIATION_STALE"
+                        if order.reconciled_at is None
+                        else "ORDER_NOT_PRESENT_IN_PORTFOLIO_SYNC"
+                    )
                 else:
                     if provider_order.data_status != "fresh":
                         order_status = "stale"
@@ -448,8 +485,8 @@ def _reconciliation_for_account(
                 continue
             position_status: Literal[
                 "reconciled", "missing", "stale", "mismatched"
-            ] = "reconciled"
-            position_reasons: list[str] = []
+            ] = "mismatched"
+            position_reasons: list[str] = ["UNEXPECTED_PROVIDER_POSITION"]
             if holding.data_status != "fresh":
                 position_status = (
                     holding.data_status
@@ -583,10 +620,16 @@ def _validate_manual_risk(
     pending_buy_notional = sum(
         order.notional for order in pending_orders if order.side == "buy"
     )
-    pending_sell_notional = sum(
-        order.notional for order in pending_orders if order.side == "sell"
+    symbol_pending_orders = [
+        order for order in pending_orders if order.symbol == symbol
+    ]
+    pending_sell_notional_for_symbol = sum(
+        order.notional for order in symbol_pending_orders if order.side == "sell"
     )
-    available_position = max(0, position_value - pending_sell_notional)
+    pending_buy_notional_for_symbol = sum(
+        order.notional for order in symbol_pending_orders if order.side == "buy"
+    )
+    available_position = max(0, position_value - pending_sell_notional_for_symbol)
     if request.side == "sell" and request.notional > available_position:
         raise HTTPException(
             status_code=422,
@@ -601,8 +644,8 @@ def _validate_manual_risk(
         )
         projected_position = (
             position_value
-            - pending_sell_notional
-            + pending_buy_notional
+            - pending_sell_notional_for_symbol
+            + pending_buy_notional_for_symbol
             + request.notional
         )
         max_position = snapshot.total_equity * policy.max_single_position_pct / 100
@@ -741,12 +784,37 @@ def cancel_paper_order(
     gateway: PaperOrdersGateway | None = None,
 ) -> PaperOrderResponse:
     active_store = store or default_paper_order_store()
+    order = _get_account_order(platform_account_id, paper_order_id, active_store)
+    _paper_connected_account(
+        platform_account_id,
+        order.connected_financial_account_id,
+    )
+    existing = _action_result(
+        order,
+        action="cancel",
+        idempotency_key=request.idempotency_key,
+        store=active_store,
+    )
+    if existing is not None:
+        return existing
+    if order.status not in {"accepted", "partially_filled"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "PAPER_ORDER_NOT_CANCELLABLE", "status": order.status},
+        )
+    active_store.upsert(
+        _with_action_record(
+            order,
+            PaperOrderActionRecord(
+                action="cancel",
+                idempotency_key=request.idempotency_key,
+                result_paper_order_id=order.paper_order_id,
+                phase="started",
+            ),
+        )
+    )
     with _account_lock(active_store, platform_account_id):
         order = _get_account_order(platform_account_id, paper_order_id, active_store)
-        _paper_connected_account(
-            platform_account_id,
-            order.connected_financial_account_id,
-        )
         existing = _action_result(
             order,
             action="cancel",
@@ -755,35 +823,44 @@ def cancel_paper_order(
         )
         if existing is not None:
             return existing
-        if order.status not in {"accepted", "partially_filled"}:
+        active_gateway = gateway or default_alpaca_paper_orders_gateway()
+        action_record = _action_record(
+            order,
+            action="cancel",
+            idempotency_key=request.idempotency_key,
+        )
+        if action_record is None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail={"code": "PAPER_ORDER_NOT_CANCELLABLE", "status": order.status},
+                detail={"code": "PAPER_ORDER_ACTION_NOT_DURABLE"},
             )
-        active_gateway = gateway or default_alpaca_paper_orders_gateway()
-        record, metadata = active_gateway.cancel_order(
+        record, metadata = active_gateway.fetch_order(
             order.client_order_id,
             mode="paper",
         )
+        metadata_items = [metadata]
+        if record.status != "cancelled":
+            record, cancel_metadata = active_gateway.cancel_order(
+                order.client_order_id,
+                mode="paper",
+            )
+            metadata_items.append(cancel_metadata)
         completed_at = _timestamp()
         updated = order.model_copy(
             update={
                 "status": record.status,
                 "provider_request_metadata": [
                     *order.provider_request_metadata,
-                    metadata,
+                    *metadata_items,
                 ],
                 "reconciled_at": completed_at,
-                "action_history": [
-                    *order.action_history,
-                    PaperOrderActionRecord(
-                        action="cancel",
-                        idempotency_key=request.idempotency_key,
-                        result_paper_order_id=order.paper_order_id,
-                        completed_at=completed_at,
-                    ),
-                ],
             }
+        )
+        updated = _with_action_record(
+            updated,
+            action_record.model_copy(
+                update={"phase": "completed", "completed_at": completed_at}
+            ),
         )
         active_store.upsert(updated)
         record_audit_event(
@@ -799,6 +876,49 @@ def cancel_paper_order(
         return updated
 
 
+def _replacement_order_from_provider(
+    source_order: PaperOrderResponse,
+    provider_order: object,
+    *,
+    replacement_client_order_id: str,
+    symbol: str,
+    side: Literal["buy", "sell"],
+    notional: float,
+    actor_user_id: str,
+    reason: str,
+    provider_metadata: list[object],
+) -> PaperOrderResponse:
+    return source_order.model_copy(
+        update={
+            "paper_order_id": f"po-{replacement_client_order_id}",
+            "client_order_id": replacement_client_order_id,
+            "provider_order_id": provider_order.provider_order_id,
+            "symbol": symbol,
+            "side": side,
+            "notional": notional,
+            "status": provider_order.status,
+            "filled": PaperOrderFillResponse(
+                filled_quantity=provider_order.filled_quantity,
+                average_fill_price=provider_order.filled_average_price,
+                filled_at=provider_order.filled_at,
+            ),
+            "approval": {
+                "approval_id": f"replace-{replacement_client_order_id}",
+                "approver_user_id": actor_user_id,
+                "approved_at": provider_order.submitted_at,
+            },
+            "provider_request_metadata": [
+                *source_order.provider_request_metadata,
+                *provider_metadata,
+            ],
+            "submitted_at": provider_order.submitted_at,
+            "reconciled_at": None,
+            "manual_reason": reason,
+            "action_history": [],
+        }
+    )
+
+
 def replace_paper_order(
     platform_account_id: str,
     paper_order_id: str,
@@ -809,31 +929,33 @@ def replace_paper_order(
     gateway: PaperOrdersGateway | None = None,
 ) -> PaperOrderResponse:
     active_store = store or default_paper_order_store()
-    with _account_lock(active_store, platform_account_id):
-        require_kill_switch_inactive(
-            platform_account_id,
-            blocked_action="paper_order.replace",
-        )
-        order = _get_account_order(platform_account_id, paper_order_id, active_store)
-        _paper_connected_account(
-            platform_account_id,
-            order.connected_financial_account_id,
-        )
-        existing = _action_result(
-            order,
-            action="replace",
-            idempotency_key=request.idempotency_key,
-            store=active_store,
-        )
-        if existing is not None:
-            return existing
-        replacement_client_order_id = _manual_client_order_id(
-            platform_account_id,
-            f"replace:{paper_order_id}:{request.idempotency_key}",
-        )
-        existing = active_store.get_by_client_order_id(replacement_client_order_id)
-        if existing is not None:
-            return existing
+    require_kill_switch_inactive(
+        platform_account_id,
+        blocked_action="paper_order.replace",
+    )
+    order = _get_account_order(platform_account_id, paper_order_id, active_store)
+    _paper_connected_account(
+        platform_account_id,
+        order.connected_financial_account_id,
+    )
+    replacement_client_order_id = _manual_client_order_id(
+        platform_account_id,
+        f"replace:{paper_order_id}:{request.idempotency_key}",
+    )
+    existing = _action_result(
+        order,
+        action="replace",
+        idempotency_key=request.idempotency_key,
+        store=active_store,
+    )
+    if existing is not None:
+        return existing
+    action_record = _action_record(
+        order,
+        action="replace",
+        idempotency_key=request.idempotency_key,
+    )
+    if action_record is None:
         if order.status not in {"accepted", "partially_filled"}:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -855,67 +977,120 @@ def replace_paper_order(
             store=active_store,
             exclude_paper_order_id=order.paper_order_id,
         )
-        active_gateway = gateway or default_alpaca_paper_orders_gateway()
-        cancelled, cancel_metadata = active_gateway.cancel_order(
-            order.client_order_id,
-            mode="paper",
-        )
-        record, submit_metadata = active_gateway.submit_order(
-            client_order_id=replacement_client_order_id,
+        action_record = PaperOrderActionRecord(
+            action="replace",
+            idempotency_key=request.idempotency_key,
+            result_paper_order_id=f"po-{replacement_client_order_id}",
             symbol=symbol,
             side=request.side,
             notional=request.notional,
+            reason=request.reason,
+            phase="started",
+        )
+        active_store.upsert(_with_action_record(order, action_record))
+    elif action_record.phase == "started":
+        normalized_request_symbol = normalize_alpaca_symbol(request.symbol)
+        if (
+            action_record.symbol != normalized_request_symbol
+            or action_record.side != request.side
+            or action_record.notional != request.notional
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "PAPER_ORDER_ACTION_IDEMPOTENCY_CONFLICT"},
+            )
+
+    with _account_lock(active_store, platform_account_id):
+        order = _get_account_order(platform_account_id, paper_order_id, active_store)
+        existing = _action_result(
+            order,
+            action="replace",
+            idempotency_key=request.idempotency_key,
+            store=active_store,
+        )
+        if existing is not None:
+            return existing
+        action_record = _action_record(
+            order,
+            action="replace",
+            idempotency_key=request.idempotency_key,
+        )
+        if action_record is None or action_record.phase != "started":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "PAPER_ORDER_ACTION_NOT_DURABLE"},
+            )
+        if (
+            action_record.symbol is None
+            or action_record.side is None
+            or action_record.notional is None
+            or action_record.reason is None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "PAPER_ORDER_ACTION_CONTEXT_MISSING"},
+            )
+        active_gateway = gateway or default_alpaca_paper_orders_gateway()
+        source_record, source_fetch_metadata = active_gateway.fetch_order(
+            order.client_order_id,
             mode="paper",
         )
+        metadata_items = [source_fetch_metadata]
+        try:
+            record, replacement_fetch_metadata = active_gateway.fetch_order(
+                replacement_client_order_id,
+                mode="paper",
+            )
+            metadata_items.append(replacement_fetch_metadata)
+            if source_record.status != "cancelled":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={"code": "PAPER_REPLACEMENT_RECOVERY_CONFLICT"},
+                )
+        except HTTPException as error:
+            if error.status_code != 404:
+                raise
+            if source_record.status != "cancelled":
+                source_record, cancel_metadata = active_gateway.cancel_order(
+                    order.client_order_id,
+                    mode="paper",
+                )
+                metadata_items.append(cancel_metadata)
+            record, submit_metadata = active_gateway.submit_order(
+                client_order_id=replacement_client_order_id,
+                symbol=action_record.symbol,
+                side=action_record.side,
+                notional=action_record.notional,
+                mode="paper",
+            )
+            metadata_items.append(submit_metadata)
         completed_at = _timestamp()
-        replacement = order.model_copy(
-            update={
-                "paper_order_id": f"po-{replacement_client_order_id}",
-                "client_order_id": replacement_client_order_id,
-                "provider_order_id": record.provider_order_id,
-                "symbol": symbol,
-                "side": request.side,
-                "notional": request.notional,
-                "status": record.status,
-                "filled": PaperOrderFillResponse(
-                    filled_quantity=record.filled_quantity,
-                    average_fill_price=record.filled_average_price,
-                    filled_at=record.filled_at,
-                ),
-                "approval": {
-                    "approval_id": f"replace-{replacement_client_order_id}",
-                    "approver_user_id": actor_user_id,
-                    "approved_at": record.submitted_at,
-                },
-                "provider_request_metadata": [
-                    *order.provider_request_metadata,
-                    cancel_metadata,
-                    submit_metadata,
-                ],
-                "submitted_at": record.submitted_at,
-                "reconciled_at": None,
-                "manual_reason": request.reason,
-                "action_history": [],
-            }
+        replacement = _replacement_order_from_provider(
+            order,
+            record,
+            replacement_client_order_id=replacement_client_order_id,
+            symbol=action_record.symbol,
+            side=action_record.side,
+            notional=action_record.notional,
+            actor_user_id=actor_user_id,
+            reason=action_record.reason,
+            provider_metadata=metadata_items,
         )
         updated_source = order.model_copy(
             update={
-                "status": cancelled.status,
+                "status": source_record.status,
                 "provider_request_metadata": [
                     *order.provider_request_metadata,
-                    cancel_metadata,
+                    *metadata_items,
                 ],
                 "reconciled_at": completed_at,
-                "action_history": [
-                    *order.action_history,
-                    PaperOrderActionRecord(
-                        action="replace",
-                        idempotency_key=request.idempotency_key,
-                        result_paper_order_id=replacement.paper_order_id,
-                        completed_at=completed_at,
-                    ),
-                ],
             }
+        )
+        updated_source = _with_action_record(
+            updated_source,
+            action_record.model_copy(
+                update={"phase": "completed", "completed_at": completed_at}
+            ),
         )
         active_store.upsert(updated_source)
         active_store.upsert(replacement)

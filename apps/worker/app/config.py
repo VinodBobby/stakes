@@ -12,6 +12,7 @@ from app.lean import (
 class Settings:
     def __init__(self) -> None:
         self.app_name = os.getenv("APP_NAME", "stakes-worker")
+        self.auth_mode = os.getenv("STAKES_AUTH_MODE", "supabase").lower()
         self.redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
         self.database_url = os.getenv(
             "DATABASE_URL",

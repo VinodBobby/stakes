@@ -2170,7 +2170,12 @@ class PaperOrderActionRecord(BaseModel):
     action: Literal["cancel", "replace"]
     idempotency_key: str
     result_paper_order_id: str
-    completed_at: str
+    symbol: str | None = None
+    side: Literal["buy", "sell"] | None = None
+    notional: float | None = None
+    reason: str | None = None
+    phase: Literal["started", "completed"] = "completed"
+    completed_at: str | None = None
 
 
 class PaperOrderResponse(BaseModel):
@@ -2180,6 +2185,7 @@ class PaperOrderResponse(BaseModel):
     platform_account_id: str
     strategy_id: str
     strategy_version_id: str
+    automation_deployment_id: str | None = None
     decision_id: str
     preview_id: str
     confidence_id: str
@@ -2327,6 +2333,7 @@ class DeploymentPaperOrderResponse(BaseModel):
     paper_order_id: str = "UNKNOWN"
     strategy_id: str = "UNKNOWN"
     strategy_version_id: str = "UNKNOWN"
+    automation_deployment_id: str | None = None
     decision_id: str = "UNKNOWN"
     preview_id: str = "UNKNOWN"
     confidence_id: str = "UNKNOWN"

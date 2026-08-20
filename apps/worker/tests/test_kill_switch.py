@@ -2,7 +2,12 @@ import unittest
 from unittest.mock import patch
 
 import httpx
-from app.kill_switch import KillSwitchActiveError, SupabaseKillSwitchGuard
+from app.kill_switch import (
+    KillSwitchActiveError,
+    KillSwitchUnavailableError,
+    SupabaseKillSwitchGuard,
+    UnavailableKillSwitchGuard,
+)
 
 
 class SupabaseKillSwitchGuardTests(unittest.TestCase):
@@ -28,6 +33,14 @@ class SupabaseKillSwitchGuardTests(unittest.TestCase):
                 guard.ensure_not_armed("platform-account-id")
 
         self.assertEqual(ctx.exception.platform_account_id, "platform-account-id")
+
+    def test_local_worker_guard_fails_closed(self) -> None:
+        with self.assertRaises(KillSwitchUnavailableError) as ctx:
+            UnavailableKillSwitchGuard("LOCAL_WORKER_EXECUTION_DISABLED").ensure_not_armed(
+                "platform-account-id"
+            )
+
+        self.assertEqual(str(ctx.exception), "LOCAL_WORKER_EXECUTION_DISABLED")
 
 
 def _client_stub(kill_switch: str):
