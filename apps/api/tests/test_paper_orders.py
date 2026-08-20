@@ -88,6 +88,11 @@ class FailingSubmittedAuditStore:
         return list(self.events)
 
 
+class FailingCancelGateway(StaticAlpacaPaperOrdersGateway):
+    def cancel_order(self, _client_order_id: str, _mode: str = "paper"):
+        raise RuntimeError("provider cancellation unavailable")
+
+
 class PaperOrderSubmitTests(unittest.TestCase):
     def setUp(self) -> None:
         reset_audit_event_store()
@@ -191,6 +196,28 @@ class PaperOrderSubmitTests(unittest.TestCase):
             list_paper_orders(preview.platform_account_id, store=store),
             [],
         )
+
+    def test_failed_cancellation_keeps_local_order_for_recovery(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+
+        with self.assertRaisesRegex(
+            RuntimeError, "provider cancellation failed"
+        ):
+            submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: preview,
+                store=store,
+                audit_store=FailingSubmittedAuditStore(),
+                gateway=FailingCancelGateway(),
+            )
+
+        recovered = list_paper_orders(preview.platform_account_id, store=store)
+        self.assertEqual(len(recovered), 1)
+        self.assertEqual(recovered[0].paper_order_id, f"po-{preview.preview_id}")
 
     def test_submit_is_idempotent_for_same_preview(self) -> None:
         preview = _approved_preview()

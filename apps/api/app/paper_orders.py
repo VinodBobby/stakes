@@ -501,6 +501,23 @@ def submit_paper_order(
         try:
             active_gateway.cancel_order(order.client_order_id)
         except Exception as cancel_error:
+            active_store.upsert(order)
+            try:
+                record_audit_event(
+                    platform_account_id=platform_account_id,
+                    action="paper_order.submitted",
+                    object_type="paper_order",
+                    object_id=order.paper_order_id,
+                    outcome="failed",
+                    reason_codes=[
+                        "AUDIT_PERSISTENCE_FAILED",
+                        "PAPER_ORDER_CANCELLATION_FAILED",
+                    ],
+                    occurred_at=order.submitted_at,
+                    store=audit_store,
+                )
+            except Exception:
+                pass
             raise RuntimeError(
                 "paper order audit failed and provider cancellation failed"
             ) from cancel_error
