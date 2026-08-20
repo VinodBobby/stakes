@@ -79,17 +79,8 @@ class PostgresPaperExecutionEngine:
                 if evaluation["action"]["status"] != "eligible":
                     return evaluation
 
-                notional = float(evaluation["action"]["notional"])
                 if not isinstance(persisted_caps, Mapping):
                     raise RuntimeError("DEPLOYMENT_CAPS_REQUIRED")
-                max_order = _positive_number(
-                    persisted_caps.get("max_notional_per_order")
-                )
-                if notional > max_order:
-                    return _blocked_evaluation(
-                        evaluation,
-                        "MAX_NOTIONAL_PER_ORDER_EXCEEDED",
-                    )
                 order, block_reason = _upsert_paper_order(
                     cursor,
                     envelope,
@@ -315,6 +306,9 @@ def _upsert_paper_order(
     )
     if cursor.fetchone() is not None:
         return order, None
+    max_order = _positive_number(caps.get("max_notional_per_order"))
+    if float(action["notional"]) > max_order:
+        return None, "MAX_NOTIONAL_PER_ORDER_EXCEEDED"
     cursor.execute(
         """
         select coalesce(sum(notional), 0), count(*)

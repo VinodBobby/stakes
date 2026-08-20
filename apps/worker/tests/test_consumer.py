@@ -118,6 +118,50 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(cycle_store.cycles["cycle-1"]["attempt"], 1)
         self.assertEqual(cycle_store.cycles["cycle-1"]["result"], {"orders": 0})
 
+    def test_terminal_automation_cycle_does_not_run_handler(self) -> None:
+        handled: list[str] = []
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:paper_execution",
+                    json.dumps(
+                        {
+                            "id": "job-terminal-cycle-1",
+                            "job_name": "paper_execution",
+                            "request_key": "terminal-cycle-request-key",
+                            "platform_account_id": "platform-account-id",
+                            "requested_by_user_id": "system",
+                            "trace_id": "terminal-cycle-trace",
+                            "payload": {"automation_cycle_id": "cycle-terminal-1"},
+                        }
+                    ).encode(),
+                )
+            ]
+        )
+        cycle_store = MemoryAutomationCycleStore()
+        cycle_store.seed("cycle-terminal-1", status="failed", attempt=3)
+        job_store = MemoryWorkerJobStore()
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:paper_execution"],
+            handlers={
+                "paper_execution": lambda envelope: handled.append(envelope.job_id)
+            },
+            poll_timeout_seconds=1,
+            job_store=job_store,
+            automation_cycle_store=cycle_store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(handled, [])
+        self.assertEqual(cycle_store.cycles["cycle-terminal-1"]["status"], "failed")
+        self.assertEqual(
+            job_store.records["terminal-cycle-request-key"].status,
+            "succeeded",
+        )
+        self.assertEqual(client.dead_letters, [])
+
     def test_poll_once_returns_false_when_queue_is_empty(self) -> None:
         client = FakeRedisClient([])
         consumer = RedisQueueConsumer(

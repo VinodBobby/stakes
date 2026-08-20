@@ -10,7 +10,7 @@ from app.jobs import WorkerJobEnvelope
 
 
 class AutomationCycleStore(Protocol):
-    def start(self, envelope: WorkerJobEnvelope) -> None: ...
+    def start(self, envelope: WorkerJobEnvelope) -> bool | None: ...
 
     def complete(
         self,
@@ -35,13 +35,16 @@ class MemoryAutomationCycleStore:
     def seed(self, cycle_id: str, **values: object) -> None:
         self.cycles[cycle_id] = {"id": cycle_id, **values}
 
-    def start(self, envelope: WorkerJobEnvelope) -> None:
+    def start(self, envelope: WorkerJobEnvelope) -> bool | None:
         cycle = self._cycle(envelope)
-        if cycle is None or cycle.get("status") not in {"queued", "running"}:
-            return
+        if cycle is None:
+            return None
+        if cycle.get("status") not in {"queued", "running"}:
+            return False
         cycle["status"] = "running"
         cycle["attempt"] = envelope.attempts + 1
         cycle["started_at"] = _timestamp()
+        return True
 
     def complete(
         self,
@@ -101,10 +104,10 @@ class PostgresAutomationCycleStore:
     def __init__(self, database_url: str) -> None:
         self.database_url = database_url
 
-    def start(self, envelope: WorkerJobEnvelope) -> None:
+    def start(self, envelope: WorkerJobEnvelope) -> bool | None:
         cycle_id = _cycle_id(envelope)
         if cycle_id is None:
-            return
+            return None
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -119,6 +122,7 @@ class PostgresAutomationCycleStore:
                     """,
                     (envelope.attempts + 1, cycle_id),
                 )
+                return cursor.rowcount == 1
 
     def complete(
         self,

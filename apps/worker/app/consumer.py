@@ -137,7 +137,26 @@ class RedisQueueConsumer:
                 return True
 
             if self.automation_cycle_store is not None:
-                self.automation_cycle_store.start(envelope)
+                cycle_started = self.automation_cycle_store.start(envelope)
+                if cycle_started is False:
+                    self.logger.info(
+                        "worker job skipped terminal_automation_cycle "
+                        "job_id=%s job_name=%s queue=%s trace_id=%s request_key=%s",
+                        envelope.job_id,
+                        envelope.job_name,
+                        queue_name,
+                        envelope.trace_id,
+                        envelope.idempotency_key,
+                    )
+                    if self.job_store is not None:
+                        self.job_store.succeed(
+                            envelope,
+                            result={
+                                "status": "skipped",
+                                "reason": "AUTOMATION_CYCLE_TERMINAL",
+                            },
+                        )
+                    return True
 
             handler = self.handlers.get(envelope.job_name)
             if handler is None:
