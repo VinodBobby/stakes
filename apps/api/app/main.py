@@ -51,6 +51,7 @@ from app.operations import (
     get_risk_policy,
     get_supported_strategy_symbols,
     list_alerts,
+    list_automation_cycles,
     list_connected_account_positions,
     list_deployments,
     list_jobs,
@@ -126,6 +127,7 @@ from app.schemas import (
     AlertResponse,
     AssetValidationResponse,
     AuditEventResponse,
+    AutomationCycleResponse,
     BacktestEquityCurvePointResponse,
     BacktestResultResponse,
     BacktestTradeResponse,
@@ -1477,6 +1479,15 @@ def trade_call_paper_preview(
 )
 def jobs(platform_account_id: str) -> list[JobResponse]:
     return list_jobs(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/automation-cycles",
+    response_model=list[AutomationCycleResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def automation_cycles(platform_account_id: str) -> list[AutomationCycleResponse]:
+    return list_automation_cycles(platform_account_id)
 
 
 @app.get(

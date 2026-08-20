@@ -9,6 +9,8 @@ from typing import Any, Protocol
 
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from app.automation.cycles import AutomationCycleStore
+from app.automation.execution import PaperExecutionEngine
 from app.job_store import WorkerJobStore
 from app.jobs import (
     JobName,
@@ -62,6 +64,7 @@ class RedisQueueConsumer:
         max_attempts: int = 3,
         lock_ttl_seconds: int = 300,
         job_store: WorkerJobStore | None = None,
+        automation_cycle_store: AutomationCycleStore | None = None,
         kill_switch_guard: KillSwitchGuard | None = None,
         strategy_execution_guard: StrategyExecutionGuard | None = None,
         dead_letter_queue: str = "stakes:dead_letter",
@@ -77,6 +80,7 @@ class RedisQueueConsumer:
         self.max_attempts = max_attempts
         self.lock_ttl_seconds = lock_ttl_seconds
         self.job_store = job_store
+        self.automation_cycle_store = automation_cycle_store
         self.kill_switch_guard = kill_switch_guard
         self.strategy_execution_guard = strategy_execution_guard
         self.dead_letter_queue = dead_letter_queue
@@ -132,6 +136,28 @@ class RedisQueueConsumer:
                 )
                 return True
 
+            if self.automation_cycle_store is not None:
+                cycle_started = self.automation_cycle_store.start(envelope)
+                if cycle_started is False:
+                    self.logger.info(
+                        "worker job skipped terminal_automation_cycle "
+                        "job_id=%s job_name=%s queue=%s trace_id=%s request_key=%s",
+                        envelope.job_id,
+                        envelope.job_name,
+                        queue_name,
+                        envelope.trace_id,
+                        envelope.idempotency_key,
+                    )
+                    if self.job_store is not None:
+                        self.job_store.succeed(
+                            envelope,
+                            result={
+                                "status": "skipped",
+                                "reason": "AUTOMATION_CYCLE_TERMINAL",
+                            },
+                        )
+                    return True
+
             handler = self.handlers.get(envelope.job_name)
             if handler is None:
                 raise ValueError(f"No handler registered for {envelope.job_name}")
@@ -147,6 +173,8 @@ class RedisQueueConsumer:
             self._enforce_kill_switch(envelope)
             self._enforce_strategy_execution(envelope)
             result = handler(envelope)
+            if self.automation_cycle_store is not None:
+                self.automation_cycle_store.complete(envelope, result)
             if self.job_store is not None:
                 self.job_store.succeed(envelope, result=result)
             self.logger.info(
@@ -250,6 +278,13 @@ class RedisQueueConsumer:
         )
         if self.job_store is not None:
             self.job_store.fail(envelope, error, attempts=attempts, final=final)
+        if self.automation_cycle_store is not None:
+            self.automation_cycle_store.fail(
+                envelope,
+                error,
+                attempts=attempts,
+                final=final,
+            )
 
         if final:
             self.logger.exception(
@@ -307,7 +342,11 @@ class RedisQueueConsumer:
         self.strategy_execution_guard.ensure_allowed(envelope)
 
 
-def default_job_handlers(logger: logging.Logger) -> dict[JobName, JobHandler]:
+def default_job_handlers(
+    logger: logging.Logger,
+    *,
+    paper_execution_engine: PaperExecutionEngine | None = None,
+) -> dict[JobName, JobHandler]:
     def handle(envelope: WorkerJobEnvelope) -> dict[str, Any] | None:
         logger.info(
             "accepted worker job job_id=%s job_name=%s trace_id=%s",
@@ -340,7 +379,11 @@ def default_job_handlers(logger: logging.Logger) -> dict[JobName, JobHandler]:
         "data_ingestion": handle,
         "notification": handle,
         "optimization": handle,
-        "paper_execution": handle,
+        "paper_execution": (
+            paper_execution_engine.execute
+            if paper_execution_engine is not None
+            else handle
+        ),
         "reconciliation": handle,
         "strategy_validation": handle_strategy_validation,
     }

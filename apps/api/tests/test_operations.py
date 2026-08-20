@@ -35,6 +35,7 @@ class OperationsTests(unittest.TestCase):
 
         for path in [
             f"/accounts/{self.account_id}/jobs",
+            f"/accounts/{self.account_id}/automation-cycles",
             f"/accounts/{self.account_id}/alerts",
             f"/accounts/{self.account_id}/deployments",
             f"/accounts/{self.account_id}/risk-checks",

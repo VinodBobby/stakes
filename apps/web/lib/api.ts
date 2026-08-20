@@ -1,6 +1,7 @@
 "use client";
 
 import type {
+  AutomationCycle,
   AuditEvent,
   BacktestResult,
   BrokerCredential,
@@ -965,6 +966,11 @@ export const stakesApi = {
     }),
   deployments: (accountId: string, token?: string | null) =>
     apiFetch<DeploymentSummary[]>(`/accounts/${accountId}/deployments`, { token }),
+  automationCycles: (accountId: string, token?: string | null) =>
+    apiFetch<AutomationCycle[]>(
+      `/accounts/${accountId}/automation-cycles`,
+      { token },
+    ),
   createDeployment: (
     accountId: string,
     body: CreateAutomationDeploymentRequest,

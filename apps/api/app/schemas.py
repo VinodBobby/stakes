@@ -2225,6 +2225,28 @@ class DeploymentCapsResponse(BaseModel):
     max_daily_orders: int = Field(gt=0)
 
 
+class AutomationCycleResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    automation_deployment_id: str
+    strategy_version_id: str
+    environment: Literal["paper", "live"]
+    mode: Literal["supervised", "automatic"]
+    schedule: str
+    tick_window: str
+    idempotency_key: str
+    status: Literal["queued", "running", "completed", "failed", "skipped"]
+    attempt: int = Field(ge=0)
+    input_snapshot: dict[str, object] = Field(default_factory=dict)
+    decision: dict[str, object] = Field(default_factory=dict)
+    action: dict[str, object] = Field(default_factory=dict)
+    result: dict[str, object] = Field(default_factory=dict)
+    queued_at: str
+    started_at: str | None = None
+    completed_at: str | None = None
+    updated_at: str
+
+
 class DeploymentResponse(BaseModel):
     id: str
     platform_account_id: str
