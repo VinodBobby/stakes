@@ -21,6 +21,8 @@ import type {
   EmergencyStopRequest,
   ExecutionControls,
   ManualPaperOrderRequest,
+  PaperOrderActionRequest,
+  PaperOrderReplaceRequest,
   JobStatus,
   PaperOrder,
   PriceHistory,
@@ -3254,7 +3256,7 @@ export default function Home() {
   }
 
   async function handleManualPaperOrder(request: ManualPaperOrderRequest) {
-    if (!activeAccountState) return;
+    if (!activeAccountState) return false;
     try {
       await stakesApi.manualPaperOrder(
         activeAccountState.id,
@@ -3262,15 +3264,17 @@ export default function Home() {
         sessionToken,
       );
       await loadAccountResources(activeAccountState.id, sessionToken);
+      return true;
     } catch (error) {
       setDataError(
         error instanceof Error ? error.message : "Manual paper action failed.",
       );
+      return false;
     }
   }
 
   async function handleEmergencyStop(request: EmergencyStopRequest) {
-    if (!activeAccountState) return;
+    if (!activeAccountState) return false;
     try {
       await stakesApi.updateEmergencyStop(
         activeAccountState.id,
@@ -3278,10 +3282,56 @@ export default function Home() {
         sessionToken,
       );
       await loadAccountResources(activeAccountState.id, sessionToken);
+      return true;
     } catch (error) {
       setDataError(
         error instanceof Error ? error.message : "Emergency stop update failed.",
       );
+      return false;
+    }
+  }
+
+  async function handleCancelPaperOrder(
+    paperOrderId: string,
+    request: PaperOrderActionRequest,
+  ) {
+    if (!activeAccountState) return false;
+    try {
+      await stakesApi.cancelPaperOrder(
+        activeAccountState.id,
+        paperOrderId,
+        request,
+        sessionToken,
+      );
+      await loadAccountResources(activeAccountState.id, sessionToken);
+      return true;
+    } catch (error) {
+      setDataError(
+        error instanceof Error ? error.message : "Paper order cancellation failed.",
+      );
+      return false;
+    }
+  }
+
+  async function handleReplacePaperOrder(
+    paperOrderId: string,
+    request: PaperOrderReplaceRequest,
+  ) {
+    if (!activeAccountState) return false;
+    try {
+      await stakesApi.replacePaperOrder(
+        activeAccountState.id,
+        paperOrderId,
+        request,
+        sessionToken,
+      );
+      await loadAccountResources(activeAccountState.id, sessionToken);
+      return true;
+    } catch (error) {
+      setDataError(
+        error instanceof Error ? error.message : "Paper order replacement failed.",
+      );
+      return false;
     }
   }
 
@@ -4886,8 +4936,10 @@ export default function Home() {
                   connectedAccount={accountConnectedAccounts[0]}
                   deployments={accountDeployments}
                   executionControls={accountExecutionControlsState}
+                  onCancelPaperOrder={handleCancelPaperOrder}
                   onEmergencyStop={handleEmergencyStop}
                   onManualPaperOrder={handleManualPaperOrder}
+                  onReplacePaperOrder={handleReplacePaperOrder}
                   onNavigate={handleNavigate}
                   profile={profile}
                   strategy={accountStrategies[0]}
@@ -10852,13 +10904,23 @@ function ExecutionPreflightPanel({
 function ExecutionControlsPanel({
   connectedAccount,
   controls,
+  onCancelPaperOrder,
   onEmergencyStop,
   onManualPaperOrder,
+  onReplacePaperOrder,
 }: {
   connectedAccount?: ConnectedAccount;
   controls: ExecutionControls | null;
-  onEmergencyStop: (request: EmergencyStopRequest) => Promise<void>;
-  onManualPaperOrder: (request: ManualPaperOrderRequest) => Promise<void>;
+  onCancelPaperOrder: (
+    paperOrderId: string,
+    request: PaperOrderActionRequest,
+  ) => Promise<boolean>;
+  onEmergencyStop: (request: EmergencyStopRequest) => Promise<boolean>;
+  onManualPaperOrder: (request: ManualPaperOrderRequest) => Promise<boolean>;
+  onReplacePaperOrder: (
+    paperOrderId: string,
+    request: PaperOrderReplaceRequest,
+  ) => Promise<boolean>;
 }) {
   const [symbol, setSymbol] = useState("AAPL");
   const [side, setSide] = useState<"buy" | "sell">("buy");
@@ -10887,7 +10949,8 @@ function ExecutionControlsPanel({
   async function submitManualAction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!confirmed || !reason.trim()) return;
-    await onManualPaperOrder({
+    setMessage("");
+    const succeeded = await onManualPaperOrder({
       environment: "paper",
       connectedFinancialAccountId: connectedAccount?.id ?? "cfa-paper-lab",
       symbol,
@@ -10897,19 +10960,24 @@ function ExecutionControlsPanel({
       confirmed: true,
       idempotencyKey: `manual-ui-${Date.now()}`,
     });
-    setMessage("Paper action submitted and recorded in the audit history.");
-    setConfirmed(false);
+    if (succeeded) {
+      setMessage("Paper action submitted and recorded in the audit history.");
+      setConfirmed(false);
+    }
   }
 
   async function updateStop() {
     if (!stopConfirmed || !stopReason.trim()) return;
-    await onEmergencyStop({
+    setMessage("");
+    const succeeded = await onEmergencyStop({
       armed: !stopArmed,
       reason: stopReason.trim(),
       confirmed: true,
     });
-    setMessage(stopArmed ? "Emergency stop released." : "Emergency stop armed.");
-    setStopConfirmed(false);
+    if (succeeded) {
+      setMessage(stopArmed ? "Emergency stop released." : "Emergency stop armed.");
+      setStopConfirmed(false);
+    }
   }
 
   return (
@@ -10945,6 +11013,74 @@ function ExecutionControlsPanel({
           <p>
             {reconciliation.missingOrderCount} missing, {reconciliation.staleOrderCount} stale, {reconciliation.rejectedOrderCount} rejected, {reconciliation.mismatchedOrderCount} mismatched orders.
           </p>
+          <p>
+            Positions: {reconciliation.missingPositionCount} missing, {reconciliation.stalePositionCount} stale, {reconciliation.mismatchedPositionCount} mismatched.
+          </p>
+          <div className="status-stack">
+            {reconciliation.positions.map((position) => (
+              <span key={`${position.connectedFinancialAccountId}-${position.symbol}`}>
+                {position.symbol}: {position.reconciliationStatus} ({position.quantity ?? "n/a"} / {position.expectedQuantity ?? "n/a"})
+              </span>
+            ))}
+          </div>
+          {reconciliation.orders.length > 0 && (
+            <div className="status-stack">
+              <h4>Paper order actions</h4>
+              {reconciliation.orders.map((order) => {
+                const active = ["accepted", "partially_filled"].includes(order.status);
+                return (
+                  <div key={order.paperOrderId} className="action-row">
+                    <span>
+                      {order.symbol} {order.side} {order.status} · {order.reconciliationStatus}
+                    </span>
+                    {active && (
+                      <>
+                        <button
+                          disabled={!confirmed || !reason.trim() || stopArmed}
+                          onClick={async () => {
+                            setMessage("");
+                            const succeeded = await onCancelPaperOrder(order.paperOrderId, {
+                              reason: reason.trim(),
+                              confirmed: true,
+                              idempotencyKey: `cancel-ui-${order.paperOrderId}-${Date.now()}`,
+                            });
+                            if (succeeded) {
+                              setMessage("Paper order cancelled and audited.");
+                              setConfirmed(false);
+                            }
+                          }}
+                          type="button"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          disabled={!confirmed || !reason.trim() || stopArmed}
+                          onClick={async () => {
+                            setMessage("");
+                            const succeeded = await onReplacePaperOrder(order.paperOrderId, {
+                              symbol,
+                              side,
+                              notional: Number(notional),
+                              reason: reason.trim(),
+                              confirmed: true,
+                              idempotencyKey: `replace-ui-${order.paperOrderId}-${Date.now()}`,
+                            });
+                            if (succeeded) {
+                              setMessage("Paper order replaced and audited.");
+                              setConfirmed(false);
+                            }
+                          }}
+                          type="button"
+                        >
+                          Replace
+                        </button>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
         <form className="form-grid" onSubmit={submitManualAction}>
           <h4>Confirmed paper action</h4>
@@ -10999,8 +11135,10 @@ function ExecutionControlsPanel({
 function ExecutionManagementScreen({
   connectedAccount,
   executionControls,
+  onCancelPaperOrder,
   onEmergencyStop,
   onManualPaperOrder,
+  onReplacePaperOrder,
   deployments,
   onNavigate,
   profile,
@@ -11008,8 +11146,16 @@ function ExecutionManagementScreen({
 }: {
   connectedAccount?: ConnectedAccount;
   executionControls: ExecutionControls | null;
-  onEmergencyStop: (request: EmergencyStopRequest) => Promise<void>;
-  onManualPaperOrder: (request: ManualPaperOrderRequest) => Promise<void>;
+  onCancelPaperOrder: (
+    paperOrderId: string,
+    request: PaperOrderActionRequest,
+  ) => Promise<boolean>;
+  onEmergencyStop: (request: EmergencyStopRequest) => Promise<boolean>;
+  onManualPaperOrder: (request: ManualPaperOrderRequest) => Promise<boolean>;
+  onReplacePaperOrder: (
+    paperOrderId: string,
+    request: PaperOrderReplaceRequest,
+  ) => Promise<boolean>;
   deployments: Deployment[];
   onNavigate: (screen: ScreenId) => void;
   profile: UserProfile;
@@ -11196,8 +11342,10 @@ function ExecutionManagementScreen({
       <ExecutionControlsPanel
         connectedAccount={connectedAccount}
         controls={executionControls}
+        onCancelPaperOrder={onCancelPaperOrder}
         onEmergencyStop={onEmergencyStop}
         onManualPaperOrder={onManualPaperOrder}
+        onReplacePaperOrder={onReplacePaperOrder}
       />
 
       <TaskViewTabs

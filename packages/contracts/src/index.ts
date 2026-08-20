@@ -2678,7 +2678,7 @@ export const OrderPreviewGateSchema = z.object({
     "asset",
     "risk",
   ]),
-  status: z.enum(["passed", "blocked"]),
+  status: z.enum(["passed", "blocked", "skipped"]),
   reasonCodes: z.array(z.string()),
 });
 export type OrderPreviewGate = z.infer<typeof OrderPreviewGateSchema>;
@@ -2818,6 +2818,14 @@ export const PaperOrderFillSchema = z.object({
 });
 export type PaperOrderFill = z.infer<typeof PaperOrderFillSchema>;
 
+export const PaperOrderActionRecordSchema = z.object({
+  action: z.enum(["cancel", "replace"]),
+  idempotencyKey: z.string().min(1),
+  resultPaperOrderId: z.string().min(1),
+  completedAt: z.string().datetime(),
+});
+export type PaperOrderActionRecord = z.infer<typeof PaperOrderActionRecordSchema>;
+
 export const PaperOrderStatusSchema = z.enum([
   "accepted",
   "filled",
@@ -2855,6 +2863,7 @@ export const PaperOrderSchema = z.object({
   orderSource: z.enum(["strategy_deployment", "manual_action"]).default("strategy_deployment"),
   manualActionId: z.string().nullable().default(null),
   manualReason: z.string().nullable().default(null),
+  actionHistory: z.array(PaperOrderActionRecordSchema).default([]),
 });
 export type PaperOrder = z.infer<typeof PaperOrderSchema>;
 
@@ -2899,7 +2908,10 @@ export const ExecutionReconciliationOrderSchema = z.object({
   clientOrderId: z.string().min(1),
   providerOrderId: z.string().nullable(),
   symbol: z.string().min(1),
+  side: PaperOrderSideSchema,
+  notional: z.number().nonnegative(),
   status: PaperOrderStatusSchema,
+  filled: PaperOrderFillSchema,
   reconciliationStatus: z.enum(["reconciled", "missing", "stale", "rejected", "mismatched"]),
   reasonCodes: z.array(z.string()),
 });
@@ -2908,6 +2920,7 @@ export type ExecutionReconciliationOrder = z.infer<typeof ExecutionReconciliatio
 export const ExecutionReconciliationPositionSchema = z.object({
   connectedFinancialAccountId: z.string().min(1),
   symbol: z.string().min(1),
+  expectedQuantity: z.number().nullable(),
   quantity: z.number().nullable(),
   marketValue: z.number(),
   dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
@@ -2922,6 +2935,9 @@ export const ExecutionReconciliationSchema = z.object({
   staleOrderCount: z.number().int().nonnegative(),
   rejectedOrderCount: z.number().int().nonnegative(),
   mismatchedOrderCount: z.number().int().nonnegative(),
+  missingPositionCount: z.number().int().nonnegative(),
+  stalePositionCount: z.number().int().nonnegative(),
+  mismatchedPositionCount: z.number().int().nonnegative(),
   orders: z.array(ExecutionReconciliationOrderSchema),
   positions: z.array(ExecutionReconciliationPositionSchema),
   reasonCodes: z.array(z.string()),

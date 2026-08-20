@@ -2045,7 +2045,7 @@ class OrderPreviewGateResponse(BaseModel):
         "asset",
         "risk",
     ]
-    status: Literal["passed", "blocked"]
+    status: Literal["passed", "blocked", "skipped"]
     reason_codes: list[str]
 
 
@@ -2166,6 +2166,13 @@ class PaperOrderFillResponse(BaseModel):
     filled_at: str | None
 
 
+class PaperOrderActionRecord(BaseModel):
+    action: Literal["cancel", "replace"]
+    idempotency_key: str
+    result_paper_order_id: str
+    completed_at: str
+
+
 class PaperOrderResponse(BaseModel):
     paper_order_id: str
     client_order_id: str
@@ -2199,6 +2206,7 @@ class PaperOrderResponse(BaseModel):
     )
     manual_action_id: str | None = None
     manual_reason: str | None = None
+    action_history: list[PaperOrderActionRecord] = Field(default_factory=list)
 
 
 class ManualPaperOrderRequest(BaseModel):
@@ -2246,6 +2254,8 @@ class ExecutionReconciliationOrderResponse(BaseModel):
     client_order_id: str
     provider_order_id: str | None
     symbol: str
+    side: Literal["buy", "sell"]
+    notional: float
     status: Literal[
         "accepted",
         "filled",
@@ -2253,6 +2263,7 @@ class ExecutionReconciliationOrderResponse(BaseModel):
         "rejected",
         "cancelled",
     ]
+    filled: PaperOrderFillResponse
     reconciliation_status: Literal[
         "reconciled", "missing", "stale", "rejected", "mismatched"
     ]
@@ -2262,6 +2273,7 @@ class ExecutionReconciliationOrderResponse(BaseModel):
 class ExecutionReconciliationPositionResponse(BaseModel):
     connected_financial_account_id: str
     symbol: str
+    expected_quantity: float | None
     quantity: float | None
     market_value: float
     data_status: Literal["fresh", "stale", "incomplete", "missing"]
@@ -2275,6 +2287,9 @@ class ExecutionReconciliationResponse(BaseModel):
     stale_order_count: int = Field(ge=0)
     rejected_order_count: int = Field(ge=0)
     mismatched_order_count: int = Field(ge=0)
+    missing_position_count: int = Field(ge=0)
+    stale_position_count: int = Field(ge=0)
+    mismatched_position_count: int = Field(ge=0)
     orders: list[ExecutionReconciliationOrderResponse]
     positions: list[ExecutionReconciliationPositionResponse]
     reason_codes: list[str]

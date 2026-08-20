@@ -105,6 +105,10 @@ class ExecutionControlsTests(unittest.TestCase):
         )
         self.assertEqual(order.order_source, "manual_action")
         self.assertEqual(order.manual_reason, "Reduce drift after operator review")
+        self.assertEqual(
+            {gate.gate: gate.status for gate in order.gate_summary}["decision"],
+            "skipped",
+        )
         audit = list_audit_events(ACCOUNT_ID, action="paper_order.submitted")
         self.assertEqual(audit[-1].reason, "Reduce drift after operator review")
 
@@ -143,6 +147,22 @@ class ExecutionControlsTests(unittest.TestCase):
             gateway=gateway,
         )
         self.assertEqual(cancelled.status, "cancelled")
+        cancelled_again = cancel_paper_order(
+            ACCOUNT_ID,
+            first.paper_order_id,
+            PaperOrderActionRequest(
+                reason="Stop before provider window closes",
+                confirmed=True,
+                idempotency_key="cancel-action",
+            ),
+            actor_user_id="usr-admin",
+            store=store,
+            gateway=gateway,
+        )
+        self.assertEqual(cancelled_again.paper_order_id, cancelled.paper_order_id)
+        cancelled_stored = store.get_by_paper_order_id(first.paper_order_id)
+        self.assertIsNotNone(cancelled_stored)
+        self.assertEqual(len(cancelled_stored.action_history), 1)
 
         replace_source = create_manual_paper_order(
             ACCOUNT_ID,
@@ -171,6 +191,52 @@ class ExecutionControlsTests(unittest.TestCase):
         cancelled_source = store.get_by_paper_order_id(replace_source.paper_order_id)
         assert cancelled_source is not None
         self.assertEqual(cancelled_source.status, "cancelled")
+        replacement_again = replace_paper_order(
+            ACCOUNT_ID,
+            replace_source.paper_order_id,
+            PaperOrderReplaceRequest(
+                symbol="IWM",
+                side="buy",
+                notional=1000,
+                reason="Use the updated allocation target",
+                confirmed=True,
+                idempotency_key="replace-action",
+            ),
+            actor_user_id="usr-admin",
+            store=store,
+            gateway=gateway,
+        )
+        self.assertEqual(replacement_again.paper_order_id, replacement.paper_order_id)
+
+    def test_live_connected_account_cannot_use_paper_gateway(self) -> None:
+        live_account = SimpleNamespace(
+            id="cfa-live",
+            platform_account_id=ACCOUNT_ID,
+            provider="Alpaca",
+            kind="live_read_only",
+            capabilities=["account_read", "orders_read"],
+        )
+        with (
+            patch(
+                "app.execution_controls.list_connected_accounts",
+                return_value=[live_account],
+            ),
+            self.assertRaises(HTTPException) as context,
+        ):
+            create_manual_paper_order(
+                ACCOUNT_ID,
+                _manual_request(idempotency_key="live-account").model_copy(
+                    update={"connected_financial_account_id": "cfa-live"}
+                ),
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                gateway=StaticAlpacaPaperOrdersGateway(),
+            )
+        self.assertEqual(context.exception.status_code, 409)
+        self.assertEqual(
+            context.exception.detail["code"],
+            "PAPER_CONNECTED_ACCOUNT_REQUIRED",
+        )
 
     def test_emergency_stop_blocks_new_manual_orders_and_is_audited(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
