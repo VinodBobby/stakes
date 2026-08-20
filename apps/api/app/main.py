@@ -81,6 +81,7 @@ from app.paper_orders import (
     reconcile_paper_order,
     submit_paper_order,
 )
+from app.performance import get_performance_attribution
 from app.portfolio import (
     build_alpaca_portfolio_gateway,
     default_portfolio_snapshot_store,
@@ -176,6 +177,7 @@ from app.schemas import (
     PaperOrderPreviewResponse,
     PaperOrderReplaceRequest,
     PaperOrderResponse,
+    PerformanceAttributionResponse,
     PlatformAccountResponse,
     PortfolioSnapshotResponse,
     PredictionMarketComplianceGateResponse,
@@ -1841,6 +1843,7 @@ def submit_strategy_paper_order(
         platform_account_id=platform_account_id,
         strategy_id=strategy_id,
         request=request,
+        actor_user_id=current_user_profile().user_id,
         connected_financial_account_id=connected_financial_account_id,
     )
 
@@ -1961,6 +1964,17 @@ def set_account_emergency_stop(
 
 
 @app.get(
+    "/accounts/{platform_account_id}/performance/attribution",
+    response_model=PerformanceAttributionResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def performance_attribution(
+    platform_account_id: str,
+) -> PerformanceAttributionResponse:
+    return get_performance_attribution(platform_account_id)
+
+
+@app.get(
     "/accounts/{platform_account_id}/audit-events",
     response_model=list[AuditEventResponse],
     dependencies=ACCOUNT_AUDITOR_DEPENDENCIES,
@@ -1975,8 +1989,10 @@ def audit_events(
         "decision.evaluated",
         "backtest.completed",
         "confidence.changed",
+        "paper_order.approved",
         "order_preview.created",
         "paper_order.submitted",
+        "paper_order.reconciled",
         "paper_order.cancelled",
         "paper_order.replaced",
         "execution.emergency_stop_armed",
@@ -1994,6 +2010,7 @@ def audit_events(
         "prediction_market.watchlist_item_added",
         "prediction_market.watchlist_item_removed",
         "prediction_market.watchlist_research_updated",
+        "risk.override_created",
     ]
     | None = None,
     object_type: Literal[
@@ -2016,6 +2033,7 @@ def audit_events(
         "prediction_market_resolution_sync",
         "prediction_market_risk_evaluation",
         "prediction_market_watchlist_item",
+        "risk_override",
     ]
     | None = None,
     outcome: Literal["succeeded", "blocked", "failed"] | None = None,

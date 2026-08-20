@@ -67,6 +67,32 @@ def _approval(preview_id: str) -> PaperOrderApprovalRequest:
     )
 
 
+class FailingAuditStore:
+    def upsert(self, _event) -> None:
+        raise RuntimeError("audit store unavailable")
+
+    def list_for_account(self, _platform_account_id: str) -> list:
+        return []
+
+
+class FailingSubmittedAuditStore:
+    def __init__(self) -> None:
+        self.events = []
+
+    def upsert(self, event) -> None:
+        if len(self.events) == 1:
+            raise RuntimeError("submitted audit store unavailable")
+        self.events.append(event)
+
+    def list_for_account(self, _platform_account_id: str) -> list:
+        return list(self.events)
+
+
+class FailingCancelGateway(StaticAlpacaPaperOrdersGateway):
+    def cancel_order(self, _client_order_id: str, _mode: str = "paper"):
+        raise RuntimeError("provider cancellation unavailable")
+
+
 class PaperOrderSubmitTests(unittest.TestCase):
     def setUp(self) -> None:
         reset_audit_event_store()
@@ -80,6 +106,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
             platform_account_id=preview.platform_account_id,
             strategy_id=preview.strategy_id,
             request=_approval(preview.preview_id),
+            actor_user_id="usr-admin",
             preview_builder=lambda *_a, **_k: preview,
             store=store,
             gateway=gateway,
@@ -94,7 +121,11 @@ class PaperOrderSubmitTests(unittest.TestCase):
         self.assertEqual(order.decision_id, preview.decision_id)
         self.assertEqual(order.strategy_version_id, preview.strategy_version_id)
         self.assertEqual(order.preview_id, preview.preview_id)
-        self.assertEqual(order.approval.approver_user_id, "user-admin-operator")
+        self.assertEqual(order.approval.approver_user_id, "usr-admin")
+        self.assertNotEqual(
+            order.approval.approved_at,
+            _approval(preview.preview_id).approved_at,
+        )
         self.assertEqual(order.approval.approval_id, f"appr-{preview.preview_id}")
         self.assertEqual(order.risk_check_status, "passed")
         self.assertEqual(len(order.gate_summary), len(preview.gates))
@@ -108,6 +139,85 @@ class PaperOrderSubmitTests(unittest.TestCase):
             [event.object_id for event in audit_events],
             [order.paper_order_id],
         )
+        approval_events = list_audit_events(
+            preview.platform_account_id,
+            action="paper_order.approved",
+        )
+        self.assertEqual(approval_events[0].actor_id, "usr-admin")
+        self.assertIn("RISK_CHECK_PASSED", approval_events[0].reason_codes)
+
+    def test_audit_failure_prevents_local_order_persistence(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+        gateway = StaticAlpacaPaperOrdersGateway()
+
+        with self.assertRaisesRegex(RuntimeError, "audit store unavailable"):
+            submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: preview,
+                store=store,
+                audit_store=FailingAuditStore(),
+                gateway=gateway,
+            )
+
+        self.assertEqual(gateway.submitted_orders, {})
+        self.assertEqual(
+            list_paper_orders(preview.platform_account_id, store=store),
+            [],
+        )
+
+    def test_submitted_audit_failure_cancels_provider_order(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+        gateway = StaticAlpacaPaperOrdersGateway()
+
+        with self.assertRaisesRegex(
+            RuntimeError, "submitted audit store unavailable"
+        ):
+            submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: preview,
+                store=store,
+                audit_store=FailingSubmittedAuditStore(),
+                gateway=gateway,
+            )
+
+        self.assertEqual(
+            gateway.submitted_orders[f"co-{preview.preview_id}"].status,
+            "cancelled",
+        )
+        self.assertEqual(
+            list_paper_orders(preview.platform_account_id, store=store),
+            [],
+        )
+
+    def test_failed_cancellation_keeps_local_order_for_recovery(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+
+        with self.assertRaisesRegex(
+            RuntimeError, "provider cancellation failed"
+        ):
+            submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: preview,
+                store=store,
+                audit_store=FailingSubmittedAuditStore(),
+                gateway=FailingCancelGateway(),
+            )
+
+        recovered = list_paper_orders(preview.platform_account_id, store=store)
+        self.assertEqual(len(recovered), 1)
+        self.assertEqual(recovered[0].paper_order_id, f"po-{preview.preview_id}")
 
     def test_submit_is_idempotent_for_same_preview(self) -> None:
         preview = _approved_preview()
@@ -119,6 +229,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
             platform_account_id=preview.platform_account_id,
             strategy_id=preview.strategy_id,
             request=_approval(preview.preview_id),
+            actor_user_id="usr-admin",
             preview_builder=builder,
             store=store,
             gateway=gateway,
@@ -127,6 +238,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
             platform_account_id=preview.platform_account_id,
             strategy_id=preview.strategy_id,
             request=_approval(preview.preview_id),
+            actor_user_id="usr-admin",
             preview_builder=builder,
             store=store,
             gateway=gateway,
@@ -140,6 +252,38 @@ class PaperOrderSubmitTests(unittest.TestCase):
         )
         self.assertEqual(len(gateway.submitted_orders), 1)
 
+    def test_idempotency_is_scoped_to_platform_account(self) -> None:
+        account_a = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+        account_b = "7e15af42-8e5c-471f-bb25-8ef38cdd6887"
+        preview_a = _approved_preview(account_a)
+        preview_b = preview_a.model_copy(update={"platform_account_id": account_b})
+        store = PaperOrderStore()
+
+        first = submit_paper_order(
+            platform_account_id=account_a,
+            strategy_id=preview_a.strategy_id,
+            request=_approval(preview_a.preview_id),
+            actor_user_id="usr-admin",
+            preview_builder=lambda *_a, **_k: preview_a,
+            store=store,
+            gateway=StaticAlpacaPaperOrdersGateway(),
+        )
+        with patch("app.paper_orders.require_kill_switch_inactive"):
+            second = submit_paper_order(
+                platform_account_id=account_b,
+                strategy_id=preview_b.strategy_id,
+                request=_approval(preview_b.preview_id),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: preview_b,
+                store=store,
+                gateway=StaticAlpacaPaperOrdersGateway(),
+            )
+
+        self.assertEqual(first.platform_account_id, account_a)
+        self.assertEqual(second.platform_account_id, account_b)
+        self.assertEqual(len(list_paper_orders(account_a, store=store)), 1)
+        self.assertEqual(len(list_paper_orders(account_b, store=store)), 1)
+
     def test_rejects_submit_when_preview_id_mismatches_current_state(self) -> None:
         preview = _approved_preview()
         store = PaperOrderStore()
@@ -150,6 +294,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
                 platform_account_id=preview.platform_account_id,
                 strategy_id=preview.strategy_id,
                 request=_approval("op-stale-preview-id"),
+                actor_user_id="usr-admin",
                 preview_builder=lambda *_a, **_k: preview,
                 store=store,
                 gateway=gateway,
@@ -172,6 +317,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
                 platform_account_id="7e15af42-8e5c-471f-bb25-8ef38cdd6887",
                 strategy_id="strat-aapl-cash",
                 request=_approval("op-dec-strat-aapl-cash-v1"),
+                actor_user_id="usr-admin",
                 preview_builder=fail_if_called,
                 store=store,
                 gateway=gateway,
@@ -195,6 +341,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["strategy_version_id"], "strat-aapl-cash-v1")
+        self.assertEqual(response.json()["approval"]["approver_user_id"], "usr-admin")
 
 
 class PaperOrderReconcileTests(unittest.TestCase):
@@ -223,6 +370,7 @@ class PaperOrderReconcileTests(unittest.TestCase):
             platform_account_id=preview.platform_account_id,
             strategy_id=preview.strategy_id,
             request=_approval(preview.preview_id),
+            actor_user_id="usr-admin",
             preview_builder=lambda *_a, **_k: preview,
             store=store,
             gateway=gateway,
@@ -250,6 +398,7 @@ class PaperOrderReconcileTests(unittest.TestCase):
             platform_account_id=preview.platform_account_id,
             strategy_id=preview.strategy_id,
             request=_approval(preview.preview_id),
+            actor_user_id="usr-admin",
             preview_builder=lambda *_a, **_k: preview,
             store=store,
             gateway=gateway,
@@ -323,6 +472,7 @@ class PostgresPaperOrderStoreTests(unittest.TestCase):
                 platform_account_id=preview.platform_account_id,
                 strategy_id=preview.strategy_id,
                 request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
                 preview_builder=builder,
                 store=store,
                 gateway=gateway,
@@ -331,6 +481,7 @@ class PostgresPaperOrderStoreTests(unittest.TestCase):
                 platform_account_id=preview.platform_account_id,
                 strategy_id=preview.strategy_id,
                 request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
                 preview_builder=builder,
                 store=store,
                 gateway=gateway,
@@ -384,8 +535,8 @@ class _CursorStub:
             normalized.startswith("select order_payload")
             and "client_order_id" in normalized
         ):
-            client_order_id = params[0]
-            payload = orders.get(client_order_id)
+            platform_account_id, client_order_id = params
+            payload = orders.get((platform_account_id, client_order_id))
             self._rows = [(payload,)] if payload is not None else []
             return
 
@@ -416,7 +567,9 @@ class _CursorStub:
 
         if "insert into paper_orders" in normalized:
             assert isinstance(params, dict)
-            orders[params["client_order_id"]] = params["order_payload"].obj
+            orders[
+                (params["platform_account_id"], params["client_order_id"])
+            ] = params["order_payload"].obj
             self._rows = []
 
     def fetchone(self) -> tuple[dict[str, object]] | None:

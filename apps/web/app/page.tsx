@@ -27,6 +27,7 @@ import type {
   PaperOrder,
   PriceHistory,
   PortfolioSnapshot,
+  PerformanceAttribution,
   PredictionMarketCapability,
   CreatePredictionMarketRealOrderPreviewRequest,
   CreatePredictionMarketRealOrderSubmitRequest,
@@ -466,8 +467,10 @@ type AuditEvent = {
     | "decision.evaluated"
     | "backtest.completed"
     | "confidence.changed"
+    | "paper_order.approved"
     | "order_preview.created"
     | "paper_order.submitted"
+    | "paper_order.reconciled"
     | "paper_order.cancelled"
     | "paper_order.replaced"
     | "execution.emergency_stop_armed"
@@ -484,7 +487,8 @@ type AuditEvent = {
     | "prediction_market.simulated_preview_created"
     | "prediction_market.watchlist_item_added"
     | "prediction_market.watchlist_item_removed"
-    | "prediction_market.watchlist_research_updated";
+    | "prediction_market.watchlist_research_updated"
+    | "risk.override_created";
   objectType:
     | "strategy"
     | "validation"
@@ -504,7 +508,8 @@ type AuditEvent = {
     | "prediction_market_simulated_order_preview"
     | "prediction_market_resolution_sync"
     | "prediction_market_risk_evaluation"
-    | "prediction_market_watchlist_item";
+    | "prediction_market_watchlist_item"
+    | "risk_override";
   objectId: string;
   outcome: "succeeded" | "blocked" | "failed";
   reasonCodes: string[];
@@ -2958,6 +2963,8 @@ export default function Home() {
     useState<PredictionMarketWatchlistResponse | null>(null);
   const [accountPortfolioSnapshotsState, setAccountPortfolioSnapshotsState] =
     useState<PortfolioSnapshot[]>([]);
+  const [accountPerformanceAttributionState, setAccountPerformanceAttributionState] =
+    useState<PerformanceAttribution | null>(null);
   const [accountBacktestsState, setAccountBacktestsState] = useState<Backtest[]>(
     [],
   );
@@ -3071,6 +3078,9 @@ export default function Home() {
       const executionControlsRequest = stakesApi
         .executionControls(accountId, token)
         .catch(() => null);
+      const performanceAttributionRequest = stakesApi
+        .performanceAttribution(accountId, token)
+        .catch(() => null);
       const [
         account,
         users,
@@ -3106,6 +3116,7 @@ export default function Home() {
         paperOrderRows,
         auditRows,
         executionControls,
+        performanceAttribution,
       ] = await Promise.all([
         stakesApi.platformAccount(accountId, token),
         stakesApi.platformAccountUsers(accountId, token),
@@ -3145,6 +3156,7 @@ export default function Home() {
         stakesApi.paperOrders(accountId, token),
         stakesApi.auditEvents(accountId, token),
         executionControlsRequest,
+        performanceAttributionRequest,
       ]);
 
       setActiveAccountState(account);
@@ -3208,6 +3220,7 @@ export default function Home() {
       setAccountRetentionPolicyState(retentionPolicy);
       setAccountAuditEventsState(auditRows.map(auditEventFromApi));
       setAccountExecutionControlsState(executionControls);
+      setAccountPerformanceAttributionState(performanceAttribution);
     } catch (error) {
       setDataError(
         error instanceof Error ? error.message : "Unable to load account data.",
@@ -3250,6 +3263,7 @@ export default function Home() {
       setAccountRetentionPolicyState(null);
       setAccountAuditEventsState([]);
       setAccountExecutionControlsState(null);
+      setAccountPerformanceAttributionState(null);
     } finally {
       setIsAccountDataLoading(false);
     }
@@ -3635,6 +3649,10 @@ export default function Home() {
   const accountPortfolioSnapshots = accountPortfolioSnapshotsState.filter(
     (snapshot) => snapshot.platformAccountId === activeAccount?.id,
   );
+  const accountPerformanceAttribution =
+    accountPerformanceAttributionState?.platformAccountId === activeAccount?.id
+      ? accountPerformanceAttributionState
+      : null;
   const accountProviderRequests = accountProviderRequestsState.filter(
     (request) => request.platformAccountId === activeAccount?.id,
   );
@@ -4796,6 +4814,7 @@ export default function Home() {
                   deployments={accountDeployments}
                   alerts={accountAlerts}
                   jobs={accountJobs}
+                  performanceAttribution={accountPerformanceAttribution}
                   snapshots={accountPortfolioSnapshots}
                   strategies={accountStrategies}
                   totalCash={totalCash}
@@ -5485,12 +5504,14 @@ function UnifiedStockTradeDesk({
   account,
   connectedAccounts,
   deployments,
+  performanceAttribution,
   snapshots,
   strategies,
 }: {
   account: PlatformAccountView;
   connectedAccounts: ConnectedAccount[];
   deployments: Deployment[];
+  performanceAttribution: PerformanceAttribution | null;
   snapshots: PortfolioSnapshot[];
   strategies: Strategy[];
 }) {
@@ -5831,6 +5852,132 @@ function UnifiedStockTradeDesk({
         <section className="trade-desk-card">
           <div className="panel-heading">
             <div>
+              <h4>Performance attribution</h4>
+              <p className="body-copy">
+                Trace portfolio results to account snapshots, positions, and
+                paper execution records.
+              </p>
+            </div>
+            <StatusChip
+              label={performanceAttribution?.freshnessStatus ?? "unavailable"}
+              tone={
+                performanceAttribution?.freshnessStatus === "fresh"
+                  ? "good"
+                  : "warn"
+              }
+            />
+          </div>
+          {!performanceAttribution ? (
+            <EmptyState label="Performance attribution is not available." />
+          ) : (
+            <>
+              <div className="summary-grid trade-desk-metrics">
+                <Metric
+                  label="Observed equity change"
+                  value={formatNullableCurrency(
+                    performanceAttribution.observedEquityChange,
+                  )}
+                />
+                <Metric
+                  label="Net P&L"
+                  value={formatNullableCurrency(performanceAttribution.netPnl)}
+                />
+                <Metric
+                  label="Unrealized P&L"
+                  value={formatNullableCurrency(
+                    performanceAttribution.unrealizedPnl,
+                  )}
+                />
+                <Metric
+                  label="Realized P&L"
+                  value={formatNullableCurrency(
+                    performanceAttribution.realizedPnl,
+                  )}
+                />
+                <Metric
+                  label="Audit events"
+                  value={String(performanceAttribution.auditCoverage.eventCount)}
+                />
+              </div>
+              <div className="table trade-desk-order-table">
+                <div className="table-row table-head">
+                  <span>Account</span>
+                  <span>Observed change</span>
+                  <span>Unrealized</span>
+                  <span>Activity</span>
+                  <span>Sources</span>
+                </div>
+                {performanceAttribution.accountAttributions.map((row) => (
+                  <div className="table-row" key={row.id}>
+                    <span>{row.label}</span>
+                    <span>
+                      {formatNullableCurrency(row.observedEquityChange)}
+                    </span>
+                    <span>{formatNullableCurrency(row.unrealizedPnl)}</span>
+                    <span>
+                      {row.activityCount} · {formatCurrency(row.activityNotional)}
+                    </span>
+                    <span>{row.sourceIds.join(", ")}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="table trade-desk-order-table">
+                <div className="table-row table-head">
+                  <span>Strategy</span>
+                  <span>Accounts</span>
+                  <span>Observed change</span>
+                  <span>Orders</span>
+                  <span>Notional</span>
+                  <span>Attribution</span>
+                  <span>Limitations</span>
+                </div>
+                {performanceAttribution.strategyAttributions.map((row) => (
+                  <div className="table-row" key={row.id}>
+                    <span>{row.label}</span>
+                    <span>{row.connectedFinancialAccountIds.join(", ")}</span>
+                    <span>
+                      {formatNullableCurrency(row.observedEquityChange)}
+                    </span>
+                    <span>{row.activityCount}</span>
+                    <span>{formatCurrency(row.activityNotional)}</span>
+                    <span>{row.attributionStatus}</span>
+                    <span>{row.limitations.join(", ")}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="table trade-desk-order-table">
+                <div className="table-row table-head">
+                  <span>Position</span>
+                  <span>Account</span>
+                  <span>Market value</span>
+                  <span>Unrealized P&L</span>
+                  <span>Source time</span>
+                </div>
+                {performanceAttribution.positionAttributions.map((row) => (
+                  <div className="table-row" key={row.id}>
+                    <span>{row.symbol}</span>
+                    <span>{row.connectedFinancialAccountId}</span>
+                    <span>{formatNullableCurrency(row.marketValue)}</span>
+                    <span>{formatNullableCurrency(row.unrealizedPnl)}</span>
+                    <span>{row.sourceTimes[0] ?? "Unavailable"}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="data-list wide">
+                <span>
+                  Audit coverage: {performanceAttribution.auditCoverage.approvalCount} approvals, {performanceAttribution.auditCoverage.fillCount} fills, {performanceAttribution.auditCoverage.riskDecisionCount} risk decisions, {performanceAttribution.auditCoverage.operatorActionCount} operator actions.
+                </span>
+                {performanceAttribution.limitations.map((limitation) => (
+                  <span key={limitation}>{limitation}</span>
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+
+        <section className="trade-desk-card">
+          <div className="panel-heading">
+            <div>
               <h4>Account routes</h4>
               <p className="body-copy">
                 Environment and sync state stay visible.
@@ -6053,6 +6200,7 @@ function PortfolioManagementScreen({
   onValidateBrokerCredential,
   onSyncBrokerCredential,
   onNavigate,
+  performanceAttribution,
   snapshots: apiSnapshots,
   strategies,
   totalCash,
@@ -6093,6 +6241,7 @@ function PortfolioManagementScreen({
     credential: BrokerCredential,
   ) => Promise<PortfolioSnapshot>;
   onNavigate: (screen: ScreenId) => void;
+  performanceAttribution: PerformanceAttribution | null;
   snapshots: PortfolioSnapshot[];
   strategies: Strategy[];
   totalCash: number;
@@ -6181,6 +6330,7 @@ function PortfolioManagementScreen({
         account={account}
         connectedAccounts={connectedAccounts}
         deployments={deployments}
+        performanceAttribution={performanceAttribution}
         snapshots={apiSnapshots}
         strategies={strategies}
       />

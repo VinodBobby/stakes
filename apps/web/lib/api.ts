@@ -40,6 +40,7 @@ import type {
   PaperOrderPreview,
   PriceHistory,
   PortfolioSnapshot,
+  PerformanceAttribution,
   ProviderRequestMetadata,
   PredictionMarketComplianceGateResponse,
   PredictionMarketCredentialReadinessResponse,
@@ -969,6 +970,11 @@ export const stakesApi = {
     apiFetch<PortfolioSnapshot[]>(`/accounts/${accountId}/portfolio/snapshots`, {
       token,
     }),
+  performanceAttribution: (accountId: string, token?: string | null) =>
+    apiFetch<PerformanceAttribution>(
+      `/accounts/${accountId}/performance/attribution`,
+      { token },
+    ),
   deployments: (accountId: string, token?: string | null) =>
     apiFetch<DeploymentSummary[]>(`/accounts/${accountId}/deployments`, { token }),
   automationCycles: (accountId: string, token?: string | null) =>
