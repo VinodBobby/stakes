@@ -117,6 +117,25 @@ def evaluate_paper_cycle(
         raise RuntimeError("STRATEGY_POLICY_CONTEXT_INVALID")
     if not isinstance(holdings, list):
         raise RuntimeError("PORTFOLIO_RISK_CONTEXT_INVALID")
+    if len(allocations) != 1:
+        return {
+            "decision": {
+                "status": "evaluated",
+                "action": "REBALANCE",
+                "reason_codes": [
+                    "MULTI_SYMBOL_REBALANCE_REQUIRES_COORDINATED_ACTION"
+                ],
+            },
+            "action": {
+                "status": "skipped",
+                "type": "paper_order",
+                "reason": "MULTI_SYMBOL_REBALANCE_REQUIRES_COORDINATED_ACTION",
+            },
+            "result": {
+                "status": "skipped",
+                "simulated": True,
+            },
+        }
 
     symbol, allocation = next(iter(allocations.items()))
     if not isinstance(symbol, str) or not symbol:

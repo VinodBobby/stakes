@@ -68,3 +68,22 @@ class AutomationExecutionTests(unittest.TestCase):
                     "holdings": [],
                 },
             )
+
+    def test_skips_multi_symbol_rebalance_until_coordinated_action_exists(self) -> None:
+        result = evaluate_paper_cycle(
+            _envelope(),
+            policy={"position_size_by_symbol": {"AAPL": 5, "MSFT": 5}},
+            snapshot={
+                "freshness_status": "fresh",
+                "reconciliation_status": "reconciled",
+                "sync_status": "succeeded",
+                "total_equity": 100_000,
+                "holdings": [],
+            },
+        )
+
+        self.assertEqual(result["action"]["status"], "skipped")
+        self.assertEqual(
+            result["action"]["reason"],
+            "MULTI_SYMBOL_REBALANCE_REQUIRES_COORDINATED_ACTION",
+        )
