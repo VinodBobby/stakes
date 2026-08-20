@@ -34,6 +34,7 @@ PreviewBuilder = Callable[[str, str], PaperOrderPreviewResponse]
 class PaperOrderRepository(Protocol):
     def get_by_client_order_id(
         self,
+        platform_account_id: str,
         client_order_id: str,
     ) -> PaperOrderResponse | None: ...
 
@@ -62,12 +63,16 @@ class PaperOrderStore:
     """In-process paper order store for unit tests and local auth mode."""
 
     def __init__(self) -> None:
-        self._orders: dict[str, PaperOrderResponse] = {}
+        self._orders: dict[tuple[str, str], PaperOrderResponse] = {}
         self._account_locks: dict[str, RLock] = {}
         self._account_locks_guard = RLock()
 
-    def get_by_client_order_id(self, client_order_id: str) -> PaperOrderResponse | None:
-        return self._orders.get(client_order_id)
+    def get_by_client_order_id(
+        self,
+        platform_account_id: str,
+        client_order_id: str,
+    ) -> PaperOrderResponse | None:
+        return self._orders.get((platform_account_id, client_order_id))
 
     def get_by_paper_order_id(self, paper_order_id: str) -> PaperOrderResponse | None:
         return next(
@@ -80,7 +85,7 @@ class PaperOrderStore:
         )
 
     def upsert(self, order: PaperOrderResponse) -> None:
-        self._orders[order.client_order_id] = order
+        self._orders[(order.platform_account_id, order.client_order_id)] = order
 
     def list_for_account(self, platform_account_id: str) -> list[PaperOrderResponse]:
         return sorted(
@@ -104,22 +109,27 @@ class PaperOrderStore:
 
 
 class PostgresPaperOrderStore:
-    """Postgres-backed paper order store keyed by client_order_id."""
+    """Postgres-backed paper order store keyed by account and client ID."""
 
     def __init__(self, database_url: str) -> None:
         self.database_url = database_url
         self._connection_state = local()
 
-    def get_by_client_order_id(self, client_order_id: str) -> PaperOrderResponse | None:
+    def get_by_client_order_id(
+        self,
+        platform_account_id: str,
+        client_order_id: str,
+    ) -> PaperOrderResponse | None:
         with self._connection_scope() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
                     select order_payload
                     from paper_orders
-                    where client_order_id = %s
+                    where platform_account_id = %s
+                      and client_order_id = %s
                     """,
-                    (client_order_id,),
+                    (platform_account_id, client_order_id),
                 )
                 row = cursor.fetchone()
         return _order_from_row(row)
@@ -204,7 +214,7 @@ class PostgresPaperOrderStore:
                       %(risk_check_status)s,
                       %(reconciled_at)s
                     )
-                    on conflict (client_order_id) do update
+                    on conflict (platform_account_id, client_order_id) do update
                     set provider_order_id = excluded.provider_order_id,
                         quantity = excluded.quantity,
                         status = excluded.status,
@@ -405,7 +415,10 @@ def submit_paper_order(
         )
 
     client_order_id = f"co-{preview.preview_id}"
-    existing = active_store.get_by_client_order_id(client_order_id)
+    existing = active_store.get_by_client_order_id(
+        platform_account_id,
+        client_order_id,
+    )
     if existing is not None:
         return existing
 

@@ -225,6 +225,38 @@ class PaperOrderSubmitTests(unittest.TestCase):
         )
         self.assertEqual(len(gateway.submitted_orders), 1)
 
+    def test_idempotency_is_scoped_to_platform_account(self) -> None:
+        account_a = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+        account_b = "7e15af42-8e5c-471f-bb25-8ef38cdd6887"
+        preview_a = _approved_preview(account_a)
+        preview_b = preview_a.model_copy(update={"platform_account_id": account_b})
+        store = PaperOrderStore()
+
+        first = submit_paper_order(
+            platform_account_id=account_a,
+            strategy_id=preview_a.strategy_id,
+            request=_approval(preview_a.preview_id),
+            actor_user_id="usr-admin",
+            preview_builder=lambda *_a, **_k: preview_a,
+            store=store,
+            gateway=StaticAlpacaPaperOrdersGateway(),
+        )
+        with patch("app.paper_orders.require_kill_switch_inactive"):
+            second = submit_paper_order(
+                platform_account_id=account_b,
+                strategy_id=preview_b.strategy_id,
+                request=_approval(preview_b.preview_id),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: preview_b,
+                store=store,
+                gateway=StaticAlpacaPaperOrdersGateway(),
+            )
+
+        self.assertEqual(first.platform_account_id, account_a)
+        self.assertEqual(second.platform_account_id, account_b)
+        self.assertEqual(len(list_paper_orders(account_a, store=store)), 1)
+        self.assertEqual(len(list_paper_orders(account_b, store=store)), 1)
+
     def test_rejects_submit_when_preview_id_mismatches_current_state(self) -> None:
         preview = _approved_preview()
         store = PaperOrderStore()
@@ -476,8 +508,8 @@ class _CursorStub:
             normalized.startswith("select order_payload")
             and "client_order_id" in normalized
         ):
-            client_order_id = params[0]
-            payload = orders.get(client_order_id)
+            platform_account_id, client_order_id = params
+            payload = orders.get((platform_account_id, client_order_id))
             self._rows = [(payload,)] if payload is not None else []
             return
 
@@ -508,7 +540,9 @@ class _CursorStub:
 
         if "insert into paper_orders" in normalized:
             assert isinstance(params, dict)
-            orders[params["client_order_id"]] = params["order_payload"].obj
+            orders[
+                (params["platform_account_id"], params["client_order_id"])
+            ] = params["order_payload"].obj
             self._rows = []
 
     def fetchone(self) -> tuple[dict[str, object]] | None:

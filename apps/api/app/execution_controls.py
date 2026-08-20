@@ -716,7 +716,10 @@ def create_manual_paper_order(
             platform_account_id,
             request.idempotency_key,
         )
-        existing = active_store.get_by_client_order_id(client_order_id)
+        existing = active_store.get_by_client_order_id(
+            platform_account_id,
+            client_order_id,
+        )
         if existing is not None:
             return existing
 
