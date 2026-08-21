@@ -2387,6 +2387,13 @@ export const AutomationCycleSchema = z.object({
 });
 export type AutomationCycle = z.infer<typeof AutomationCycleSchema>;
 
+export const AutomationCyclePageSchema = z.object({
+  items: z.array(AutomationCycleSchema),
+  nextCursor: z.string().min(1).nullable(),
+  hasMore: z.boolean(),
+});
+export type AutomationCyclePage = z.infer<typeof AutomationCyclePageSchema>;
+
 export const AutomationDeploymentStatusSchema = z.enum([
   "running",
   "paused",

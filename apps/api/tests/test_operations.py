@@ -1,4 +1,5 @@
 import unittest
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from app.alpaca import StaticAlpacaAssetGateway, StaticAlpacaHistoricalBarsGateway
@@ -7,11 +8,13 @@ from app.main import app
 from app.operations import (
     MemoryOperationsStore,
     PostgresOperationsStore,
+    _encode_automation_cycle_cursor,
     create_automation_deployment,
     get_account_settings,
     get_retention_policy,
     get_risk_policy,
     get_supported_strategy_symbols,
+    list_automation_cycles,
     list_provider_requests,
     list_risk_checks,
     update_account_settings,
@@ -21,6 +24,7 @@ from app.operations import (
 from app.portfolio import sample_current_portfolio
 from app.schemas import (
     AccountSettingsUpdateRequest,
+    AutomationCycleResponse,
     CreateBacktestRequest,
     CreateDeploymentRequest,
     DeploymentCapsResponse,
@@ -33,6 +37,29 @@ from fastapi.testclient import TestClient
 
 class OperationsTests(unittest.TestCase):
     account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
+    def _cycle(
+        self,
+        cycle_id: str,
+        *,
+        account_id: str | None = None,
+        queued_at: str = "2026-05-13T15:45:00Z",
+    ) -> AutomationCycleResponse:
+        return AutomationCycleResponse(
+            id=cycle_id,
+            platform_account_id=account_id or self.account_id,
+            automation_deployment_id="deployment-1",
+            strategy_version_id="strategy-1",
+            environment="paper",
+            mode="automatic",
+            schedule="daily market open",
+            tick_window=f"window-{cycle_id}",
+            idempotency_key=f"idempotency-{cycle_id}",
+            status="completed",
+            attempt=1,
+            queued_at=queued_at,
+            updated_at=queued_at,
+        )
 
     def test_account_operations_endpoints_are_available(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
@@ -47,7 +74,160 @@ class OperationsTests(unittest.TestCase):
         ]:
             response = client.get(path)
             self.assertEqual(response.status_code, 200, path)
-            self.assertIsInstance(response.json(), list)
+            if path.endswith("/automation-cycles"):
+                body = response.json()
+                self.assertIsInstance(body, list)
+                paginated = client.get(f"{path}?limit=1")
+                self.assertEqual(paginated.status_code, 200)
+                self.assertIsInstance(paginated.json()["items"], list)
+            else:
+                self.assertIsInstance(response.json(), list)
+
+    def test_automation_cycles_paginate_newest_first_and_isolate_accounts(self) -> None:
+        store = MemoryOperationsStore()
+        for index in range(5):
+            queued_at = (
+                datetime(2026, 5, 13, 15, 45, tzinfo=UTC) + timedelta(minutes=index)
+            ).isoformat().replace("+00:00", "Z")
+            store.automation_cycles[f"cycle-{index}"] = self._cycle(
+                f"cycle-{index}",
+                queued_at=queued_at,
+            )
+        store.automation_cycles["other-account-cycle"] = self._cycle(
+            "other-account-cycle",
+            account_id="7e15af42-8e5c-471f-bb25-8ef38cdd6887",
+            queued_at="2026-05-13T16:00:00Z",
+        )
+
+        first_page = list_automation_cycles(self.account_id, limit=2, store=store)
+        second_page = list_automation_cycles(
+            self.account_id,
+            limit=2,
+            cursor=first_page.next_cursor,
+            store=store,
+        )
+        third_page = list_automation_cycles(
+            self.account_id,
+            limit=2,
+            cursor=second_page.next_cursor,
+            store=store,
+        )
+
+        self.assertEqual(
+            [cycle.id for cycle in first_page.items],
+            ["cycle-4", "cycle-3"],
+        )
+        self.assertEqual(
+            [cycle.id for cycle in second_page.items],
+            ["cycle-2", "cycle-1"],
+        )
+        self.assertEqual([cycle.id for cycle in third_page.items], ["cycle-0"])
+        self.assertTrue(first_page.has_more)
+        self.assertTrue(second_page.has_more)
+        self.assertFalse(third_page.has_more)
+        self.assertIsNone(third_page.next_cursor)
+        self.assertNotIn(
+            "other-account-cycle",
+            [
+                cycle.id
+                for cycle in first_page.items + second_page.items + third_page.items
+            ],
+        )
+
+    def test_automation_cycles_reject_invalid_pagination(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        invalid_limit = client.get(
+            f"/accounts/{self.account_id}/automation-cycles?limit=0"
+        )
+        invalid_cursor = client.get(
+            f"/accounts/{self.account_id}/automation-cycles?cursor=invalid"
+        )
+
+        self.assertEqual(invalid_limit.status_code, 422)
+        self.assertEqual(invalid_cursor.status_code, 400)
+
+    def test_automation_cycles_default_limit_boundaries_and_empty_page(self) -> None:
+        store = MemoryOperationsStore()
+        for index in range(101):
+            queued_at = (
+                datetime(2026, 1, 1, tzinfo=UTC) + timedelta(minutes=index)
+            ).isoformat().replace("+00:00", "Z")
+            cycle = self._cycle(f"cycle-{index}", queued_at=queued_at)
+            store.automation_cycles[cycle.id] = cycle
+
+        default_page = list_automation_cycles(self.account_id, store=store)
+        smallest_page = list_automation_cycles(self.account_id, limit=1, store=store)
+        largest_page = list_automation_cycles(self.account_id, limit=100, store=store)
+        oldest_cycle = store.automation_cycles["cycle-0"]
+        empty_page = list_automation_cycles(
+            self.account_id,
+            cursor=_encode_automation_cycle_cursor(oldest_cycle),
+            store=store,
+        )
+
+        self.assertEqual(len(default_page.items), 100)
+        self.assertTrue(default_page.has_more)
+        self.assertEqual(len(smallest_page.items), 1)
+        self.assertEqual(len(largest_page.items), 100)
+        self.assertEqual(len(empty_page.items), 0)
+        self.assertFalse(empty_page.has_more)
+        with self.assertRaises(HTTPException):
+            list_automation_cycles(self.account_id, limit=101, store=store)
+
+    def test_automation_cycles_cursor_handles_equal_timestamps(self) -> None:
+        store = MemoryOperationsStore()
+        timestamp = "2026-05-13T15:45:00Z"
+        store.automation_cycles["tie-a"] = self._cycle("tie-a", queued_at=timestamp)
+        store.automation_cycles["tie-b"] = self._cycle("tie-b", queued_at=timestamp)
+
+        first_page = list_automation_cycles(self.account_id, limit=1, store=store)
+        second_page = list_automation_cycles(
+            self.account_id,
+            limit=1,
+            cursor=first_page.next_cursor,
+            store=store,
+        )
+
+        self.assertEqual([cycle.id for cycle in first_page.items], ["tie-b"])
+        self.assertEqual([cycle.id for cycle in second_page.items], ["tie-a"])
+
+    def test_postgres_automation_cycle_pagination_uses_keyset_query(self) -> None:
+        queued_at = datetime(2026, 5, 13, 15, 45, tzinfo=UTC)
+        row = (
+            "cycle-db",
+            self.account_id,
+            "deployment-1",
+            "strategy-1",
+            "paper",
+            "automatic",
+            "daily market open",
+            "window-db",
+            "idempotency-db",
+            "completed",
+            1,
+            {},
+            {},
+            {},
+            {},
+            queued_at,
+            None,
+            None,
+            queued_at,
+        )
+        cursor = _AutomationCycleCursor([row])
+        store = PostgresOperationsStore("postgresql://db/stakes")
+
+        with patch.object(
+            store,
+            "_connect",
+            return_value=_AutomationCycleConnection(cursor),
+        ):
+            page = list_automation_cycles(self.account_id, limit=1, store=store)
+
+        self.assertEqual([cycle.id for cycle in page.items], ["cycle-db"])
+        self.assertIn("order by queued_at desc, id desc", cursor.query.lower())
+        self.assertEqual(cursor.params[-1], 2)
 
     def test_jobs_include_progress_logs_and_result_summary(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
@@ -534,6 +714,40 @@ class OperationsTests(unittest.TestCase):
                 store.get_retention_policy(self.account_id).platform_account_id,
                 self.account_id,
             )
+
+
+class _AutomationCycleCursor:
+    def __init__(self, rows: list[tuple[object, ...]]) -> None:
+        self.rows = rows
+        self.query = ""
+        self.params: object = None
+
+    def __enter__(self) -> "_AutomationCycleCursor":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def execute(self, query: str, params: object = None) -> None:
+        self.query = query
+        self.params = params
+
+    def fetchall(self) -> list[tuple[object, ...]]:
+        return self.rows
+
+
+class _AutomationCycleConnection:
+    def __init__(self, cursor: _AutomationCycleCursor) -> None:
+        self._cursor = cursor
+
+    def __enter__(self) -> "_AutomationCycleConnection":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def cursor(self) -> _AutomationCycleCursor:
+        return self._cursor
 
 
 class _CursorStub:

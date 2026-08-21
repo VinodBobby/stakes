@@ -1,7 +1,7 @@
 "use client";
 
 import type {
-  AutomationCycle,
+  AutomationCyclePage,
   AuditEvent,
   BacktestResult,
   BrokerCredential,
@@ -984,11 +984,22 @@ export const stakesApi = {
     ),
   deployments: (accountId: string, token?: string | null) =>
     apiFetch<DeploymentSummary[]>(`/accounts/${accountId}/deployments`, { token }),
-  automationCycles: (accountId: string, token?: string | null) =>
-    apiFetch<AutomationCycle[]>(
-      `/accounts/${accountId}/automation-cycles`,
+  automationCycles: (
+    accountId: string,
+    params: { limit?: number; cursor?: string | null } = {},
+    token?: string | null,
+  ) => {
+    const searchParams = new URLSearchParams();
+    searchParams.set("limit", String(params.limit ?? 100));
+    if (params.cursor) {
+      searchParams.set("cursor", params.cursor);
+    }
+    const query = searchParams.toString();
+    return apiFetch<AutomationCyclePage>(
+      `/accounts/${accountId}/automation-cycles${query ? `?${query}` : ""}`,
       { token },
-    ),
+    );
+  },
   createDeployment: (
     accountId: string,
     body: CreateAutomationDeploymentRequest,

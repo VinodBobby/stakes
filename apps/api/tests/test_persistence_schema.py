@@ -40,6 +40,11 @@ AUTOMATION_CYCLES_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608200001_add_automation_cycles.py"
 )
+AUTOMATION_CYCLE_PAGINATION_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/"
+    "202608210001_add_automation_cycle_pagination_index.py"
+)
 
 
 class PersistenceSchemaTests(unittest.TestCase):
@@ -174,6 +179,18 @@ class PersistenceSchemaTests(unittest.TestCase):
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, migration)
+
+    def test_automation_cycle_pagination_is_account_scoped_and_ordered(self) -> None:
+        migration = AUTOMATION_CYCLE_PAGINATION_MIGRATION.read_text()
+
+        self.assertIn(
+            "automation_cycles_platform_account_queued_at_idx",
+            migration,
+        )
+        self.assertIn(
+            '["platform_account_id", "queued_at", "id"]',
+            migration,
+        )
 
     def test_durable_portfolio_sync_migration_preserves_safe_state(self) -> None:
         migration = DURABLE_PORTFOLIO_SYNC_MIGRATION.read_text()

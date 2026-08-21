@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import math
 from datetime import UTC, datetime, timedelta
@@ -39,6 +41,7 @@ from app.schemas import (
     AccountSettingsResponse,
     AccountSettingsUpdateRequest,
     AlertResponse,
+    AutomationCyclePageResponse,
     AutomationCycleResponse,
     ConnectedAccountPositionResponse,
     CreateDeploymentRequest,
@@ -83,6 +86,64 @@ def _timestamp_value(value: object) -> str:
 
 def _optional_timestamp_value(value: object) -> str | None:
     return None if value is None else _timestamp_value(value)
+
+
+AUTOMATION_CYCLE_DEFAULT_PAGE_SIZE = 100
+AUTOMATION_CYCLE_MAX_PAGE_SIZE = 100
+
+
+def _validate_automation_cycle_limit(limit: int) -> None:
+    if not 1 <= limit <= AUTOMATION_CYCLE_MAX_PAGE_SIZE:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "AUTOMATION_CYCLE_LIMIT_INVALID",
+                "message": (
+                    "Automation cycle limit must be between 1 and "
+                    f"{AUTOMATION_CYCLE_MAX_PAGE_SIZE}."
+                ),
+            },
+        )
+
+
+def _encode_automation_cycle_cursor(cycle: AutomationCycleResponse) -> str:
+    value = f"{cycle.queued_at}|{cycle.id}".encode()
+    return base64.urlsafe_b64encode(value).decode().rstrip("=")
+
+
+def _decode_automation_cycle_cursor(cursor: str) -> tuple[datetime, str]:
+    try:
+        padded_cursor = cursor + "=" * (-len(cursor) % 4)
+        decoded = base64.urlsafe_b64decode(padded_cursor).decode()
+        queued_at, cycle_id = decoded.rsplit("|", maxsplit=1)
+        if not cycle_id:
+            raise ValueError
+        return _parse_timestamp(queued_at), cycle_id
+    except (ValueError, UnicodeDecodeError, binascii.Error) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "AUTOMATION_CYCLE_CURSOR_INVALID",
+                "message": "The automation cycle cursor is invalid or expired.",
+            },
+        ) from exc
+
+
+def _automation_cycle_page(
+    cycles: list[AutomationCycleResponse],
+    *,
+    limit: int,
+) -> AutomationCyclePageResponse:
+    _validate_automation_cycle_limit(limit)
+    has_more = len(cycles) > limit
+    items = cycles[:limit]
+    return AutomationCyclePageResponse(
+        items=items,
+        next_cursor=_encode_automation_cycle_cursor(items[-1])
+        if has_more and items
+        else None,
+        has_more=has_more,
+    )
 
 
 def _expires_at(minutes: int = 15) -> str:
@@ -152,7 +213,10 @@ class OperationsRepository(Protocol):
     def list_automation_cycles(
         self,
         platform_account_id: str,
-    ) -> list[AutomationCycleResponse]: ...
+        *,
+        limit: int = AUTOMATION_CYCLE_DEFAULT_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> AutomationCyclePageResponse: ...
 
     def list_deployments(
         self,
@@ -212,16 +276,28 @@ class MemoryOperationsStore:
     def list_automation_cycles(
         self,
         platform_account_id: str,
-    ) -> list[AutomationCycleResponse]:
-        return sorted(
+        *,
+        limit: int = AUTOMATION_CYCLE_DEFAULT_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> AutomationCyclePageResponse:
+        _validate_automation_cycle_limit(limit)
+        cursor_key = _decode_automation_cycle_cursor(cursor) if cursor else None
+        cycles = sorted(
             (
                 cycle
                 for cycle in self.automation_cycles.values()
                 if cycle.platform_account_id == platform_account_id
             ),
-            key=lambda cycle: (cycle.queued_at, cycle.id),
+            key=lambda cycle: (_parse_timestamp(cycle.queued_at), cycle.id),
             reverse=True,
         )
+        if cursor_key is not None:
+            cycles = [
+                cycle
+                for cycle in cycles
+                if (_parse_timestamp(cycle.queued_at), cycle.id) < cursor_key
+            ]
+        return _automation_cycle_page(cycles[: limit + 1], limit=limit)
 
     def upsert_deployment(self, deployment: DeploymentResponse) -> None:
         self.deployments[deployment.id] = deployment
@@ -300,11 +376,13 @@ class PostgresOperationsStore:
     def list_automation_cycles(
         self,
         platform_account_id: str,
-    ) -> list[AutomationCycleResponse]:
-        with self._connect() as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
+        *,
+        limit: int = AUTOMATION_CYCLE_DEFAULT_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> AutomationCyclePageResponse:
+        _validate_automation_cycle_limit(limit)
+        cursor_key = _decode_automation_cycle_cursor(cursor) if cursor else None
+        query = """
                     select
                       id,
                       platform_account_id,
@@ -327,13 +405,26 @@ class PostgresOperationsStore:
                       updated_at
                     from automation_cycles
                     where platform_account_id = %s
+        """
+        params: tuple[object, ...]
+        if cursor_key is None:
+            query += """
                     order by queued_at desc, id desc
-                    limit 100
-                    """,
-                    (platform_account_id,),
-                )
+                    limit %s
+            """
+            params = (platform_account_id, limit + 1)
+        else:
+            query += """
+                      and (queued_at, id) < (%s, %s)
+                    order by queued_at desc, id desc
+                    limit %s
+            """
+            params = (platform_account_id, cursor_key[0], cursor_key[1], limit + 1)
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(query, params)
                 rows = cursor.fetchall()
-        return [
+        cycles = [
             AutomationCycleResponse(
                 id=row[0],
                 platform_account_id=row[1],
@@ -357,6 +448,7 @@ class PostgresOperationsStore:
             )
             for row in rows
         ]
+        return _automation_cycle_page(cycles, limit=limit)
 
     def upsert_deployment(self, deployment: DeploymentResponse) -> None:
         with self._connect() as connection:
@@ -722,10 +814,16 @@ def list_jobs(platform_account_id: str) -> list[JobResponse]:
 def list_automation_cycles(
     platform_account_id: str,
     *,
+    limit: int = AUTOMATION_CYCLE_DEFAULT_PAGE_SIZE,
+    cursor: str | None = None,
     store: OperationsRepository | None = None,
-) -> list[AutomationCycleResponse]:
+) -> AutomationCyclePageResponse:
     get_platform_account(platform_account_id)
-    return _active_store(store).list_automation_cycles(platform_account_id)
+    return _active_store(store).list_automation_cycles(
+        platform_account_id,
+        limit=limit,
+        cursor=cursor,
+    )
 
 
 def list_alerts(platform_account_id: str) -> list[AlertResponse]:

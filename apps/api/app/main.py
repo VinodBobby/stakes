@@ -136,6 +136,7 @@ from app.schemas import (
     AlertResponse,
     AssetValidationResponse,
     AuditEventResponse,
+    AutomationCyclePageResponse,
     AutomationCycleResponse,
     BacktestEquityCurvePointResponse,
     BacktestResultResponse,
@@ -1500,11 +1501,22 @@ def jobs(platform_account_id: str) -> list[JobResponse]:
 
 @app.get(
     "/accounts/{platform_account_id}/automation-cycles",
-    response_model=list[AutomationCycleResponse],
+    response_model=AutomationCyclePageResponse | list[AutomationCycleResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
-def automation_cycles(platform_account_id: str) -> list[AutomationCycleResponse]:
-    return list_automation_cycles(platform_account_id)
+def automation_cycles(
+    platform_account_id: str,
+    limit: int | None = Query(default=None, ge=1, le=100),
+    cursor: str | None = Query(default=None, max_length=256),
+) -> AutomationCyclePageResponse | list[AutomationCycleResponse]:
+    page = list_automation_cycles(
+        platform_account_id,
+        limit=limit or 100,
+        cursor=cursor,
+    )
+    if limit is None and cursor is None:
+        return page.items
+    return page
 
 
 @app.get(
