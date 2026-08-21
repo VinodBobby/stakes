@@ -255,6 +255,7 @@ class PostgresPaperOrderRecoveryStore:
                     from paper_order_recovery_events
                     where platform_account_id = %(platform_account_id)s
                       and recovery_id = %(recovery_id)s
+                    on conflict (id) do nothing
                     """,
                     {
                         "id": _recovery_event_id(recovery),
@@ -712,7 +713,13 @@ def _append_recovery(
     recovery_store: PaperOrderRecoveryRepository,
     recovery: PaperOrderRecoveryResponse,
 ) -> PaperOrderRecoveryResponse:
-    recovery_store.append(recovery)
+    try:
+        recovery_store.append(recovery)
+    except Exception as error:
+        try:
+            recovery_store.append(recovery)
+        except Exception as retry_error:
+            raise retry_error from error
     return recovery
 
 
@@ -1064,7 +1071,9 @@ def reconcile_paper_order(
             request=PaperOrderActionRequest(
                 reason="Reconcile paper-order recovery",
                 confirmed=True,
-                idempotency_key=f"reconcile-{paper_order_id}",
+                idempotency_key=(
+                    f"reconcile-{paper_order_id}-{recovery.updated_at}"
+                ),
             ),
             actor_user_id="stakes-reconciliation",
             store=active_store,
@@ -1206,6 +1215,7 @@ def _start_recovery_action(
         idempotency_key=request.idempotency_key,
         phase="started",
         reason=request.reason,
+        reason_codes=["RECOVERY_ACTION_STARTED"],
         occurred_at=_timestamp(),
     )
     started_recovery = _with_recovery_action(recovery, started).model_copy(
@@ -1312,6 +1322,14 @@ def retry_paper_order_recovery(
             action="retry",
             request=request,
             recovery_store=active_recovery_store,
+        )
+        _append_recovery_action_audit(
+            platform_account_id=platform_account_id,
+            actor_user_id=actor_user_id,
+            action="retry",
+            request=request,
+            recovery=recovery,
+            audit_store=audit_store,
         )
         order = active_store.get_by_paper_order_id(
             platform_account_id,
@@ -1555,6 +1573,14 @@ def cancel_paper_order_recovery(
             action="cancel",
             request=request,
             recovery_store=active_recovery_store,
+        )
+        _append_recovery_action_audit(
+            platform_account_id=platform_account_id,
+            actor_user_id=actor_user_id,
+            action="cancel",
+            request=request,
+            recovery=recovery,
+            audit_store=audit_store,
         )
         order = active_store.get_by_paper_order_id(
             platform_account_id,
