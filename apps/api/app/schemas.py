@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Optional
 
 from pydantic import (
@@ -2249,6 +2250,7 @@ class AuditEventResponse(BaseModel):
         "prediction_market.watchlist_research_updated",
         "risk.override_created",
         "release.gate_signed_off",
+        "pilot.enrollment_activated",
     ]
     object_type: Literal[
         "strategy",
@@ -2272,6 +2274,7 @@ class AuditEventResponse(BaseModel):
         "prediction_market_watchlist_item",
         "risk_override",
         "release_gate",
+        "pilot_enrollment",
     ]
     object_id: str
     outcome: Literal["succeeded", "blocked", "failed"]
@@ -2790,6 +2793,13 @@ ReleaseGateDecision = Literal["pass", "fail"]
 ReleaseGateRequiredFor = Literal["pilot", "production"]
 ReleaseGateReadinessStatus = Literal["ready", "blocked"]
 ReleaseGateApprovalStatus = Literal["not_approved", "approved", "blocked"]
+PilotEnrollmentStatus = Literal[
+    "pending",
+    "active",
+    "expired",
+    "withdrawn",
+    "blocked",
+]
 
 
 class ReleaseGateCapitalLimitResponse(BaseModel):
@@ -2856,3 +2866,59 @@ class ReleaseGateSignoffRequest(BaseModel):
         if not value.strip():
             raise ValueError("reason must contain non-whitespace characters")
         return value
+
+
+class PilotEnrollmentResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    connected_financial_account_ids: list[str]
+    strategy_version_ids: list[str]
+    started_at: datetime
+    expires_at: datetime
+    capital_limit_usd: float = Field(gt=0)
+    max_strategy_allocation_pct: float = Field(ge=0, le=10)
+    max_drawdown_pct: float = Field(ge=0, le=30)
+    approval_fingerprint: str = Field(min_length=64, max_length=64)
+    activated_by: str = Field(min_length=1)
+    status: PilotEnrollmentStatus
+    blocker_reason_codes: list[str] = Field(default_factory=list)
+    idempotency_key: str = Field(min_length=1)
+    created_at: datetime
+    updated_at: datetime
+
+
+class PilotEnrollmentActivateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirmed: Literal[True]
+    connected_financial_account_ids: list[str] = Field(min_length=1, max_length=25)
+    strategy_version_ids: list[str] = Field(min_length=1, max_length=25)
+    expires_at: datetime
+    capital_limit_usd: float = Field(gt=0)
+    max_strategy_allocation_pct: float = Field(ge=0, le=10)
+    max_drawdown_pct: float = Field(ge=0, le=30)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+    @field_validator(
+        "connected_financial_account_ids",
+        "strategy_version_ids",
+        "idempotency_key",
+    )
+    @classmethod
+    def values_must_not_be_blank(cls, value):
+        if isinstance(value, list):
+            if any(not item.strip() for item in value):
+                raise ValueError("scope identifiers must not be blank")
+            if len(set(value)) != len(value):
+                raise ValueError("scope identifiers must be unique")
+            return value
+        if not value.strip():
+            raise ValueError("idempotency_key must contain non-whitespace characters")
+        return value
+
+    @field_validator("expires_at")
+    @classmethod
+    def expiry_must_be_timezone_aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("expires_at must include a timezone")
+        return value.astimezone(UTC)
