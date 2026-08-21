@@ -129,6 +129,8 @@ def _market_data_json(
         timeout = float(os.getenv("ALPACA_REQUEST_TIMEOUT_SECONDS", "10"))
         with urlopen(request, timeout=timeout) as response:
             payload = json.load(response)
+    except json.JSONDecodeError as error:
+        raise _provider_error_code("ALPACA_MARKET_DATA_RESPONSE_INVALID") from error
     except (HTTPError, URLError, TimeoutError, OSError) as error:
         raise _provider_error_code("ALPACA_MARKET_DATA_PROVIDER_ERROR") from error
     if not isinstance(payload, dict):
@@ -322,15 +324,12 @@ def _validate_provider_coverage(
     ]
     if timeframe == "1Day":
         bar_dates = [timestamp.date() for timestamp in timestamps]
-        expected_business_days = sum(
-            (start + timedelta(days=offset)).weekday() < 5
+        expected_business_dates = {
+            start + timedelta(days=offset)
             for offset in range((end - start).days + 1)
-        )
-        if (
-            bar_dates[0] > start + timedelta(days=5)
-            or bar_dates[-1] < end - timedelta(days=5)
-            or len(bar_dates) < max(2, expected_business_days // 2)
-        ):
+            if (start + timedelta(days=offset)).weekday() < 5
+        }
+        if set(bar_dates) != expected_business_dates:
             raise _provider_error_code("ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE")
         if any(
             current.date() == previous.date()
@@ -344,8 +343,25 @@ def _validate_provider_coverage(
     bars_by_date: dict[date, list[datetime]] = {}
     for timestamp in timestamps:
         bars_by_date.setdefault(timestamp.date(), []).append(timestamp)
-    if any(len(day_bars) < 6 for day_bars in bars_by_date.values()):
+    expected_business_dates = {
+        start + timedelta(days=offset)
+        for offset in range((end - start).days + 1)
+        if (start + timedelta(days=offset)).weekday() < 5
+    }
+    if set(bars_by_date) != expected_business_dates or any(
+        len(day_bars) < 6 for day_bars in bars_by_date.values()
+    ) or any(
+        day_bars[-1] - day_bars[0] < timedelta(hours=5)
+        for day_bars in bars_by_date.values()
+    ):
         raise _provider_error_code("ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE")
+    if any(
+        current - previous < timedelta(minutes=45)
+        or current - previous > timedelta(hours=2)
+        for day_bars in bars_by_date.values()
+        for previous, current in zip(day_bars, day_bars[1:], strict=False)
+    ):
+        raise _provider_error_code("ALPACA_MARKET_DATA_TIMEFRAME_MISMATCH")
 
 
 def normalize_alpaca_symbol(symbol: str) -> str:

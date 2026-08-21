@@ -83,7 +83,7 @@ class BacktestTests(unittest.TestCase):
                 "bars": {
                     symbol: [
                         {
-                            "t": "2026-01-02T14:30:00Z",
+                            "t": "2026-01-01T14:30:00Z",
                             "o": "100",
                             "h": "101",
                             "l": "99",
@@ -91,7 +91,7 @@ class BacktestTests(unittest.TestCase):
                             "v": 100,
                         },
                         {
-                            "t": "2026-01-03T14:30:00Z",
+                            "t": "2026-01-02T14:30:00Z",
                             "o": "110",
                             "h": "111",
                             "l": "109",

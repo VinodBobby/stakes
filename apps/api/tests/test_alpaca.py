@@ -376,7 +376,7 @@ class AlpacaSettingsTests(unittest.TestCase):
                 "bars": {
                     "AAPL": [
                         {
-                            "t": "2026-08-01T00:00:00Z",
+                            "t": "2026-08-03T00:00:00Z",
                             "o": "190.00",
                             "h": "195.00",
                             "l": "188.00",
@@ -384,7 +384,7 @@ class AlpacaSettingsTests(unittest.TestCase):
                             "v": 1000,
                         },
                         {
-                            "t": "2026-08-02T00:00:00Z",
+                            "t": "2026-08-04T00:00:00Z",
                             "o": "191.00",
                             "h": "196.00",
                             "l": "189.00",
@@ -406,8 +406,8 @@ class AlpacaSettingsTests(unittest.TestCase):
         ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
             bars, metadata = AlpacaPaperTradingGateway().fetch_bars(
                 symbol="aapl",
-                start_date="2026-08-01",
-                end_date="2026-08-02",
+                start_date="2026-08-03",
+                end_date="2026-08-04",
             )
 
         self.assertEqual(requests[0]["api_url"], "https://data.alpaca.markets")
@@ -417,8 +417,8 @@ class AlpacaSettingsTests(unittest.TestCase):
             requests[0]["query"],
             {
                 "symbols": "AAPL",
-                "start": "2026-08-01T00:00:00Z",
-                "end": "2026-08-02T23:59:59Z",
+                "start": "2026-08-03T00:00:00Z",
+                "end": "2026-08-04T23:59:59Z",
                 "timeframe": "1Day",
                 "adjustment": "all",
                 "feed": "iex",
@@ -492,7 +492,7 @@ class AlpacaSettingsTests(unittest.TestCase):
                 "bars": {
                     "AAPL": [
                         {
-                            "t": "2026-08-02T09:30:00-05:00",
+                            "t": "2026-08-04T09:30:00-05:00",
                             "o": "191",
                             "h": "194",
                             "l": "190",
@@ -507,7 +507,7 @@ class AlpacaSettingsTests(unittest.TestCase):
                 "bars": {
                     "AAPL": [
                         {
-                            "t": "2026-08-01T14:30:00Z",
+                            "t": "2026-08-03T14:30:00Z",
                             "o": "189",
                             "h": "192",
                             "l": "188",
@@ -533,13 +533,13 @@ class AlpacaSettingsTests(unittest.TestCase):
         ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
             bars, _metadata = AlpacaPaperTradingGateway().fetch_bars(
                 symbol="AAPL",
-                start_date="2026-08-01",
-                end_date="2026-08-02",
+                start_date="2026-08-03",
+                end_date="2026-08-04",
             )
 
         self.assertEqual(
             [bar.timestamp for bar in bars],
-            ["2026-08-01T14:30:00Z", "2026-08-02T14:30:00Z"],
+            ["2026-08-03T14:30:00Z", "2026-08-04T14:30:00Z"],
         )
         self.assertEqual([bar.volume for bar in bars], [100, 120])
         self.assertEqual(requests[1]["page_token"], "next-page")
@@ -575,6 +575,45 @@ class AlpacaSettingsTests(unittest.TestCase):
                     symbol="AAPL",
                     start_date="2026-08-03",
                     end_date="2026-08-03",
+                    timeframe="1Hour",
+                )
+
+        self.assertEqual(
+            context.exception.detail["code"],
+            "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
+        )
+
+    def test_live_gateway_rejects_missing_requested_hourly_date(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
+            },
+            clear=True,
+        ), patch(
+            "app.alpaca._alpaca_http_json",
+            return_value={
+                "bars": {
+                    "AAPL": [
+                        {
+                            "t": f"2026-08-03T{hour:02d}:30:00Z",
+                            "o": "190",
+                            "h": "195",
+                            "l": "188",
+                            "c": "193",
+                            "v": 100,
+                        }
+                        for hour in range(14, 20)
+                    ]
+                }
+            },
+        ):
+            with self.assertRaises(HTTPException) as context:
+                AlpacaPaperTradingGateway().fetch_bars(
+                    symbol="AAPL",
+                    start_date="2026-08-03",
+                    end_date="2026-08-04",
                     timeframe="1Hour",
                 )
 

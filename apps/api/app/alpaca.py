@@ -517,15 +517,12 @@ def _validate_historical_bar_coverage(
     ]
     if timeframe == "1Day":
         bar_dates = [timestamp.date() for timestamp in timestamps]
-        expected_business_days = sum(
-            (start + timedelta(days=offset)).weekday() < 5
+        expected_business_dates = {
+            start + timedelta(days=offset)
             for offset in range((end - start).days + 1)
-        )
-        if (
-            bar_dates[0] > start + timedelta(days=5)
-            or bar_dates[-1] < end - timedelta(days=5)
-            or len(bar_dates) < max(2, expected_business_days // 2)
-        ):
+            if (start + timedelta(days=offset)).weekday() < 5
+        }
+        if set(bar_dates) != expected_business_dates:
             raise HTTPException(
                 status_code=502,
                 detail={
@@ -569,7 +566,17 @@ def _validate_historical_bar_coverage(
     bars_by_date: dict[date, list[datetime]] = {}
     for timestamp in timestamps:
         bars_by_date.setdefault(timestamp.date(), []).append(timestamp)
-    if any(len(day_bars) < 6 for day_bars in bars_by_date.values()):
+    expected_business_dates = {
+        start + timedelta(days=offset)
+        for offset in range((end - start).days + 1)
+        if (start + timedelta(days=offset)).weekday() < 5
+    }
+    if set(bars_by_date) != expected_business_dates or any(
+        len(day_bars) < 6 for day_bars in bars_by_date.values()
+    ) or any(
+        day_bars[-1] - day_bars[0] < timedelta(hours=5)
+        for day_bars in bars_by_date.values()
+    ):
         raise HTTPException(
             status_code=502,
             detail={

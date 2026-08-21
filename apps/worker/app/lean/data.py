@@ -40,6 +40,9 @@ class HistoricalBarsGateway(Protocol):
 class MaterializedLeanDataFile:
     symbol: str
     timeframe: str
+    provider: str
+    source: Literal["provider", "static_fixture"]
+    feed: str | None
     relative_path: str
     zip_entry_name: str
     row_count: int
@@ -137,6 +140,9 @@ def _write_symbol_data(
     return MaterializedLeanDataFile(
         symbol=symbol,
         timeframe=timeframe,
+        provider=metadata.provider,
+        source=metadata.source,
+        feed=metadata.feed,
         relative_path=relative_path.as_posix(),
         zip_entry_name=zip_entry_name,
         row_count=len(bars),
@@ -221,10 +227,13 @@ def _dataset_hash(
         "files": [
             {
                 "relative_path": file.relative_path,
+                "provider": file.provider,
                 "request_id": file.request_id,
                 "row_count": file.row_count,
                 "sha256": file.sha256,
                 "symbol": file.symbol,
+                "source": file.source,
+                "feed": file.feed,
             }
             for file in files
         ],

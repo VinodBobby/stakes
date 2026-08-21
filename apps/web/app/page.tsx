@@ -3,6 +3,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
@@ -2932,6 +2933,7 @@ export default function Home() {
     useState<ConnectedAccount[]>([]);
   const [accountBrokerCredentialsState, setAccountBrokerCredentialsState] =
     useState<BrokerCredential[]>([]);
+  const accountLoadRequestRef = useRef(0);
   const [validatingBrokerCredentialIds, setValidatingBrokerCredentialIds] =
     useState<Set<string>>(new Set());
   const [syncingBrokerCredentialIds, setSyncingBrokerCredentialIds] =
@@ -3039,6 +3041,7 @@ export default function Home() {
   const [strategyPolicies, setStrategyPolicies] = useState<StrategyPolicy[]>([]);
 
   async function loadAccountResources(accountId: string, token?: string | null) {
+    const requestId = ++accountLoadRequestRef.current;
     setIsAccountDataLoading(true);
     setDataError("");
     try {
@@ -3188,6 +3191,10 @@ export default function Home() {
         releaseGateRequest,
       ]);
 
+      if (requestId !== accountLoadRequestRef.current) {
+        return;
+      }
+
       setActiveAccountState(account);
       setAccountUsers(users);
       setAccountConnectedAccountsState(
@@ -3226,6 +3233,9 @@ export default function Home() {
             .catch(() => null),
         ),
       );
+      if (requestId !== accountLoadRequestRef.current) {
+        return;
+      }
       setStrategyPolicies(
         policyRows.filter((policy): policy is StrategyPolicy => policy !== null),
       );
@@ -3252,6 +3262,9 @@ export default function Home() {
       setAccountPerformanceAttributionState(performanceAttribution);
       setAccountReleaseGateState(releaseGateReadiness);
     } catch (error) {
+      if (requestId !== accountLoadRequestRef.current) {
+        return;
+      }
       setDataError(
         error instanceof Error ? error.message : "Unable to load account data.",
       );
@@ -3296,7 +3309,9 @@ export default function Home() {
       setAccountPerformanceAttributionState(null);
       setAccountReleaseGateState(null);
     } finally {
-      setIsAccountDataLoading(false);
+      if (requestId === accountLoadRequestRef.current) {
+        setIsAccountDataLoading(false);
+      }
     }
   }
 
@@ -4338,6 +4353,7 @@ export default function Home() {
         },
         sessionToken,
       );
+      accountLoadRequestRef.current += 1;
       setAccountBrokerCredentialsState((currentCredentials) => [
         credential,
         ...currentCredentials.filter(
@@ -4428,6 +4444,7 @@ export default function Home() {
         sessionToken,
       );
       const credentialIds = new Set(credentials.map((credential) => credential.id));
+      accountLoadRequestRef.current += 1;
       setAccountBrokerCredentialsState((currentCredentials) => [
         ...credentials,
         ...currentCredentials.filter(
@@ -4491,6 +4508,7 @@ export default function Home() {
         sessionToken,
       );
       const credentialIds = new Set(credentials.map((credential) => credential.id));
+      accountLoadRequestRef.current += 1;
       setAccountBrokerCredentialsState((currentCredentials) => [
         ...credentials,
         ...currentCredentials.filter(
@@ -4525,6 +4543,7 @@ export default function Home() {
         },
         sessionToken,
       );
+      accountLoadRequestRef.current += 1;
       setAccountBrokerCredentialsState((currentCredentials) => [
         credential,
         ...currentCredentials.filter(

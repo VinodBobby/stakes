@@ -3,8 +3,10 @@ import unittest
 from unittest.mock import patch
 
 from app.alpaca import (
+    AlpacaCredentials,
     AlpacaMarketDataHistoricalBarsGateway,
     StaticAlpacaHistoricalBarsGateway,
+    _market_data_json,
     default_alpaca_historical_bars_gateway,
     load_alpaca_settings,
 )
@@ -73,7 +75,7 @@ class AlpacaSettingsTests(unittest.TestCase):
                 "bars": {
                     "AAPL": [
                         {
-                            "t": "2026-08-01T14:30:00-05:00",
+                            "t": "2026-08-03T14:30:00-05:00",
                             "o": "190",
                             "h": "195",
                             "l": "188",
@@ -81,7 +83,7 @@ class AlpacaSettingsTests(unittest.TestCase):
                             "v": 100,
                         },
                         {
-                            "t": "2026-08-02T15:30:00Z",
+                            "t": "2026-08-04T15:30:00Z",
                             "o": "191",
                             "h": "196",
                             "l": "189",
@@ -94,12 +96,12 @@ class AlpacaSettingsTests(unittest.TestCase):
         ) as request:
             bars, metadata = AlpacaMarketDataHistoricalBarsGateway().fetch_bars(
                 symbol="AAPL",
-                start_date="2026-08-01",
-                end_date="2026-08-02",
+                start_date="2026-08-03",
+                end_date="2026-08-04",
             )
 
         self.assertEqual(request.call_args.args[0].api_key, "market-key")
-        self.assertEqual(bars[0].timestamp, "2026-08-01T19:30:00Z")
+        self.assertEqual(bars[0].timestamp, "2026-08-03T19:30:00Z")
         self.assertEqual(bars[0].volume, 100)
         self.assertEqual(metadata.source, "provider")
 
@@ -118,7 +120,7 @@ class AlpacaSettingsTests(unittest.TestCase):
                 "bars": {
                     "AAPL": [
                         {
-                            "t": "2026-01-02T15:30:00Z",
+                            "t": "2026-01-01T15:30:00Z",
                             "o": "190",
                             "h": "195",
                             "l": "188",
@@ -143,5 +145,64 @@ class AlpacaSettingsTests(unittest.TestCase):
                 AlpacaMarketDataHistoricalBarsGateway().fetch_bars(
                     symbol="AAPL",
                     start_date="2026-01-01",
-                    end_date="2026-03-31",
+                    end_date="2026-01-05",
+                )
+
+    def test_market_data_rejects_malformed_json_with_actionable_code(self) -> None:
+        class MalformedResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def read(self, *_args):
+                return b"{"
+
+        credentials = AlpacaCredentials(
+            api_key="market-key",
+            api_secret="market-secret",
+            api_url="https://data.alpaca.markets",
+        )
+        with patch("app.alpaca.urlopen", return_value=MalformedResponse()):
+            with self.assertRaisesRegex(
+                ValueError, "ALPACA_MARKET_DATA_RESPONSE_INVALID"
+            ):
+                _market_data_json(credentials, query={"symbols": "AAPL"})
+
+    def test_provider_gateway_rejects_missing_requested_hourly_date(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "STAKES_AUTH_MODE": "supabase",
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
+            },
+            clear=True,
+        ), patch(
+            "app.alpaca._market_data_json",
+            return_value={
+                "bars": {
+                    "AAPL": [
+                        {
+                            "t": f"2026-08-03T{hour:02d}:30:00Z",
+                            "o": "190",
+                            "h": "195",
+                            "l": "188",
+                            "c": "193",
+                            "v": 100,
+                        }
+                        for hour in range(14, 20)
+                    ]
+                }
+            },
+        ):
+            with self.assertRaisesRegex(
+                ValueError, "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE"
+            ):
+                AlpacaMarketDataHistoricalBarsGateway().fetch_bars(
+                    symbol="AAPL",
+                    start_date="2026-08-03",
+                    end_date="2026-08-04",
+                    timeframe="1Hour",
                 )
