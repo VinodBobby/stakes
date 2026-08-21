@@ -1,8 +1,10 @@
 import unittest
+from unittest.mock import patch
 
 from app.automation.cycles import MemoryAutomationCycleStore
 from app.automation.execution import (
     _ensure_kill_switch_inactive,
+    _upsert_paper_order_set,
     evaluate_paper_cycle,
 )
 from app.jobs import WorkerJobEnvelope
@@ -115,7 +117,31 @@ class AutomationExecutionTests(unittest.TestCase):
                 },
             )
 
-    def test_skips_multi_symbol_rebalance_until_coordinated_action_exists(self) -> None:
+    def test_builds_deterministic_multi_symbol_action_set(self) -> None:
+        result = evaluate_paper_cycle(
+            _envelope(),
+            policy={"position_size_by_symbol": {"MSFT": 5, "AAPL": 5}},
+            snapshot={
+                "freshness_status": "fresh",
+                "reconciliation_status": "reconciled",
+                "sync_status": "succeeded",
+                "total_equity": 100_000,
+                "holdings": [{"symbol": "AAPL", "market_value": 1_000}],
+            },
+        )
+
+        self.assertEqual(result["decision"]["symbols"], ["AAPL", "MSFT"])
+        self.assertEqual(result["action"]["status"], "eligible")
+        self.assertEqual(result["action"]["type"], "paper_order_set")
+        self.assertEqual(
+            result["action"]["orders"],
+            [
+                {"symbol": "AAPL", "side": "buy", "notional": 4_000.0},
+                {"symbol": "MSFT", "side": "buy", "notional": 5_000.0},
+            ],
+        )
+
+    def test_multi_symbol_action_set_records_holds_and_rebalances(self) -> None:
         result = evaluate_paper_cycle(
             _envelope(),
             policy={"position_size_by_symbol": {"AAPL": 5, "MSFT": 5}},
@@ -124,12 +150,145 @@ class AutomationExecutionTests(unittest.TestCase):
                 "reconciliation_status": "reconciled",
                 "sync_status": "succeeded",
                 "total_equity": 100_000,
-                "holdings": [],
+                "holdings": [{"symbol": "AAPL", "market_value": 5_000}],
             },
         )
 
-        self.assertEqual(result["action"]["status"], "skipped")
+        self.assertEqual(result["action"]["status"], "eligible")
+        self.assertEqual(result["action"]["orders"], [
+            {"symbol": "MSFT", "side": "buy", "notional": 5_000.0},
+        ])
         self.assertEqual(
-            result["action"]["reason"],
-            "MULTI_SYMBOL_REBALANCE_REQUIRES_COORDINATED_ACTION",
+            result["result"]["order_outcomes"],
+            [
+                {
+                    "symbol": "MSFT",
+                    "side": "buy",
+                    "notional": 5_000.0,
+                    "status": "pending",
+                },
+            ],
         )
+
+    def test_rejects_invalid_multi_symbol_plan(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "STRATEGY_POLICY_CONTEXT_INVALID"):
+            evaluate_paper_cycle(
+                _envelope(),
+                policy={"position_size_by_symbol": {"AAPL": 60, "MSFT": 60}},
+                snapshot={
+                    "freshness_status": "fresh",
+                    "reconciliation_status": "reconciled",
+                    "sync_status": "succeeded",
+                    "total_equity": 100_000,
+                    "holdings": [],
+                },
+            )
+
+    def test_coordinated_caps_are_checked_before_any_order_submission(self) -> None:
+        cursor = _CoordinatedCursor(daily_notional=9_000, daily_orders=0)
+        evaluation = {
+            "action": {
+                "orders": [
+                    {"symbol": "AAPL", "side": "buy", "notional": 2_000},
+                    {"symbol": "MSFT", "side": "buy", "notional": 2_000},
+                ]
+            }
+        }
+        with patch(
+            "app.automation.execution._upsert_paper_order"
+        ) as submit_order:
+            orders, reason = _upsert_paper_order_set(
+                cursor,
+                _envelope(),
+                account_id="account-1",
+                strategy_version_id="strategy-v1",
+                evaluation=evaluation,
+                caps={
+                    "max_notional_per_order": 5_000,
+                    "max_daily_notional": 10_000,
+                    "max_daily_orders": 5,
+                },
+            )
+
+        self.assertIsNone(orders)
+        self.assertEqual(reason, "MAX_DAILY_NOTIONAL_EXCEEDED")
+        submit_order.assert_not_called()
+
+    def test_coordinated_orders_use_distinct_symbol_scoped_idempotency_keys(
+        self,
+    ) -> None:
+        cursor = _CoordinatedCursor()
+        evaluation = {
+            "action": {
+                "orders": [
+                    {"symbol": "MSFT", "side": "buy", "notional": 2_000},
+                    {"symbol": "AAPL", "side": "buy", "notional": 2_000},
+                ]
+            }
+        }
+
+        def submit_order(_cursor: object, envelope: WorkerJobEnvelope, **_: object):
+            digest = envelope.idempotency_key.rsplit(":", maxsplit=1)[-1]
+            return {
+                "paper_order_id": f"po-{digest}",
+                "client_order_id": f"co-{digest}",
+                "automation_deployment_id": "deployment-1",
+            }, None
+
+        with patch(
+            "app.automation.execution._upsert_paper_order",
+            side_effect=submit_order,
+        ) as submit:
+            orders, reason = _upsert_paper_order_set(
+                cursor,
+                _envelope(),
+                account_id="account-1",
+                strategy_version_id="strategy-v1",
+                evaluation=evaluation,
+                caps={
+                    "max_notional_per_order": 5_000,
+                    "max_daily_notional": 10_000,
+                    "max_daily_orders": 5,
+                },
+            )
+
+        self.assertIsNone(reason)
+        self.assertIsNotNone(orders)
+        assert orders is not None
+        self.assertEqual([order["symbol"] for order in orders], ["AAPL", "MSFT"])
+        self.assertEqual(
+            [call.args[1].idempotency_key for call in submit.call_args_list],
+            [
+                f"{_envelope().idempotency_key}:AAPL",
+                f"{_envelope().idempotency_key}:MSFT",
+            ],
+        )
+        self.assertEqual(len({order["client_order_id"] for order in orders}), 2)
+
+
+class _CoordinatedCursor:
+    def __init__(
+        self,
+        *,
+        daily_notional: float = 0,
+        daily_orders: int = 0,
+        existing_client_order_ids: set[str] | None = None,
+    ) -> None:
+        self.daily_notional = daily_notional
+        self.daily_orders = daily_orders
+        self.existing_client_order_ids = existing_client_order_ids or set()
+        self.last_query = ""
+        self.last_params: object = None
+
+    def execute(self, query: str, params: object) -> None:
+        self.last_query = query
+        self.last_params = params
+
+    def fetchone(self) -> tuple[float, int] | tuple[int] | None:
+        if "coalesce(sum(notional)" in self.last_query:
+            return self.daily_notional, self.daily_orders
+        if "client_order_id" in self.last_query:
+            client_order_id = self.last_params[0]  # type: ignore[index]
+            if client_order_id in self.existing_client_order_ids:
+                return (1,)
+        return None

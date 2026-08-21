@@ -87,6 +87,49 @@ class PostgresPaperExecutionEngine:
 
                 if not isinstance(persisted_caps, Mapping):
                     raise RuntimeError("DEPLOYMENT_CAPS_REQUIRED")
+                if evaluation["action"].get("type") == "paper_order_set":
+                    orders, block_reason = _upsert_paper_order_set(
+                        cursor,
+                        envelope,
+                        account_id=account_id,
+                        strategy_version_id=strategy_version_id,
+                        evaluation=evaluation,
+                        caps=persisted_caps,
+                    )
+                    if block_reason is not None:
+                        return _blocked_evaluation(
+                            evaluation,
+                            block_reason,
+                            result_status="rejected",
+                        )
+                    if orders is None:
+                        raise RuntimeError("PAPER_ORDER_PERSISTENCE_FAILED")
+                    order_outcomes = [
+                        {
+                            "symbol": order["symbol"],
+                            "status": order["status"],
+                            "side": order["side"],
+                            "notional": order["notional"],
+                            "paper_order_id": order["paper_order_id"],
+                            "client_order_id": order["client_order_id"],
+                        }
+                        for order in orders
+                    ]
+                    evaluation["action"] = {
+                        **evaluation["action"],
+                        "status": "submitted",
+                        "orders": orders,
+                    }
+                    evaluation["result"] = {
+                        "status": "accepted",
+                        "simulated": True,
+                        "idempotency_key": envelope.idempotency_key,
+                        "action_set_id": orders[0]["action_set_id"],
+                        "order_outcomes": order_outcomes,
+                        "account_data_as_of": snapshot.get("as_of"),
+                    }
+                    return evaluation
+
                 order, block_reason = _upsert_paper_order(
                     cursor,
                     envelope,
@@ -131,24 +174,13 @@ def evaluate_paper_cycle(
     if not isinstance(holdings, list):
         raise RuntimeError("PORTFOLIO_RISK_CONTEXT_INVALID")
     if len(allocations) != 1:
-        return {
-            "decision": {
-                "status": "evaluated",
-                "action": "REBALANCE",
-                "reason_codes": [
-                    "MULTI_SYMBOL_REBALANCE_REQUIRES_COORDINATED_ACTION"
-                ],
-            },
-            "action": {
-                "status": "skipped",
-                "type": "paper_order",
-                "reason": "MULTI_SYMBOL_REBALANCE_REQUIRES_COORDINATED_ACTION",
-            },
-            "result": {
-                "status": "skipped",
-                "simulated": True,
-            },
-        }
+        return _evaluate_coordinated_cycle(
+            envelope,
+            allocations=allocations,
+            holdings=holdings,
+            total_equity=total_equity,
+            as_of=snapshot.get("as_of"),
+        )
 
     symbol, allocation = next(iter(allocations.items()))
     if not isinstance(symbol, str) or not symbol:
@@ -199,6 +231,132 @@ def evaluate_paper_cycle(
             "account_data_as_of": snapshot.get("as_of"),
         },
     }
+
+
+def _evaluate_coordinated_cycle(
+    envelope: WorkerJobEnvelope,
+    *,
+    allocations: Mapping[str, Any],
+    holdings: list[Any],
+    total_equity: float,
+    as_of: object,
+) -> dict[str, Any]:
+    normalized_allocations: dict[str, float] = {}
+    for raw_symbol, raw_allocation in allocations.items():
+        if not isinstance(raw_symbol, str) or not raw_symbol.strip():
+            raise RuntimeError("STRATEGY_POLICY_CONTEXT_INVALID")
+        symbol = raw_symbol.strip().upper()
+        if symbol in normalized_allocations:
+            raise RuntimeError("STRATEGY_POLICY_CONTEXT_INVALID")
+        allocation = _positive_number(raw_allocation, allow_zero=True)
+        if allocation > 100:
+            raise RuntimeError("STRATEGY_POLICY_CONTEXT_INVALID")
+        normalized_allocations[symbol] = allocation
+    if sum(normalized_allocations.values()) > 100:
+        raise RuntimeError("STRATEGY_POLICY_CONTEXT_INVALID")
+
+    holding_values = _holding_values(holdings)
+    allocation_drift: list[dict[str, float | str]] = []
+    order_actions: list[dict[str, float | str]] = []
+    for symbol in sorted(normalized_allocations):
+        allocation = normalized_allocations[symbol]
+        target_value = total_equity * allocation / 100
+        current_value = holding_values.get(symbol, 0.0)
+        notional_delta = round(target_value - current_value, 2)
+        allocation_drift.append(
+            {
+                "symbol": symbol,
+                "target_allocation_pct": allocation,
+                "target_value": target_value,
+                "current_value": current_value,
+                "notional_delta": notional_delta,
+            }
+        )
+        if abs(notional_delta) < 0.01:
+            continue
+        order_actions.append(
+            {
+                "symbol": symbol,
+                "side": "buy" if notional_delta > 0 else "sell",
+                "notional": abs(notional_delta),
+            }
+        )
+
+    if not order_actions:
+        return {
+            "decision": {
+                "status": "evaluated",
+                "action": "HOLD",
+                "reason_codes": ["TARGET_ALLOCATION_REACHED"],
+                "symbols": sorted(normalized_allocations),
+                "allocation_drift": allocation_drift,
+            },
+            "action": {
+                "status": "skipped",
+                "type": "paper_order_set",
+                "reason": "NO_REBALANCE_REQUIRED",
+                "orders": [],
+            },
+            "result": {
+                "status": "completed",
+                "simulated": True,
+                "order_outcomes": [
+                    {
+                        "symbol": drift["symbol"],
+                        "status": "skipped",
+                        "reason": "NO_REBALANCE_REQUIRED",
+                    }
+                    for drift in allocation_drift
+                ],
+                "account_data_as_of": as_of,
+            },
+        }
+
+    return {
+        "decision": {
+            "status": "evaluated",
+            "action": "REBALANCE",
+            "reason_codes": ["TARGET_ALLOCATION_DRIFT"],
+            "symbols": sorted(normalized_allocations),
+            "allocation_drift": allocation_drift,
+        },
+        "action": {
+            "status": "eligible",
+            "type": "paper_order_set",
+            "idempotency_key": envelope.idempotency_key,
+            "orders": order_actions,
+        },
+        "result": {
+            "status": "pending",
+            "simulated": True,
+            "idempotency_key": envelope.idempotency_key,
+            "order_outcomes": [
+                {
+                    **order,
+                    "status": "pending",
+                }
+                for order in order_actions
+            ],
+            "account_data_as_of": as_of,
+        },
+    }
+
+
+def _holding_values(holdings: list[Any]) -> dict[str, float]:
+    values: dict[str, float] = {}
+    for holding in holdings:
+        if not isinstance(holding, Mapping):
+            raise RuntimeError("PORTFOLIO_RISK_CONTEXT_INVALID")
+        raw_symbol = holding.get("symbol")
+        if not isinstance(raw_symbol, str) or not raw_symbol.strip():
+            raise RuntimeError("PORTFOLIO_RISK_CONTEXT_INVALID")
+        symbol = raw_symbol.strip().upper()
+        market_value = _positive_number(
+            holding.get("market_value"),
+            allow_zero=True,
+        )
+        values[symbol] = values.get(symbol, 0.0) + market_value
+    return values
 
 
 def _load_cycle_context(
@@ -384,8 +542,14 @@ def _upsert_paper_order(
         (envelope.platform_account_id,),
     )
     cursor.execute(
-        "select 1 from paper_orders where client_order_id = %s limit 1",
-        (order["client_order_id"],),
+        """
+        select 1
+        from paper_orders
+        where platform_account_id = %s
+          and client_order_id = %s
+        limit 1
+        """,
+        (envelope.platform_account_id, order["client_order_id"]),
     )
     if cursor.fetchone() is not None:
         return order, None
@@ -421,7 +585,7 @@ def _upsert_paper_order(
           %s, %s, %s, 'none', %s, 'paper-simulator', %s,
           %s, %s, %s, %s, %s, %s, %s, %s, %s, 'accepted', %s, %s, 'passed'
         )
-        on conflict (client_order_id) do nothing
+        on conflict (platform_account_id, client_order_id) do nothing
         """,
         (
             order["paper_order_id"],
@@ -492,7 +656,193 @@ def _upsert_paper_order(
     return order, None
 
 
-def _blocked_evaluation(evaluation: dict[str, Any], reason: str) -> dict[str, Any]:
+def _upsert_paper_order_set(
+    cursor: Any,
+    envelope: WorkerJobEnvelope,
+    *,
+    account_id: str,
+    strategy_version_id: str,
+    evaluation: dict[str, Any],
+    caps: Mapping[str, Any],
+) -> tuple[list[dict[str, Any]] | None, str | None]:
+    actions = evaluation.get("action", {}).get("orders")
+    if not isinstance(actions, list) or not actions:
+        return None, "COORDINATED_ACTION_SET_REQUIRED"
+    normalized_actions = _normalized_order_actions(actions)
+    action_set_id = _action_set_id(envelope.idempotency_key)
+    order_records = [
+        {
+            "symbol": action["symbol"],
+            "side": action["side"],
+            "notional": action["notional"],
+            "client_order_id": f"co-{_order_digest(envelope, action['symbol'])}",
+        }
+        for action in normalized_actions
+    ]
+
+    cursor.execute(
+        "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
+        (envelope.platform_account_id,),
+    )
+    existing_client_order_ids: set[str] = set()
+    for record in order_records:
+        cursor.execute(
+            """
+            select 1
+            from paper_orders
+            where platform_account_id = %s
+              and client_order_id = %s
+            limit 1
+            """,
+            (envelope.platform_account_id, record["client_order_id"]),
+        )
+        if cursor.fetchone() is not None:
+            existing_client_order_ids.add(record["client_order_id"])
+
+    new_records = [
+        record
+        for record in order_records
+        if record["client_order_id"] not in existing_client_order_ids
+    ]
+    if new_records:
+        max_order = _positive_number(caps.get("max_notional_per_order"))
+        for record in new_records:
+            if float(record["notional"]) > max_order:
+                return None, "MAX_NOTIONAL_PER_ORDER_EXCEEDED"
+
+        max_daily = _positive_number(caps.get("max_daily_notional"))
+        max_daily_orders = _positive_integer(caps.get("max_daily_orders"))
+        cursor.execute(
+            """
+            select coalesce(sum(notional), 0), count(*)
+            from paper_orders
+            where platform_account_id = %s
+              and submitted_at >= current_date
+              and status not in ('rejected', 'cancelled')
+            """,
+            (envelope.platform_account_id,),
+        )
+        daily_notional, daily_orders = cursor.fetchone()
+        new_notional = sum(float(record["notional"]) for record in new_records)
+        if float(daily_notional) + new_notional > max_daily:
+            return None, "MAX_DAILY_NOTIONAL_EXCEEDED"
+        if int(daily_orders) + len(new_records) > max_daily_orders:
+            return None, "MAX_DAILY_ORDERS_EXCEEDED"
+
+    orders: list[dict[str, Any]] = []
+    for index, record in enumerate(order_records, start=1):
+        symbol = str(record["symbol"])
+        order_key = f"{envelope.idempotency_key}:{symbol}"
+        order_envelope = _envelope_with_request_key(envelope, order_key)
+        order_evaluation = {
+            **evaluation,
+            "action": {
+                "status": "eligible",
+                "type": "paper_order",
+                "symbol": symbol,
+                "side": record["side"],
+                "notional": record["notional"],
+            },
+        }
+        order, block_reason = _upsert_paper_order(
+            cursor,
+            order_envelope,
+            account_id=account_id,
+            strategy_version_id=strategy_version_id,
+            evaluation=order_evaluation,
+            caps=caps,
+        )
+        if block_reason is not None or order is None:
+            raise RuntimeError(block_reason or "PAPER_ORDER_PERSISTENCE_FAILED")
+        orders.append(
+            {
+                **order,
+                "action_set_id": action_set_id,
+                "action_index": index,
+                "action_count": len(order_records),
+                "idempotency_key": envelope.idempotency_key,
+                "symbol": symbol,
+                "side": record["side"],
+                "notional": record["notional"],
+                "status": "accepted",
+            }
+        )
+    return orders, None
+
+
+def _normalized_order_actions(actions: list[Any]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    seen_symbols: set[str] = set()
+    for action in actions:
+        if not isinstance(action, Mapping):
+            raise RuntimeError("COORDINATED_ACTION_SET_INVALID")
+        raw_symbol = action.get("symbol")
+        side = action.get("side")
+        if (
+            not isinstance(raw_symbol, str)
+            or not raw_symbol.strip()
+            or side not in {"buy", "sell"}
+        ):
+            raise RuntimeError("COORDINATED_ACTION_SET_INVALID")
+        symbol = raw_symbol.strip().upper()
+        if symbol in seen_symbols:
+            raise RuntimeError("COORDINATED_ACTION_SET_INVALID")
+        seen_symbols.add(symbol)
+        normalized.append(
+            {
+                "symbol": symbol,
+                "side": side,
+                "notional": _positive_number(action.get("notional")),
+            }
+        )
+    normalized.sort(key=lambda action: action["symbol"])
+    return normalized
+
+
+def _action_set_id(idempotency_key: str) -> str:
+    return f"pas-{hashlib.sha256(idempotency_key.encode()).hexdigest()[:16]}"
+
+
+def _order_digest(envelope: WorkerJobEnvelope, symbol: str) -> str:
+    return hashlib.sha256(
+        f"{envelope.idempotency_key}:{symbol}".encode()
+    ).hexdigest()[:16]
+
+
+def _envelope_with_request_key(
+    envelope: WorkerJobEnvelope,
+    request_key: str,
+) -> WorkerJobEnvelope:
+    return WorkerJobEnvelope(
+        job_id=envelope.job_id,
+        job_name=envelope.job_name,
+        queue_name=envelope.queue_name,
+        platform_account_id=envelope.platform_account_id,
+        requested_by_user_id=envelope.requested_by_user_id,
+        trace_id=envelope.trace_id,
+        request_key=request_key,
+        payload=envelope.payload,
+        attempts=envelope.attempts,
+    )
+
+
+def _blocked_evaluation(
+    evaluation: dict[str, Any],
+    reason: str,
+    *,
+    result_status: str = "skipped",
+) -> dict[str, Any]:
+    action_status = "rejected" if result_status == "rejected" else "skipped"
+    action = evaluation["action"]
+    order_outcomes = [
+        {
+            **order,
+            "status": action_status,
+            "reason": reason,
+        }
+        for order in action.get("orders", [])
+        if isinstance(order, Mapping)
+    ]
     return {
         **evaluation,
         "decision": {
@@ -501,11 +851,16 @@ def _blocked_evaluation(evaluation: dict[str, Any], reason: str) -> dict[str, An
             "reason_codes": [*evaluation["decision"]["reason_codes"], reason],
         },
         "action": {
-            **evaluation["action"],
-            "status": "skipped",
+            **action,
+            "status": action_status,
             "reason": reason,
         },
-        "result": {"status": "skipped", "reason": reason, "simulated": True},
+        "result": {
+            "status": result_status,
+            "reason": reason,
+            "simulated": True,
+            "order_outcomes": order_outcomes,
+        },
     }
 
 
