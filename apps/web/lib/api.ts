@@ -990,9 +990,7 @@ export const stakesApi = {
     token?: string | null,
   ) => {
     const searchParams = new URLSearchParams();
-    if (params.limit !== undefined) {
-      searchParams.set("limit", String(params.limit));
-    }
+    searchParams.set("limit", String(params.limit ?? 100));
     if (params.cursor) {
       searchParams.set("cursor", params.cursor);
     }

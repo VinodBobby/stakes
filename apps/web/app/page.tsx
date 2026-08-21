@@ -91,6 +91,10 @@ import {
 } from "../lib/tradeDesk";
 import { formatBenchmarkDelta } from "../lib/backtestPresentation";
 import {
+  appendAutomationCyclePage,
+  automationCycleHistoryStatus,
+} from "../lib/automationCycleHistory";
+import {
   WorkflowReadinessStepper,
   type WorkflowReadinessStepperItem,
 } from "../components/WorkflowReadinessStepper";
@@ -3388,13 +3392,9 @@ export default function Home() {
       if (requestId !== accountLoadRequestRef.current) {
         return;
       }
-      setAccountAutomationCyclesState((current) => {
-        const existingIds = new Set(current.map((cycle) => cycle.id));
-        return [
-          ...current,
-          ...page.items.filter((cycle) => !existingIds.has(cycle.id)),
-        ];
-      });
+      setAccountAutomationCyclesState((current) =>
+        appendAutomationCyclePage(current, page),
+      );
       setAccountAutomationCycleCursorState(page.nextCursor);
       setAccountAutomationCyclesHasMore(page.hasMore);
     } catch (error) {
@@ -12144,9 +12144,7 @@ function PaperDeploymentsScreen({
             </div>
             <div className="deployment-readiness-footer">
               <span>
-                {hasMoreAutomationCycles
-                  ? "Older cycle history is available."
-                  : "No older cycle history is available."}
+                {automationCycleHistoryStatus(hasMoreAutomationCycles)}
               </span>
               {hasMoreAutomationCycles && (
                 <button
