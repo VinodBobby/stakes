@@ -2510,6 +2510,12 @@ class AutomationCycleResponse(BaseModel):
     updated_at: str
 
 
+class AutomationCyclePageResponse(BaseModel):
+    items: list[AutomationCycleResponse]
+    next_cursor: str | None = None
+    has_more: bool = False
+
+
 class DeploymentResponse(BaseModel):
     id: str
     platform_account_id: str

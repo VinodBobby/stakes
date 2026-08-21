@@ -12,6 +12,7 @@ from app.operations import (
     get_retention_policy,
     get_risk_policy,
     get_supported_strategy_symbols,
+    list_automation_cycles,
     list_provider_requests,
     list_risk_checks,
     update_account_settings,
@@ -21,6 +22,7 @@ from app.operations import (
 from app.portfolio import sample_current_portfolio
 from app.schemas import (
     AccountSettingsUpdateRequest,
+    AutomationCycleResponse,
     CreateBacktestRequest,
     CreateDeploymentRequest,
     DeploymentCapsResponse,
@@ -47,7 +49,94 @@ class OperationsTests(unittest.TestCase):
         ]:
             response = client.get(path)
             self.assertEqual(response.status_code, 200, path)
-            self.assertIsInstance(response.json(), list)
+            if path.endswith("/automation-cycles"):
+                body = response.json()
+                self.assertIsInstance(body["items"], list)
+                self.assertFalse(body["has_more"])
+            else:
+                self.assertIsInstance(response.json(), list)
+
+    def test_automation_cycles_paginate_newest_first_and_isolate_accounts(self) -> None:
+        store = MemoryOperationsStore()
+        for index in range(5):
+            store.automation_cycles[f"cycle-{index}"] = AutomationCycleResponse(
+                id=f"cycle-{index}",
+                platform_account_id=self.account_id,
+                automation_deployment_id="deployment-1",
+                strategy_version_id="strategy-1",
+                environment="paper",
+                mode="automatic",
+                schedule="daily market open",
+                tick_window=f"window-{index}",
+                idempotency_key=f"idempotency-{index}",
+                status="completed",
+                attempt=1,
+                queued_at=f"2026-05-13T15:45:{index:02d}Z",
+                updated_at=f"2026-05-13T15:45:{index:02d}Z",
+            )
+        store.automation_cycles["other-account-cycle"] = AutomationCycleResponse(
+            id="other-account-cycle",
+            platform_account_id="7e15af42-8e5c-471f-bb25-8ef38cdd6887",
+            automation_deployment_id="deployment-2",
+            strategy_version_id="strategy-2",
+            environment="paper",
+            mode="automatic",
+            schedule="daily market open",
+            tick_window="other-window",
+            idempotency_key="other-idempotency",
+            status="completed",
+            attempt=1,
+            queued_at="2026-05-13T16:00:00Z",
+            updated_at="2026-05-13T16:00:00Z",
+        )
+
+        first_page = list_automation_cycles(self.account_id, limit=2, store=store)
+        second_page = list_automation_cycles(
+            self.account_id,
+            limit=2,
+            cursor=first_page.next_cursor,
+            store=store,
+        )
+        third_page = list_automation_cycles(
+            self.account_id,
+            limit=2,
+            cursor=second_page.next_cursor,
+            store=store,
+        )
+
+        self.assertEqual(
+            [cycle.id for cycle in first_page.items],
+            ["cycle-4", "cycle-3"],
+        )
+        self.assertEqual(
+            [cycle.id for cycle in second_page.items],
+            ["cycle-2", "cycle-1"],
+        )
+        self.assertEqual([cycle.id for cycle in third_page.items], ["cycle-0"])
+        self.assertTrue(first_page.has_more)
+        self.assertTrue(second_page.has_more)
+        self.assertFalse(third_page.has_more)
+        self.assertIsNone(third_page.next_cursor)
+        self.assertNotIn(
+            "other-account-cycle",
+            [
+                cycle.id
+                for cycle in first_page.items + second_page.items + third_page.items
+            ],
+        )
+
+    def test_automation_cycles_reject_invalid_pagination(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        invalid_limit = client.get(
+            f"/accounts/{self.account_id}/automation-cycles?limit=0"
+        )
+        invalid_cursor = client.get(
+            f"/accounts/{self.account_id}/automation-cycles?cursor=invalid"
+        )
+
+        self.assertEqual(invalid_limit.status_code, 422)
+        self.assertEqual(invalid_cursor.status_code, 400)
 
     def test_jobs_include_progress_logs_and_result_summary(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})

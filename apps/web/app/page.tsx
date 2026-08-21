@@ -3024,6 +3024,12 @@ export default function Home() {
   >([]);
   const [accountAutomationCyclesState, setAccountAutomationCyclesState] =
     useState<AutomationCycle[]>([]);
+  const [accountAutomationCycleCursorState, setAccountAutomationCycleCursorState] =
+    useState<string | null>(null);
+  const [accountAutomationCyclesHasMore, setAccountAutomationCyclesHasMore] =
+    useState(false);
+  const [isLoadingMoreAutomationCycles, setIsLoadingMoreAutomationCycles] =
+    useState(false);
   const [accountJobsState, setAccountJobsState] = useState<Job[]>([]);
   const [isPollingProgress, setIsPollingProgress] = useState(false);
   const [progressLastUpdatedAt, setProgressLastUpdatedAt] = useState("");
@@ -3158,7 +3164,7 @@ export default function Home() {
         backtestRows,
         tradeCallRows,
         deploymentRows,
-        automationCycleRows,
+        automationCyclePage,
         jobRows,
         alertRows,
         riskPolicy,
@@ -3199,7 +3205,7 @@ export default function Home() {
         stakesApi.backtests(accountId, token),
         tradeCallsRequest,
         stakesApi.deployments(accountId, token),
-        stakesApi.automationCycles(accountId, token),
+        stakesApi.automationCycles(accountId, {}, token),
         stakesApi.jobs(accountId, token),
         stakesApi.alerts(accountId, token),
         stakesApi.riskPolicy(accountId, token),
@@ -3270,7 +3276,9 @@ export default function Home() {
           ? (deploymentRows as Deployment[])
           : deploymentsFromPaperOrders(paperOrderRows),
       );
-      setAccountAutomationCyclesState(automationCycleRows);
+      setAccountAutomationCyclesState(automationCyclePage.items);
+      setAccountAutomationCycleCursorState(automationCyclePage.nextCursor);
+      setAccountAutomationCyclesHasMore(automationCyclePage.hasMore);
       setAccountJobsState(jobRows as Job[]);
       setProgressLastUpdatedAt(new Date().toISOString());
       setProgressPollError("");
@@ -3317,6 +3325,9 @@ export default function Home() {
       setAccountTradeCallsState([]);
       setAccountDeploymentsState([]);
       setAccountAutomationCyclesState([]);
+      setAccountAutomationCycleCursorState(null);
+      setAccountAutomationCyclesHasMore(false);
+      setIsLoadingMoreAutomationCycles(false);
       setAccountJobsState([]);
       setIsPollingProgress(false);
       setProgressLastUpdatedAt("");
@@ -3354,6 +3365,48 @@ export default function Home() {
         error instanceof Error ? error.message : "Manual paper action failed.",
       );
       return false;
+    }
+  }
+
+  async function loadOlderAutomationCycles() {
+    if (
+      !activeAccountState ||
+      !accountAutomationCycleCursorState ||
+      isLoadingMoreAutomationCycles
+    ) {
+      return;
+    }
+    const requestId = accountLoadRequestRef.current;
+    const accountId = activeAccountState.id;
+    setIsLoadingMoreAutomationCycles(true);
+    try {
+      const page = await stakesApi.automationCycles(
+        accountId,
+        { cursor: accountAutomationCycleCursorState },
+        sessionToken,
+      );
+      if (requestId !== accountLoadRequestRef.current) {
+        return;
+      }
+      setAccountAutomationCyclesState((current) => {
+        const existingIds = new Set(current.map((cycle) => cycle.id));
+        return [
+          ...current,
+          ...page.items.filter((cycle) => !existingIds.has(cycle.id)),
+        ];
+      });
+      setAccountAutomationCycleCursorState(page.nextCursor);
+      setAccountAutomationCyclesHasMore(page.hasMore);
+    } catch (error) {
+      setDataError(
+        error instanceof Error
+          ? error.message
+          : "Unable to load older automation cycles.",
+      );
+    } finally {
+      if (requestId === accountLoadRequestRef.current) {
+        setIsLoadingMoreAutomationCycles(false);
+      }
     }
   }
 
@@ -5062,7 +5115,10 @@ export default function Home() {
               {activeScreenId === "paper-deployments" && (
                 <PaperDeploymentsScreen
                   automationCycles={accountAutomationCyclesState}
+                  hasMoreAutomationCycles={accountAutomationCyclesHasMore}
                   deployments={accountDeployments}
+                  isLoadingMoreAutomationCycles={isLoadingMoreAutomationCycles}
+                  onLoadMoreAutomationCycles={loadOlderAutomationCycles}
                   onNavigate={handleNavigate}
                 />
               )}
@@ -11840,11 +11896,17 @@ function ExecutionManagementScreen({
 
 function PaperDeploymentsScreen({
   automationCycles,
+  hasMoreAutomationCycles,
   deployments,
+  isLoadingMoreAutomationCycles,
+  onLoadMoreAutomationCycles,
   onNavigate,
 }: {
   automationCycles: AutomationCycle[];
+  hasMoreAutomationCycles: boolean;
   deployments: Deployment[];
+  isLoadingMoreAutomationCycles: boolean;
+  onLoadMoreAutomationCycles: () => void;
   onNavigate: (screen: ScreenId) => void;
 }) {
   if (deployments.length === 0) {
@@ -12032,53 +12094,73 @@ function PaperDeploymentsScreen({
         <div className="panel-heading">
           <h3>Scheduled Strategy Cycles</h3>
           <span className="step-indicator">
-            {automationCycles.length} recorded
+            {automationCycles.length} shown
           </span>
         </div>
         {automationCycles.length === 0 ? (
           <EmptyState label="No scheduled cycles have been recorded yet." />
         ) : (
-          <div className="table">
-            <div className="table-row table-head">
-              <span>Window</span>
-              <span>Schedule</span>
-              <span>Mode</span>
-              <span>Status</span>
-              <span>Attempt</span>
-              <span>Decision</span>
-              <span>Action</span>
-              <span>Result</span>
-            </div>
-            {automationCycles.map((cycle) => (
-              <div className="table-row" key={cycle.id}>
-                <span>{cycle.tickWindow}</span>
-                <span>{cycle.schedule}</span>
-                <span>{formatDeploymentMode(cycle.mode)}</span>
-                <span>
-                  <StatusChip
-                    label={cycle.status}
-                    tone={
-                      cycle.status === "completed"
-                        ? "good"
-                        : cycle.status === "failed" || cycle.status === "skipped"
-                          ? "warn"
-                          : "neutral"
-                    }
-                  />
-                </span>
-                <span>{cycle.attempt}</span>
-                <span>{cycleDetail(cycle.decision, "status")}</span>
-                <span>{cycleDetail(cycle.action, "status")}</span>
-                <span>
-                  {cycleDetail(cycle.result, "reason") ||
-                    cycleDetail(cycle.result, "error") ||
-                    cycleDetail(cycle.result, "error_type") ||
-                    cycleDetail(cycle.result, "status") ||
-                    "-"}
-                </span>
+          <>
+            <div className="table">
+              <div className="table-row table-head">
+                <span>Window</span>
+                <span>Schedule</span>
+                <span>Mode</span>
+                <span>Status</span>
+                <span>Attempt</span>
+                <span>Decision</span>
+                <span>Action</span>
+                <span>Result</span>
               </div>
-            ))}
-          </div>
+              {automationCycles.map((cycle) => (
+                <div className="table-row" key={cycle.id}>
+                  <span>{cycle.tickWindow}</span>
+                  <span>{cycle.schedule}</span>
+                  <span>{formatDeploymentMode(cycle.mode)}</span>
+                  <span>
+                    <StatusChip
+                      label={cycle.status}
+                      tone={
+                        cycle.status === "completed"
+                          ? "good"
+                          : cycle.status === "failed" || cycle.status === "skipped"
+                            ? "warn"
+                            : "neutral"
+                      }
+                    />
+                  </span>
+                  <span>{cycle.attempt}</span>
+                  <span>{cycleDetail(cycle.decision, "status")}</span>
+                  <span>{cycleDetail(cycle.action, "status")}</span>
+                  <span>
+                    {cycleDetail(cycle.result, "reason") ||
+                      cycleDetail(cycle.result, "error") ||
+                      cycleDetail(cycle.result, "error_type") ||
+                      cycleDetail(cycle.result, "status") ||
+                      "-"}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="deployment-readiness-footer">
+              <span>
+                {hasMoreAutomationCycles
+                  ? "Older cycle history is available."
+                  : "No older cycle history is available."}
+              </span>
+              {hasMoreAutomationCycles && (
+                <button
+                  disabled={isLoadingMoreAutomationCycles}
+                  onClick={onLoadMoreAutomationCycles}
+                  type="button"
+                >
+                  {isLoadingMoreAutomationCycles
+                    ? "Loading older cycles..."
+                    : "Load older cycles"}
+                </button>
+              )}
+            </div>
+          </>
         )}
       </section>
       <section className="surface">
