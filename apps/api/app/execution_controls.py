@@ -138,6 +138,7 @@ def _account_lock(store: PaperOrderRepository, platform_account_id: str):
 def _action_result(
     order: PaperOrderResponse,
     *,
+    platform_account_id: str,
     action: Literal["cancel", "replace"],
     idempotency_key: str,
     store: PaperOrderRepository,
@@ -149,7 +150,10 @@ def _action_result(
     )
     if action_record is None or action_record.phase != "completed":
         return None
-    result = store.get_by_paper_order_id(action_record.result_paper_order_id)
+    result = store.get_by_paper_order_id(
+        platform_account_id,
+        action_record.result_paper_order_id,
+    )
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -845,7 +849,7 @@ def _get_account_order(
     paper_order_id: str,
     store: PaperOrderRepository,
 ) -> PaperOrderResponse:
-    order = store.get_by_paper_order_id(paper_order_id)
+    order = store.get_by_paper_order_id(platform_account_id, paper_order_id)
     if order is None or order.platform_account_id != platform_account_id:
         raise HTTPException(status_code=404, detail="PAPER_ORDER_NOT_FOUND")
     return order
@@ -869,6 +873,7 @@ def cancel_paper_order(
         )
         existing = _action_result(
             order,
+            platform_account_id=platform_account_id,
             action="cancel",
             idempotency_key=request.idempotency_key,
             store=active_store,
@@ -1004,6 +1009,7 @@ def replace_paper_order(
         )
         existing = _action_result(
             order,
+            platform_account_id=platform_account_id,
             action="replace",
             idempotency_key=request.idempotency_key,
             store=active_store,

@@ -204,7 +204,10 @@ class ExecutionControlsTests(unittest.TestCase):
             gateway=gateway,
         )
         self.assertEqual(cancelled_again.paper_order_id, cancelled.paper_order_id)
-        cancelled_stored = store.get_by_paper_order_id(first.paper_order_id)
+        cancelled_stored = store.get_by_paper_order_id(
+            ACCOUNT_ID,
+            first.paper_order_id,
+        )
         self.assertIsNotNone(cancelled_stored)
         self.assertEqual(len(cancelled_stored.action_history), 1)
 
@@ -232,7 +235,10 @@ class ExecutionControlsTests(unittest.TestCase):
         )
         self.assertEqual(replacement.symbol, "IWM")
         self.assertEqual(replacement.status, "accepted")
-        cancelled_source = store.get_by_paper_order_id(replace_source.paper_order_id)
+        cancelled_source = store.get_by_paper_order_id(
+            ACCOUNT_ID,
+            replace_source.paper_order_id,
+        )
         assert cancelled_source is not None
         self.assertEqual(cancelled_source.status, "cancelled")
         replacement_again = replace_paper_order(
@@ -297,7 +303,10 @@ class ExecutionControlsTests(unittest.TestCase):
             gateway=gateway,
         )
         self.assertEqual(recovered.status, "cancelled")
-        action = store.get_by_paper_order_id(order.paper_order_id).action_history[0]
+        action = store.get_by_paper_order_id(
+            ACCOUNT_ID,
+            order.paper_order_id,
+        ).action_history[0]
         self.assertEqual(action.phase, "completed")
 
     def test_replace_recovers_after_submission_before_persistence(self) -> None:
