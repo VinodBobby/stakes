@@ -15,7 +15,11 @@ from app.execution_controls import (
 )
 from app.identity import reset_platform_account_kill_switch_overrides
 from app.main import app
-from app.paper_orders import PaperOrderStore
+from app.paper_orders import (
+    MemoryPaperOrderRecoveryStore,
+    PaperOrderStore,
+    list_paper_order_recoveries,
+)
 from app.portfolio import sample_current_portfolio
 from app.schemas import (
     EmergencyStopRequest,
@@ -119,6 +123,38 @@ class ExecutionControlsTests(unittest.TestCase):
         )
         audit = list_audit_events(ACCOUNT_ID, action="paper_order.submitted")
         self.assertEqual(audit[-1].reason, "Reduce drift after operator review")
+
+    def test_manual_order_audit_failure_creates_recovery_when_cancel_fails(
+        self,
+    ) -> None:
+        class FailingCancelGateway(StaticAlpacaPaperOrdersGateway):
+            def cancel_order(self, _client_order_id: str, _mode: str = "paper"):
+                raise RuntimeError("provider cancellation unavailable")
+
+        recovery_store = MemoryPaperOrderRecoveryStore()
+        with (
+            patch(
+                "app.execution_controls.record_audit_event",
+                side_effect=RuntimeError("audit store unavailable"),
+            ),
+            self.assertRaisesRegex(RuntimeError, "cancellation failed"),
+        ):
+            create_manual_paper_order(
+                ACCOUNT_ID,
+                _manual_request(idempotency_key="manual-recovery"),
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                recovery_store=recovery_store,
+                gateway=FailingCancelGateway(),
+            )
+
+        recoveries = list_paper_order_recoveries(
+            ACCOUNT_ID,
+            recovery_store=recovery_store,
+        )
+        self.assertEqual(len(recoveries), 1)
+        self.assertEqual(recoveries[0].status, "open")
+        self.assertIn("AUDIT_PERSISTENCE_FAILED", recoveries[0].reason_codes)
 
     def test_manual_order_is_idempotent_and_cancel_replace_are_paper_only(self) -> None:
         store = PaperOrderStore()

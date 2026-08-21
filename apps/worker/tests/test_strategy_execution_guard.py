@@ -62,6 +62,61 @@ class StrategyExecutionGuardTests(unittest.TestCase):
 
         self.assertEqual(len(connection.cursor_instance.queries), 6)
 
+    def test_blocks_when_paper_order_recovery_is_unresolved(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "paper",
+                    "active",
+                    "cfa-paper-lab",
+                    {"strategy_drawdown_pct": 0},
+                ),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                (
+                    {
+                        "cash_buffer_pct": 5,
+                        "max_single_position_pct": 10,
+                        "max_strategy_allocation_pct": 25,
+                    },
+                ),
+                (
+                    {
+                        "freshness_status": "fresh",
+                        "reconciliation_status": "reconciled",
+                        "sync_status": "succeeded",
+                        "total_equity": 100_000,
+                        "holdings": [
+                            {
+                                "symbol": "AAPL",
+                                "quantity": 100,
+                                "average_entry_price": 100,
+                                "market_value": 8_000,
+                            }
+                        ],
+                    },
+                ),
+                (False, False, False, False, True),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "PAPER_ORDER_RECOVERY_UNRESOLVED",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _envelope()
+                )
+
     def test_blocks_when_current_risk_policy_tightens(self) -> None:
         connection = FakeConnection(
             [

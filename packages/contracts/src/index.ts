@@ -2886,6 +2886,47 @@ export const PaperOrderActionRecordSchema = z.object({
 });
 export type PaperOrderActionRecord = z.infer<typeof PaperOrderActionRecordSchema>;
 
+export const PaperOrderRecoveryActionRecordSchema = z.object({
+  action: z.enum(["retry", "confirm", "cancel", "resolve"]),
+  idempotencyKey: z.string().min(1),
+  phase: z.enum(["started", "completed", "failed"]).default("completed"),
+  reason: z.string().nullable().default(null),
+  reasonCodes: z.array(z.string()).default([]),
+  sourceId: z.string().nullable().default(null),
+  sourceTimestamp: z.string().nullable().default(null),
+  occurredAt: z.string().datetime(),
+});
+export type PaperOrderRecoveryActionRecord = z.infer<
+  typeof PaperOrderRecoveryActionRecordSchema
+>;
+
+export const PaperOrderRecoverySchema = z.object({
+  recoveryId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  paperOrderId: z.string().min(1),
+  clientOrderId: z.string().min(1),
+  providerOrderId: z.string().nullable(),
+  submittedAt: z.string().datetime(),
+  status: z.enum(["open", "confirmed", "cancelled", "resolved"]),
+  providerStatus: z.enum([
+    "accepted",
+    "filled",
+    "partially_filled",
+    "rejected",
+    "cancelled",
+  ]),
+  failureReason: z.string().min(1),
+  sourceId: z.string().min(1),
+  sourceTimestamp: z.string().datetime(),
+  reasonCodes: z.array(z.string()).default([]),
+  actionHistory: z.array(PaperOrderRecoveryActionRecordSchema).default([]),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+  resolvedAt: z.string().datetime().nullable().default(null),
+  resolvedBy: z.string().nullable().default(null),
+});
+export type PaperOrderRecovery = z.infer<typeof PaperOrderRecoverySchema>;
+
 export const PaperOrderStatusSchema = z.enum([
   "accepted",
   "filled",
@@ -3014,6 +3055,7 @@ export const ExecutionReconciliationSchema = z.object({
   mismatchedPositionCount: z.number().int().nonnegative(),
   orders: z.array(ExecutionReconciliationOrderSchema),
   positions: z.array(ExecutionReconciliationPositionSchema),
+  recoveries: z.array(PaperOrderRecoverySchema).default([]),
   reasonCodes: z.array(z.string()),
   generatedAt: z.string().datetime(),
 });
@@ -3120,6 +3162,10 @@ export const AuditEventActionSchema = z.enum([
   "order_preview.created",
   "paper_order.submitted",
   "paper_order.reconciled",
+  "paper_order.recovery_retried",
+  "paper_order.recovery_confirmed",
+  "paper_order.recovery_cancelled",
+  "paper_order.recovery_resolved",
   "paper_order.cancelled",
   "paper_order.replaced",
   "execution.emergency_stop_armed",

@@ -76,9 +76,15 @@ from app.operations import (
 )
 from app.order_previews import sample_paper_order_preview
 from app.paper_orders import (
+    cancel_paper_order_recovery,
+    confirm_paper_order_recovery,
     get_paper_order,
+    get_paper_order_recovery,
+    list_paper_order_recoveries,
     list_paper_orders,
     reconcile_paper_order,
+    resolve_paper_order_recovery,
+    retry_paper_order_recovery,
     submit_paper_order,
 )
 from app.performance import get_performance_attribution
@@ -177,6 +183,7 @@ from app.schemas import (
     PaperOrderActionRequest,
     PaperOrderApprovalRequest,
     PaperOrderPreviewResponse,
+    PaperOrderRecoveryResponse,
     PaperOrderReplaceRequest,
     PaperOrderResponse,
     PerformanceAttributionResponse,
@@ -1927,6 +1934,101 @@ def reconcile_account_paper_order(
 
 
 @app.get(
+    "/accounts/{platform_account_id}/paper-order-recoveries",
+    response_model=list[PaperOrderRecoveryResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def list_account_paper_order_recoveries(
+    platform_account_id: str,
+) -> list[PaperOrderRecoveryResponse]:
+    return list_paper_order_recoveries(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}",
+    response_model=PaperOrderRecoveryResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def paper_order_recovery_detail(
+    platform_account_id: str,
+    recovery_id: str,
+) -> PaperOrderRecoveryResponse:
+    return get_paper_order_recovery(platform_account_id, recovery_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/retry",
+    response_model=PaperOrderRecoveryResponse,
+    dependencies=ACCOUNT_OPERATOR_DEPENDENCIES,
+)
+def retry_account_paper_order_recovery(
+    platform_account_id: str,
+    recovery_id: str,
+    request: PaperOrderActionRequest,
+) -> PaperOrderRecoveryResponse:
+    return retry_paper_order_recovery(
+        platform_account_id=platform_account_id,
+        recovery_id=recovery_id,
+        request=request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/confirm",
+    response_model=PaperOrderRecoveryResponse,
+    dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+)
+def confirm_account_paper_order_recovery(
+    platform_account_id: str,
+    recovery_id: str,
+    request: PaperOrderActionRequest,
+) -> PaperOrderRecoveryResponse:
+    return confirm_paper_order_recovery(
+        platform_account_id=platform_account_id,
+        recovery_id=recovery_id,
+        request=request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/cancel",
+    response_model=PaperOrderRecoveryResponse,
+    dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+)
+def cancel_account_paper_order_recovery(
+    platform_account_id: str,
+    recovery_id: str,
+    request: PaperOrderActionRequest,
+) -> PaperOrderRecoveryResponse:
+    return cancel_paper_order_recovery(
+        platform_account_id=platform_account_id,
+        recovery_id=recovery_id,
+        request=request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/resolve",
+    response_model=PaperOrderRecoveryResponse,
+    dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+)
+def resolve_account_paper_order_recovery(
+    platform_account_id: str,
+    recovery_id: str,
+    request: PaperOrderActionRequest,
+) -> PaperOrderRecoveryResponse:
+    return resolve_paper_order_recovery(
+        platform_account_id=platform_account_id,
+        recovery_id=recovery_id,
+        request=request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.get(
     "/accounts/{platform_account_id}/execution-controls",
     response_model=ExecutionControlsResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -2033,6 +2135,10 @@ def audit_events(
         "order_preview.created",
         "paper_order.submitted",
         "paper_order.reconciled",
+        "paper_order.recovery_retried",
+        "paper_order.recovery_confirmed",
+        "paper_order.recovery_cancelled",
+        "paper_order.recovery_resolved",
         "paper_order.cancelled",
         "paper_order.replaced",
         "execution.emergency_stop_armed",

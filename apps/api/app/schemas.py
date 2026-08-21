@@ -2226,6 +2226,10 @@ class AuditEventResponse(BaseModel):
         "order_preview.created",
         "paper_order.submitted",
         "paper_order.reconciled",
+        "paper_order.recovery_retried",
+        "paper_order.recovery_confirmed",
+        "paper_order.recovery_cancelled",
+        "paper_order.recovery_resolved",
         "paper_order.cancelled",
         "paper_order.replaced",
         "execution.emergency_stop_armed",
@@ -2313,6 +2317,45 @@ class PaperOrderActionRecord(BaseModel):
     reason: str | None = None
     phase: Literal["started", "completed"] = "completed"
     completed_at: str | None = None
+
+
+class PaperOrderRecoveryActionRecord(BaseModel):
+    action: Literal["retry", "confirm", "cancel", "resolve"]
+    idempotency_key: str
+    phase: Literal["started", "completed", "failed"] = "completed"
+    reason: str | None = None
+    reason_codes: list[str] = Field(default_factory=list)
+    source_id: str | None = None
+    source_timestamp: str | None = None
+    occurred_at: str
+
+
+class PaperOrderRecoveryResponse(BaseModel):
+    recovery_id: str
+    platform_account_id: str
+    paper_order_id: str
+    client_order_id: str
+    provider_order_id: str | None
+    submitted_at: str
+    status: Literal["open", "confirmed", "cancelled", "resolved"]
+    provider_status: Literal[
+        "accepted",
+        "filled",
+        "partially_filled",
+        "rejected",
+        "cancelled",
+    ]
+    failure_reason: str
+    source_id: str
+    source_timestamp: str
+    reason_codes: list[str] = Field(default_factory=list)
+    action_history: list[PaperOrderRecoveryActionRecord] = Field(
+        default_factory=list
+    )
+    created_at: str
+    updated_at: str
+    resolved_at: str | None = None
+    resolved_by: str | None = None
 
 
 class PaperOrderResponse(BaseModel):
@@ -2446,6 +2489,7 @@ class ExecutionReconciliationResponse(BaseModel):
     mismatched_position_count: int = Field(ge=0)
     orders: list[ExecutionReconciliationOrderResponse]
     positions: list[ExecutionReconciliationPositionResponse]
+    recoveries: list[PaperOrderRecoveryResponse] = Field(default_factory=list)
     reason_codes: list[str]
     generated_at: str
 

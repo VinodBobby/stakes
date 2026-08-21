@@ -376,6 +376,12 @@ def _ensure_current_risk_limits(
               and scope in ('drawdown', 'both')
               and expires_at > now()
               and connected_financial_account_id = %s
+          ),
+          exists(
+            select 1
+            from paper_order_recovery_events
+            where platform_account_id = %s
+              and status = 'open'
           )
         """,
         (
@@ -389,6 +395,7 @@ def _ensure_current_risk_limits(
             platform_account_id,
             strategy_id,
             connected_financial_account_id,
+            platform_account_id,
         ),
     )
     override_row = cursor.fetchone()
@@ -400,6 +407,11 @@ def _ensure_current_risk_limits(
     account_drawdown_override = bool(
         override_row and len(override_row) > 3 and override_row[3]
     )
+    unresolved_recovery = bool(
+        override_row and len(override_row) > 4 and override_row[4]
+    )
+    if unresolved_recovery:
+        raise StrategyExecutionBlockedError("PAPER_ORDER_RECOVERY_UNRESOLVED")
     allocation_override = global_allocation_override or account_allocation_override
     drawdown_override = global_drawdown_override or account_drawdown_override
     if (

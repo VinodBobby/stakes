@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import patch
 
@@ -12,15 +13,22 @@ from app.main import app
 from app.operations import _paper_order_rows
 from app.order_previews import build_paper_order_preview
 from app.paper_orders import (
+    MemoryPaperOrderRecoveryStore,
     PaperOrderStore,
     PostgresPaperOrderStore,
+    cancel_paper_order_recovery,
+    confirm_paper_order_recovery,
     get_paper_order,
+    get_paper_order_recovery,
+    list_paper_order_recoveries,
     list_paper_orders,
     reconcile_paper_order,
+    resolve_paper_order_recovery,
+    retry_paper_order_recovery,
     submit_paper_order,
 )
 from app.portfolio import PortfolioPosition, build_portfolio_snapshot
-from app.schemas import PaperOrderApprovalRequest
+from app.schemas import PaperOrderActionRequest, PaperOrderApprovalRequest
 from app.strategies import sample_strategy_versions
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -91,6 +99,27 @@ class FailingSubmittedAuditStore:
 class FailingCancelGateway(StaticAlpacaPaperOrdersGateway):
     def cancel_order(self, _client_order_id: str, _mode: str = "paper"):
         raise RuntimeError("provider cancellation unavailable")
+
+
+class RetryableFailingCancelGateway(FailingCancelGateway):
+    def __init__(self) -> None:
+        super().__init__()
+        self.failures_remaining = 1
+
+    def cancel_order(self, client_order_id: str, mode: str = "paper"):
+        if self.failures_remaining:
+            self.failures_remaining -= 1
+            raise RuntimeError("provider cancellation unavailable")
+        return StaticAlpacaPaperOrdersGateway.cancel_order(
+            self,
+            client_order_id,
+            mode,
+        )
+
+
+class FailingFetchGateway(FailingCancelGateway):
+    def fetch_order(self, _client_order_id: str, _mode: str = "paper"):
+        raise TimeoutError("provider request timed out")
 
 
 class PaperOrderSubmitTests(unittest.TestCase):
@@ -174,9 +203,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
         store = PaperOrderStore()
         gateway = StaticAlpacaPaperOrdersGateway()
 
-        with self.assertRaisesRegex(
-            RuntimeError, "submitted audit store unavailable"
-        ):
+        with self.assertRaisesRegex(RuntimeError, "submitted audit store unavailable"):
             submit_paper_order(
                 platform_account_id=preview.platform_account_id,
                 strategy_id=preview.strategy_id,
@@ -201,9 +228,7 @@ class PaperOrderSubmitTests(unittest.TestCase):
         preview = _approved_preview()
         store = PaperOrderStore()
 
-        with self.assertRaisesRegex(
-            RuntimeError, "provider cancellation failed"
-        ):
+        with self.assertRaisesRegex(RuntimeError, "provider cancellation failed"):
             submit_paper_order(
                 platform_account_id=preview.platform_account_id,
                 strategy_id=preview.strategy_id,
@@ -218,6 +243,282 @@ class PaperOrderSubmitTests(unittest.TestCase):
         recovered = list_paper_orders(preview.platform_account_id, store=store)
         self.assertEqual(len(recovered), 1)
         self.assertEqual(recovered[0].paper_order_id, f"po-{preview.preview_id}")
+
+    def test_failed_cancellation_creates_append_only_recovery_record(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+        recovery_store = MemoryPaperOrderRecoveryStore()
+
+        with self.assertRaisesRegex(RuntimeError, "provider cancellation failed"):
+            submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: preview,
+                store=store,
+                recovery_store=recovery_store,
+                audit_store=FailingSubmittedAuditStore(),
+                gateway=FailingCancelGateway(),
+            )
+
+        recoveries = list_paper_order_recoveries(
+            preview.platform_account_id,
+            recovery_store=recovery_store,
+        )
+        self.assertEqual(len(recoveries), 1)
+        recovery = recoveries[0]
+        self.assertEqual(recovery.status, "open")
+        self.assertEqual(recovery.client_order_id, f"co-{preview.preview_id}")
+        self.assertIn("PAPER_ORDER_CANCELLATION_FAILED", recovery.reason_codes)
+        self.assertEqual(recovery.source_timestamp, recovery.submitted_at)
+        self.assertEqual(recovery_store.event_count, 1)
+
+    def test_recovery_retry_is_idempotent_and_requires_operator_confirmation(
+        self,
+    ) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+        recovery_store = MemoryPaperOrderRecoveryStore()
+        gateway = FailingCancelGateway()
+
+        with self.assertRaisesRegex(RuntimeError, "provider cancellation failed"):
+            submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: preview,
+                store=store,
+                recovery_store=recovery_store,
+                audit_store=FailingSubmittedAuditStore(),
+                gateway=gateway,
+            )
+
+        recovery = list_paper_order_recoveries(
+            preview.platform_account_id,
+            recovery_store=recovery_store,
+        )[0]
+        retry_request = PaperOrderActionRequest(
+            reason="Reconcile provider state",
+            confirmed=True,
+            idempotency_key="recovery-retry-1",
+        )
+        retried = retry_paper_order_recovery(
+            platform_account_id=preview.platform_account_id,
+            recovery_id=recovery.recovery_id,
+            request=retry_request,
+            actor_user_id="usr-operator",
+            store=store,
+            recovery_store=recovery_store,
+            gateway=gateway,
+        )
+        self.assertEqual(retried.status, "open")
+        self.assertEqual(retried.provider_status, "accepted")
+        self.assertEqual(len(gateway.submitted_orders), 1)
+        self.assertEqual(recovery_store.event_count, 3)
+        self.assertEqual(
+            retry_paper_order_recovery(
+                platform_account_id=preview.platform_account_id,
+                recovery_id=recovery.recovery_id,
+                request=retry_request,
+                actor_user_id="usr-operator",
+                store=store,
+                recovery_store=recovery_store,
+                gateway=gateway,
+            ).updated_at,
+            retried.updated_at,
+        )
+
+        confirmed = confirm_paper_order_recovery(
+            platform_account_id=preview.platform_account_id,
+            recovery_id=recovery.recovery_id,
+            request=PaperOrderActionRequest(
+                reason="Confirm provider state",
+                confirmed=True,
+                idempotency_key="recovery-confirm-1",
+            ),
+            actor_user_id="usr-operator",
+            recovery_store=recovery_store,
+        )
+        self.assertEqual(confirmed.status, "confirmed")
+        self.assertEqual(
+            get_paper_order_recovery(
+                preview.platform_account_id,
+                recovery.recovery_id,
+                recovery_store=recovery_store,
+            ).status,
+            "confirmed",
+        )
+
+    def test_recovery_cancel_retry_and_account_isolation(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+        recovery_store = MemoryPaperOrderRecoveryStore()
+        gateway = RetryableFailingCancelGateway()
+
+        with self.assertRaisesRegex(RuntimeError, "provider cancellation failed"):
+            submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: preview,
+                store=store,
+                recovery_store=recovery_store,
+                audit_store=FailingSubmittedAuditStore(),
+                gateway=gateway,
+            )
+
+        recovery = list_paper_order_recoveries(
+            preview.platform_account_id,
+            recovery_store=recovery_store,
+        )[0]
+        cancelled = cancel_paper_order_recovery(
+            platform_account_id=preview.platform_account_id,
+            recovery_id=recovery.recovery_id,
+            request=PaperOrderActionRequest(
+                reason="Cancel unresolved provider order",
+                confirmed=True,
+                idempotency_key="recovery-cancel-1",
+            ),
+            actor_user_id="usr-operator",
+            store=store,
+            recovery_store=recovery_store,
+            gateway=gateway,
+        )
+        self.assertEqual(cancelled.status, "cancelled")
+        self.assertEqual(
+            store.get_by_paper_order_id(recovery.paper_order_id).status, "cancelled"
+        )
+        self.assertEqual(
+            list_paper_order_recoveries("other-account", recovery_store=recovery_store),
+            [],
+        )
+        with self.assertRaises(HTTPException):
+            get_paper_order_recovery(
+                "other-account",
+                recovery.recovery_id,
+                recovery_store=recovery_store,
+            )
+
+    def test_recovery_retry_records_provider_timeout_and_is_replay_safe(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+        recovery_store = MemoryPaperOrderRecoveryStore()
+        gateway = FailingFetchGateway()
+
+        with self.assertRaisesRegex(RuntimeError, "provider cancellation failed"):
+            submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: preview,
+                store=store,
+                recovery_store=recovery_store,
+                audit_store=FailingSubmittedAuditStore(),
+                gateway=gateway,
+            )
+
+        recovery = list_paper_order_recoveries(
+            preview.platform_account_id,
+            recovery_store=recovery_store,
+        )[0]
+        request = PaperOrderActionRequest(
+            reason="Retry after provider timeout",
+            confirmed=True,
+            idempotency_key="recovery-timeout-1",
+        )
+        failed = retry_paper_order_recovery(
+            platform_account_id=preview.platform_account_id,
+            recovery_id=recovery.recovery_id,
+            request=request,
+            actor_user_id="usr-operator",
+            store=store,
+            recovery_store=recovery_store,
+            gateway=gateway,
+        )
+        self.assertEqual(failed.status, "open")
+        self.assertEqual(failed.action_history[-1].phase, "failed")
+        event_count = recovery_store.event_count
+        replay = retry_paper_order_recovery(
+            platform_account_id=preview.platform_account_id,
+            recovery_id=recovery.recovery_id,
+            request=request,
+            actor_user_id="usr-operator",
+            store=store,
+            recovery_store=recovery_store,
+            gateway=gateway,
+        )
+        self.assertEqual(replay.updated_at, failed.updated_at)
+        self.assertEqual(recovery_store.event_count, event_count)
+
+    def test_recovery_mismatch_fails_closed_until_resolved(self) -> None:
+        preview = _approved_preview()
+        store = PaperOrderStore()
+        recovery_store = MemoryPaperOrderRecoveryStore()
+        client_order_id = f"co-{preview.preview_id}"
+        gateway = FailingCancelGateway()
+
+        with self.assertRaisesRegex(RuntimeError, "provider cancellation failed"):
+            submit_paper_order(
+                platform_account_id=preview.platform_account_id,
+                strategy_id=preview.strategy_id,
+                request=_approval(preview.preview_id),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: preview,
+                store=store,
+                recovery_store=recovery_store,
+                audit_store=FailingSubmittedAuditStore(),
+                gateway=gateway,
+            )
+        gateway.reconciliation_steps[client_order_id] = [
+            replace(gateway.submitted_orders[client_order_id], symbol="MSFT")
+        ]
+        recovery = list_paper_order_recoveries(
+            preview.platform_account_id,
+            recovery_store=recovery_store,
+        )[0]
+        retried = retry_paper_order_recovery(
+            platform_account_id=preview.platform_account_id,
+            recovery_id=recovery.recovery_id,
+            request=PaperOrderActionRequest(
+                reason="Check provider mismatch",
+                confirmed=True,
+                idempotency_key="recovery-retry-mismatch-1",
+            ),
+            actor_user_id="usr-operator",
+            store=store,
+            recovery_store=recovery_store,
+            gateway=gateway,
+        )
+        self.assertIn("PROVIDER_SYMBOL_MISMATCHED", retried.reason_codes)
+        with self.assertRaises(HTTPException) as ctx:
+            confirm_paper_order_recovery(
+                platform_account_id=preview.platform_account_id,
+                recovery_id=recovery.recovery_id,
+                request=PaperOrderActionRequest(
+                    reason="Confirm mismatch",
+                    confirmed=True,
+                    idempotency_key="recovery-confirm-mismatch-1",
+                ),
+                actor_user_id="usr-operator",
+                recovery_store=recovery_store,
+            )
+        self.assertEqual(ctx.exception.detail["code"], "PROVIDER_ORDER_MISMATCHED")
+        resolved = resolve_paper_order_recovery(
+            platform_account_id=preview.platform_account_id,
+            recovery_id=recovery.recovery_id,
+            request=PaperOrderActionRequest(
+                reason="Resolve provider mismatch with operator review",
+                confirmed=True,
+                idempotency_key="recovery-resolve-mismatch-1",
+            ),
+            actor_user_id="usr-operator",
+            recovery_store=recovery_store,
+        )
+        self.assertEqual(resolved.status, "resolved")
 
     def test_submit_is_idempotent_for_same_preview(self) -> None:
         preview = _approved_preview()
@@ -567,9 +868,9 @@ class _CursorStub:
 
         if "insert into paper_orders" in normalized:
             assert isinstance(params, dict)
-            orders[
-                (params["platform_account_id"], params["client_order_id"])
-            ] = params["order_payload"].obj
+            orders[(params["platform_account_id"], params["client_order_id"])] = params[
+                "order_payload"
+            ].obj
             self._rows = []
 
     def fetchone(self) -> tuple[dict[str, object]] | None:
