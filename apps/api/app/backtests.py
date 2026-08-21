@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 from datetime import UTC, date, datetime, timedelta
 from statistics import pstdev
 from typing import Protocol
@@ -18,6 +17,7 @@ from app.alpaca import (
     StaticAlpacaAssetGateway,
     StaticAlpacaHistoricalBarsGateway,
     default_alpaca_historical_bars_gateway,
+    is_static_alpaca_data_enabled,
     validate_tradable_alpaca_asset,
 )
 from app.config import settings
@@ -845,6 +845,7 @@ def _bars_for_backtest(
             open=bar.open,
             high=bar.high,
             low=bar.low,
+            volume=bar.volume,
         )
         for bar in series.bars
     ]
@@ -1234,11 +1235,7 @@ def run_single_stock_backtest(
 
 
 def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResponse]:
-    if not (
-        os.getenv("ALPACA_USE_STATIC_DATA", "").lower()
-        in {"1", "true", "yes"}
-        or os.getenv("STAKES_AUTH_MODE", "").lower() == "local"
-    ):
+    if not is_static_alpaca_data_enabled():
         return []
     asset_gateway = StaticAlpacaAssetGateway()
     historical_gateway = StaticAlpacaHistoricalBarsGateway()

@@ -62,8 +62,10 @@ Server-only values:
 | `ALPACA_REAL_API_KEY` | API, worker | Backend only. Live Trading API key. |
 | `ALPACA_REAL_API_SECRET` | API, worker | Backend only. Live Trading API secret. |
 | `ALPACA_REAL_API_URL` | API, worker | Live Trading API URL, usually `https://api.alpaca.markets`. |
+| `ALPACA_MARKET_DATA_API_KEY` | API | Backend only. Market-data provider key used by configured backtests. Keep separate from paper and live trading credentials. |
+| `ALPACA_MARKET_DATA_API_SECRET` | API | Backend only. Market-data provider secret used by configured backtests. |
 | `ALPACA_MARKET_DATA_API_URL` | API, worker | Market Data API URL, usually `https://data.alpaca.markets`. |
-| `ALPACA_USE_STATIC_DATA` | API | Optional local/test override. Set to `true` only when intentionally using static sample data instead of paper Trading API calls. |
+| `ALPACA_USE_STATIC_DATA` | API | Legacy local demo flag for non-backtest adapters. Backtest static data requires `STAKES_AUTH_MODE=local` or `STAKES_AUTH_MODE=test`. |
 | `ALPACA_REQUEST_TIMEOUT_SECONDS` | API | Optional Alpaca HTTP timeout. Defaults to `10`. |
 | `LEAN_WORKSPACE_ROOT` | API, worker | Shared local LEAN artifact workspace. Defaults to `/var/lib/stakes/lean`. |
 | `OPENAI_API_KEY` | API, worker | Backend only. |
@@ -98,6 +100,8 @@ ALPACA_PAPER_API_URL
 ALPACA_REAL_API_KEY
 ALPACA_REAL_API_SECRET
 ALPACA_REAL_API_URL
+ALPACA_MARKET_DATA_API_KEY
+ALPACA_MARKET_DATA_API_SECRET
 ALPACA_MARKET_DATA_API_URL
 ALPACA_USE_STATIC_DATA
 ```
@@ -109,7 +113,7 @@ APCA-API-KEY-ID
 APCA-API-SECRET-KEY
 ```
 
-When paper credentials are configured, the API calls Alpaca paper trading endpoints for account snapshots, positions, asset validation, paper order submission, and order reconciliation. `ALPACA_USE_STATIC_DATA=true` is only for local offline demos and tests; do not enable it in shared or production environments that should show real Alpaca paper account data.
+When paper credentials are configured, the API calls Alpaca paper trading endpoints for account snapshots, positions, asset validation, paper order submission, and order reconciliation. Configured backtests use the separate market-data credentials and fail closed if they are missing. Backtest static data is limited to `STAKES_AUTH_MODE=local` or `STAKES_AUTH_MODE=test`; shared and production auth modes cannot select fixtures.
 
 Backtests use the configured Alpaca market-data endpoint with paper credentials and fail closed when credentials, the endpoint, coverage, or normalized OHLCV data is invalid. The backtest evidence records the provider, request range, timeframe, adjustment, source metadata, and content hash needed for replay.
 

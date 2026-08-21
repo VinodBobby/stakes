@@ -45,6 +45,8 @@ class AlpacaSettingsTests(unittest.TestCase):
             "ALPACA_REAL_API_KEY": "real-key",
             "ALPACA_REAL_API_SECRET": "real-secret",
             "ALPACA_REAL_API_URL": "https://real.example.test",
+            "ALPACA_MARKET_DATA_API_KEY": "market-key",
+            "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
             "ALPACA_MARKET_DATA_API_URL": "https://data.alpaca.markets",
         }
 
@@ -57,6 +59,8 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(settings.real.api_key, "real-key")
         self.assertEqual(settings.real.api_secret, "real-secret")
         self.assertEqual(settings.real.api_url, "https://real.example.test")
+        self.assertEqual(settings.market_data.api_key, "market-key")
+        self.assertEqual(settings.market_data.api_secret, "market-secret")
         self.assertEqual(settings.market_data_api_url, "https://data.alpaca.markets")
 
     def test_uses_alpaca_default_urls(self) -> None:
@@ -107,6 +111,19 @@ class AlpacaSettingsTests(unittest.TestCase):
             gateway = default_alpaca_historical_bars_gateway()
 
         self.assertIsInstance(gateway, AlpacaPaperTradingGateway)
+
+        with patch.dict(
+            os.environ,
+            {
+                "STAKES_AUTH_MODE": "supabase",
+                "ALPACA_USE_STATIC_DATA": "true",
+            },
+            clear=True,
+        ):
+            self.assertIsInstance(
+                default_alpaca_historical_bars_gateway(),
+                AlpacaPaperTradingGateway,
+            )
 
     def test_static_gateway_normalizes_validated_asset_metadata(self) -> None:
         validation = validate_alpaca_assets(["aapl"])[0]
@@ -365,7 +382,15 @@ class AlpacaSettingsTests(unittest.TestCase):
                             "l": "188.00",
                             "c": "193.00",
                             "v": 1000,
-                        }
+                        },
+                        {
+                            "t": "2026-08-02T00:00:00Z",
+                            "o": "191.00",
+                            "h": "196.00",
+                            "l": "189.00",
+                            "c": "194.00",
+                            "v": 1100,
+                        },
                     ]
                 }
             }
@@ -373,8 +398,8 @@ class AlpacaSettingsTests(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                "ALPACA_PAPER_API_KEY": "paper-key",
-                "ALPACA_PAPER_API_SECRET": "paper-secret",
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
                 "ALPACA_MARKET_DATA_API_URL": "https://data.alpaca.markets",
             },
             clear=True,
@@ -501,8 +526,8 @@ class AlpacaSettingsTests(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                "ALPACA_PAPER_API_KEY": "paper-key",
-                "ALPACA_PAPER_API_SECRET": "paper-secret",
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
             },
             clear=True,
         ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
@@ -519,12 +544,51 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual([bar.volume for bar in bars], [100, 120])
         self.assertEqual(requests[1]["page_token"], "next-page")
 
+    def test_live_gateway_rejects_sparse_hourly_coverage(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
+            },
+            clear=True,
+        ), patch(
+            "app.alpaca._alpaca_http_json",
+            return_value={
+                "bars": {
+                    "AAPL": [
+                        {
+                            "t": f"2026-08-03T{hour:02d}:30:00Z",
+                            "o": "190",
+                            "h": "195",
+                            "l": "188",
+                            "c": "193",
+                            "v": 100,
+                        }
+                        for hour in (14, 15)
+                    ]
+                }
+            },
+        ):
+            with self.assertRaises(HTTPException) as context:
+                AlpacaPaperTradingGateway().fetch_bars(
+                    symbol="AAPL",
+                    start_date="2026-08-03",
+                    end_date="2026-08-03",
+                    timeframe="1Hour",
+                )
+
+        self.assertEqual(
+            context.exception.detail["code"],
+            "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
+        )
+
     def test_live_gateway_rejects_incomplete_historical_bar(self) -> None:
         with patch.dict(
             os.environ,
             {
-                "ALPACA_PAPER_API_KEY": "paper-key",
-                "ALPACA_PAPER_API_SECRET": "paper-secret",
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
             },
             clear=True,
         ), patch(

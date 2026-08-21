@@ -1298,6 +1298,7 @@ class ProviderRequestMetadataResponse(BaseModel):
     requested_at: str
     raw_payload_stored: Literal[False]
     source: Literal["provider", "static_fixture"] = "provider"
+    feed: str | None = None
 
 
 class AlpacaRequestMetadataResponse(ProviderRequestMetadataResponse):
@@ -2664,6 +2665,7 @@ class ProviderRequestResponse(BaseModel):
     expires_at: str
     error: str | None
     raw_payload_stored: Literal[False]
+    source: Literal["provider", "static_fixture"] = "provider"
 
 
 class AccountSettingsResponse(BaseModel):

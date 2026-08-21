@@ -3,7 +3,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlparse
@@ -45,7 +45,11 @@ class AlpacaCredentials:
 class AlpacaSettings:
     paper: AlpacaCredentials
     real: AlpacaCredentials
-    market_data_api_url: str
+    market_data: AlpacaCredentials
+
+    @property
+    def market_data_api_url(self) -> str:
+        return self.market_data.api_url
 
     def credentials_for(self, mode: AlpacaMode) -> AlpacaCredentials:
         if mode == "paper":
@@ -65,8 +69,12 @@ def load_alpaca_settings() -> AlpacaSettings:
             api_secret=os.getenv("ALPACA_REAL_API_SECRET", ""),
             api_url=os.getenv("ALPACA_REAL_API_URL", ALPACA_REAL_API_URL_DEFAULT),
         ),
-        market_data_api_url=os.getenv(
-            "ALPACA_MARKET_DATA_API_URL", ALPACA_MARKET_DATA_API_URL_DEFAULT
+        market_data=AlpacaCredentials(
+            api_key=os.getenv("ALPACA_MARKET_DATA_API_KEY", ""),
+            api_secret=os.getenv("ALPACA_MARKET_DATA_API_SECRET", ""),
+            api_url=os.getenv(
+                "ALPACA_MARKET_DATA_API_URL", ALPACA_MARKET_DATA_API_URL_DEFAULT
+            ),
         ),
     )
 
@@ -201,6 +209,13 @@ def _now_timestamp() -> str:
 
 def _configured_paper_credentials() -> AlpacaCredentials | None:
     credentials = load_alpaca_settings().credentials_for("paper")
+    if not credentials.is_configured():
+        return None
+    return credentials
+
+
+def _configured_market_data_credentials() -> AlpacaCredentials | None:
+    credentials = load_alpaca_settings().market_data
     if not credentials.is_configured():
         return None
     return credentials
@@ -478,6 +493,88 @@ def _bar_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaBarRecord:
     )
 
 
+def _validate_historical_bar_coverage(
+    bars: list[AlpacaBarRecord],
+    *,
+    symbol: str,
+    timeframe: str,
+) -> None:
+    if len(bars) < 2:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "code": "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
+                "symbol": symbol,
+                "timeframe": timeframe,
+            },
+        )
+
+    timestamps = [
+        datetime.fromisoformat(bar.timestamp.replace("Z", "+00:00"))
+        for bar in bars
+    ]
+    if timeframe == "1Day":
+        bar_dates = [timestamp.date() for timestamp in timestamps]
+        if len(bar_dates) != len(set(bar_dates)) or any(
+            current - previous < timedelta(hours=20)
+            for previous, current in zip(timestamps, timestamps[1:], strict=False)
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "code": "ALPACA_MARKET_DATA_TIMEFRAME_MISMATCH",
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                },
+            )
+        if any(
+            current - previous > timedelta(days=5)
+            for previous, current in zip(bar_dates, bar_dates[1:], strict=False)
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "code": "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                },
+            )
+        return
+
+    if timeframe != "1Hour":
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "ALPACA_MARKET_DATA_TIMEFRAME_INVALID"},
+        )
+
+    bars_by_date: dict[date, list[datetime]] = {}
+    for timestamp in timestamps:
+        bars_by_date.setdefault(timestamp.date(), []).append(timestamp)
+    if any(len(day_bars) < 6 for day_bars in bars_by_date.values()):
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "code": "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
+                "symbol": symbol,
+                "timeframe": timeframe,
+            },
+        )
+    if any(
+        current - previous < timedelta(minutes=45)
+        or current - previous > timedelta(hours=2)
+        for day_bars in bars_by_date.values()
+        for previous, current in zip(day_bars, day_bars[1:], strict=False)
+    ):
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "code": "ALPACA_MARKET_DATA_TIMEFRAME_MISMATCH",
+                "symbol": symbol,
+                "timeframe": timeframe,
+            },
+        )
+
+
 def _quote_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaQuoteRecord:
     bid_price = _to_optional_float(payload.get("bp"))
     ask_price = _to_optional_float(payload.get("ap"))
@@ -550,6 +647,15 @@ class AlpacaPaperTradingGateway:
             raise HTTPException(
                 status_code=503,
                 detail={"code": "ALPACA_PAPER_CREDENTIALS_REQUIRED"},
+            )
+        return credentials
+
+    def _market_data_credentials(self) -> AlpacaCredentials:
+        credentials = _configured_market_data_credentials()
+        if credentials is None:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "ALPACA_MARKET_DATA_CREDENTIALS_REQUIRED"},
             )
         return credentials
 
@@ -779,18 +885,13 @@ class AlpacaPaperTradingGateway:
             )
 
         requested_at = _now_timestamp()
-        credentials = self._credentials()
         market_data_api_url = load_alpaca_settings().market_data_api_url
         if not is_allowed_alpaca_market_data_url(market_data_api_url):
             raise HTTPException(
                 status_code=503,
                 detail={"code": "ALPACA_MARKET_DATA_ENDPOINT_INVALID"},
             )
-        market_data_credentials = AlpacaCredentials(
-            api_key=credentials.api_key,
-            api_secret=credentials.api_secret,
-            api_url=market_data_api_url,
-        )
+        market_data_credentials = self._market_data_credentials()
         bars: list[AlpacaBarRecord] = []
         page_token: str | None = None
         seen_page_tokens: set[str] = set()
@@ -884,6 +985,11 @@ class AlpacaPaperTradingGateway:
                     "symbol": normalized_symbol,
                 },
             )
+        _validate_historical_bar_coverage(
+            bars,
+            symbol=normalized_symbol,
+            timeframe=timeframe,
+        )
 
         return (
             bars,
@@ -1452,16 +1558,13 @@ def normalize_alpaca_symbol(symbol: str) -> str:
 
 
 def _use_live_paper_gateway() -> bool:
-    if os.getenv("ALPACA_USE_STATIC_DATA", "").lower() in {"1", "true", "yes"}:
+    if is_static_alpaca_data_enabled():
         return False
     return _configured_paper_credentials() is not None
 
 
-def _static_data_enabled() -> bool:
-    return (
-        os.getenv("ALPACA_USE_STATIC_DATA", "").lower() in {"1", "true", "yes"}
-        or os.getenv("STAKES_AUTH_MODE", "").lower() == "local"
-    )
+def is_static_alpaca_data_enabled() -> bool:
+    return os.getenv("STAKES_AUTH_MODE", "").lower() in {"local", "test"}
 
 
 def default_alpaca_asset_gateway() -> (
@@ -1491,7 +1594,7 @@ def default_alpaca_paper_orders_gateway() -> (
 def default_alpaca_historical_bars_gateway() -> (
     StaticAlpacaHistoricalBarsGateway | AlpacaPaperTradingGateway
 ):
-    if _static_data_enabled():
+    if is_static_alpaca_data_enabled():
         return StaticAlpacaHistoricalBarsGateway()
     return AlpacaPaperTradingGateway()
 
@@ -1678,6 +1781,7 @@ def _historical_bars_request_metadata(
         requested_at=requested_at or _timestamp(),
         raw_payload_stored=False,
         source=source,
+        feed="iex" if source == "provider" else None,
     )
 
 

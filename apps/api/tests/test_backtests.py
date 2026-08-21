@@ -106,8 +106,8 @@ class BacktestTests(unittest.TestCase):
             os.environ,
             {
                 "STAKES_AUTH_MODE": "supabase",
-                "ALPACA_PAPER_API_KEY": "paper-key",
-                "ALPACA_PAPER_API_SECRET": "paper-secret",
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
             },
             clear=True,
         ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
@@ -159,7 +159,7 @@ class BacktestTests(unittest.TestCase):
 
         self.assertEqual(
             context.exception.detail,
-            {"code": "ALPACA_PAPER_CREDENTIALS_REQUIRED"},
+            {"code": "ALPACA_MARKET_DATA_CREDENTIALS_REQUIRED"},
         )
 
     def test_backtest_captures_approval_evidence_inputs(self) -> None:

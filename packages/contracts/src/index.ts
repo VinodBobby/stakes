@@ -80,6 +80,7 @@ export const ProviderRequestMetadataSchema = z.object({
   requestedAt: z.string().datetime(),
   rawPayloadStored: z.literal(false),
   source: z.enum(["provider", "static_fixture"]).default("provider"),
+  feed: z.string().nullable().optional(),
 });
 export type ProviderRequestMetadata = z.infer<
   typeof ProviderRequestMetadataSchema

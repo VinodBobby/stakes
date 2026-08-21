@@ -20369,6 +20369,7 @@ function OperationsManagementScreen({
                 expiresAt: metadata.requestedAt,
                 error: null,
                 rawPayloadStored: false,
+                source: metadata.source,
               }) satisfies ProviderRequest,
           ),
         );
@@ -21314,6 +21315,7 @@ function ProviderRequestsScreen({
                 expiresAt: metadata.requestedAt,
                 error: null,
                 rawPayloadStored: false,
+                source: metadata.source,
               }) satisfies ProviderRequest,
           ),
         );
