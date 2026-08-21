@@ -546,6 +546,9 @@ def build_portfolio_snapshot(
     day_equity: float | None = None,
     period_baseline_equity: float | None = None,
     period_start: str | None = None,
+    period_cash_flows: float | None = None,
+    period_fees: float | None = None,
+    period_other_adjustments: float | None = None,
 ) -> PortfolioSnapshotResponse:
     stock_market_value = round(sum(position.market_value for position in positions), 2)
     reconciled_total = round(stock_market_value + cash_balance, 2)
@@ -631,6 +634,9 @@ def build_portfolio_snapshot(
             if period_baseline_equity is not None
             else "unavailable"
         ),
+        cash_flows=period_cash_flows,
+        fees=period_fees,
+        other_adjustments=period_other_adjustments,
     )
 
     return PortfolioSnapshotResponse(

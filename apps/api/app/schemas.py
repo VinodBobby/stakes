@@ -1338,6 +1338,9 @@ class PortfolioPerformanceResponse(BaseModel):
     period_start: str | None = None
     period_end: str | None = None
     period_source: Literal["snapshot_history", "unavailable"] = "unavailable"
+    cash_flows: float | None = None
+    fees: float | None = None
+    other_adjustments: float | None = None
 
 
 class PerformanceSourceResponse(BaseModel):
@@ -1346,6 +1349,9 @@ class PerformanceSourceResponse(BaseModel):
     connected_financial_account_id: str | None = None
     recorded_at: str
     data_status: Literal["fresh", "stale", "incomplete", "missing"]
+    evaluated_period_start: str | None = None
+    evaluated_period_end: str | None = None
+    limitations: list[str] = Field(default_factory=list)
 
 
 class PerformanceAttributionRowResponse(BaseModel):
@@ -1366,6 +1372,7 @@ class PerformanceAttributionRowResponse(BaseModel):
     unrealized_pnl: float | None = None
     cash_flows: float | None = None
     fees: float | None = None
+    other_adjustments: float | None = None
     net_pnl: float | None = None
     net_pnl_pct: float | None = None
     observed_equity_change: float | None = None
@@ -1402,6 +1409,7 @@ class PerformanceAttributionResponse(BaseModel):
     unrealized_pnl: float | None = None
     cash_flows: float | None = None
     fees: float | None = None
+    other_adjustments: float | None = None
     net_pnl: float | None = None
     net_pnl_pct: float | None = None
     observed_equity_change: float | None = None
@@ -2322,6 +2330,7 @@ class PaperOrderResponse(BaseModel):
     symbol: str
     side: Literal["buy", "sell"]
     notional: float
+    fees: float | None = None
     status: Literal[
         "accepted",
         "filled",
