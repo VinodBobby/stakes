@@ -29,6 +29,7 @@ from app.schemas import (
     ReleaseGateReadinessResponse,
     ReleaseGateScopeResponse,
     ReleaseGateSignoffRequest,
+    RiskCheckResponse,
 )
 from app.strategy_lifecycle import list_strategy_versions
 
@@ -74,6 +75,39 @@ def _readiness_fingerprint(
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _current_risk_reason_codes(
+    *,
+    strategy_ids: set[str],
+    account_ids: set[str],
+    checks: list[RiskCheckResponse],
+    errors: list[str],
+) -> list[str]:
+    reasons = list(errors)
+    if not strategy_ids or not account_ids:
+        reasons.append("CURRENT_STRATEGY_RISK_CHECK_MISSING")
+
+    for strategy_id in strategy_ids:
+        for account_id in account_ids:
+            for gate in ("strategy_allocation", "strategy_drawdown"):
+                matching_checks = [
+                    check
+                    for check in checks
+                    if check.strategy_id == strategy_id
+                    and check.connected_financial_account_id == account_id
+                    and check.gate == gate
+                ]
+                if len(matching_checks) != 1:
+                    reasons.append("CURRENT_STRATEGY_RISK_CHECK_INCOMPLETE")
+                    continue
+                check = matching_checks[0]
+                if check.status == "blocked":
+                    reasons.extend(check.reason_codes)
+                if check.override_id is not None:
+                    reasons.append("RISK_OVERRIDE_ACTIVE")
+
+    return sorted(set(reasons))
 
 
 def _latest_approval(
@@ -299,7 +333,7 @@ def get_release_gate_readiness(
         ),
     )
 
-    current_risk_checks = []
+    current_risk_checks: list[RiskCheckResponse] = []
     current_risk_check_errors: list[str] = []
     for connected_account in live_accounts:
         try:
@@ -314,18 +348,12 @@ def get_release_gate_readiness(
         except HTTPException:
             current_risk_check_errors.append("CURRENT_STRATEGY_RISK_CHECK_FAILED")
 
-    current_risk_reasons = list(current_risk_check_errors)
-    observed_strategy_ids = {
-        check.strategy_id for check in current_risk_checks if check.strategy_id
-    }
-    for strategy in approved_strategies:
-        if strategy.strategy_id not in observed_strategy_ids:
-            current_risk_reasons.append("CURRENT_STRATEGY_RISK_CHECK_MISSING")
-    for check in current_risk_checks:
-        if check.status == "blocked":
-            current_risk_reasons.extend(check.reason_codes)
-        if check.override_id is not None:
-            current_risk_reasons.append("RISK_OVERRIDE_ACTIVE")
+    current_risk_reasons = _current_risk_reason_codes(
+        strategy_ids={strategy.strategy_id for strategy in approved_strategies},
+        account_ids={connected_account.id for connected_account in live_accounts},
+        checks=current_risk_checks,
+        errors=current_risk_check_errors,
+    )
 
     risk_policy = get_risk_policy(platform_account_id)
     risk_reasons: list[str] = []
@@ -489,10 +517,12 @@ def get_release_gate_readiness(
             "ROLLBACK_TEST_PASSED",
             "INCIDENT_RESPONSE_TESTED",
         }.issubset(event.reason_codes)
+        and event.test_run_id is not None
     ]
     paired_rollback_test = any(
         armed.actor_id == released.actor_id
         and armed.actor_type == released.actor_type == "user"
+        and armed.test_run_id == released.test_run_id
         and armed.occurred_at < released.occurred_at
         for armed in rollback_test_events
         if armed.action == "execution.emergency_stop_armed"

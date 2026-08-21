@@ -3,8 +3,12 @@ from unittest.mock import patch
 
 from app.audit_events import list_audit_events, reset_audit_event_store
 from app.main import app
-from app.release_gates import get_release_gate_readiness, sign_off_release_gates
-from app.schemas import ReleaseGateSignoffRequest
+from app.release_gates import (
+    _current_risk_reason_codes,
+    get_release_gate_readiness,
+    sign_off_release_gates,
+)
+from app.schemas import ReleaseGateSignoffRequest, RiskCheckResponse
 from fastapi.testclient import TestClient
 
 ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
@@ -153,6 +157,74 @@ class ReleaseGateTests(unittest.TestCase):
         current = get_release_gate_readiness(ACCOUNT_ID)
         self.assertEqual(current.approval.status, "not_approved")
         self.assertIn("stale", current.approval.reason or "")
+
+    def test_current_risk_evidence_requires_both_strategy_checks(self) -> None:
+        allocation_check = RiskCheckResponse(
+            id="risk-allocation",
+            platform_account_id=ACCOUNT_ID,
+            scope="account",
+            gate="strategy_allocation",
+            status="passed",
+            object_type="automation_deployment",
+            object_id="deployment-1",
+            reason_codes=[],
+            evaluated_at="2026-08-20T15:00:00Z",
+            strategy_id="strategy-1",
+            connected_financial_account_id="account-1",
+        )
+
+        reasons = _current_risk_reason_codes(
+            strategy_ids={"strategy-1"},
+            account_ids={"account-1"},
+            checks=[allocation_check],
+            errors=[],
+        )
+
+        self.assertIn("CURRENT_STRATEGY_RISK_CHECK_INCOMPLETE", reasons)
+
+    def test_rollback_test_evidence_requires_correlated_run_id(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        for armed, reason in (
+            (True, "Start rollback drill"),
+            (False, "End rollback drill"),
+        ):
+            response = client.patch(
+                f"/accounts/{ACCOUNT_ID}/execution-controls/emergency-stop",
+                json={
+                    "armed": armed,
+                    "reason": reason,
+                    "confirmed": True,
+                    "test_run_id": "rollback-drill-1",
+                    "test_evidence_confirmed": True,
+                },
+            )
+            self.assertEqual(response.status_code, 200)
+
+        events = list_audit_events(
+            ACCOUNT_ID,
+            action="execution.emergency_stop_armed",
+        ) + list_audit_events(
+            ACCOUNT_ID,
+            action="execution.emergency_stop_released",
+        )
+        self.assertEqual(len(events), 2)
+        self.assertEqual({event.test_run_id for event in events}, {"rollback-drill-1"})
+        self.assertTrue(
+            all(
+                {
+                    "EMERGENCY_STOP_TEST_PASSED",
+                    "ROLLBACK_TEST_PASSED",
+                    "INCIDENT_RESPONSE_TESTED",
+                }.issubset(event.reason_codes)
+                for event in events
+            )
+        )
+        rollback_check = next(
+            check
+            for check in get_release_gate_readiness(ACCOUNT_ID).checks
+            if check.id == "rollback_kill_switch"
+        )
+        self.assertEqual(rollback_check.decision, "pass")
 
 
 if __name__ == "__main__":

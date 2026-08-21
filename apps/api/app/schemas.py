@@ -2,7 +2,15 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 
 class HealthResponse(BaseModel):
@@ -2224,6 +2232,7 @@ class AuditEventResponse(BaseModel):
     reason_codes: list[str]
     reason: str | None = None
     evidence_fingerprint: str | None = None
+    test_run_id: str | None = None
     request_metadata: ProviderRequestMetadataResponse | None
     idempotency_key: str
     occurred_at: str
@@ -2339,6 +2348,16 @@ class EmergencyStopRequest(BaseModel):
     armed: bool
     reason: str = Field(min_length=1, max_length=500)
     confirmed: Literal[True]
+    test_run_id: str | None = Field(default=None, min_length=1, max_length=128)
+    test_evidence_confirmed: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def validate_test_evidence(self) -> EmergencyStopRequest:
+        if (self.test_run_id is None) != (self.test_evidence_confirmed is None):
+            raise ValueError(
+                "test_run_id and test_evidence_confirmed must be provided together"
+            )
+        return self
 
 
 class ExecutionReconciliationOrderResponse(BaseModel):

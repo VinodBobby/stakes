@@ -2908,6 +2908,8 @@ export const EmergencyStopRequestSchema = z.object({
   armed: z.boolean(),
   reason: z.string().min(1).max(500),
   confirmed: z.literal(true),
+  testRunId: z.string().min(1).max(128).optional(),
+  testEvidenceConfirmed: z.literal(true).optional(),
 });
 export type EmergencyStopRequest = z.infer<typeof EmergencyStopRequestSchema>;
 
@@ -3115,6 +3117,7 @@ export const AuditEventSchema = z.object({
   reasonCodes: z.array(z.string()),
   reason: z.string().nullable().default(null),
   evidenceFingerprint: z.string().nullable().default(null),
+  testRunId: z.string().nullable().default(null),
   requestMetadata: ProviderRequestMetadataSchema.nullable(),
   idempotencyKey: z.string().min(1),
   occurredAt: z.string().datetime(),
