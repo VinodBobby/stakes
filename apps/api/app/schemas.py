@@ -1340,6 +1340,7 @@ class PortfolioPerformanceResponse(BaseModel):
     period_source: Literal["snapshot_history", "unavailable"] = "unavailable"
     cash_flows: float | None = None
     fees: float | None = None
+    other_adjustments: float | None = None
 
 
 class PerformanceSourceResponse(BaseModel):
@@ -1371,6 +1372,7 @@ class PerformanceAttributionRowResponse(BaseModel):
     unrealized_pnl: float | None = None
     cash_flows: float | None = None
     fees: float | None = None
+    other_adjustments: float | None = None
     net_pnl: float | None = None
     net_pnl_pct: float | None = None
     observed_equity_change: float | None = None
@@ -1407,6 +1409,7 @@ class PerformanceAttributionResponse(BaseModel):
     unrealized_pnl: float | None = None
     cash_flows: float | None = None
     fees: float | None = None
+    other_adjustments: float | None = None
     net_pnl: float | None = None
     net_pnl_pct: float | None = None
     observed_equity_change: float | None = None

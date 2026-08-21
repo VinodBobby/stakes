@@ -71,6 +71,7 @@ export const PortfolioPerformanceSchema = z.object({
   periodSource: z.enum(["snapshot_history", "unavailable"]),
   cashFlows: z.number().nullable().default(null),
   fees: z.number().nullable().default(null),
+  otherAdjustments: z.number().nullable().default(null),
 });
 export type PortfolioPerformance = z.infer<typeof PortfolioPerformanceSchema>;
 
@@ -3217,6 +3218,7 @@ export const PerformanceAttributionRowSchema = z.object({
   unrealizedPnl: z.number().nullable().default(null),
   cashFlows: z.number().nullable().default(null),
   fees: z.number().nullable().default(null),
+  otherAdjustments: z.number().nullable().default(null),
   netPnl: z.number().nullable().default(null),
   netPnlPct: z.number().nullable().default(null),
   observedEquityChange: z.number().nullable().default(null),
@@ -3259,6 +3261,7 @@ export const PerformanceAttributionSchema = z.object({
   unrealizedPnl: z.number().nullable().default(null),
   cashFlows: z.number().nullable().default(null),
   fees: z.number().nullable().default(null),
+  otherAdjustments: z.number().nullable().default(null),
   netPnl: z.number().nullable().default(null),
   netPnlPct: z.number().nullable().default(null),
   observedEquityChange: z.number().nullable().default(null),

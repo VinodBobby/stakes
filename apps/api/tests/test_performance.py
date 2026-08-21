@@ -149,7 +149,11 @@ class PerformanceAttributionTests(unittest.TestCase):
         self.assertEqual(result.account_attributions[0].net_pnl, 26.5)
         self.assertEqual(result.strategy_attributions[0].realized_pnl, 20)
         self.assertEqual(result.strategy_attributions[0].unrealized_pnl, 10)
+        self.assertIsNone(result.other_adjustments)
+        self.assertIsNone(result.position_attributions[0].net_pnl)
+        self.assertIsNone(result.position_attributions[0].net_pnl_pct)
         self.assertIn("CASH_FLOW_ALLOCATION_UNAVAILABLE", result.limitations)
+        self.assertIn("OTHER_ADJUSTMENTS_NOT_REPORTED", result.limitations)
         self.assertEqual(
             result.source_data[-1].evaluated_period_start,
             "2026-08-19T14:00:00Z",
@@ -447,3 +451,148 @@ class PerformanceAttributionTests(unittest.TestCase):
         self.assertEqual(strategy.unrealized_pnl, 10)
         self.assertIn("historical-buy", strategy.source_ids)
         self.assertIn("ps-", strategy.source_ids[0])
+
+    def test_missing_fill_time_marks_financial_components_unavailable(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=90,
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "missing-fill-time").model_copy(
+                update={
+                    "fees": 0,
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=1,
+                        average_fill_price=50,
+                        filled_at=None,
+                    ),
+                }
+            )
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertIsNone(result.net_pnl)
+        self.assertIn("ORDER_FILL_TIME_UNAVAILABLE", result.limitations)
+        self.assertEqual(result.source_data[-1].data_status, "incomplete")
+
+    def test_missing_snapshot_holding_blocks_account_net_pnl(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=90,
+            cash_flows=0,
+            fees=0,
+        ).model_copy(update={"holdings": []})
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "open-lot").model_copy(
+                update={
+                    "submitted_at": "2026-08-18T14:00:00Z",
+                    "reconciled_at": "2026-08-18T14:01:00Z",
+                    "fees": 0,
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=1,
+                        average_fill_price=50,
+                        filled_at="2026-08-18T14:01:00Z",
+                    ),
+                }
+            )
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertIsNone(result.account_attributions[0].unrealized_pnl)
+        self.assertIsNone(result.account_attributions[0].net_pnl)
+        self.assertIsNone(result.unrealized_pnl)
+        self.assertIn("POSITION_MARKET_VALUE_UNAVAILABLE", result.limitations)
+
+    def test_fifo_realized_pnl_follows_originating_lot_strategy(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=90,
+            cash_flows=0,
+            fees=0,
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "strategy-a-buy").model_copy(
+                update={
+                    "strategy_id": "strategy-a",
+                    "strategy_version_id": "strategy-a-v1",
+                    "submitted_at": "2026-08-18T14:00:00Z",
+                    "reconciled_at": "2026-08-18T14:01:00Z",
+                    "fees": 0,
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=2,
+                        average_fill_price=50,
+                        filled_at="2026-08-18T14:01:00Z",
+                    ),
+                }
+            )
+        )
+        orders.upsert(
+            _order("cfa-paper-lab", "strategy-b-sell").model_copy(
+                update={
+                    "strategy_id": "strategy-b",
+                    "strategy_version_id": "strategy-b-v1",
+                    "side": "sell",
+                    "notional": 70,
+                    "fees": 0,
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=1,
+                        average_fill_price=70,
+                        filled_at="2026-08-20T14:01:00Z",
+                    ),
+                }
+            )
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        realized_by_strategy = {
+            row.strategy_id: row.realized_pnl
+            for row in result.strategy_attributions
+        }
+        self.assertEqual(realized_by_strategy["strategy-a"], 20)
+        self.assertEqual(realized_by_strategy["strategy-b"], 0)
+        self.assertEqual(sum(value or 0 for value in realized_by_strategy.values()), 20)

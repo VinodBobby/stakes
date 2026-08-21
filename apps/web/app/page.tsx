@@ -6056,6 +6056,12 @@ function UnifiedStockTradeDesk({
                   value={formatNullableCurrency(performanceAttribution.fees)}
                 />
                 <Metric
+                  label="Other adjustments"
+                  value={formatNullableCurrency(
+                    performanceAttribution.otherAdjustments,
+                  )}
+                />
+                <Metric
                   label="Audit events"
                   value={String(performanceAttribution.auditCoverage.eventCount)}
                 />
@@ -6068,6 +6074,7 @@ function UnifiedStockTradeDesk({
                   <span>Unrealized</span>
                   <span>Cash flows</span>
                   <span>Fees</span>
+                  <span>Other adjustments</span>
                   <span>Net P&L</span>
                   <span>Activity</span>
                   <span>Status</span>
@@ -6083,6 +6090,9 @@ function UnifiedStockTradeDesk({
                     <span>{formatNullableCurrency(row.unrealizedPnl)}</span>
                     <span>{formatNullableCurrency(row.cashFlows)}</span>
                     <span>{formatNullableCurrency(row.fees)}</span>
+                    <span>
+                      {formatNullableCurrency(row.otherAdjustments)}
+                    </span>
                     <span>{formatNullableCurrency(row.netPnl)}</span>
                     <span>
                       {row.activityCount} · {formatCurrency(row.activityNotional)}
@@ -6102,6 +6112,7 @@ function UnifiedStockTradeDesk({
                   <span>Unrealized</span>
                   <span>Cash flows</span>
                   <span>Fees</span>
+                  <span>Other adjustments</span>
                   <span>Net P&L</span>
                   <span>Orders</span>
                   <span>Notional</span>
@@ -6115,6 +6126,9 @@ function UnifiedStockTradeDesk({
                     <span>{formatNullableCurrency(row.unrealizedPnl)}</span>
                     <span>{formatNullableCurrency(row.cashFlows)}</span>
                     <span>{formatNullableCurrency(row.fees)}</span>
+                    <span>
+                      {formatNullableCurrency(row.otherAdjustments)}
+                    </span>
                     <span>{formatNullableCurrency(row.netPnl)}</span>
                     <span>{row.activityCount}</span>
                     <span>{formatCurrency(row.activityNotional)}</span>
@@ -6133,6 +6147,7 @@ function UnifiedStockTradeDesk({
                   <span>Unrealized P&L</span>
                   <span>Cash flows</span>
                   <span>Fees</span>
+                  <span>Other adjustments</span>
                   <span>Net P&L</span>
                   <span>Status</span>
                   <span>Source time</span>
@@ -6146,6 +6161,9 @@ function UnifiedStockTradeDesk({
                     <span>{formatNullableCurrency(row.unrealizedPnl)}</span>
                     <span>{formatNullableCurrency(row.cashFlows)}</span>
                     <span>{formatNullableCurrency(row.fees)}</span>
+                    <span>
+                      {formatNullableCurrency(row.otherAdjustments)}
+                    </span>
                     <span>{formatNullableCurrency(row.netPnl)}</span>
                     <span>
                       {row.dataStatus} · {row.limitations.join(", ")}

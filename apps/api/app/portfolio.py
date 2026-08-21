@@ -548,6 +548,7 @@ def build_portfolio_snapshot(
     period_start: str | None = None,
     period_cash_flows: float | None = None,
     period_fees: float | None = None,
+    period_other_adjustments: float | None = None,
 ) -> PortfolioSnapshotResponse:
     stock_market_value = round(sum(position.market_value for position in positions), 2)
     reconciled_total = round(stock_market_value + cash_balance, 2)
@@ -635,6 +636,7 @@ def build_portfolio_snapshot(
         ),
         cash_flows=period_cash_flows,
         fees=period_fees,
+        other_adjustments=period_other_adjustments,
     )
 
     return PortfolioSnapshotResponse(

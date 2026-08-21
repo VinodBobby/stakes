@@ -66,15 +66,26 @@ def _position_unrealized_pnl(
 
 
 def _order_status(order) -> str:
-    return "fresh" if order.reconciled_at is not None else "incomplete"
+    if order.reconciled_at is None:
+        return "incomplete"
+    if (
+        order.status in {"filled", "partially_filled"}
+        and order.filled.filled_at is None
+    ):
+        return "incomplete"
+    return "fresh"
 
 
 def _order_timestamp(order) -> str:
     return order.submitted_at
 
 
-def _fill_timestamp(order) -> str:
-    return order.filled.filled_at or order.submitted_at
+def _fill_timestamp(order) -> str | None:
+    return order.filled.filled_at
+
+
+def _event_timestamp(order) -> str:
+    return _fill_timestamp(order) or _order_timestamp(order)
 
 
 def _filled_quantity(order) -> float:
@@ -126,12 +137,16 @@ class _ComponentLedger:
     realized_unknown_accounts: set[str]
     realized_unknown_symbols: set[tuple[str, str]]
     realized_unknown_strategies: set[str]
+    incomplete_accounts: set[str]
+    incomplete_symbols: set[tuple[str, str]]
+    incomplete_strategies: set[str]
     open_lots: dict[tuple[str, str], list[_Lot]]
 
 
 def _is_reconciled_fill(order) -> bool:
     return (
         order.reconciled_at is not None
+        and order.filled.filled_at is not None
         and _filled_quantity(order) > 0
         and _fill_price(order) is not None
         and order.status in {"filled", "partially_filled"}
@@ -140,11 +155,7 @@ def _is_reconciled_fill(order) -> bool:
 
 def _evaluation_timestamp(order) -> str:
     """Use the fill time for financial attribution, or submission time otherwise."""
-    return (
-        _fill_timestamp(order)
-        if _is_reconciled_fill(order)
-        else _order_timestamp(order)
-    )
+    return _event_timestamp(order)
 
 
 def _order_is_before_period_end(
@@ -178,18 +189,30 @@ def _build_component_ledger(
     realized_unknown_accounts: set[str] = set()
     realized_unknown_symbols: set[tuple[str, str]] = set()
     realized_unknown_strategies: set[str] = set()
+    incomplete_accounts: set[str] = set()
+    incomplete_symbols: set[tuple[str, str]] = set()
+    incomplete_strategies: set[str] = set()
     open_lots: dict[tuple[str, str], list[_Lot]] = {}
 
     for account_id, account_orders in orders_by_account.items():
         period_start, period_end = periods_by_account.get(account_id, (None, None))
         ordered = sorted(
             account_orders,
-            key=lambda order: _parse_timestamp(_fill_timestamp(order)),
+            key=lambda order: _parse_timestamp(_event_timestamp(order)),
         )
         lots_by_symbol: dict[str, list[_Lot]] = defaultdict(list)
         for order in ordered:
-            fill_time = _parse_timestamp(_fill_timestamp(order))
+            fill_time = _parse_timestamp(_event_timestamp(order))
             if period_end is not None and fill_time > _parse_timestamp(period_end):
+                continue
+            if (
+                order.reconciled_at is not None
+                and order.status in {"filled", "partially_filled"}
+                and order.filled.filled_at is None
+            ):
+                incomplete_accounts.add(account_id)
+                incomplete_symbols.add((account_id, order.symbol.upper()))
+                incomplete_strategies.add(order.strategy_id)
                 continue
             if not _is_reconciled_fill(order):
                 if (
@@ -237,7 +260,8 @@ def _build_component_ledger(
                     realized = round((price - lot.price) * matched, 2)
                     realized_by_account[account_id] += realized
                     realized_by_symbol[(account_id, symbol)] += realized
-                    realized_by_strategy[order.strategy_id] += realized
+                    # Realized P&L follows the originating FIFO lot strategy.
+                    realized_by_strategy[lot.strategy_id] += realized
                 remaining = round(remaining - matched, 10)
                 lot.quantity = round(lot.quantity - matched, 10)
                 if lot.quantity <= 0:
@@ -259,6 +283,9 @@ def _build_component_ledger(
         realized_unknown_accounts=realized_unknown_accounts,
         realized_unknown_symbols=realized_unknown_symbols,
         realized_unknown_strategies=realized_unknown_strategies,
+        incomplete_accounts=incomplete_accounts,
+        incomplete_symbols=incomplete_symbols,
+        incomplete_strategies=incomplete_strategies,
         open_lots=open_lots,
     )
 
@@ -423,6 +450,9 @@ def _account_rows(
         if period_start is None or period_end is None:
             account_limitations.append("PERFORMANCE_PERIOD_UNAVAILABLE")
             account_limitations.append("ORDER_PERIOD_FILTER_UNAVAILABLE")
+        if account_id in ledger.incomplete_accounts:
+            account_limitations.append("ORDER_FILL_TIME_UNAVAILABLE")
+        account_limitations.append("OTHER_ADJUSTMENTS_NOT_REPORTED")
 
         baseline_equity: float | None = None
         observed_equity_change = snapshot.performance.period_change
@@ -513,6 +543,9 @@ def _account_rows(
             if (account_id, symbol) in ledger.realized_unknown_symbols:
                 realized = None
                 position_limitations.append("REALIZED_PNL_REQUIRES_LOT_HISTORY")
+            if (account_id, symbol) in ledger.incomplete_symbols:
+                realized = None
+                position_limitations.append("ORDER_FILL_TIME_UNAVAILABLE")
 
             cash_flows = snapshot.performance.cash_flows
             if cash_flows is None:
@@ -532,6 +565,7 @@ def _account_rows(
                 fees = None
                 fee_limitations = ["FEES_ALLOCATION_UNAVAILABLE"]
             position_limitations.extend(fee_limitations)
+            position_limitations.append("OTHER_ADJUSTMENTS_NOT_REPORTED")
             position_net, position_net_pct = _net_pnl(
                 realized=realized,
                 unrealized=unrealized_pnl,
@@ -546,7 +580,7 @@ def _account_rows(
             position_status = _worse_status(
                 snapshot.freshness_status,
                 holding.data_status,
-                *(_order_status(order) for order in position_orders),
+                *(_order_status(order) for order in position_source_orders),
             )
             position_lots = ledger.open_lots.get((account_id, symbol), [])
             position_strategy_ids = sorted({lot.strategy_id for lot in position_lots})
@@ -578,11 +612,7 @@ def _account_rows(
                     cash_flows=cash_flows,
                     fees=fees,
                     net_pnl=position_net,
-                    net_pnl_pct=(
-                        position_net_pct
-                        if position_net_pct is not None
-                        else unrealized_pnl_pct
-                    ),
+                    net_pnl_pct=position_net_pct,
                     data_status=position_status,
                     attribution_status=_row_status(
                         position_status,
@@ -613,6 +643,9 @@ def _account_rows(
             if (account_id, symbol) in ledger.realized_unknown_symbols:
                 realized = None
                 position_limitations.append("REALIZED_PNL_REQUIRES_LOT_HISTORY")
+            if (account_id, symbol) in ledger.incomplete_symbols:
+                realized = None
+                position_limitations.append("ORDER_FILL_TIME_UNAVAILABLE")
             cash_flows = 0.0 if snapshot.performance.cash_flows == 0 else None
             if cash_flows is None:
                 position_limitations.append("CASH_FLOW_ALLOCATION_UNAVAILABLE")
@@ -628,6 +661,7 @@ def _account_rows(
                 fees = None
                 fee_limitations = ["FEES_ALLOCATION_UNAVAILABLE"]
             position_limitations.extend(fee_limitations)
+            position_limitations.append("OTHER_ADJUSTMENTS_NOT_REPORTED")
             open_lots = ledger.open_lots.get((account_id, symbol), [])
             unrealized = 0.0
             if open_lots:
@@ -642,7 +676,7 @@ def _account_rows(
             )
             position_status = _worse_status(
                 snapshot.freshness_status,
-                *(_order_status(order) for order in position_orders),
+                *(_order_status(order) for order in position_source_orders),
             )
             position_market_value = None if open_lots else 0
             position_allocation_pct = None if open_lots else 0
@@ -681,18 +715,28 @@ def _account_rows(
                 )
             )
 
+        missing_open_lot_symbols = {
+            symbol
+            for (open_account_id, symbol), lots in ledger.open_lots.items()
+            if open_account_id == account_id and lots
+        } - set(holdings_by_symbol)
+        if missing_open_lot_symbols:
+            account_unrealized_known = False
+            account_unrealized_values = []
+            account_limitations.append("POSITION_MARKET_VALUE_UNAVAILABLE")
         account_unrealized = (
             round(sum(account_unrealized_values), 2)
             if account_unrealized_known
             else None
         )
-        if not account_unrealized_known:
+        if not account_unrealized_known and not missing_open_lot_symbols:
             account_limitations.append("POSITION_COST_BASIS_UNAVAILABLE")
         realized = (
             round(ledger.realized_by_account.get(account_id, 0.0), 2)
             if period_start is not None
             and period_end is not None
             and account_id not in ledger.realized_unknown_accounts
+            and account_id not in ledger.incomplete_accounts
             else None
         )
         if realized is None:
@@ -713,7 +757,7 @@ def _account_rows(
             account_limitations.append("NET_PNL_REQUIRES_COMPONENT_LEDGERS")
         account_status = _worse_status(
             snapshot.freshness_status,
-            *(_order_status(order) for order in account_orders),
+            *(_order_status(order) for order in source_orders),
         )
         account_rows.append(
             PerformanceAttributionRowResponse(
@@ -731,6 +775,7 @@ def _account_rows(
                 unrealized_pnl=account_unrealized,
                 cash_flows=cash_flows,
                 fees=fees,
+                other_adjustments=None,
                 net_pnl=net_pnl,
                 net_pnl_pct=net_pnl_pct,
                 observed_equity_change=observed_equity_change,
@@ -815,10 +860,14 @@ def _strategy_rows(
             strategy_limitations.append("PERFORMANCE_PERIOD_UNAVAILABLE")
         elif not strategy_period_aligned:
             strategy_limitations.append("PERIOD_ALIGNMENT_UNAVAILABLE")
+        if strategy_id in ledger.incomplete_strategies:
+            strategy_limitations.append("ORDER_FILL_TIME_UNAVAILABLE")
+        strategy_limitations.append("OTHER_ADJUSTMENTS_NOT_REPORTED")
         realized = (
             round(ledger.realized_by_strategy.get(strategy_id, 0.0), 2)
             if period_available
             and strategy_id not in ledger.realized_unknown_strategies
+            and strategy_id not in ledger.incomplete_strategies
             else None
         )
         if realized is None:
@@ -962,6 +1011,7 @@ def _strategy_rows(
                 unrealized_pnl=unrealized_value,
                 cash_flows=cash_flows,
                 fees=fees,
+                other_adjustments=None,
                 net_pnl=strategy_net,
                 net_pnl_pct=strategy_net_pct,
                 data_status=data_status,
@@ -1157,6 +1207,9 @@ def get_performance_attribution(
         if period_aligned
         else None
     )
+    other_adjustments = None
+    if account_rows:
+        limitations.append("OTHER_ADJUSTMENTS_NOT_REPORTED")
     if net_pnl is None and account_rows:
         limitations.append("NET_PNL_REQUIRES_COMPONENT_LEDGERS")
     baseline_equity = (
@@ -1185,6 +1238,7 @@ def get_performance_attribution(
         unrealized_pnl=unrealized_pnl,
         cash_flows=cash_flows,
         fees=fees,
+        other_adjustments=other_adjustments,
         net_pnl=net_pnl,
         net_pnl_pct=(
             round(net_pnl / baseline_equity * 100, 2)
