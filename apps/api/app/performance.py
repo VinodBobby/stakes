@@ -971,11 +971,20 @@ def _strategy_rows(
         else:
             fees = round(sum(order.fees or 0 for order in filled_strategy_orders), 2)
 
+        missing_snapshot_accounts = {
+            account_id
+            for account_id in account_ids
+            if account_id not in latest_by_account
+        }
         account_cash_flows = [
             latest_by_account[account_id][0].performance.cash_flows
             for account_id in account_ids
+            if account_id in latest_by_account
         ]
-        if all(value is not None for value in account_cash_flows):
+        if missing_snapshot_accounts:
+            cash_flows = None
+            strategy_limitations.append("PORTFOLIO_SNAPSHOT_UNAVAILABLE")
+        elif all(value is not None for value in account_cash_flows):
             if all(value == 0 for value in account_cash_flows):
                 cash_flows: float | None = 0.0
             else:

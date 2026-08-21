@@ -499,6 +499,37 @@ class PerformanceAttributionTests(unittest.TestCase):
         self.assertIn("STRATEGY_COST_BASIS_MISMATCH", strategy.limitations)
         self.assertIn("STRATEGY_POSITION_MAPPING_UNAVAILABLE", strategy.limitations)
 
+    def test_missing_snapshot_does_not_crash_carried_strategy_attribution(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "carried-without-snapshot").model_copy(
+                update={
+                    "submitted_at": "2026-08-18T14:00:00Z",
+                    "reconciled_at": "2026-08-18T14:01:00Z",
+                    "fees": 0,
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=1,
+                        average_fill_price=50,
+                        filled_at="2026-08-18T14:01:00Z",
+                    ),
+                }
+            )
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        strategy = result.strategy_attributions[0]
+        self.assertIsNone(strategy.unrealized_pnl)
+        self.assertIsNone(strategy.net_pnl)
+        self.assertIn("PORTFOLIO_SNAPSHOT_UNAVAILABLE", strategy.limitations)
+        self.assertIn("STRATEGY_POSITION_MAPPING_UNAVAILABLE", strategy.limitations)
+
     def test_missing_fill_time_marks_financial_components_unavailable(self) -> None:
         snapshots = MemoryPortfolioSnapshotStore()
         current = _snapshot(
