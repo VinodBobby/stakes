@@ -167,6 +167,7 @@ export const ConnectedAccountSchema = z.object({
   ]),
   nickname: z.string().min(1),
   kind: z.enum(["paper", "live_read_only", "live_executable"]),
+  status: z.enum(["active", "inactive"]).default("active"),
   equity: z.number().nonnegative(),
   cash: z.number().nonnegative(),
   buyingPower: z.number().nonnegative(),
@@ -3016,6 +3017,7 @@ export const ReleaseGateApprovalSchema = z.object({
   reason: z.string().nullable().default(null),
   approvedAt: z.string().datetime().nullable().default(null),
   auditEventId: z.string().nullable().default(null),
+  evidenceFingerprint: z.string().nullable().default(null),
 });
 export type ReleaseGateApproval = z.infer<typeof ReleaseGateApprovalSchema>;
 
@@ -3034,7 +3036,7 @@ export type ReleaseGateReadinessResponse = z.infer<
 
 export const ReleaseGateSignoffRequestSchema = z.object({
   confirmed: z.literal(true),
-  reason: z.string().min(1).max(500),
+  reason: z.string().trim().min(1).max(500),
 });
 export type ReleaseGateSignoffRequest = z.infer<
   typeof ReleaseGateSignoffRequestSchema
@@ -3112,6 +3114,7 @@ export const AuditEventSchema = z.object({
   outcome: z.enum(["succeeded", "blocked", "failed"]),
   reasonCodes: z.array(z.string()),
   reason: z.string().nullable().default(null),
+  evidenceFingerprint: z.string().nullable().default(null),
   requestMetadata: ProviderRequestMetadataSchema.nullable(),
   idempotencyKey: z.string().min(1),
   occurredAt: z.string().datetime(),

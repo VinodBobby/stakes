@@ -300,7 +300,7 @@ class PostgresPortfolioSnapshotStore:
                         "nickname": account.nickname,
                         "kind": account.kind,
                         "capabilities": Jsonb(account.capabilities),
-                        "status": "active",
+                        "status": account.status,
                         "sync_status": account.sync_status,
                         "freshness_status": account.freshness,
                         "reconciliation_status": account.reconciliation_status,
@@ -685,6 +685,7 @@ def _connected_account_from_snapshot(
         provider=snapshot.provider,
         nickname=nickname,
         kind=kind,  # type: ignore[arg-type]
+        status="active" if sync_error is None else "inactive",
         equity=snapshot.total_equity,
         cash=snapshot.cash_balance,
         buying_power=snapshot.buying_power,

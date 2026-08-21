@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
@@ -13,7 +15,13 @@ from app.identity import (
     get_platform_account,
     list_connected_accounts,
 )
-from app.operations import get_retention_policy, get_risk_policy, list_alerts, list_jobs
+from app.operations import (
+    get_retention_policy,
+    get_risk_policy,
+    list_alerts,
+    list_jobs,
+    list_risk_checks,
+)
 from app.schemas import (
     ReleaseGateApprovalResponse,
     ReleaseGateCapitalLimitResponse,
@@ -56,8 +64,22 @@ def _check(
     )
 
 
+def _readiness_fingerprint(
+    scope: ReleaseGateScopeResponse,
+    checks: list[ReleaseGateCheckResponse],
+) -> str:
+    payload = {
+        "scope": scope.model_dump(mode="json"),
+        "checks": [check.model_dump(mode="json") for check in checks],
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _latest_approval(
     platform_account_id: str,
+    *,
+    evidence_fingerprint: str,
 ) -> ReleaseGateApprovalResponse:
     events = list_audit_events(
         platform_account_id,
@@ -68,13 +90,25 @@ def _latest_approval(
         return ReleaseGateApprovalResponse(status="not_approved")
 
     event = max(events, key=lambda item: item.occurred_at)
-    if event.outcome == "succeeded":
+    if (
+        event.outcome == "succeeded"
+        and event.evidence_fingerprint == evidence_fingerprint
+    ):
         return ReleaseGateApprovalResponse(
             status="approved",
             actor_user_id=event.actor_id,
             reason=event.reason,
             approved_at=event.occurred_at,
             audit_event_id=event.audit_event_id,
+            evidence_fingerprint=event.evidence_fingerprint,
+        )
+    if event.outcome == "succeeded":
+        return ReleaseGateApprovalResponse(
+            status="not_approved",
+            actor_user_id=event.actor_id,
+            reason="The prior approval is stale because release evidence changed.",
+            audit_event_id=event.audit_event_id,
+            evidence_fingerprint=event.evidence_fingerprint,
         )
     return ReleaseGateApprovalResponse(
         status="blocked",
@@ -82,6 +116,7 @@ def _latest_approval(
         reason=event.reason,
         approved_at=None,
         audit_event_id=event.audit_event_id,
+        evidence_fingerprint=event.evidence_fingerprint,
     )
 
 
@@ -96,6 +131,20 @@ def get_release_gate_readiness(
         for strategy in strategies
         if strategy.lifecycle in {"approved", "pilot", "active"}
     ]
+    live_account_candidates = [
+        connected_account
+        for connected_account in connected_accounts
+        if connected_account.kind == "live_executable"
+    ]
+    live_accounts = [
+        connected_account
+        for connected_account in live_account_candidates
+        if connected_account.status == "active"
+        and connected_account.provider == "Alpaca"
+        and connected_account.provider_account_id
+        and connected_account.equity > 0
+        and "order_submit" in connected_account.capabilities
+    ]
     capital_limits = [
         ReleaseGateCapitalLimitResponse(
             connected_financial_account_id=connected_account.id,
@@ -109,14 +158,14 @@ def get_release_gate_readiness(
                 2,
             ),
         )
-        for connected_account in connected_accounts
+        for connected_account in live_accounts
     ]
     scope = ReleaseGateScopeResponse(
         environment="live",
         asset_class="US equities and ETFs",
-        account_ids=[connected_account.id for connected_account in connected_accounts],
+        account_ids=[connected_account.id for connected_account in live_accounts],
         account_names=[
-            connected_account.nickname for connected_account in connected_accounts
+            connected_account.nickname for connected_account in live_accounts
         ],
         strategy_ids=[strategy.strategy_version_id for strategy in approved_strategies],
         strategy_names=[strategy.name for strategy in approved_strategies],
@@ -160,12 +209,11 @@ def get_release_gate_readiness(
         ),
     )
 
-    live_accounts = [
-        connected_account
-        for connected_account in connected_accounts
-        if connected_account.kind == "live_executable"
-    ]
     account_issues: list[str] = []
+    if not live_accounts:
+        account_issues.append("LIVE_ALPACA_EXECUTABLE_ACCOUNT_REQUIRED")
+    if len(live_accounts) != len(live_account_candidates):
+        account_issues.append("LIVE_ACCOUNT_SCOPE_INVALID")
     for connected_account in live_accounts:
         if connected_account.freshness != "fresh":
             account_issues.append("PORTFOLIO_DATA_NOT_FRESH")
@@ -189,7 +237,13 @@ def get_release_gate_readiness(
         ),
         evidence=[
             f"{connected_account.nickname} ({connected_account.id}): "
-            f"kind={connected_account.kind}, freshness={connected_account.freshness}, "
+            f"provider={connected_account.provider}, "
+            f"status={connected_account.status}, "
+            f"kind={connected_account.kind}, provider_account_id="
+            f"{'present' if connected_account.provider_account_id else 'missing'}, "
+            f"equity={connected_account.equity:.2f}, capabilities="
+            f"{', '.join(connected_account.capabilities) or 'none'}, "
+            f"freshness={connected_account.freshness}, "
             f"reconciliation={connected_account.reconciliation_status}, "
             f"sync={connected_account.sync_status}."
             for connected_account in connected_accounts
@@ -197,7 +251,7 @@ def get_release_gate_readiness(
         reason_codes=(
             []
             if live_accounts and not account_issues
-            else sorted(set(account_issues or ["LIVE_EXECUTABLE_ACCOUNT_MISSING"]))
+            else sorted(set(account_issues))
         ),
     )
 
@@ -245,6 +299,34 @@ def get_release_gate_readiness(
         ),
     )
 
+    current_risk_checks = []
+    current_risk_check_errors: list[str] = []
+    for connected_account in live_accounts:
+        try:
+            current_risk_checks.extend(
+                check
+                for check in list_risk_checks(
+                    platform_account_id,
+                    connected_account.id,
+                )
+                if check.gate in {"strategy_allocation", "strategy_drawdown"}
+            )
+        except HTTPException:
+            current_risk_check_errors.append("CURRENT_STRATEGY_RISK_CHECK_FAILED")
+
+    current_risk_reasons = list(current_risk_check_errors)
+    observed_strategy_ids = {
+        check.strategy_id for check in current_risk_checks if check.strategy_id
+    }
+    for strategy in approved_strategies:
+        if strategy.strategy_id not in observed_strategy_ids:
+            current_risk_reasons.append("CURRENT_STRATEGY_RISK_CHECK_MISSING")
+    for check in current_risk_checks:
+        if check.status == "blocked":
+            current_risk_reasons.extend(check.reason_codes)
+        if check.override_id is not None:
+            current_risk_reasons.append("RISK_OVERRIDE_ACTIVE")
+
     risk_policy = get_risk_policy(platform_account_id)
     risk_reasons: list[str] = []
     if risk_policy.max_strategy_allocation_pct > PILOT_MAX_STRATEGY_ALLOCATION_PCT:
@@ -259,6 +341,7 @@ def get_release_gate_readiness(
         risk_reasons.append("OPTIONS_POLICY_NOT_DISABLED")
     if risk_policy.paper_only:
         risk_reasons.append("PAPER_ONLY_POLICY_ACTIVE")
+    risk_reasons.extend(current_risk_reasons)
     risk_check = _check(
         check_id="risk_limits",
         label="Allocation and drawdown limits",
@@ -279,6 +362,14 @@ def get_release_gate_readiness(
             f"no shorting={risk_policy.no_shorting}, "
             f"no options={risk_policy.no_options}, "
             f"paper only={risk_policy.paper_only}.",
+            "Current allocation and drawdown checks: "
+            f"{len(current_risk_checks)} evaluated.",
+            *(
+                f"{check.strategy_id} {check.gate}: {check.status}; "
+                f"current={check.current_value}, limit={check.limit_value}; "
+                f"reasons={', '.join(check.reason_codes) or 'none'}."
+                for check in current_risk_checks
+            ),
         ],
         reason_codes=risk_reasons,
     )
@@ -313,13 +404,44 @@ def get_release_gate_readiness(
     )
 
     retention_policy = get_retention_policy(platform_account_id)
+    def is_stock_execution_finding(text: str) -> bool:
+        normalized = text.lower()
+        if any(
+            term in normalized
+            for term in ("polymarket", "prediction market", "crypto")
+        ):
+            return False
+        return any(
+            term in normalized
+            for term in (
+                "alpaca",
+                "portfolio",
+                "execution",
+                "order",
+                "risk",
+                "strategy",
+                "broker",
+            )
+        )
+
     failed_jobs = [
-        job for job in list_jobs(platform_account_id) if job.status == "failed"
+        job
+        for job in list_jobs(platform_account_id)
+        if job.status == "failed"
+        and job.result_summary.get("acknowledged", "false").lower() != "true"
+        and job.result_summary.get("resolved", "false").lower() != "true"
+        and is_stock_execution_finding(
+            " ".join([job.name, *job.result_summary.values()])
+        )
     ]
     alerts = [
         alert
         for alert in list_alerts(platform_account_id)
         if alert.severity == "critical"
+        and not alert.acknowledged
+        and is_stock_execution_finding(
+            " ".join([alert.title, *alert.reason_codes])
+        )
     ]
     monitoring_reasons: list[str] = []
     if retention_policy.audit_events_days < 365:
@@ -351,22 +473,36 @@ def get_release_gate_readiness(
     )
 
     audit_events = list_audit_events(platform_account_id)
-    rollback_events = {
-        event.action
+    rollback_test_events = [
+        event
         for event in audit_events
-        if event.action
+        if event.outcome == "succeeded"
+        and event.object_type == "execution_control"
+        and event.object_id == f"kill-switch-{platform_account_id}"
+        and event.action
         in {
             "execution.emergency_stop_armed",
             "execution.emergency_stop_released",
         }
-    }
+        and {
+            "EMERGENCY_STOP_TEST_PASSED",
+            "ROLLBACK_TEST_PASSED",
+            "INCIDENT_RESPONSE_TESTED",
+        }.issubset(event.reason_codes)
+    ]
+    paired_rollback_test = any(
+        armed.actor_id == released.actor_id
+        and armed.actor_type == released.actor_type == "user"
+        and armed.occurred_at < released.occurred_at
+        for armed in rollback_test_events
+        if armed.action == "execution.emergency_stop_armed"
+        for released in rollback_test_events
+        if released.action == "execution.emergency_stop_released"
+    )
     rollback_reasons: list[str] = []
     if account.kill_switch != "inactive":
         rollback_reasons.append("KILL_SWITCH_ARMED")
-    if rollback_events != {
-        "execution.emergency_stop_armed",
-        "execution.emergency_stop_released",
-    }:
+    if not paired_rollback_test:
         rollback_reasons.append("ROLLBACK_AND_KILL_SWITCH_TEST_NOT_EVIDENCED")
     rollback_check = _check(
         check_id="rollback_kill_switch",
@@ -380,10 +516,10 @@ def get_release_gate_readiness(
             else "Rollback and kill-switch tests must be recorded before launch."
         ),
         evidence=[
-            "Required audit actions: execution.emergency_stop_armed and "
-            "execution.emergency_stop_released.",
-            "Recorded execution-control actions: "
-            f"{', '.join(sorted(rollback_events)) or 'none'}.",
+            "Required successful test evidence: paired arm/release events with "
+            "EMERGENCY_STOP_TEST_PASSED, ROLLBACK_TEST_PASSED, and "
+            "INCIDENT_RESPONSE_TESTED.",
+            f"Recorded qualifying test events: {len(rollback_test_events)}.",
         ],
         reason_codes=rollback_reasons,
     )
@@ -421,6 +557,7 @@ def get_release_gate_readiness(
         rollback_check,
         ownership_check,
     ]
+    evidence_fingerprint = _readiness_fingerprint(scope, checks)
     return ReleaseGateReadinessResponse(
         platform_account_id=platform_account_id,
         generated_at=_timestamp(),
@@ -429,7 +566,10 @@ def get_release_gate_readiness(
         ),
         scope=scope,
         checks=checks,
-        approval=_latest_approval(platform_account_id),
+        approval=_latest_approval(
+            platform_account_id,
+            evidence_fingerprint=evidence_fingerprint,
+        ),
         warnings=[
             "This report defines release readiness; it does not enable live execution.",
             "Provider capability checks use deterministic metadata and do not "
@@ -448,6 +588,7 @@ def sign_off_release_gates(
 ) -> ReleaseGateReadinessResponse:
     readiness = get_release_gate_readiness(platform_account_id)
     reason = request.reason.strip()
+    evidence_fingerprint = _readiness_fingerprint(readiness.scope, readiness.checks)
     if readiness.status != "ready":
         blocked_reason_codes = sorted(
             {
@@ -467,6 +608,7 @@ def sign_off_release_gates(
             outcome="blocked",
             reason_codes=["RELEASE_GATE_SIGNOFF_BLOCKED", *blocked_reason_codes],
             reason=reason,
+            evidence_fingerprint=evidence_fingerprint,
             occurred_at=_timestamp(),
         )
         raise HTTPException(
@@ -488,6 +630,7 @@ def sign_off_release_gates(
         object_id=f"release-gates-{platform_account_id}",
         reason_codes=["RELEASE_GATE_SIGNED_OFF"],
         reason=reason,
+        evidence_fingerprint=evidence_fingerprint,
         occurred_at=_timestamp(),
     )
     return readiness.model_copy(
@@ -498,6 +641,7 @@ def sign_off_release_gates(
                 reason=reason,
                 approved_at=event.occurred_at,
                 audit_event_id=event.audit_event_id,
+                evidence_fingerprint=evidence_fingerprint,
             )
         }
     )

@@ -150,6 +150,7 @@ export type ConnectedAccountSummary = {
   provider: "Alpaca" | "Manual CSV" | "Charles Schwab" | "Robinhood Crypto";
   nickname: string;
   kind: "paper" | "live_read_only" | "live_executable";
+  status?: "active" | "inactive";
   equity: number;
   cash: number;
   buyingPower: number;

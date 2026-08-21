@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator
 
 
 class HealthResponse(BaseModel):
@@ -71,6 +71,7 @@ class ConnectedAccountResponse(BaseModel):
     provider: Literal["Alpaca", "Manual CSV", "Charles Schwab", "Robinhood Crypto"]
     nickname: str
     kind: Literal["paper", "live_read_only", "live_executable"]
+    status: Literal["active", "inactive"] = "active"
     equity: float
     cash: float
     buying_power: float
@@ -2222,6 +2223,7 @@ class AuditEventResponse(BaseModel):
     outcome: Literal["succeeded", "blocked", "failed"]
     reason_codes: list[str]
     reason: str | None = None
+    evidence_fingerprint: str | None = None
     request_metadata: ProviderRequestMetadataResponse | None
     idempotency_key: str
     occurred_at: str
@@ -2716,6 +2718,7 @@ class ReleaseGateApprovalResponse(BaseModel):
     reason: str | None = None
     approved_at: str | None = None
     audit_event_id: str | None = None
+    evidence_fingerprint: str | None = None
 
 
 class ReleaseGateReadinessResponse(BaseModel):
@@ -2733,3 +2736,10 @@ class ReleaseGateSignoffRequest(BaseModel):
 
     confirmed: Literal[True]
     reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def reason_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("reason must contain non-whitespace characters")
+        return value

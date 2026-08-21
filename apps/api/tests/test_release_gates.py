@@ -26,7 +26,16 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertEqual(body["scope"]["duration_days"], 30)
         self.assertEqual(body["scope"]["max_strategy_allocation_pct"], 10)
         self.assertEqual(body["scope"]["max_strategy_drawdown_pct"], 30)
-        self.assertGreater(body["scope"]["max_capital_usd"], 0)
+        self.assertEqual(body["scope"]["max_capital_usd"], 0)
+        self.assertEqual(body["scope"]["account_ids"], [])
+        self.assertIn(
+            "LIVE_ALPACA_EXECUTABLE_ACCOUNT_REQUIRED",
+            " ".join(
+                code
+                for check in body["checks"]
+                for code in check["reason_codes"]
+            ),
+        )
         self.assertGreaterEqual(len(body["checks"]), 8)
         self.assertTrue(
             all(
@@ -107,6 +116,43 @@ class ReleaseGateTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 422)
         self.assertNotIn("release.gate_signed_off", response.text)
+
+    def test_signoff_rejects_whitespace_only_reason(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.post(
+            f"/accounts/{ACCOUNT_ID}/release-gates/sign-off",
+            json={"confirmed": True, "reason": "   "},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn("release.gate_signed_off", response.text)
+
+    def test_approval_is_invalidated_when_readiness_evidence_changes(self) -> None:
+        readiness = get_release_gate_readiness(ACCOUNT_ID)
+        ready = readiness.model_copy(
+            update={
+                "status": "ready",
+                "checks": [
+                    check.model_copy(update={"decision": "pass", "reason_codes": []})
+                    for check in readiness.checks
+                ],
+            }
+        )
+
+        with patch("app.release_gates.get_release_gate_readiness", return_value=ready):
+            sign_off_release_gates(
+                ACCOUNT_ID,
+                ReleaseGateSignoffRequest(
+                    confirmed=True,
+                    reason="Approved this exact readiness evidence.",
+                ),
+                actor_user_id="usr-admin",
+            )
+
+        current = get_release_gate_readiness(ACCOUNT_ID)
+        self.assertEqual(current.approval.status, "not_approved")
+        self.assertIn("stale", current.approval.reason or "")
 
 
 if __name__ == "__main__":

@@ -2039,6 +2039,7 @@ def audit_events(
         "prediction_market.watchlist_item_removed",
         "prediction_market.watchlist_research_updated",
         "risk.override_created",
+        "release.gate_signed_off",
     ]
     | None = None,
     object_type: Literal[
@@ -2062,6 +2063,7 @@ def audit_events(
         "prediction_market_risk_evaluation",
         "prediction_market_watchlist_item",
         "risk_override",
+        "release_gate",
     ]
     | None = None,
     outcome: Literal["succeeded", "blocked", "failed"] | None = None,

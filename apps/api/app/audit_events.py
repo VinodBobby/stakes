@@ -218,6 +218,7 @@ def _build_audit_event(
     outcome: AuditOutcome = "succeeded",
     reason_codes: list[str] | None = None,
     reason: str | None = None,
+    evidence_fingerprint: str | None = None,
     request_metadata: ProviderRequestMetadataResponse | None = None,
     occurred_at: str | None = None,
 ) -> AuditEventResponse:
@@ -244,6 +245,7 @@ def _build_audit_event(
         outcome=outcome,
         reason_codes=event_reason_codes,
         reason=reason,
+        evidence_fingerprint=evidence_fingerprint,
         request_metadata=request_metadata,
         idempotency_key=f"audit:{stable_suffix}",
         occurred_at=event_time,
@@ -261,6 +263,7 @@ def record_audit_event(
     outcome: AuditOutcome = "succeeded",
     reason_codes: list[str] | None = None,
     reason: str | None = None,
+    evidence_fingerprint: str | None = None,
     request_metadata: ProviderRequestMetadataResponse | None = None,
     occurred_at: str | None = None,
     store: AuditEventRepository | None = None,
@@ -275,6 +278,7 @@ def record_audit_event(
         outcome=outcome,
         reason_codes=reason_codes,
         reason=reason,
+        evidence_fingerprint=evidence_fingerprint,
         request_metadata=request_metadata,
         occurred_at=occurred_at,
     )
