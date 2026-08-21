@@ -2004,6 +2004,7 @@ class BacktestResultResponse(BaseModel):
     total_return_pct: float
     annualized_return_pct: float
     benchmark_return_pct: float | None = None
+    benchmark_delta_pct: float | None = None
     max_drawdown_pct: float
     turnover_pct: float
     time_in_stock_pct: float

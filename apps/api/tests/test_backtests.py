@@ -10,6 +10,7 @@ from app.alpaca import (
 )
 from app.backtests import (
     MemoryBacktestStore,
+    _stored_backtest_result,
     build_backtest_equity_curve,
     build_backtest_trades,
     list_backtest_results,
@@ -66,6 +67,144 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(len(result.market_data_snapshot.content_hash), 64)
         self.assertEqual(len(result.input_hash), 64)
         self.assertNotIn("secret", result.model_dump_json().lower())
+
+    def test_benchmark_delta_covers_positive_negative_and_zero_returns(self) -> None:
+        cases = (
+            ("positive", (100, 110), (100, 105), 4.5),
+            ("negative", (100, 90), (100, 105), -14.5),
+            ("zero", (100, 100), (100, 100), 0.0),
+        )
+
+        for name, primary_closes, benchmark_closes, expected_delta in cases:
+            with self.subTest(name=name):
+                timestamps = (
+                    "2024-01-02T21:00:00Z",
+                    "2024-01-03T21:00:00Z",
+                )
+                gateway = StaticAlpacaHistoricalBarsGateway(
+                    bars={
+                        "AAPL": [
+                            AlpacaBarRecord("AAPL", timestamp, close)
+                            for timestamp, close in zip(
+                                timestamps, primary_closes, strict=True
+                            )
+                        ],
+                        "SPY": [
+                            AlpacaBarRecord("SPY", timestamp, close)
+                            for timestamp, close in zip(
+                                timestamps, benchmark_closes, strict=True
+                            )
+                        ],
+                    }
+                )
+
+                result = run_single_stock_backtest(
+                    self.platform_account_id,
+                    CreateBacktestRequest(
+                        strategy_version_id="strat-aapl-cash-v1",
+                        symbol="AAPL",
+                        start_date="2024-01-01",
+                        end_date="2024-01-04",
+                        initial_capital=100000,
+                        benchmark_symbol="SPY",
+                    ),
+                    gateway=gateway,
+                )
+
+                self.assertEqual(result.status, "completed")
+                self.assertEqual(result.benchmark_delta_pct, expected_delta)
+
+    def test_legacy_stored_backtest_derives_benchmark_delta(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        legacy_metrics = result.model_dump(mode="json")
+        legacy_metrics.pop("benchmark_delta_pct")
+
+        restored = _stored_backtest_result(
+            legacy_metrics,
+            result.market_data_snapshot.content_hash
+            if result.market_data_snapshot is not None
+            else None,
+        )
+
+        self.assertEqual(restored.benchmark_delta_pct, result.benchmark_delta_pct)
+
+    def test_invalid_benchmark_prices_leave_benchmark_delta_unavailable(self) -> None:
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 110),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-03T21:00:00Z", 0),
+                ],
+            }
+        )
+
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-04",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.failure_cases, ["BENCHMARK_PRICES_INVALID"])
+        self.assertIsNone(result.benchmark_return_pct)
+        self.assertIsNone(result.benchmark_delta_pct)
+
+    def test_mismatched_benchmark_period_leaves_delta_unavailable(self) -> None:
+        gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2024-01-02T21:00:00Z", 100),
+                    AlpacaBarRecord("AAPL", "2024-01-03T21:00:00Z", 110),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2024-01-01T21:00:00Z", 100),
+                    AlpacaBarRecord("SPY", "2024-01-02T21:00:00Z", 102),
+                    AlpacaBarRecord("SPY", "2024-01-03T21:00:00Z", 105),
+                ],
+            }
+        )
+
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2024-01-01",
+                end_date="2024-01-04",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            gateway=gateway,
+        )
+
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(
+            result.failure_cases,
+            ["BENCHMARK_EVALUATION_PERIOD_MISMATCH"],
+        )
+        self.assertIsNone(result.benchmark_return_pct)
+        self.assertIsNone(result.benchmark_delta_pct)
 
     def test_configured_backtest_uses_provider_bars_and_records_provenance(
         self,
@@ -315,6 +454,7 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(result.completed_at, None)
         self.assertEqual(result.missing_data_flags, ["BENCHMARK_BARS_INSUFFICIENT"])
         self.assertEqual(result.failure_cases, ["BENCHMARK_BARS_INSUFFICIENT"])
+        self.assertIsNone(result.benchmark_delta_pct)
         for builder in (build_backtest_trades, build_backtest_equity_curve):
             with self.assertRaises(HTTPException) as context:
                 builder(result, gateway=gateway)
@@ -535,6 +675,7 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(body["end_date"], "2025-12-31")
         self.assertEqual(body["bar_count"], 6)
         self.assertEqual(body["missing_data_flags"], [])
+        self.assertIn("benchmark_delta_pct", body)
         self.assertEqual(
             body["request_metadata"]["request_id"],
             "alpaca-bars-paper-aapl-1day-all-20210101-20251231",

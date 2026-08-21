@@ -60,6 +60,16 @@ class BacktestRepository(Protocol):
     def prune_expired(self, platform_account_id: str) -> None: ...
 
 
+def _benchmark_evaluation_period_matches(
+    primary_timestamps: list[str],
+    benchmark_timestamps: list[str],
+) -> bool:
+    return bool(primary_timestamps and benchmark_timestamps) and (
+        primary_timestamps[0] == benchmark_timestamps[0]
+        and primary_timestamps[-1] == benchmark_timestamps[-1]
+    )
+
+
 def _stored_backtest_result(
     metrics: object,
     data_hash: str | None,
@@ -81,6 +91,12 @@ def _stored_backtest_result(
             status_code=503,
             detail="BACKTEST_MARKET_DATA_STORAGE_INVALID",
         )
+    if result.benchmark_delta_pct is None:
+        benchmark_delta_pct = _derive_benchmark_delta_pct(result)
+        if benchmark_delta_pct is not None:
+            result = result.model_copy(
+                update={"benchmark_delta_pct": benchmark_delta_pct}
+            )
     return result
 
 
@@ -563,6 +579,43 @@ def market_data_snapshot_is_valid(
     return True
 
 
+def _derive_benchmark_delta_pct(result: BacktestResultResponse) -> float | None:
+    if (
+        result.status != "completed"
+        or result.benchmark_return_pct is None
+        or result.failure_cases
+    ):
+        return None
+    snapshot = result.market_data_snapshot
+    if snapshot is None:
+        return None
+    primary_series = next(
+        (series for series in snapshot.series if series.symbol == result.symbol),
+        None,
+    )
+    benchmark_series = next(
+        (
+            series
+            for series in snapshot.series
+            if series.symbol == result.benchmark_symbol
+        ),
+        None,
+    )
+    if primary_series is None or benchmark_series is None:
+        return None
+    if not _benchmark_evaluation_period_matches(
+        [bar.timestamp for bar in primary_series.bars],
+        [bar.timestamp for bar in benchmark_series.bars],
+    ):
+        return None
+    if any(
+        not math.isfinite(bar.close) or bar.close <= 0
+        for bar in (*primary_series.bars, *benchmark_series.bars)
+    ):
+        return None
+    return round(result.total_return_pct - result.benchmark_return_pct, 2)
+
+
 def _prune_expired_backtest_results(
     platform_account_id: str,
     *,
@@ -861,6 +914,7 @@ _BENCHMARK_DATA_FAILURES = frozenset(
         "BENCHMARK_MARKET_DATA_COVERAGE_INCOMPLETE",
         "BENCHMARK_PRICES_INVALID",
         "BENCHMARK_COVERAGE_INCOMPLETE",
+        "BENCHMARK_EVALUATION_PERIOD_MISMATCH",
     }
 )
 
@@ -1085,6 +1139,11 @@ def run_single_stock_backtest(
         )
     elif any(not math.isfinite(bar.close) or bar.close <= 0 for bar in benchmark_bars):
         benchmark_failure = "BENCHMARK_PRICES_INVALID"
+    elif not _benchmark_evaluation_period_matches(
+        [bar.timestamp for bar in bars],
+        [bar.timestamp for bar in benchmark_bars],
+    ):
+        benchmark_failure = "BENCHMARK_EVALUATION_PERIOD_MISMATCH"
     elif {bar.timestamp for bar in bars} - {
         bar.timestamp for bar in benchmark_bars
     }:
@@ -1185,6 +1244,13 @@ def run_single_stock_backtest(
         failure for failure in (primary_failure, benchmark_failure) if failure
     ]
     status = "failed" if failure_cases else "completed"
+    benchmark_delta_pct = (
+        round(total_return_pct - benchmark_return_pct, 2)
+        if benchmark_return_pct is not None
+        and not primary_failure
+        and not non_positive_equity
+        else None
+    )
     entry_moving_average_days = active_strategy_definition.get(
         "entry_moving_average_days"
     )
@@ -1219,6 +1285,7 @@ def run_single_stock_backtest(
             else -100.0
         ),
         benchmark_return_pct=benchmark_return_pct,
+        benchmark_delta_pct=benchmark_delta_pct,
         max_drawdown_pct=_max_drawdown_pct(portfolio_equity_values),
         turnover_pct=turnover_pct,
         time_in_stock_pct=time_in_stock_pct,

@@ -89,6 +89,7 @@ import {
   getTradeDeskOrderSource,
   getTradeDeskSnapshotCoverage,
 } from "../lib/tradeDesk";
+import { formatBenchmarkDelta } from "../lib/backtestPresentation";
 import {
   WorkflowReadinessStepper,
   type WorkflowReadinessStepperItem,
@@ -377,6 +378,7 @@ type Backtest = {
   failureCases: string[];
   benchmarkDelta: string;
   benchmarkReturnPct?: number | null;
+  benchmarkDeltaPct?: number | null;
   targetStockAllocationPct?: number;
   strategyDefinition?: Record<string, unknown>;
   timeInCash: string;
@@ -2831,8 +2833,12 @@ function backtestFromApi(backtest: BacktestResult): Backtest {
     assumptions: backtest.assumptions,
     limitations: backtest.limitations,
     failureCases: backtest.failureCases,
-    benchmarkDelta: "n/a",
+    benchmarkDelta: formatBenchmarkDelta(
+      backtest.status,
+      backtest.benchmarkDeltaPct,
+    ),
     benchmarkReturnPct: backtest.benchmarkReturnPct,
+    benchmarkDeltaPct: backtest.benchmarkDeltaPct,
     targetStockAllocationPct: backtest.targetStockAllocationPct,
     strategyDefinition: backtest.strategyDefinition,
     timeInCash: formatPercent(backtest.timeInCashPct),
@@ -10545,6 +10551,7 @@ function BacktestLabScreen({
             <span>Run</span>
             <span>Status</span>
             <span>Total return</span>
+            <span>Benchmark delta</span>
             <span>Drawdown</span>
             <span>Turnover</span>
             <span>Volatility</span>
@@ -10556,6 +10563,7 @@ function BacktestLabScreen({
               <span>{backtest.strategyName}</span>
               <span>{backtest.status}</span>
               <span>{backtest.totalReturn}</span>
+              <span>{backtest.benchmarkDelta}</span>
               <span>{backtest.maxDrawdown}</span>
               <span>{backtest.turnover}</span>
               <span>{backtest.volatility}</span>
@@ -19082,6 +19090,7 @@ function BacktestDetailScreen({
           value={`${formatDate(backtest.startDate)} - ${formatDate(backtest.endDate)}`}
         />
         <Metric label="Total return" value={backtest.totalReturn} />
+        <Metric label="Benchmark delta" value={backtest.benchmarkDelta} />
         <Metric label="Sharpe" value={backtest.sharpe} />
       </div>
 
