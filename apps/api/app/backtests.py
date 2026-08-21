@@ -69,7 +69,10 @@ def _stored_backtest_result(
             status_code=503,
             detail="BACKTEST_MARKET_DATA_STORAGE_INVALID",
         )
-    if snapshot is not None and not market_data_snapshot_is_valid(result):
+    if snapshot is not None and not market_data_snapshot_is_valid(
+        result,
+        check_expiry=False,
+    ):
         raise HTTPException(
             status_code=503,
             detail="BACKTEST_MARKET_DATA_STORAGE_INVALID",
@@ -113,11 +116,15 @@ class MemoryBacktestStore:
         return result
 
     def prune_expired(self, platform_account_id: str) -> None:
+        retention_days = _backtest_retention_days(platform_account_id)
         self._results = {
             backtest_id: result
             for backtest_id, result in self._results.items()
             if result.platform_account_id != platform_account_id
-            or not market_data_snapshot_is_expired(result)
+            or not market_data_snapshot_is_expired(
+                result,
+                retention_days=retention_days,
+            )
         }
 
 
@@ -226,6 +233,7 @@ class PostgresBacktestStore:
         return result
 
     def prune_expired(self, platform_account_id: str) -> None:
+        retention_days = _backtest_retention_days(platform_account_id)
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -240,7 +248,8 @@ class PostgresBacktestStore:
                     row[0]
                     for row in cursor.fetchall()
                     if market_data_snapshot_is_expired(
-                        BacktestResultResponse.model_validate(row[1])
+                        BacktestResultResponse.model_validate(row[1]),
+                        retention_days=retention_days,
                     )
                 ]
                 for backtest_id in expired_ids:
@@ -305,10 +314,17 @@ def _snapshot_captured_at(snapshot: BacktestMarketDataSnapshotResponse) -> datet
     return captured_at.astimezone(UTC)
 
 
+def _backtest_retention_days(platform_account_id: str) -> int:
+    from app.operations import get_retention_policy
+
+    return get_retention_policy(platform_account_id).backtest_results_days
+
+
 def market_data_snapshot_is_expired(
     result: BacktestResultResponse,
     *,
     now: datetime | None = None,
+    retention_days: int | None = None,
 ) -> bool:
     snapshot = result.market_data_snapshot
     if snapshot is None:
@@ -317,7 +333,12 @@ def market_data_snapshot_is_expired(
         captured_at = _snapshot_captured_at(snapshot)
     except HTTPException:
         return False
-    return captured_at + timedelta(days=snapshot.retention_days) <= (
+    effective_retention_days = (
+        retention_days
+        if retention_days is not None
+        else _backtest_retention_days(result.platform_account_id)
+    )
+    return captured_at + timedelta(days=effective_retention_days) <= (
         now or datetime.now(UTC)
     )
 
@@ -452,6 +473,8 @@ def _market_data_snapshot(
 
 def _validated_snapshot(
     result: BacktestResultResponse,
+    *,
+    check_expiry: bool = True,
 ) -> BacktestMarketDataSnapshotResponse:
     snapshot = result.market_data_snapshot
     if snapshot is None:
@@ -500,7 +523,7 @@ def _validated_snapshot(
             status_code=409,
             detail="BACKTEST_MARKET_DATA_SNAPSHOT_VERSION_MISMATCH",
         )
-    if market_data_snapshot_is_expired(result):
+    if check_expiry and market_data_snapshot_is_expired(result):
         raise HTTPException(
             status_code=410,
             detail="BACKTEST_MARKET_DATA_SNAPSHOT_EXPIRED",
@@ -508,9 +531,13 @@ def _validated_snapshot(
     return snapshot
 
 
-def market_data_snapshot_is_valid(result: BacktestResultResponse) -> bool:
+def market_data_snapshot_is_valid(
+    result: BacktestResultResponse,
+    *,
+    check_expiry: bool = True,
+) -> bool:
     try:
-        _validated_snapshot(result)
+        _validated_snapshot(result, check_expiry=check_expiry)
     except HTTPException:
         return False
     return True
@@ -1292,8 +1319,7 @@ def _get_persisted_backtest_result(
     platform_account_id: str,
     backtest_id: str,
 ) -> BacktestResultResponse | None:
-    active_store = _prune_expired_backtest_results(platform_account_id)
-    return active_store.get(platform_account_id, backtest_id)
+    return default_backtest_store().get(platform_account_id, backtest_id)
 
 
 def get_backtest_trades(

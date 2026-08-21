@@ -690,6 +690,45 @@ class BacktestTests(unittest.TestCase):
             "BACKTEST_MARKET_DATA_SNAPSHOT_EXPIRED",
         )
 
+    def test_expired_snapshot_detail_endpoint_returns_gone(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        assert result.market_data_snapshot is not None
+        expired = result.model_copy(
+            update={
+                "backtest_id": "bt-expired-market-data-snapshot-api",
+                "market_data_snapshot": result.market_data_snapshot.model_copy(
+                    update={
+                        "captured_at": (
+                            datetime.now(UTC) - timedelta(days=181)
+                        ).isoformat().replace("+00:00", "Z")
+                    }
+                ),
+            }
+        )
+        persist_backtest_result(expired)
+
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        response = client.get(
+            f"/accounts/{self.platform_account_id}/backtests/"
+            f"{expired.backtest_id}/trades"
+        )
+
+        self.assertEqual(response.status_code, 410)
+        self.assertEqual(
+            response.json()["detail"],
+            "BACKTEST_MARKET_DATA_SNAPSHOT_EXPIRED",
+        )
+
     def test_reads_backtest_trades_and_equity_curve_endpoints(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
         backtest_id = "bt-strat-aapl-cash-v1-aapl"

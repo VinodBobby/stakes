@@ -435,6 +435,7 @@ def _backtest_evidence_gate(
 
     from app.backtests import (
         get_persisted_backtest_result,
+        market_data_snapshot_is_expired,
         market_data_snapshot_is_valid,
     )
 
@@ -474,6 +475,8 @@ def _backtest_evidence_gate(
         reason_codes.append("BACKTEST_FAILURE_CASES_PRESENT")
     if result.market_data_snapshot is None:
         reason_codes.append("BACKTEST_MARKET_DATA_SNAPSHOT_MISSING")
+    elif market_data_snapshot_is_expired(result):
+        reason_codes.append("BACKTEST_MARKET_DATA_SNAPSHOT_EXPIRED")
     elif not market_data_snapshot_is_valid(result):
         reason_codes.append("BACKTEST_MARKET_DATA_SNAPSHOT_INVALID")
 

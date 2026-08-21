@@ -223,7 +223,7 @@ class EvaluationScorecardTests(unittest.TestCase):
             evidence_gate.reason_codes,
         )
 
-    def test_expired_market_data_snapshot_is_pruned_before_approval(self) -> None:
+    def test_expired_market_data_snapshot_blocks_approval(self) -> None:
         assert self.backtest.market_data_snapshot is not None
         expired_backtest = self.backtest.model_copy(
             update={
@@ -256,7 +256,10 @@ class EvaluationScorecardTests(unittest.TestCase):
         )
         self.assertEqual(scorecard.verdict, "fail")
         self.assertEqual(evidence_gate.status, "fail")
-        self.assertIn("BACKTEST_EVIDENCE_NOT_FOUND", evidence_gate.reason_codes)
+        self.assertIn(
+            "BACKTEST_MARKET_DATA_SNAPSHOT_EXPIRED",
+            evidence_gate.reason_codes,
+        )
 
     def test_turnover_gate_uses_executed_portfolio_notional(self) -> None:
         gateway = StaticAlpacaHistoricalBarsGateway(
