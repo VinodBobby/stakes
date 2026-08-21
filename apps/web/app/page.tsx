@@ -6344,6 +6344,7 @@ function PortfolioManagementScreen({
   const [activePortfolioView, setActivePortfolioView] = useState<
     "overview" | "accounts" | "evidence"
   >("overview");
+  const [isAddOverlayOpen, setIsAddOverlayOpen] = useState(false);
 
   if (!account) {
     return <EmptyState label="No platform account selected." />;
@@ -6676,13 +6677,7 @@ function PortfolioManagementScreen({
             brokerCredentials={brokerCredentials}
             brokerIntegrationSetups={brokerIntegrationSetups}
             connectedAccounts={connectedAccounts}
-            onConnectAlpaca={onConnectAlpaca}
-            onConnectDiscoveredSchwab={onConnectDiscoveredSchwab}
-            onConnectDiscoveredRobinhood={onConnectDiscoveredRobinhood}
-            onConnectRobinhood={onConnectRobinhood}
-            onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
-            onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
-            onStartSchwabOAuth={onStartSchwabOAuth}
+            onOpenAddOverlay={() => setIsAddOverlayOpen(true)}
             onValidateBrokerCredential={onValidateBrokerCredential}
             onSyncBrokerCredential={onSyncBrokerCredential}
             validatingBrokerCredentialIds={validatingBrokerCredentialIds}
@@ -6899,6 +6894,20 @@ function PortfolioManagementScreen({
       </section>
         </>
       )}
+      {isAddOverlayOpen && (
+        <BrokerAccountOverlay
+          brokerCredentials={brokerCredentials}
+          brokerIntegrationSetups={brokerIntegrationSetups}
+          onClose={() => setIsAddOverlayOpen(false)}
+          onConnectAlpaca={onConnectAlpaca}
+          onConnectDiscoveredSchwab={onConnectDiscoveredSchwab}
+          onConnectDiscoveredRobinhood={onConnectDiscoveredRobinhood}
+          onConnectRobinhood={onConnectRobinhood}
+          onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
+          onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
+          onStartSchwabOAuth={onStartSchwabOAuth}
+        />
+      )}
     </div>
   );
 }
@@ -6951,6 +6960,7 @@ function ConnectedAccountsScreen({
   const [activeAccountsView, setActiveAccountsView] = useState<
     "mapped" | "routing" | "evidence"
   >("mapped");
+  const [isAddOverlayOpen, setIsAddOverlayOpen] = useState(false);
   const totalEquity = accounts.reduce(
     (total, account) => total + account.equity,
     0,
@@ -7013,13 +7023,7 @@ function ConnectedAccountsScreen({
           brokerCredentials={brokerCredentials}
           brokerIntegrationSetups={brokerIntegrationSetups}
           connectedAccounts={accounts}
-          onConnectAlpaca={onConnectAlpaca}
-          onConnectDiscoveredSchwab={onConnectDiscoveredSchwab}
-          onConnectDiscoveredRobinhood={onConnectDiscoveredRobinhood}
-          onConnectRobinhood={onConnectRobinhood}
-          onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
-          onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
-          onStartSchwabOAuth={onStartSchwabOAuth}
+          onOpenAddOverlay={() => setIsAddOverlayOpen(true)}
           onValidateBrokerCredential={onValidateBrokerCredential}
           onSyncBrokerCredential={onSyncBrokerCredential}
           validatingBrokerCredentialIds={validatingBrokerCredentialIds}
@@ -7194,6 +7198,20 @@ function ConnectedAccountsScreen({
       </section>
         </>
       )}
+      {isAddOverlayOpen && (
+        <BrokerAccountOverlay
+          brokerCredentials={brokerCredentials}
+          brokerIntegrationSetups={brokerIntegrationSetups}
+          onClose={() => setIsAddOverlayOpen(false)}
+          onConnectAlpaca={onConnectAlpaca}
+          onConnectDiscoveredSchwab={onConnectDiscoveredSchwab}
+          onConnectDiscoveredRobinhood={onConnectDiscoveredRobinhood}
+          onConnectRobinhood={onConnectRobinhood}
+          onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
+          onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
+          onStartSchwabOAuth={onStartSchwabOAuth}
+        />
+      )}
     </div>
   );
 }
@@ -7202,13 +7220,7 @@ function BrokerConnectionPanel({
   brokerCredentials,
   brokerIntegrationSetups,
   connectedAccounts,
-  onConnectAlpaca,
-  onConnectDiscoveredSchwab,
-  onConnectDiscoveredRobinhood,
-  onConnectRobinhood,
-  onDiscoverRobinhoodCrypto,
-  onDiscoverSchwabOAuth,
-  onStartSchwabOAuth,
+  onOpenAddOverlay,
   onValidateBrokerCredential,
   onSyncBrokerCredential,
   validatingBrokerCredentialIds,
@@ -7217,23 +7229,7 @@ function BrokerConnectionPanel({
   brokerCredentials: BrokerCredential[];
   brokerIntegrationSetups: BrokerIntegrationSetup[];
   connectedAccounts: ConnectedAccount[];
-  onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<void>;
-  onConnectDiscoveredSchwab: (
-    input: SchwabOAuthConnectDiscoveredInput,
-  ) => Promise<void>;
-  onConnectDiscoveredRobinhood: (
-    input: RobinhoodCryptoConnectDiscoveredInput,
-  ) => Promise<void>;
-  onConnectRobinhood: (input: RobinhoodBrokerCredentialInput) => Promise<void>;
-  onDiscoverRobinhoodCrypto: (
-    input: RobinhoodCryptoDiscoveryInput,
-  ) => Promise<RobinhoodCryptoAccountDiscoveryResponse>;
-  onDiscoverSchwabOAuth: (
-    input: SchwabOAuthDiscoveryInput,
-  ) => Promise<SchwabOAuthAccountDiscoveryResponse>;
-  onStartSchwabOAuth: (
-    input: SchwabOAuthStartInput,
-  ) => Promise<SchwabOAuthStartResponse>;
+  onOpenAddOverlay: () => void;
   onValidateBrokerCredential: (
     credential: BrokerCredential,
   ) => Promise<BrokerCredentialValidation>;
@@ -7243,7 +7239,6 @@ function BrokerConnectionPanel({
   validatingBrokerCredentialIds: Set<string>;
   syncingBrokerCredentialIds: Set<string>;
 }) {
-  const [isAddOverlayOpen, setIsAddOverlayOpen] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<{
     tone: "good" | "warn" | "danger";
     message: string;
@@ -7312,7 +7307,7 @@ function BrokerConnectionPanel({
           <StatusChip label="Vault-backed" tone="good" />
           <button
             className="secondary-action"
-            onClick={() => setIsAddOverlayOpen(true)}
+            onClick={onOpenAddOverlay}
             type="button"
           >
             Add trading account
@@ -7330,7 +7325,7 @@ function BrokerConnectionPanel({
           </div>
           <button
             className="secondary-action"
-            onClick={() => setIsAddOverlayOpen(true)}
+            onClick={onOpenAddOverlay}
             type="button"
           >
             Add trading account
@@ -7508,20 +7503,6 @@ function BrokerConnectionPanel({
             </div>
           )}
         </>
-      )}
-      {isAddOverlayOpen && (
-        <BrokerAccountOverlay
-          brokerCredentials={brokerCredentials}
-          brokerIntegrationSetups={brokerIntegrationSetups}
-          onClose={() => setIsAddOverlayOpen(false)}
-          onConnectAlpaca={onConnectAlpaca}
-          onConnectDiscoveredSchwab={onConnectDiscoveredSchwab}
-          onConnectDiscoveredRobinhood={onConnectDiscoveredRobinhood}
-          onConnectRobinhood={onConnectRobinhood}
-          onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
-          onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
-          onStartSchwabOAuth={onStartSchwabOAuth}
-        />
       )}
     </section>
   );
