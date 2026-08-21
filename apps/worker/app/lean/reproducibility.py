@@ -121,8 +121,11 @@ def _data_artifacts(
             metadata={
                 "adjustment": data_set.adjustment,
                 "end_date": data_set.end_date,
+                "feed": file.feed,
+                "provider": file.provider,
                 "request_id": file.request_id,
                 "row_count": file.row_count,
+                "source": file.source,
                 "start_date": data_set.start_date,
                 "symbol": file.symbol,
                 "timeframe": file.timeframe,

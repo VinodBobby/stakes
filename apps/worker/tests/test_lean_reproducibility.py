@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from app.alpaca import StaticAlpacaHistoricalBarsGateway
 from app.lean import (
     BacktestReproducibilityArtifact,
     LeanRuntime,
@@ -28,6 +29,7 @@ class LeanBacktestReproducibilityTests(unittest.TestCase):
                 symbols=["AAPL"],
                 start_date="2021-01-01",
                 end_date="2025-12-31",
+                gateway=StaticAlpacaHistoricalBarsGateway(),
             )
 
             record = build_backtest_reproducibility_record(
@@ -48,6 +50,18 @@ class LeanBacktestReproducibilityTests(unittest.TestCase):
         self.assertEqual(metadata["parameters"]["symbol"], "AAPL")
         self.assertIn("manifest_hash", metadata["reproducibility_manifest"])
         self.assertGreaterEqual(len(record.artifacts), 5)
+        data_file = data_set.files[0]
+        self.assertEqual(data_file.provider, "ALPACA")
+        self.assertEqual(data_file.source, "static_fixture")
+        self.assertIsNone(data_file.feed)
+        data_artifact = next(
+            artifact
+            for artifact in record.artifacts
+            if artifact.artifact_type == "lean_data_file"
+        )
+        self.assertEqual(data_artifact.metadata["provider"], "ALPACA")
+        self.assertEqual(data_artifact.metadata["source"], "static_fixture")
+        self.assertIsNone(data_artifact.metadata["feed"])
 
     def test_reproducibility_manifest_is_deterministic(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -62,6 +76,7 @@ class LeanBacktestReproducibilityTests(unittest.TestCase):
                 symbols=["AAPL"],
                 start_date="2021-01-01",
                 end_date="2025-12-31",
+                gateway=StaticAlpacaHistoricalBarsGateway(),
             )
 
             first = build_backtest_reproducibility_record(
@@ -93,6 +108,7 @@ class LeanBacktestReproducibilityTests(unittest.TestCase):
                 symbols=["AAPL"],
                 start_date="2021-01-01",
                 end_date="2025-12-31",
+                gateway=StaticAlpacaHistoricalBarsGateway(),
             )
 
             record = build_backtest_reproducibility_record(

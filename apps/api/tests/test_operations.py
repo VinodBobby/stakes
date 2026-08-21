@@ -1,6 +1,8 @@
 import unittest
 from unittest.mock import patch
 
+from app.alpaca import StaticAlpacaAssetGateway, StaticAlpacaHistoricalBarsGateway
+from app.backtests import run_single_stock_backtest
 from app.main import app
 from app.operations import (
     MemoryOperationsStore,
@@ -10,6 +12,7 @@ from app.operations import (
     get_retention_policy,
     get_risk_policy,
     get_supported_strategy_symbols,
+    list_provider_requests,
     list_risk_checks,
     update_account_settings,
     update_retention_policy,
@@ -18,6 +21,7 @@ from app.operations import (
 from app.portfolio import sample_current_portfolio
 from app.schemas import (
     AccountSettingsUpdateRequest,
+    CreateBacktestRequest,
     CreateDeploymentRequest,
     DeploymentCapsResponse,
     RetentionPolicyUpdateRequest,
@@ -118,6 +122,43 @@ class OperationsTests(unittest.TestCase):
         self.assertTrue(
             all(not request["raw_payload_stored"] for request in response.json())
         )
+
+    def test_backtest_provider_request_uses_snapshot_evidence(self) -> None:
+        result = run_single_stock_backtest(
+            self.account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            asset_gateway=StaticAlpacaAssetGateway(),
+            gateway=StaticAlpacaHistoricalBarsGateway(),
+        )
+        assert result.market_data_snapshot is not None
+
+        with (
+            patch(
+                "app.operations.get_current_portfolio",
+                return_value=sample_current_portfolio(self.account_id),
+            ),
+            patch("app.operations.list_backtest_results", return_value=[result]),
+            patch("app.operations.list_audit_events", return_value=[]),
+        ):
+            requests = list_provider_requests(self.account_id)
+
+        backtest_request = next(
+            request for request in requests if request.endpoint_family == "market_data"
+        )
+        self.assertEqual(backtest_request.timeframe, result.timeframe)
+        self.assertEqual(backtest_request.adjustment, result.adjustment)
+        self.assertEqual(
+            backtest_request.response_hash,
+            result.market_data_snapshot.content_hash,
+        )
+        self.assertEqual(backtest_request.source, "static_fixture")
 
     def test_risk_checks_block_incomplete_portfolio(self) -> None:
         portfolio = sample_current_portfolio(self.account_id).model_copy(

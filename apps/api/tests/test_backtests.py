@@ -1,7 +1,13 @@
+import os
 import unittest
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
-from app.alpaca import AlpacaBarRecord, StaticAlpacaHistoricalBarsGateway
+from app.alpaca import (
+    AlpacaBarRecord,
+    StaticAlpacaAssetGateway,
+    StaticAlpacaHistoricalBarsGateway,
+)
 from app.backtests import (
     MemoryBacktestStore,
     build_backtest_equity_curve,
@@ -49,6 +55,10 @@ class BacktestTests(unittest.TestCase):
         self.assertIsNotNone(result.market_data_snapshot)
         assert result.market_data_snapshot is not None
         self.assertEqual(
+            result.market_data_snapshot.series[0].request_metadata.source,
+            "static_fixture",
+        )
+        self.assertEqual(
             [series.symbol for series in result.market_data_snapshot.series],
             ["AAPL", "SPY"],
         )
@@ -56,6 +66,100 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(len(result.market_data_snapshot.content_hash), 64)
         self.assertEqual(len(result.input_hash), 64)
         self.assertNotIn("secret", result.model_dump_json().lower())
+
+    def test_configured_backtest_uses_provider_bars_and_records_provenance(
+        self,
+    ) -> None:
+        def fake_request_json(
+            credentials,
+            *,
+            method,
+            path,
+            body=None,
+            query=None,
+        ):
+            symbol = query["symbols"]
+            return {
+                "bars": {
+                    symbol: [
+                        {
+                            "t": "2026-01-02T14:30:00Z",
+                            "o": "100",
+                            "h": "101",
+                            "l": "99",
+                            "c": "100",
+                            "v": 100,
+                        },
+                        {
+                            "t": "2026-01-05T14:30:00Z",
+                            "o": "110",
+                            "h": "111",
+                            "l": "109",
+                            "c": "110",
+                            "v": 120,
+                        },
+                    ]
+                }
+            }
+
+        with patch.dict(
+            os.environ,
+            {
+                "STAKES_AUTH_MODE": "supabase",
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
+            },
+            clear=True,
+        ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
+            result = run_single_stock_backtest(
+                self.platform_account_id,
+                CreateBacktestRequest(
+                    strategy_version_id="strat-aapl-cash-v1",
+                    symbol="AAPL",
+                    start_date="2026-01-02",
+                    end_date="2026-01-05",
+                    initial_capital=100000,
+                    benchmark_symbol="SPY",
+                ),
+            )
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(
+            result.market_data_snapshot.series[0].request_metadata.source,
+            "provider",
+        )
+        self.assertEqual(result.market_data_snapshot.series[0].bars[0].volume, 100)
+        self.assertEqual(
+            result.market_data_snapshot.provider,
+            "ALPACA",
+        )
+
+    def test_production_backtest_fails_closed_without_provider_credentials(
+        self,
+    ) -> None:
+        with patch.dict(
+            os.environ,
+            {"STAKES_AUTH_MODE": "supabase"},
+            clear=True,
+        ):
+            with self.assertRaises(HTTPException) as context:
+                run_single_stock_backtest(
+                    self.platform_account_id,
+                    CreateBacktestRequest(
+                        strategy_version_id="strat-aapl-cash-v1",
+                        symbol="AAPL",
+                        start_date="2026-01-01",
+                        end_date="2026-01-03",
+                        initial_capital=100000,
+                        benchmark_symbol="SPY",
+                    ),
+                    asset_gateway=StaticAlpacaAssetGateway(),
+                )
+
+        self.assertEqual(
+            context.exception.detail,
+            {"code": "ALPACA_MARKET_DATA_CREDENTIALS_REQUIRED"},
+        )
 
     def test_backtest_captures_approval_evidence_inputs(self) -> None:
         result = run_single_stock_backtest(
@@ -211,6 +315,13 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(result.completed_at, None)
         self.assertEqual(result.missing_data_flags, ["BENCHMARK_BARS_INSUFFICIENT"])
         self.assertEqual(result.failure_cases, ["BENCHMARK_BARS_INSUFFICIENT"])
+        for builder in (build_backtest_trades, build_backtest_equity_curve):
+            with self.assertRaises(HTTPException) as context:
+                builder(result, gateway=gateway)
+            self.assertEqual(
+                context.exception.detail["code"],
+                "BACKTEST_BENCHMARK_DATA_INVALID",
+            )
 
     def test_invalid_primary_prices_are_failed_without_trade_calculation(self) -> None:
         gateway = StaticAlpacaHistoricalBarsGateway(

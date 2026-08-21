@@ -3,6 +3,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
@@ -778,6 +779,7 @@ const createPortfolioRequestMetadata = (
     endpoint: "/v2/account",
     requestedAt: "2026-05-13T15:20:00Z",
     rawPayloadStored: false,
+    source: "provider",
   },
   {
     provider: "ALPACA",
@@ -786,6 +788,7 @@ const createPortfolioRequestMetadata = (
     endpoint: "/v2/positions",
     requestedAt: "2026-05-13T15:20:00Z",
     rawPayloadStored: false,
+    source: "provider",
   },
 ];
 
@@ -1011,6 +1014,7 @@ const initialStrategies: Strategy[] = [
         endpoint: "/v2/assets/AAPL",
         requestedAt: "2026-05-13T15:15:00Z",
         rawPayloadStored: false,
+        source: "provider",
       },
       warnings: [],
     },
@@ -1090,6 +1094,7 @@ const initialStrategies: Strategy[] = [
           endpoint: "/v2/assets/AAPL",
           requestedAt: "2026-05-13T15:15:00Z",
           rawPayloadStored: false,
+          source: "provider",
         },
         warnings: [],
       },
@@ -1115,6 +1120,7 @@ const initialStrategies: Strategy[] = [
           endpoint: "/v2/assets/MSFT",
           requestedAt: "2026-05-13T15:15:00Z",
           rawPayloadStored: false,
+          source: "provider",
         },
         warnings: [],
       },
@@ -1191,6 +1197,7 @@ const initialStrategies: Strategy[] = [
         endpoint: "/v2/assets/SPY",
         requestedAt: "2026-05-13T15:15:00Z",
         rawPayloadStored: false,
+        source: "provider",
       },
       warnings: [],
     },
@@ -1266,6 +1273,7 @@ const initialStrategies: Strategy[] = [
         endpoint: "/v2/assets/QQQ",
         requestedAt: "2026-05-13T15:15:00Z",
         rawPayloadStored: false,
+        source: "provider",
       },
       warnings: [],
     },
@@ -1429,6 +1437,7 @@ const deployments: Deployment[] = [
             endpoint: "/v2/orders",
             requestedAt: "2026-05-13T15:35:00Z",
             rawPayloadStored: false,
+            source: "provider",
           },
         ],
       },
@@ -1789,6 +1798,12 @@ function getValidationActionHelpText(
   credential: BrokerCredential,
   setup: BrokerIntegrationSetup | undefined,
 ) {
+  if (
+    process.env.NEXT_PUBLIC_LOCAL_API_AUTH_TOKEN &&
+    credential.status === "pending_validation"
+  ) {
+    return "Local paper credentials are stored in memory. Provider validation and balance sync require a configured provider environment.";
+  }
   if (!brokerHasCapability(setup, "credential_validation")) {
     return "This provider does not support automated credential validation yet. The route stays stored until provider validation is enabled.";
   }
@@ -2152,6 +2167,12 @@ function brokerCredentialCanValidate(
   credential: BrokerCredential,
   setup: BrokerIntegrationSetup | undefined,
 ) {
+  if (
+    process.env.NEXT_PUBLIC_LOCAL_API_AUTH_TOKEN &&
+    credential.status === "pending_validation"
+  ) {
+    return false;
+  }
   if (!brokerHasCapability(setup, "credential_validation")) {
     return false;
   }
@@ -2165,6 +2186,12 @@ function getBrokerCredentialValidationActionLabel(
   credential: BrokerCredential,
   setup: BrokerIntegrationSetup | undefined,
 ) {
+  if (
+    process.env.NEXT_PUBLIC_LOCAL_API_AUTH_TOKEN &&
+    credential.status === "pending_validation"
+  ) {
+    return "Unavailable";
+  }
   if (credential.validationStatus === "validated") {
     return "Validated";
   }
@@ -2924,6 +2951,7 @@ export default function Home() {
     useState<ConnectedAccount[]>([]);
   const [accountBrokerCredentialsState, setAccountBrokerCredentialsState] =
     useState<BrokerCredential[]>([]);
+  const accountLoadRequestRef = useRef(0);
   const [validatingBrokerCredentialIds, setValidatingBrokerCredentialIds] =
     useState<Set<string>>(new Set());
   const [syncingBrokerCredentialIds, setSyncingBrokerCredentialIds] =
@@ -3031,6 +3059,7 @@ export default function Home() {
   const [strategyPolicies, setStrategyPolicies] = useState<StrategyPolicy[]>([]);
 
   async function loadAccountResources(accountId: string, token?: string | null) {
+    const requestId = ++accountLoadRequestRef.current;
     setIsAccountDataLoading(true);
     setDataError("");
     try {
@@ -3180,6 +3209,10 @@ export default function Home() {
         releaseGateRequest,
       ]);
 
+      if (requestId !== accountLoadRequestRef.current) {
+        return;
+      }
+
       setActiveAccountState(account);
       setAccountUsers(users);
       setAccountConnectedAccountsState(
@@ -3218,6 +3251,9 @@ export default function Home() {
             .catch(() => null),
         ),
       );
+      if (requestId !== accountLoadRequestRef.current) {
+        return;
+      }
       setStrategyPolicies(
         policyRows.filter((policy): policy is StrategyPolicy => policy !== null),
       );
@@ -3244,6 +3280,9 @@ export default function Home() {
       setAccountPerformanceAttributionState(performanceAttribution);
       setAccountReleaseGateState(releaseGateReadiness);
     } catch (error) {
+      if (requestId !== accountLoadRequestRef.current) {
+        return;
+      }
       setDataError(
         error instanceof Error ? error.message : "Unable to load account data.",
       );
@@ -3288,7 +3327,9 @@ export default function Home() {
       setAccountPerformanceAttributionState(null);
       setAccountReleaseGateState(null);
     } finally {
-      setIsAccountDataLoading(false);
+      if (requestId === accountLoadRequestRef.current) {
+        setIsAccountDataLoading(false);
+      }
     }
   }
 
@@ -4336,6 +4377,7 @@ export default function Home() {
           (currentCredential) => currentCredential.id !== credential.id,
         ),
       ]);
+      void loadAccountResources(activeAccount.id, sessionToken);
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -4426,6 +4468,7 @@ export default function Home() {
           (currentCredential) => !credentialIds.has(currentCredential.id),
         ),
       ]);
+      void loadAccountResources(activeAccount.id, sessionToken);
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -4489,6 +4532,7 @@ export default function Home() {
           (currentCredential) => !credentialIds.has(currentCredential.id),
         ),
       ]);
+      void loadAccountResources(activeAccount.id, sessionToken);
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -4523,6 +4567,7 @@ export default function Home() {
           (currentCredential) => currentCredential.id !== credential.id,
         ),
       ]);
+      void loadAccountResources(activeAccount.id, sessionToken);
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -20361,6 +20406,7 @@ function OperationsManagementScreen({
                 expiresAt: metadata.requestedAt,
                 error: null,
                 rawPayloadStored: false,
+                source: metadata.source,
               }) satisfies ProviderRequest,
           ),
         );
@@ -21306,6 +21352,7 @@ function ProviderRequestsScreen({
                 expiresAt: metadata.requestedAt,
                 error: null,
                 rawPayloadStored: false,
+                source: metadata.source,
               }) satisfies ProviderRequest,
           ),
         );

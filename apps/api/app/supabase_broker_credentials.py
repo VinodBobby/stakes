@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from threading import RLock
 from typing import Any
+from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
@@ -54,10 +56,79 @@ class BrokerCredentialSecretMaterial:
     secondary_secret: str
 
 
+_local_broker_credential_store: dict[tuple[str, str], list[dict[str, Any]]] = {}
+_local_broker_credential_store_lock = RLock()
+
+
+def _local_store_enabled() -> bool:
+    return settings.auth_mode == "local"
+
+
+def _local_rows(
+    profile: UserProfileResponse,
+    platform_account_id: str,
+) -> list[dict[str, Any]]:
+    with _local_broker_credential_store_lock:
+        return list(
+            _local_broker_credential_store.get(
+                (profile.user_id, platform_account_id),
+                [],
+            )
+        )
+
+
+def _create_local_alpaca_broker_credential(
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    request: CreateAlpacaBrokerCredentialRequest,
+) -> BrokerCredentialResponse:
+    """Store local demo credentials without contacting a live broker.
+
+    Local auth is used only for the paper-trading UI and keeps the secret in
+    process memory. Production continues to use the Supabase vault path.
+    """
+    now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    row: dict[str, Any] = {
+        "id": str(uuid4()),
+        "connected_broker_account_id": str(uuid4()),
+        "platform_account_id": platform_account_id,
+        "provider": "alpaca",
+        "environment": request.environment,
+        "credential_source": "user_supplied",
+        "secret_last4": request.api_key.get_secret_value()[-4:],
+        "provider_account_id": None,
+        "status": "pending_validation",
+        "is_default": request.is_default,
+        "last_validated_at": None,
+        "last_used_at": None,
+        "created_at": now,
+        "primary_key": request.api_key.get_secret_value(),
+        "secondary_secret": request.api_secret.get_secret_value(),
+        "nickname": request.nickname,
+    }
+    store_key = (profile.user_id, platform_account_id)
+    with _local_broker_credential_store_lock:
+        rows = _local_broker_credential_store.setdefault(store_key, [])
+        if request.is_default:
+            for existing in rows:
+                if (
+                    existing["provider"] == row["provider"]
+                    and existing["environment"] == row["environment"]
+                ):
+                    existing["is_default"] = False
+        rows.insert(0, row)
+    return _credential_from_row(row)
+
+
 def list_broker_credentials(
     profile: UserProfileResponse,
     platform_account_id: str,
 ) -> list[BrokerCredentialResponse]:
+    if _local_store_enabled():
+        return [
+            _credential_from_row(row)
+            for row in _local_rows(profile, platform_account_id)
+        ]
     _require_profile_store()
     with _client() as client:
         response = client.get(
@@ -82,6 +153,32 @@ def get_broker_credential_secret_material(
     provider: str | None = None,
     environment: str | None = None,
 ) -> BrokerCredentialSecretMaterial:
+    if _local_store_enabled():
+        rows = _local_rows(profile, platform_account_id)
+        row = next(
+            (
+                candidate
+                for candidate in rows
+                if (
+                    broker_credential_id is None
+                    or candidate["id"] == broker_credential_id
+                )
+                and (
+                    connected_broker_account_id is None
+                    or candidate["connected_broker_account_id"]
+                    == connected_broker_account_id
+                )
+                and (provider is None or candidate["provider"] == provider)
+                and (environment is None or candidate["environment"] == environment)
+            ),
+            None,
+        )
+        if row is None:
+            raise HTTPException(
+                status_code=404,
+                detail="BROKER_CREDENTIAL_SECRET_MATERIAL_NOT_FOUND",
+            )
+        return _secret_material_from_row(row)
     _require_profile_store()
     with _client() as client:
         response = client.post(
@@ -110,6 +207,11 @@ def validate_alpaca_broker_credential(
     platform_account_id: str,
     request: ValidateAlpacaBrokerCredentialRequest,
 ) -> BrokerCredentialValidationResponse:
+    if _local_store_enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="LOCAL_PROVIDER_VALIDATION_UNAVAILABLE",
+        )
     result = _validate_alpaca_values(request)
     return _record_validation(
         profile=profile,
@@ -127,6 +229,11 @@ def validate_broker_credential(
     platform_account_id: str,
     broker_credential_id: str,
 ) -> BrokerCredentialValidationResponse:
+    if _local_store_enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="LOCAL_PROVIDER_VALIDATION_UNAVAILABLE",
+        )
     material = get_broker_credential_secret_material(
         profile,
         platform_account_id,
@@ -175,6 +282,12 @@ def create_alpaca_broker_credential(
     platform_account_id: str,
     request: CreateAlpacaBrokerCredentialRequest,
 ) -> BrokerCredentialResponse:
+    if _local_store_enabled():
+        return _create_local_alpaca_broker_credential(
+            profile,
+            platform_account_id,
+            request,
+        )
     validation = _validate_alpaca_values(
         ValidateAlpacaBrokerCredentialRequest(
             environment=request.environment,

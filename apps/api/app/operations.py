@@ -1520,11 +1520,13 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
                 expires_at=_expires_at(),
                 error=None,
                 raw_payload_stored=False,
+                source=metadata.source,
             )
         )
 
     for backtest in backtests:
         metadata = backtest.request_metadata
+        market_data_snapshot = backtest.market_data_snapshot
         requests.append(
             ProviderRequestResponse(
                 id=metadata.request_id,
@@ -1534,11 +1536,23 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
                 endpoint_family="market_data",
                 request_type=metadata.endpoint,
                 symbols=[backtest.symbol, backtest.benchmark_symbol],
-                timeframe="1Day",
-                feed="iex",
-                adjustment="all",
+                timeframe=(
+                    market_data_snapshot.timeframe
+                    if market_data_snapshot is not None
+                    else backtest.timeframe
+                ),
+                feed=metadata.feed,
+                adjustment=(
+                    market_data_snapshot.adjustment
+                    if market_data_snapshot is not None
+                    else backtest.adjustment
+                ),
                 request_hash=backtest.input_hash,
-                response_hash=f"response-{backtest.input_hash[:12]}",
+                response_hash=(
+                    market_data_snapshot.content_hash
+                    if market_data_snapshot is not None
+                    else None
+                ),
                 bar_count=backtest.bar_count,
                 missing_data_flags=backtest.missing_data_flags,
                 provider_request_id=metadata.request_id,
@@ -1546,6 +1560,7 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
                 expires_at=_expires_at(60),
                 error=None if backtest.status != "failed" else "BACKTEST_FAILED",
                 raw_payload_stored=False,
+                source=metadata.source,
             )
         )
 
@@ -1574,6 +1589,7 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
                 expires_at=_expires_at(1440),
                 error=None,
                 raw_payload_stored=False,
+                source=metadata.source,
             )
         )
 
@@ -1608,6 +1624,7 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
                 expires_at=_expires_at(60),
                 error=None,
                 raw_payload_stored=False,
+                source="static_fixture",
             ),
             ProviderRequestResponse(
                 id=f"polymarket-orderbook-read-{platform_account_id[:8]}",
@@ -1637,6 +1654,7 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
                 expires_at=_expires_at(15),
                 error=None,
                 raw_payload_stored=False,
+                source="static_fixture",
             ),
             ProviderRequestResponse(
                 id=f"polymarket-real-preview-blocked-{platform_account_id[:8]}",
@@ -1668,6 +1686,7 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
                 expires_at=_expires_at(15),
                 error="REAL_EXECUTION_DISABLED",
                 raw_payload_stored=False,
+                source="static_fixture",
             ),
         ]
     )

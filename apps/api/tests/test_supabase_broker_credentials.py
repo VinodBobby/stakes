@@ -19,6 +19,7 @@ from app.schemas import (
 )
 from app.supabase_broker_credentials import (
     BrokerCredentialSecretMaterial,
+    _local_broker_credential_store,
     create_alpaca_broker_credential,
     create_robinhood_broker_credential,
     create_robinhood_broker_credentials,
@@ -104,14 +105,42 @@ def _validation_row(
 
 class SupabaseBrokerCredentialTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.original_auth_mode = settings.auth_mode
         self.original_supabase_url = settings.supabase_url
         self.original_supabase_service_role_key = settings.supabase_service_role_key
+        settings.auth_mode = "supabase"
         settings.supabase_url = "https://project-ref.supabase.co"
         settings.supabase_service_role_key = "sb_service_role_test"
 
     def tearDown(self) -> None:
+        settings.auth_mode = self.original_auth_mode
         settings.supabase_url = self.original_supabase_url
         settings.supabase_service_role_key = self.original_supabase_service_role_key
+
+    def test_local_alpaca_credentials_are_available_to_the_local_ui(self) -> None:
+        settings.auth_mode = "local"
+        _local_broker_credential_store.clear()
+        request = CreateAlpacaBrokerCredentialRequest(
+            environment="paper",
+            nickname="Local paper account",
+            api_key="LOCAL-KEY-1234",
+            api_secret="LOCAL-SECRET-5678",
+        )
+
+        created = create_alpaca_broker_credential(
+            PROFILE,
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            request,
+        )
+        listed = list_broker_credentials(
+            PROFILE,
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+        )
+
+        self.assertEqual(created.status, "pending_validation")
+        self.assertEqual(created.secret_last4, "1234")
+        self.assertEqual([item.id for item in listed], [created.id])
+        self.assertNotIn("LOCAL-SECRET-5678", created.model_dump_json())
 
     def test_create_stores_raw_values_through_rpc_and_returns_metadata(self) -> None:
         class CredentialClientStub:

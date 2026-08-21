@@ -79,6 +79,8 @@ export const ProviderRequestMetadataSchema = z.object({
   endpoint: z.string().min(1),
   requestedAt: z.string().datetime(),
   rawPayloadStored: z.literal(false),
+  source: z.enum(["provider", "static_fixture"]).default("provider"),
+  feed: z.string().nullable().optional(),
 });
 export type ProviderRequestMetadata = z.infer<
   typeof ProviderRequestMetadataSchema
@@ -2522,6 +2524,7 @@ export const BacktestMarketDataBarSchema = z.object({
   high: z.number().nullable(),
   low: z.number().nullable(),
   close: z.number(),
+  volume: z.number().int().nonnegative().default(0),
 });
 export type BacktestMarketDataBar = z.infer<
   typeof BacktestMarketDataBarSchema

@@ -301,6 +301,7 @@ export type ProviderRequest = {
   expiresAt: string;
   error: string | null;
   rawPayloadStored: false;
+  source: "provider" | "static_fixture";
 };
 
 export type AccountSettings = {
