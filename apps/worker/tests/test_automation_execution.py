@@ -3,7 +3,9 @@ from unittest.mock import patch
 
 from app.automation.cycles import MemoryAutomationCycleStore
 from app.automation.execution import (
+    _coordinated_result_status,
     _ensure_kill_switch_inactive,
+    _order_digest,
     _upsert_paper_order_set,
     evaluate_paper_cycle,
 )
@@ -265,6 +267,99 @@ class AutomationExecutionTests(unittest.TestCase):
         )
         self.assertEqual(len({order["client_order_id"] for order in orders}), 2)
 
+    def test_coordinated_submission_preserves_existing_statuses(self) -> None:
+        envelope = _envelope()
+        existing_client_order_id = f"co-{_order_digest(envelope, 'AAPL')}"
+        cursor = _CoordinatedCursor(
+            existing_order_statuses={existing_client_order_id: "rejected"}
+        )
+        evaluation = {
+            "action": {
+                "orders": [
+                    {"symbol": "AAPL", "side": "buy", "notional": 2_000},
+                    {"symbol": "MSFT", "side": "buy", "notional": 2_000},
+                ]
+            }
+        }
+
+        with patch(
+            "app.automation.execution._upsert_paper_order",
+            return_value=(
+                {
+                    "paper_order_id": "paper-order",
+                    "client_order_id": "client-order",
+                    "automation_deployment_id": "deployment-1",
+                },
+                None,
+            ),
+        ):
+            orders, reason = _upsert_paper_order_set(
+                cursor,
+                envelope,
+                account_id="account-1",
+                strategy_version_id="strategy-v1",
+                evaluation=evaluation,
+                caps={
+                    "max_notional_per_order": 5_000,
+                    "max_daily_notional": 10_000,
+                    "max_daily_orders": 5,
+                },
+            )
+
+        self.assertIsNone(reason)
+        assert orders is not None
+        self.assertEqual(
+            [order["status"] for order in orders],
+            ["rejected", "accepted"],
+        )
+        self.assertEqual(_coordinated_result_status(orders), "partial_failure")
+
+    def test_coordinated_submission_records_partial_failure(self) -> None:
+        cursor = _CoordinatedCursor()
+        evaluation = {
+            "action": {
+                "orders": [
+                    {"symbol": "AAPL", "side": "buy", "notional": 2_000},
+                    {"symbol": "MSFT", "side": "buy", "notional": 2_000},
+                ]
+            }
+        }
+
+        def submit_order(_cursor: object, envelope: WorkerJobEnvelope, **_: object):
+            if envelope.idempotency_key.endswith(":MSFT"):
+                raise RuntimeError("paper simulator failure")
+            return {
+                "paper_order_id": "po-aapl",
+                "client_order_id": "co-aapl",
+                "automation_deployment_id": "deployment-1",
+            }, None
+
+        with patch(
+            "app.automation.execution._upsert_paper_order",
+            side_effect=submit_order,
+        ):
+            orders, reason = _upsert_paper_order_set(
+                cursor,
+                _envelope(),
+                account_id="account-1",
+                strategy_version_id="strategy-v1",
+                evaluation=evaluation,
+                caps={
+                    "max_notional_per_order": 5_000,
+                    "max_daily_notional": 10_000,
+                    "max_daily_orders": 5,
+                },
+            )
+
+        self.assertIsNone(reason)
+        assert orders is not None
+        self.assertEqual(
+            [order["status"] for order in orders],
+            ["accepted", "failed"],
+        )
+        self.assertEqual(orders[1]["reason"], "PAPER_ORDER_SUBMISSION_FAILED")
+        self.assertEqual(_coordinated_result_status(orders), "partial_failure")
+
 
 class _CoordinatedCursor:
     def __init__(
@@ -273,14 +368,16 @@ class _CoordinatedCursor:
         daily_notional: float = 0,
         daily_orders: int = 0,
         existing_client_order_ids: set[str] | None = None,
+        existing_order_statuses: dict[str, str] | None = None,
     ) -> None:
         self.daily_notional = daily_notional
         self.daily_orders = daily_orders
         self.existing_client_order_ids = existing_client_order_ids or set()
+        self.existing_order_statuses = existing_order_statuses or {}
         self.last_query = ""
         self.last_params: object = None
 
-    def execute(self, query: str, params: object) -> None:
+    def execute(self, query: str, params: object = None) -> None:
         self.last_query = query
         self.last_params = params
 
@@ -288,7 +385,9 @@ class _CoordinatedCursor:
         if "coalesce(sum(notional)" in self.last_query:
             return self.daily_notional, self.daily_orders
         if "client_order_id" in self.last_query:
-            client_order_id = self.last_params[0]  # type: ignore[index]
+            client_order_id = self.last_params[1]  # type: ignore[index]
+            if client_order_id in self.existing_order_statuses:
+                return (self.existing_order_statuses[client_order_id],)
             if client_order_id in self.existing_client_order_ids:
-                return (1,)
+                return ("accepted",)
         return None

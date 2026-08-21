@@ -104,28 +104,23 @@ class PostgresPaperExecutionEngine:
                         )
                     if orders is None:
                         raise RuntimeError("PAPER_ORDER_PERSISTENCE_FAILED")
-                    order_outcomes = [
-                        {
-                            "symbol": order["symbol"],
-                            "status": order["status"],
-                            "side": order["side"],
-                            "notional": order["notional"],
-                            "paper_order_id": order["paper_order_id"],
-                            "client_order_id": order["client_order_id"],
-                        }
-                        for order in orders
-                    ]
+                    result_status = _coordinated_result_status(orders)
+                    action_status = {
+                        "accepted": "submitted",
+                        "partial_failure": "partial",
+                        "rejected": "rejected",
+                    }[result_status]
                     evaluation["action"] = {
                         **evaluation["action"],
-                        "status": "submitted",
+                        "status": action_status,
                         "orders": orders,
                     }
                     evaluation["result"] = {
-                        "status": "accepted",
+                        "status": result_status,
                         "simulated": True,
                         "idempotency_key": envelope.idempotency_key,
                         "action_set_id": orders[0]["action_set_id"],
-                        "order_outcomes": order_outcomes,
+                        "order_outcomes": orders,
                         "account_data_as_of": snapshot.get("as_of"),
                     }
                     return evaluation
@@ -526,7 +521,7 @@ def _upsert_paper_order(
     strategy_version_id: str,
     evaluation: dict[str, Any],
     caps: Mapping[str, Any],
-) -> tuple[dict[str, str] | None, str | None]:
+) -> tuple[dict[str, Any] | None, str | None]:
     action = evaluation["action"]
     digest = hashlib.sha256(envelope.idempotency_key.encode()).hexdigest()[:16]
     submitted_at = _timestamp()
@@ -543,7 +538,7 @@ def _upsert_paper_order(
     )
     cursor.execute(
         """
-        select 1
+        select status
         from paper_orders
         where platform_account_id = %s
           and client_order_id = %s
@@ -551,7 +546,10 @@ def _upsert_paper_order(
         """,
         (envelope.platform_account_id, order["client_order_id"]),
     )
-    if cursor.fetchone() is not None:
+    existing_order = cursor.fetchone()
+    if existing_order is not None:
+        if isinstance(existing_order[0], str):
+            order["status"] = existing_order[0]
         return order, None
     max_order = _positive_number(caps.get("max_notional_per_order"))
     if float(action["notional"]) > max_order:
@@ -685,10 +683,11 @@ def _upsert_paper_order_set(
         (envelope.platform_account_id,),
     )
     existing_client_order_ids: set[str] = set()
+    existing_order_statuses: dict[str, str] = {}
     for record in order_records:
         cursor.execute(
             """
-            select 1
+            select status
             from paper_orders
             where platform_account_id = %s
               and client_order_id = %s
@@ -696,8 +695,11 @@ def _upsert_paper_order_set(
             """,
             (envelope.platform_account_id, record["client_order_id"]),
         )
-        if cursor.fetchone() is not None:
+        existing_order = cursor.fetchone()
+        if existing_order is not None:
             existing_client_order_ids.add(record["client_order_id"])
+            if isinstance(existing_order[0], str):
+                existing_order_statuses[record["client_order_id"]] = existing_order[0]
 
     new_records = [
         record
@@ -744,30 +746,118 @@ def _upsert_paper_order_set(
                 "notional": record["notional"],
             },
         }
-        order, block_reason = _upsert_paper_order(
-            cursor,
-            order_envelope,
-            account_id=account_id,
-            strategy_version_id=strategy_version_id,
-            evaluation=order_evaluation,
-            caps=caps,
-        )
+        savepoint = f"coordinated_order_{index}"
+        cursor.execute(f"savepoint {savepoint}")
+        try:
+            order, block_reason = _upsert_paper_order(
+                cursor,
+                order_envelope,
+                account_id=account_id,
+                strategy_version_id=strategy_version_id,
+                evaluation=order_evaluation,
+                caps=caps,
+            )
+        except Exception as error:
+            cursor.execute(f"rollback to savepoint {savepoint}")
+            cursor.execute(f"release savepoint {savepoint}")
+            orders.append(
+                _order_outcome(
+                    action_set_id=action_set_id,
+                    action_index=index,
+                    action_count=len(order_records),
+                    idempotency_key=envelope.idempotency_key,
+                    symbol=symbol,
+                    side=record["side"],
+                    notional=record["notional"],
+                    status="failed",
+                    reason="PAPER_ORDER_SUBMISSION_FAILED",
+                    error_type=error.__class__.__name__,
+                )
+            )
+            continue
+        cursor.execute(f"release savepoint {savepoint}")
         if block_reason is not None or order is None:
-            raise RuntimeError(block_reason or "PAPER_ORDER_PERSISTENCE_FAILED")
+            orders.append(
+                _order_outcome(
+                    action_set_id=action_set_id,
+                    action_index=index,
+                    action_count=len(order_records),
+                    idempotency_key=envelope.idempotency_key,
+                    symbol=symbol,
+                    side=record["side"],
+                    notional=record["notional"],
+                    status="rejected",
+                    reason=block_reason or "PAPER_ORDER_PERSISTENCE_FAILED",
+                )
+            )
+            continue
         orders.append(
-            {
-                **order,
-                "action_set_id": action_set_id,
-                "action_index": index,
-                "action_count": len(order_records),
-                "idempotency_key": envelope.idempotency_key,
-                "symbol": symbol,
-                "side": record["side"],
-                "notional": record["notional"],
-                "status": "accepted",
-            }
+            _order_outcome(
+                action_set_id=action_set_id,
+                action_index=index,
+                action_count=len(order_records),
+                idempotency_key=envelope.idempotency_key,
+                symbol=symbol,
+                side=record["side"],
+                notional=record["notional"],
+                status=(
+                    str(order.get("status"))
+                    if order.get("status") is not None
+                    else existing_order_statuses.get(
+                        record["client_order_id"],
+                        "accepted",
+                    )
+                ),
+                order=order,
+            )
         )
     return orders, None
+
+
+def _order_outcome(
+    *,
+    action_set_id: str,
+    action_index: int,
+    action_count: int,
+    idempotency_key: str,
+    symbol: str,
+    side: object,
+    notional: object,
+    status: str,
+    reason: str | None = None,
+    error_type: str | None = None,
+    order: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    outcome: dict[str, Any] = {
+        **(dict(order) if order is not None else {}),
+        "action_set_id": action_set_id,
+        "action_index": action_index,
+        "action_count": action_count,
+        "idempotency_key": idempotency_key,
+        "symbol": symbol,
+        "side": side,
+        "notional": notional,
+        "status": status,
+    }
+    if reason is not None:
+        outcome["reason"] = reason
+    if error_type is not None:
+        outcome["error_type"] = error_type
+    return outcome
+
+
+def _coordinated_result_status(orders: list[Mapping[str, Any]]) -> str:
+    successful_statuses = {"submitted", "accepted", "filled"}
+    failures = [
+        order
+        for order in orders
+        if order.get("status") not in successful_statuses
+    ]
+    if not failures:
+        return "accepted"
+    if len(failures) == len(orders):
+        return "rejected"
+    return "partial_failure"
 
 
 def _normalized_order_actions(actions: list[Any]) -> list[dict[str, Any]]:
