@@ -50,6 +50,9 @@ AuditAction = Literal[
     "risk.override_created",
     "release.gate_signed_off",
     "pilot.enrollment_activated",
+    "pilot.enrollment_deactivated",
+    "pilot.enrollment_expired",
+    "pilot.enrollment_renewed",
 ]
 AuditObjectType = Literal[
     "strategy",

@@ -6,11 +6,16 @@ from app.audit_events import list_audit_events, reset_audit_event_store
 from app.pilot_enrollment import (
     MemoryPilotEnrollmentStore,
     activate_pilot_enrollment,
+    deactivate_pilot_enrollment,
+    expire_pilot_enrollment,
     get_pilot_enrollment,
+    renew_pilot_enrollment,
 )
 from app.release_gates import _readiness_fingerprint, get_release_gate_readiness
 from app.schemas import (
     PilotEnrollmentActivateRequest,
+    PilotEnrollmentDeactivateRequest,
+    PilotEnrollmentRenewRequest,
     ReleaseGateApprovalResponse,
     ReleaseGateCapitalLimitResponse,
 )
@@ -178,6 +183,139 @@ class PilotEnrollmentTests(unittest.TestCase):
                     detail="PILOT_ENROLLMENT_NOT_FOUND",
                 )
             get_pilot_enrollment(OTHER_ACCOUNT_ID, enrollment.id)
+
+    def test_deactivation_is_idempotent_and_audited_once(self) -> None:
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=_ready_readiness(),
+        ):
+            enrollment = activate_pilot_enrollment(
+                ACCOUNT_ID,
+                _request(),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+            request = PilotEnrollmentDeactivateRequest(
+                confirmed=True,
+                idempotency_key="deactivate-1",
+            )
+            first = deactivate_pilot_enrollment(
+                ACCOUNT_ID,
+                enrollment.id,
+                request,
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+            second = deactivate_pilot_enrollment(
+                ACCOUNT_ID,
+                enrollment.id,
+                request.model_copy(update={"idempotency_key": "deactivate-retry"}),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+
+        self.assertEqual(first.status, "withdrawn")
+        self.assertEqual(second.status, "withdrawn")
+        self.assertEqual(
+            len(
+                list_audit_events(
+                    ACCOUNT_ID,
+                    action="pilot.enrollment_deactivated",
+                    object_type="pilot_enrollment",
+                )
+            ),
+            1,
+        )
+
+    def test_expiry_transition_is_idempotent_and_audited_once(self) -> None:
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=_ready_readiness(),
+        ):
+            enrollment = activate_pilot_enrollment(
+                ACCOUNT_ID,
+                _request(),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+
+        expiration_time = enrollment.expires_at + timedelta(seconds=1)
+        first = expire_pilot_enrollment(
+            ACCOUNT_ID,
+            enrollment.id,
+            now=expiration_time,
+            store=self.store,
+        )
+        second = expire_pilot_enrollment(
+            ACCOUNT_ID,
+            enrollment.id,
+            now=expiration_time + timedelta(seconds=1),
+            store=self.store,
+        )
+
+        self.assertEqual(first.status, "expired")
+        self.assertEqual(second.status, "expired")
+        self.assertEqual(
+            len(
+                list_audit_events(
+                    ACCOUNT_ID,
+                    action="pilot.enrollment_expired",
+                    object_type="pilot_enrollment",
+                )
+            ),
+            1,
+        )
+
+    def test_renewal_requires_fresh_evidence_and_duplicate_is_idempotent(self) -> None:
+        readiness = _ready_readiness()
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=readiness,
+        ) as readiness_reader:
+            enrollment = activate_pilot_enrollment(
+                ACCOUNT_ID,
+                _request(),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+            request = PilotEnrollmentRenewRequest(
+                confirmed=True,
+                expires_at=datetime.now(UTC) + timedelta(days=8),
+                capital_limit_usd=4_000,
+                max_strategy_allocation_pct=7,
+                max_drawdown_pct=18,
+                idempotency_key="renew-1",
+            )
+            first = renew_pilot_enrollment(
+                ACCOUNT_ID,
+                enrollment.id,
+                request,
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+            second = renew_pilot_enrollment(
+                ACCOUNT_ID,
+                enrollment.id,
+                request,
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+
+        self.assertEqual(first.status, "active")
+        self.assertEqual(first.last_transition, "renewed")
+        self.assertEqual(second.id, first.id)
+        self.assertEqual(second.expires_at, first.expires_at)
+        self.assertEqual(readiness_reader.call_count, 2)
+        self.assertEqual(
+            len(
+                list_audit_events(
+                    ACCOUNT_ID,
+                    action="pilot.enrollment_renewed",
+                    object_type="pilot_enrollment",
+                )
+            ),
+            1,
+        )
 
 
 if __name__ == "__main__":

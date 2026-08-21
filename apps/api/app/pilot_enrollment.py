@@ -13,6 +13,8 @@ from app.config import settings
 from app.release_gates import _readiness_fingerprint, get_release_gate_readiness
 from app.schemas import (
     PilotEnrollmentActivateRequest,
+    PilotEnrollmentDeactivateRequest,
+    PilotEnrollmentRenewRequest,
     PilotEnrollmentResponse,
     ReleaseGateReadinessResponse,
 )
@@ -37,6 +39,8 @@ class PilotEnrollmentRepository(Protocol):
     ) -> list[PilotEnrollmentResponse]: ...
 
     def create(self, enrollment: PilotEnrollmentResponse) -> None: ...
+
+    def update(self, enrollment: PilotEnrollmentResponse) -> None: ...
 
 
 class MemoryPilotEnrollmentStore:
@@ -86,6 +90,14 @@ class MemoryPilotEnrollmentStore:
 
     def create(self, enrollment: PilotEnrollmentResponse) -> None:
         self._enrollments.setdefault(enrollment.id, enrollment)
+
+    def update(self, enrollment: PilotEnrollmentResponse) -> None:
+        current = self._enrollments.get(enrollment.id)
+        if current is None or (
+            current.platform_account_id != enrollment.platform_account_id
+        ):
+            return
+        self._enrollments[enrollment.id] = enrollment
 
     def clear(self) -> None:
         self._enrollments.clear()
@@ -173,6 +185,8 @@ class PostgresPilotEnrollmentStore:
                       status,
                       blocker_reason_codes,
                       idempotency_key,
+                      last_transition,
+                      last_transition_idempotency_key,
                       payload,
                       created_at,
                       updated_at
@@ -192,11 +206,41 @@ class PostgresPilotEnrollmentStore:
                       %(status)s,
                       %(blocker_reason_codes)s,
                       %(idempotency_key)s,
+                      %(last_transition)s,
+                      %(last_transition_idempotency_key)s,
                       %(payload)s,
                       %(created_at)s,
                       %(updated_at)s
                     )
                     on conflict (platform_account_id, idempotency_key) do nothing
+                    """,
+                    _row(enrollment),
+                )
+
+    def update(self, enrollment: PilotEnrollmentResponse) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update pilot_enrollments
+                    set connected_financial_account_ids =
+                            %(connected_financial_account_ids)s,
+                        strategy_version_ids = %(strategy_version_ids)s,
+                        started_at = %(started_at)s,
+                        expires_at = %(expires_at)s,
+                        capital_limit_usd = %(capital_limit_usd)s,
+                        max_strategy_allocation_pct = %(max_strategy_allocation_pct)s,
+                        max_drawdown_pct = %(max_drawdown_pct)s,
+                        approval_fingerprint = %(approval_fingerprint)s,
+                        activated_by = %(activated_by)s,
+                        status = %(status)s,
+                        blocker_reason_codes = %(blocker_reason_codes)s,
+                        last_transition = %(last_transition)s,
+                        last_transition_idempotency_key =
+                            %(last_transition_idempotency_key)s,
+                        payload = %(payload)s,
+                        updated_at = %(updated_at)s
+                    where platform_account_id = %(platform_account_id)s and id = %(id)s
                     """,
                     _row(enrollment),
                 )
@@ -257,6 +301,8 @@ def _row(enrollment: PilotEnrollmentResponse) -> dict[str, object]:
         "status": enrollment.status,
         "blocker_reason_codes": Jsonb(enrollment.blocker_reason_codes),
         "idempotency_key": enrollment.idempotency_key,
+        "last_transition": enrollment.last_transition,
+        "last_transition_idempotency_key": enrollment.last_transition_idempotency_key,
         "payload": Jsonb(payload),
         "created_at": enrollment.created_at,
         "updated_at": enrollment.updated_at,
@@ -400,6 +446,8 @@ def activate_pilot_enrollment(
         activated_by=actor_user_id,
         status="active",
         idempotency_key=request.idempotency_key,
+        last_transition="activated",
+        last_transition_idempotency_key=request.idempotency_key,
         created_at=now,
         updated_at=now,
     )
@@ -428,23 +476,246 @@ def activate_pilot_enrollment(
     return persisted
 
 
+def _not_found(enrollment_id: str) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="PILOT_ENROLLMENT_NOT_FOUND",
+    )
+
+
+def expire_pilot_enrollment(
+    platform_account_id: str,
+    enrollment_id: str,
+    *,
+    now: datetime | None = None,
+    store: PilotEnrollmentRepository | None = None,
+    audit_store: AuditEventRepository | None = None,
+) -> PilotEnrollmentResponse:
+    active_store = store or default_pilot_enrollment_store()
+    enrollment = active_store.get_by_id(platform_account_id, enrollment_id)
+    if enrollment is None:
+        raise _not_found(enrollment_id)
+    current_time = now or _now()
+    if enrollment.status != "active" or enrollment.expires_at > current_time:
+        return enrollment
+
+    expired = enrollment.model_copy(
+        update={
+            "status": "expired",
+            "blocker_reason_codes": sorted(
+                set(enrollment.blocker_reason_codes)
+                | {"PILOT_ENROLLMENT_EXPIRED"}
+            ),
+            "last_transition": "expired",
+            "last_transition_idempotency_key": (
+                f"expiry:{enrollment.expires_at.isoformat()}"
+            ),
+            "updated_at": current_time,
+        }
+    )
+    active_store.update(expired)
+    persisted = active_store.get_by_id(platform_account_id, enrollment_id)
+    if persisted is None:
+        raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        actor_type="system",
+        actor_id="stakes-api",
+        action="pilot.enrollment_expired",
+        object_type="pilot_enrollment",
+        object_id=enrollment.id,
+        reason_codes=["PILOT_ENROLLMENT_EXPIRED"],
+        reason="Pilot enrollment expired at its configured expiry time.",
+        evidence_fingerprint=enrollment.approval_fingerprint,
+        occurred_at=current_time.isoformat().replace("+00:00", "Z"),
+        store=audit_store,
+    )
+    return persisted
+
+
+def deactivate_pilot_enrollment(
+    platform_account_id: str,
+    enrollment_id: str,
+    request: PilotEnrollmentDeactivateRequest,
+    *,
+    actor_user_id: str,
+    store: PilotEnrollmentRepository | None = None,
+    audit_store: AuditEventRepository | None = None,
+) -> PilotEnrollmentResponse:
+    active_store = store or default_pilot_enrollment_store()
+    enrollment = active_store.get_by_id(platform_account_id, enrollment_id)
+    if enrollment is None:
+        raise _not_found(enrollment_id)
+    if enrollment.status in {"withdrawn", "expired", "blocked"}:
+        return enrollment
+    if enrollment.status != "active":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_blocked_detail(
+                "PILOT_ENROLLMENT_NOT_ACTIVE",
+                ["PILOT_ENROLLMENT_NOT_ACTIVE"],
+            ),
+        )
+    if enrollment.expires_at <= _now():
+        return expire_pilot_enrollment(
+            platform_account_id,
+            enrollment_id,
+            store=active_store,
+            audit_store=audit_store,
+        )
+
+    now = _now()
+    withdrawn = enrollment.model_copy(
+        update={
+            "status": "withdrawn",
+            "blocker_reason_codes": sorted(
+                set(enrollment.blocker_reason_codes)
+                | {"PILOT_ENROLLMENT_WITHDRAWN"}
+            ),
+            "last_transition": "deactivated",
+            "last_transition_idempotency_key": request.idempotency_key,
+            "updated_at": now,
+        }
+    )
+    active_store.update(withdrawn)
+    persisted = active_store.get_by_id(platform_account_id, enrollment_id)
+    if persisted is None:
+        raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        actor_type="user",
+        actor_id=actor_user_id,
+        action="pilot.enrollment_deactivated",
+        object_type="pilot_enrollment",
+        object_id=enrollment.id,
+        reason_codes=["PILOT_ENROLLMENT_WITHDRAWN"],
+        reason="Pilot enrollment was explicitly deactivated by an administrator.",
+        evidence_fingerprint=enrollment.approval_fingerprint,
+        occurred_at=now.isoformat().replace("+00:00", "Z"),
+        store=audit_store,
+    )
+    return persisted
+
+
+def renew_pilot_enrollment(
+    platform_account_id: str,
+    enrollment_id: str,
+    request: PilotEnrollmentRenewRequest,
+    *,
+    actor_user_id: str,
+    store: PilotEnrollmentRepository | None = None,
+    audit_store: AuditEventRepository | None = None,
+) -> PilotEnrollmentResponse:
+    active_store = store or default_pilot_enrollment_store()
+    enrollment = active_store.get_by_id(platform_account_id, enrollment_id)
+    if enrollment is None:
+        raise _not_found(enrollment_id)
+    if (
+        enrollment.status == "active"
+        and enrollment.last_transition == "renewed"
+        and enrollment.last_transition_idempotency_key == request.idempotency_key
+    ):
+        return enrollment
+    if enrollment.status == "active" and enrollment.expires_at <= _now():
+        enrollment = expire_pilot_enrollment(
+            platform_account_id,
+            enrollment_id,
+            store=active_store,
+            audit_store=audit_store,
+        )
+    if enrollment.status not in {"active", "expired"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_blocked_detail(
+                "PILOT_ENROLLMENT_NOT_RENEWABLE",
+                ["PILOT_ENROLLMENT_NOT_RENEWABLE"],
+            ),
+        )
+
+    readiness = get_release_gate_readiness(platform_account_id)
+    approval_fingerprint = _validate_activation(
+        PilotEnrollmentActivateRequest(
+            confirmed=True,
+            connected_financial_account_ids=(
+                enrollment.connected_financial_account_ids
+            ),
+            strategy_version_ids=enrollment.strategy_version_ids,
+            expires_at=request.expires_at,
+            capital_limit_usd=request.capital_limit_usd,
+            max_strategy_allocation_pct=request.max_strategy_allocation_pct,
+            max_drawdown_pct=request.max_drawdown_pct,
+            idempotency_key=request.idempotency_key,
+        ),
+        readiness,
+    )
+    now = _now()
+    renewed = enrollment.model_copy(
+        update={
+            "started_at": now,
+            "expires_at": request.expires_at,
+            "capital_limit_usd": request.capital_limit_usd,
+            "max_strategy_allocation_pct": request.max_strategy_allocation_pct,
+            "max_drawdown_pct": request.max_drawdown_pct,
+            "approval_fingerprint": approval_fingerprint,
+            "status": "active",
+            "blocker_reason_codes": [],
+            "last_transition": "renewed",
+            "last_transition_idempotency_key": request.idempotency_key,
+            "updated_at": now,
+        }
+    )
+    active_store.update(renewed)
+    persisted = active_store.get_by_id(platform_account_id, enrollment_id)
+    if persisted is None:
+        raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        actor_type="user",
+        actor_id=actor_user_id,
+        action="pilot.enrollment_renewed",
+        object_type="pilot_enrollment",
+        object_id=enrollment.id,
+        reason_codes=["PILOT_ENROLLMENT_RENEWED"],
+        reason="Pilot enrollment renewed from fresh approved release evidence.",
+        evidence_fingerprint=approval_fingerprint,
+        occurred_at=now.isoformat().replace("+00:00", "Z"),
+        store=audit_store,
+    )
+    return persisted
+
+
 def list_pilot_enrollments(
     platform_account_id: str,
 ) -> list[PilotEnrollmentResponse]:
-    return default_pilot_enrollment_store().list_for_account(platform_account_id)
+    store = default_pilot_enrollment_store()
+    enrollments = store.list_for_account(platform_account_id)
+    return [
+        expire_pilot_enrollment(
+            platform_account_id,
+            enrollment.id,
+            store=store,
+        )
+        if enrollment.status == "active" and enrollment.expires_at <= _now()
+        else enrollment
+        for enrollment in enrollments
+    ]
 
 
 def get_pilot_enrollment(
     platform_account_id: str,
     enrollment_id: str,
 ) -> PilotEnrollmentResponse:
-    enrollment = default_pilot_enrollment_store().get_by_id(
+    store = default_pilot_enrollment_store()
+    enrollment = store.get_by_id(
         platform_account_id,
         enrollment_id,
     )
     if enrollment is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="PILOT_ENROLLMENT_NOT_FOUND",
+        raise _not_found(enrollment_id)
+    if enrollment.status == "active" and enrollment.expires_at <= _now():
+        return expire_pilot_enrollment(
+            platform_account_id,
+            enrollment_id,
+            store=store,
         )
     return enrollment

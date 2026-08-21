@@ -2251,6 +2251,9 @@ class AuditEventResponse(BaseModel):
         "risk.override_created",
         "release.gate_signed_off",
         "pilot.enrollment_activated",
+        "pilot.enrollment_deactivated",
+        "pilot.enrollment_expired",
+        "pilot.enrollment_renewed",
     ]
     object_type: Literal[
         "strategy",
@@ -2800,6 +2803,12 @@ PilotEnrollmentStatus = Literal[
     "withdrawn",
     "blocked",
 ]
+PilotEnrollmentTransition = Literal[
+    "activated",
+    "deactivated",
+    "expired",
+    "renewed",
+]
 
 
 class ReleaseGateCapitalLimitResponse(BaseModel):
@@ -2883,6 +2892,8 @@ class PilotEnrollmentResponse(BaseModel):
     status: PilotEnrollmentStatus
     blocker_reason_codes: list[str] = Field(default_factory=list)
     idempotency_key: str = Field(min_length=1)
+    last_transition: PilotEnrollmentTransition | None = None
+    last_transition_idempotency_key: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -2912,6 +2923,45 @@ class PilotEnrollmentActivateRequest(BaseModel):
             if len(set(value)) != len(value):
                 raise ValueError("scope identifiers must be unique")
             return value
+        if not value.strip():
+            raise ValueError("idempotency_key must contain non-whitespace characters")
+        return value
+
+    @field_validator("expires_at")
+    @classmethod
+    def expiry_must_be_timezone_aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("expires_at must include a timezone")
+        return value.astimezone(UTC)
+
+
+class PilotEnrollmentDeactivateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirmed: Literal[True]
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def idempotency_key_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("idempotency_key must contain non-whitespace characters")
+        return value
+
+
+class PilotEnrollmentRenewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirmed: Literal[True]
+    expires_at: datetime
+    capital_limit_usd: float = Field(gt=0)
+    max_strategy_allocation_pct: float = Field(ge=0, le=10)
+    max_drawdown_pct: float = Field(ge=0, le=30)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def idempotency_key_must_not_be_blank(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("idempotency_key must contain non-whitespace characters")
         return value

@@ -3176,6 +3176,10 @@ export const PilotEnrollmentSchema = z.object({
   status: PilotEnrollmentStatusSchema,
   blockerReasonCodes: z.array(z.string()),
   idempotencyKey: z.string().min(1),
+  lastTransition: z
+    .enum(["activated", "deactivated", "expired", "renewed"])
+    .nullable(),
+  lastTransitionIdempotencyKey: z.string().min(1).nullable(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });
@@ -3193,6 +3197,26 @@ export const PilotEnrollmentActivateRequestSchema = z.object({
 });
 export type PilotEnrollmentActivateRequest = z.infer<
   typeof PilotEnrollmentActivateRequestSchema
+>;
+
+export const PilotEnrollmentDeactivateRequestSchema = z.object({
+  confirmed: z.literal(true),
+  idempotencyKey: z.string().trim().min(1).max(128),
+});
+export type PilotEnrollmentDeactivateRequest = z.infer<
+  typeof PilotEnrollmentDeactivateRequestSchema
+>;
+
+export const PilotEnrollmentRenewRequestSchema = z.object({
+  confirmed: z.literal(true),
+  expiresAt: z.string().datetime(),
+  capitalLimitUsd: z.number().positive(),
+  maxStrategyAllocationPct: z.number().min(0).max(10),
+  maxDrawdownPct: z.number().min(0).max(30),
+  idempotencyKey: z.string().trim().min(1).max(128),
+});
+export type PilotEnrollmentRenewRequest = z.infer<
+  typeof PilotEnrollmentRenewRequestSchema
 >;
 
 export const AuditEventActionSchema = z.enum([
@@ -3231,6 +3255,9 @@ export const AuditEventActionSchema = z.enum([
   "risk.override_created",
   "release.gate_signed_off",
   "pilot.enrollment_activated",
+  "pilot.enrollment_deactivated",
+  "pilot.enrollment_expired",
+  "pilot.enrollment_renewed",
 ]);
 export type AuditEventAction = z.infer<typeof AuditEventActionSchema>;
 

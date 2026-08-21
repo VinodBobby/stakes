@@ -90,8 +90,11 @@ from app.paper_orders import (
 from app.performance import get_performance_attribution
 from app.pilot_enrollment import (
     activate_pilot_enrollment,
+    deactivate_pilot_enrollment,
+    expire_pilot_enrollment,
     get_pilot_enrollment,
     list_pilot_enrollments,
+    renew_pilot_enrollment,
 )
 from app.portfolio import (
     build_alpaca_portfolio_gateway,
@@ -193,6 +196,8 @@ from app.schemas import (
     PaperOrderResponse,
     PerformanceAttributionResponse,
     PilotEnrollmentActivateRequest,
+    PilotEnrollmentDeactivateRequest,
+    PilotEnrollmentRenewRequest,
     PilotEnrollmentResponse,
     PlatformAccountResponse,
     PortfolioSnapshotResponse,
@@ -1752,6 +1757,54 @@ def activate_pilot_enrollment_route(
     )
 
 
+@app.post(
+    "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/deactivate",
+    response_model=PilotEnrollmentResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def deactivate_pilot_enrollment_route(
+    platform_account_id: str,
+    enrollment_id: str,
+    request: PilotEnrollmentDeactivateRequest,
+) -> PilotEnrollmentResponse:
+    return deactivate_pilot_enrollment(
+        platform_account_id,
+        enrollment_id,
+        request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/expire",
+    response_model=PilotEnrollmentResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def expire_pilot_enrollment_route(
+    platform_account_id: str,
+    enrollment_id: str,
+) -> PilotEnrollmentResponse:
+    return expire_pilot_enrollment(platform_account_id, enrollment_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/renew",
+    response_model=PilotEnrollmentResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def renew_pilot_enrollment_route(
+    platform_account_id: str,
+    enrollment_id: str,
+    request: PilotEnrollmentRenewRequest,
+) -> PilotEnrollmentResponse:
+    return renew_pilot_enrollment(
+        platform_account_id,
+        enrollment_id,
+        request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
 @app.get(
     "/accounts/{platform_account_id}/backtests/{backtest_id}",
     response_model=BacktestResultResponse,
@@ -2203,6 +2256,10 @@ def audit_events(
         "prediction_market.watchlist_research_updated",
         "risk.override_created",
         "release.gate_signed_off",
+        "pilot.enrollment_activated",
+        "pilot.enrollment_deactivated",
+        "pilot.enrollment_expired",
+        "pilot.enrollment_renewed",
     ]
     | None = None,
     object_type: Literal[

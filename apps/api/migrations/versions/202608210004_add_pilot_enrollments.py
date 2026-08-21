@@ -51,6 +51,12 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("idempotency_key", sa.String(length=128), nullable=False),
+        sa.Column("last_transition", sa.String(length=16), nullable=True),
+        sa.Column(
+            "last_transition_idempotency_key",
+            sa.String(length=128),
+            nullable=True,
+        ),
         sa.Column(
             "payload",
             postgresql.JSONB(astext_type=sa.Text()),
@@ -89,6 +95,10 @@ def upgrade() -> None:
         sa.CheckConstraint(
             "max_drawdown_pct >= 0 and max_drawdown_pct <= 30",
             name="pilot_enrollments_drawdown_limit_check",
+        ),
+        sa.CheckConstraint(
+            "last_transition in ('activated', 'deactivated', 'expired', 'renewed')",
+            name="pilot_enrollments_transition_check",
         ),
     )
     op.create_index(
