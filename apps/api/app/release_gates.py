@@ -102,8 +102,10 @@ def _current_risk_reason_codes(
                     reasons.append("CURRENT_STRATEGY_RISK_CHECK_INCOMPLETE")
                     continue
                 check = matching_checks[0]
-                if check.status == "blocked":
-                    reasons.extend(check.reason_codes)
+                if check.status != "passed":
+                    reasons.extend(
+                        check.reason_codes or ["CURRENT_STRATEGY_RISK_CHECK_BLOCKED"]
+                    )
                 if check.override_id is not None:
                     reasons.append("RISK_OVERRIDE_ACTIVE")
 

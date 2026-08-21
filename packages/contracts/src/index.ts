@@ -2904,13 +2904,23 @@ export const PaperOrderReplaceRequestSchema = z.object({
 });
 export type PaperOrderReplaceRequest = z.infer<typeof PaperOrderReplaceRequestSchema>;
 
-export const EmergencyStopRequestSchema = z.object({
-  armed: z.boolean(),
-  reason: z.string().min(1).max(500),
-  confirmed: z.literal(true),
-  testRunId: z.string().min(1).max(128).optional(),
-  testEvidenceConfirmed: z.literal(true).optional(),
-});
+export const EmergencyStopRequestSchema = z
+  .object({
+    armed: z.boolean(),
+    reason: z.string().min(1).max(500),
+    confirmed: z.literal(true),
+    testRunId: z.string().min(1).max(128).optional(),
+    testEvidenceConfirmed: z.literal(true).optional(),
+  })
+  .refine(
+    ({ testRunId, testEvidenceConfirmed }) =>
+      (testRunId === undefined) === (testEvidenceConfirmed === undefined),
+    {
+      message:
+        "testRunId and testEvidenceConfirmed must be provided together",
+      path: ["testRunId"],
+    },
+  );
 export type EmergencyStopRequest = z.infer<typeof EmergencyStopRequestSchema>;
 
 export const ExecutionReconciliationOrderSchema = z.object({

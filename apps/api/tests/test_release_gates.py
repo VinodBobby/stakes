@@ -182,6 +182,47 @@ class ReleaseGateTests(unittest.TestCase):
 
         self.assertIn("CURRENT_STRATEGY_RISK_CHECK_INCOMPLETE", reasons)
 
+    def test_blocked_current_risk_evidence_without_reason_codes_fails_closed(
+        self,
+    ) -> None:
+        checks = [
+            RiskCheckResponse(
+                id="risk-allocation",
+                platform_account_id=ACCOUNT_ID,
+                scope="account",
+                gate="strategy_allocation",
+                status="passed",
+                object_type="automation_deployment",
+                object_id="deployment-1",
+                reason_codes=[],
+                evaluated_at="2026-08-20T15:00:00Z",
+                strategy_id="strategy-1",
+                connected_financial_account_id="account-1",
+            ),
+            RiskCheckResponse(
+                id="risk-drawdown",
+                platform_account_id=ACCOUNT_ID,
+                scope="account",
+                gate="strategy_drawdown",
+                status="blocked",
+                object_type="automation_deployment",
+                object_id="deployment-1",
+                reason_codes=[],
+                evaluated_at="2026-08-20T15:00:00Z",
+                strategy_id="strategy-1",
+                connected_financial_account_id="account-1",
+            ),
+        ]
+
+        reasons = _current_risk_reason_codes(
+            strategy_ids={"strategy-1"},
+            account_ids={"account-1"},
+            checks=checks,
+            errors=[],
+        )
+
+        self.assertIn("CURRENT_STRATEGY_RISK_CHECK_BLOCKED", reasons)
+
     def test_rollback_test_evidence_requires_correlated_run_id(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
         for armed, reason in (
