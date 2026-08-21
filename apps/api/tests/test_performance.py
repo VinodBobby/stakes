@@ -28,6 +28,7 @@ def _snapshot(
     baseline_equity: float | None,
     cash_flows: float | None = None,
     fees: float | None = None,
+    other_adjustments: float | None = None,
     positions: list[PortfolioPosition] | None = None,
 ) -> PortfolioSnapshotResponse:
     return build_portfolio_snapshot(
@@ -46,6 +47,7 @@ def _snapshot(
         period_start="2026-08-19T14:00:00Z" if baseline_equity else None,
         period_cash_flows=cash_flows,
         period_fees=fees,
+        period_other_adjustments=other_adjustments,
     )
 
 
@@ -94,6 +96,7 @@ class PerformanceAttributionTests(unittest.TestCase):
             baseline_equity=71.5,
             cash_flows=2,
             fees=1.5,
+            other_adjustments=0,
         )
         snapshots.upsert(
             current,
@@ -149,11 +152,13 @@ class PerformanceAttributionTests(unittest.TestCase):
         self.assertEqual(result.account_attributions[0].net_pnl, 26.5)
         self.assertEqual(result.strategy_attributions[0].realized_pnl, 20)
         self.assertEqual(result.strategy_attributions[0].unrealized_pnl, 10)
-        self.assertIsNone(result.other_adjustments)
+        self.assertEqual(result.other_adjustments, 0)
         self.assertIsNone(result.position_attributions[0].net_pnl)
         self.assertIsNone(result.position_attributions[0].net_pnl_pct)
         self.assertIn("CASH_FLOW_ALLOCATION_UNAVAILABLE", result.limitations)
-        self.assertIn("OTHER_ADJUSTMENTS_NOT_REPORTED", result.limitations)
+        self.assertIn("OTHER_ADJUSTMENTS_ALLOCATION_UNAVAILABLE", result.limitations)
+        self.assertIsNone(result.strategy_attributions[0].fees)
+        self.assertIn("FEES_ALLOCATION_UNAVAILABLE", result.limitations)
         self.assertEqual(
             result.source_data[-1].evaluated_period_start,
             "2026-08-19T14:00:00Z",
@@ -451,6 +456,48 @@ class PerformanceAttributionTests(unittest.TestCase):
         self.assertEqual(strategy.unrealized_pnl, 10)
         self.assertIn("historical-buy", strategy.source_ids)
         self.assertIn("ps-", strategy.source_ids[0])
+
+    def test_blocks_strategy_unrealized_pnl_on_cost_basis_mismatch(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=90,
+            cash_flows=0,
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "cost-basis-mismatch").model_copy(
+                update={
+                    "submitted_at": "2026-08-18T14:00:00Z",
+                    "reconciled_at": "2026-08-18T14:01:00Z",
+                    "fees": 0,
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=1,
+                        average_fill_price=40,
+                        filled_at="2026-08-18T14:01:00Z",
+                    ),
+                }
+            )
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        strategy = result.strategy_attributions[0]
+        self.assertIsNone(strategy.unrealized_pnl)
+        self.assertIn("STRATEGY_COST_BASIS_MISMATCH", strategy.limitations)
+        self.assertIn("STRATEGY_POSITION_MAPPING_UNAVAILABLE", strategy.limitations)
 
     def test_missing_fill_time_marks_financial_components_unavailable(self) -> None:
         snapshots = MemoryPortfolioSnapshotStore()

@@ -307,13 +307,26 @@ def _net_pnl(
     unrealized: float | None,
     cash_flows: float | None,
     fees: float | None,
+    other_adjustments: float | None,
     baseline_equity: float | None,
 ) -> tuple[float | None, float | None]:
-    if any(value is None for value in (realized, unrealized, cash_flows, fees)):
+    if any(
+        value is None
+        for value in (
+            realized,
+            unrealized,
+            cash_flows,
+            fees,
+            other_adjustments,
+        )
+    ):
         return None, None
     # Cash flows are signed external account movements. Deposits increase
     # equity but are excluded from investment return; withdrawals are negative.
-    net = round(realized + unrealized - cash_flows - fees, 2)
+    net = round(
+        realized + unrealized - cash_flows - fees + other_adjustments,
+        2,
+    )
     return net, round(net / baseline_equity * 100, 2) if baseline_equity else None
 
 
@@ -452,7 +465,6 @@ def _account_rows(
             account_limitations.append("ORDER_PERIOD_FILTER_UNAVAILABLE")
         if account_id in ledger.incomplete_accounts:
             account_limitations.append("ORDER_FILL_TIME_UNAVAILABLE")
-        account_limitations.append("OTHER_ADJUSTMENTS_NOT_REPORTED")
 
         baseline_equity: float | None = None
         observed_equity_change = snapshot.performance.period_change
@@ -565,12 +577,13 @@ def _account_rows(
                 fees = None
                 fee_limitations = ["FEES_ALLOCATION_UNAVAILABLE"]
             position_limitations.extend(fee_limitations)
-            position_limitations.append("OTHER_ADJUSTMENTS_NOT_REPORTED")
+            position_limitations.append("OTHER_ADJUSTMENTS_ALLOCATION_UNAVAILABLE")
             position_net, position_net_pct = _net_pnl(
                 realized=realized,
                 unrealized=unrealized_pnl,
                 cash_flows=cash_flows,
                 fees=fees,
+                other_adjustments=None,
                 baseline_equity=(
                     holding.market_value - unrealized_pnl
                     if unrealized_pnl is not None
@@ -661,7 +674,7 @@ def _account_rows(
                 fees = None
                 fee_limitations = ["FEES_ALLOCATION_UNAVAILABLE"]
             position_limitations.extend(fee_limitations)
-            position_limitations.append("OTHER_ADJUSTMENTS_NOT_REPORTED")
+            position_limitations.append("OTHER_ADJUSTMENTS_ALLOCATION_UNAVAILABLE")
             open_lots = ledger.open_lots.get((account_id, symbol), [])
             unrealized = 0.0
             if open_lots:
@@ -672,6 +685,7 @@ def _account_rows(
                 unrealized=unrealized,
                 cash_flows=cash_flows,
                 fees=fees,
+                other_adjustments=None,
                 baseline_equity=None,
             )
             position_status = _worse_status(
@@ -744,6 +758,9 @@ def _account_rows(
         cash_flows = snapshot.performance.cash_flows
         if cash_flows is None:
             account_limitations.append("CASH_FLOW_LEDGER_NOT_AVAILABLE")
+        other_adjustments = snapshot.performance.other_adjustments
+        if other_adjustments is None:
+            account_limitations.append("OTHER_ADJUSTMENTS_NOT_REPORTED")
         fees, fee_limitations = _fees_for_orders(account_orders, snapshot)
         account_limitations.extend(fee_limitations)
         net_pnl, net_pnl_pct = _net_pnl(
@@ -751,6 +768,7 @@ def _account_rows(
             unrealized=account_unrealized,
             cash_flows=cash_flows,
             fees=fees,
+            other_adjustments=other_adjustments,
             baseline_equity=baseline_equity,
         )
         if net_pnl is None:
@@ -775,7 +793,7 @@ def _account_rows(
                 unrealized_pnl=account_unrealized,
                 cash_flows=cash_flows,
                 fees=fees,
-                other_adjustments=None,
+                other_adjustments=other_adjustments,
                 net_pnl=net_pnl,
                 net_pnl_pct=net_pnl_pct,
                 observed_equity_change=observed_equity_change,
@@ -862,7 +880,7 @@ def _strategy_rows(
             strategy_limitations.append("PERIOD_ALIGNMENT_UNAVAILABLE")
         if strategy_id in ledger.incomplete_strategies:
             strategy_limitations.append("ORDER_FILL_TIME_UNAVAILABLE")
-        strategy_limitations.append("OTHER_ADJUSTMENTS_NOT_REPORTED")
+        strategy_limitations.append("OTHER_ADJUSTMENTS_ALLOCATION_UNAVAILABLE")
         realized = (
             round(ledger.realized_by_strategy.get(strategy_id, 0.0), 2)
             if period_available
@@ -900,6 +918,22 @@ def _strategy_rows(
             ):
                 mapping_known = False
                 continue
+            holding_cost_basis = (
+                holding.quantity * holding.average_entry_price
+                if holding.average_entry_price is not None
+                and holding.average_entry_price > 0
+                else None
+            )
+            lot_cost_basis = sum(
+                lot.quantity * lot.price for lot in all_symbol_lots
+            )
+            if (
+                holding_cost_basis is None
+                or abs(lot_cost_basis - holding_cost_basis) > 0.01
+            ):
+                mapping_known = False
+                strategy_limitations.append("STRATEGY_COST_BASIS_MISMATCH")
+                continue
             current_price = (
                 holding.market_value / holding.quantity
                 if holding.quantity
@@ -921,7 +955,15 @@ def _strategy_rows(
         filled_strategy_orders = [
             order for order in strategy_orders if _is_reconciled_fill(order)
         ]
-        if not filled_strategy_orders or any(
+        has_account_snapshot_fees = any(
+            latest_by_account[account_id][0].performance.fees is not None
+            for account_id in account_ids
+            if account_id in latest_by_account
+        )
+        if has_account_snapshot_fees:
+            fees = None
+            strategy_limitations.append("FEES_ALLOCATION_UNAVAILABLE")
+        elif not filled_strategy_orders or any(
             order.fees is None for order in filled_strategy_orders
         ):
             fees = None
@@ -942,6 +984,7 @@ def _strategy_rows(
         else:
             cash_flows = None
             strategy_limitations.append("CASH_FLOW_LEDGER_NOT_AVAILABLE")
+        other_adjustments = None
         if not strategy_period_aligned:
             cash_flows = None
             if "PERIOD_ALIGNMENT_UNAVAILABLE" not in strategy_limitations:
@@ -962,6 +1005,7 @@ def _strategy_rows(
             unrealized=(unrealized_value if strategy_period_aligned else None),
             cash_flows=cash_flows,
             fees=(fees if strategy_period_aligned else None),
+            other_adjustments=other_adjustments,
             baseline_equity=None,
         )
         if strategy_net is None:
@@ -1011,7 +1055,7 @@ def _strategy_rows(
                 unrealized_pnl=unrealized_value,
                 cash_flows=cash_flows,
                 fees=fees,
-                other_adjustments=None,
+                other_adjustments=other_adjustments,
                 net_pnl=strategy_net,
                 net_pnl_pct=strategy_net_pct,
                 data_status=data_status,
@@ -1207,9 +1251,11 @@ def get_performance_attribution(
         if period_aligned
         else None
     )
-    other_adjustments = None
-    if account_rows:
-        limitations.append("OTHER_ADJUSTMENTS_NOT_REPORTED")
+    other_adjustments = (
+        _sum_component(account_rows, "other_adjustments")
+        if period_aligned
+        else None
+    )
     if net_pnl is None and account_rows:
         limitations.append("NET_PNL_REQUIRES_COMPONENT_LEDGERS")
     baseline_equity = (
