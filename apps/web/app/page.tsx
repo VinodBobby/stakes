@@ -89,6 +89,7 @@ import {
   getTradeDeskOrderSource,
   getTradeDeskSnapshotCoverage,
 } from "../lib/tradeDesk";
+import { formatBenchmarkDelta } from "../lib/backtestPresentation";
 import {
   WorkflowReadinessStepper,
   type WorkflowReadinessStepperItem,
@@ -1571,9 +1572,6 @@ const formatPercent = (value: number) =>
     minimumFractionDigits: 1,
   }).format(value)}%`;
 
-const formatSignedPercent = (value: number) =>
-  `${value > 0 ? "+" : ""}${formatPercent(value)}`;
-
 const formatDate = (value: string) => {
   const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   const dateValue = dateOnlyMatch
@@ -2835,12 +2833,10 @@ function backtestFromApi(backtest: BacktestResult): Backtest {
     assumptions: backtest.assumptions,
     limitations: backtest.limitations,
     failureCases: backtest.failureCases,
-    benchmarkDelta:
-      backtest.status !== "completed"
-        ? "Pending"
-        : backtest.benchmarkDeltaPct == null
-          ? "n/a"
-          : formatSignedPercent(backtest.benchmarkDeltaPct),
+    benchmarkDelta: formatBenchmarkDelta(
+      backtest.status,
+      backtest.benchmarkDeltaPct,
+    ),
     benchmarkReturnPct: backtest.benchmarkReturnPct,
     benchmarkDeltaPct: backtest.benchmarkDeltaPct,
     targetStockAllocationPct: backtest.targetStockAllocationPct,
