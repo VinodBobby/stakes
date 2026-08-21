@@ -1798,6 +1798,12 @@ function getValidationActionHelpText(
   credential: BrokerCredential,
   setup: BrokerIntegrationSetup | undefined,
 ) {
+  if (
+    process.env.NEXT_PUBLIC_LOCAL_API_AUTH_TOKEN &&
+    credential.status === "pending_validation"
+  ) {
+    return "Local paper credentials are stored in memory. Provider validation and balance sync require a configured provider environment.";
+  }
   if (!brokerHasCapability(setup, "credential_validation")) {
     return "This provider does not support automated credential validation yet. The route stays stored until provider validation is enabled.";
   }
@@ -2161,6 +2167,12 @@ function brokerCredentialCanValidate(
   credential: BrokerCredential,
   setup: BrokerIntegrationSetup | undefined,
 ) {
+  if (
+    process.env.NEXT_PUBLIC_LOCAL_API_AUTH_TOKEN &&
+    credential.status === "pending_validation"
+  ) {
+    return false;
+  }
   if (!brokerHasCapability(setup, "credential_validation")) {
     return false;
   }
@@ -2174,6 +2186,12 @@ function getBrokerCredentialValidationActionLabel(
   credential: BrokerCredential,
   setup: BrokerIntegrationSetup | undefined,
 ) {
+  if (
+    process.env.NEXT_PUBLIC_LOCAL_API_AUTH_TOKEN &&
+    credential.status === "pending_validation"
+  ) {
+    return "Unavailable";
+  }
   if (credential.validationStatus === "validated") {
     return "Validated";
   }
@@ -4353,13 +4371,13 @@ export default function Home() {
         },
         sessionToken,
       );
-      accountLoadRequestRef.current += 1;
       setAccountBrokerCredentialsState((currentCredentials) => [
         credential,
         ...currentCredentials.filter(
           (currentCredential) => currentCredential.id !== credential.id,
         ),
       ]);
+      void loadAccountResources(activeAccount.id, sessionToken);
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -4444,13 +4462,13 @@ export default function Home() {
         sessionToken,
       );
       const credentialIds = new Set(credentials.map((credential) => credential.id));
-      accountLoadRequestRef.current += 1;
       setAccountBrokerCredentialsState((currentCredentials) => [
         ...credentials,
         ...currentCredentials.filter(
           (currentCredential) => !credentialIds.has(currentCredential.id),
         ),
       ]);
+      void loadAccountResources(activeAccount.id, sessionToken);
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -4508,13 +4526,13 @@ export default function Home() {
         sessionToken,
       );
       const credentialIds = new Set(credentials.map((credential) => credential.id));
-      accountLoadRequestRef.current += 1;
       setAccountBrokerCredentialsState((currentCredentials) => [
         ...credentials,
         ...currentCredentials.filter(
           (currentCredential) => !credentialIds.has(currentCredential.id),
         ),
       ]);
+      void loadAccountResources(activeAccount.id, sessionToken);
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -4543,13 +4561,13 @@ export default function Home() {
         },
         sessionToken,
       );
-      accountLoadRequestRef.current += 1;
       setAccountBrokerCredentialsState((currentCredentials) => [
         credential,
         ...currentCredentials.filter(
           (currentCredential) => currentCredential.id !== credential.id,
         ),
       ]);
+      void loadAccountResources(activeAccount.id, sessionToken);
     } catch (error) {
       setDataError(
         error instanceof Error

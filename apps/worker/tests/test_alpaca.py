@@ -206,3 +206,67 @@ class AlpacaSettingsTests(unittest.TestCase):
                     end_date="2026-08-04",
                     timeframe="1Hour",
                 )
+
+    def test_provider_gateway_accepts_us_market_holiday_gap(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "STAKES_AUTH_MODE": "supabase",
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
+            },
+            clear=True,
+        ), patch(
+            "app.alpaca._market_data_json",
+            return_value={
+                "bars": {
+                    "AAPL": [
+                        {
+                            "t": "2026-07-02T14:30:00Z",
+                            "o": "190",
+                            "h": "195",
+                            "l": "188",
+                            "c": "193",
+                            "v": 100,
+                        },
+                        {
+                            "t": "2026-07-06T14:30:00Z",
+                            "o": "191",
+                            "h": "196",
+                            "l": "189",
+                            "c": "194",
+                            "v": 110,
+                        },
+                    ]
+                }
+            },
+        ):
+            bars, _metadata = AlpacaMarketDataHistoricalBarsGateway().fetch_bars(
+                symbol="AAPL",
+                start_date="2026-07-02",
+                end_date="2026-07-06",
+            )
+
+        self.assertEqual(len(bars), 2)
+
+    def test_provider_gateway_rejects_endpoint_userinfo(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "STAKES_AUTH_MODE": "supabase",
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
+                "ALPACA_MARKET_DATA_API_URL": (
+                    "https://user:secret@data.alpaca.markets"
+                ),
+            },
+            clear=True,
+        ):
+            with self.assertRaisesRegex(
+                ValueError, "ALPACA_MARKET_DATA_ENDPOINT_INVALID"
+            ):
+                AlpacaMarketDataHistoricalBarsGateway().fetch_bars(
+                    symbol="AAPL",
+                    start_date="2026-08-03",
+                    end_date="2026-08-04",
+                )
