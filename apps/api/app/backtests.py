@@ -861,6 +861,7 @@ _BENCHMARK_DATA_FAILURES = frozenset(
         "BENCHMARK_MARKET_DATA_COVERAGE_INCOMPLETE",
         "BENCHMARK_PRICES_INVALID",
         "BENCHMARK_COVERAGE_INCOMPLETE",
+        "BENCHMARK_EVALUATION_PERIOD_MISMATCH",
     }
 )
 
@@ -1085,6 +1086,11 @@ def run_single_stock_backtest(
         )
     elif any(not math.isfinite(bar.close) or bar.close <= 0 for bar in benchmark_bars):
         benchmark_failure = "BENCHMARK_PRICES_INVALID"
+    elif (
+        benchmark_bars[0].timestamp != bars[0].timestamp
+        or benchmark_bars[-1].timestamp != bars[-1].timestamp
+    ):
+        benchmark_failure = "BENCHMARK_EVALUATION_PERIOD_MISMATCH"
     elif {bar.timestamp for bar in bars} - {
         bar.timestamp for bar in benchmark_bars
     }:
@@ -1185,6 +1191,13 @@ def run_single_stock_backtest(
         failure for failure in (primary_failure, benchmark_failure) if failure
     ]
     status = "failed" if failure_cases else "completed"
+    benchmark_delta_pct = (
+        round(total_return_pct - benchmark_return_pct, 2)
+        if benchmark_return_pct is not None
+        and not primary_failure
+        and not non_positive_equity
+        else None
+    )
     entry_moving_average_days = active_strategy_definition.get(
         "entry_moving_average_days"
     )
@@ -1219,6 +1232,7 @@ def run_single_stock_backtest(
             else -100.0
         ),
         benchmark_return_pct=benchmark_return_pct,
+        benchmark_delta_pct=benchmark_delta_pct,
         max_drawdown_pct=_max_drawdown_pct(portfolio_equity_values),
         turnover_pct=turnover_pct,
         time_in_stock_pct=time_in_stock_pct,

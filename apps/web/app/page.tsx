@@ -377,6 +377,7 @@ type Backtest = {
   failureCases: string[];
   benchmarkDelta: string;
   benchmarkReturnPct?: number | null;
+  benchmarkDeltaPct?: number | null;
   targetStockAllocationPct?: number;
   strategyDefinition?: Record<string, unknown>;
   timeInCash: string;
@@ -1569,6 +1570,9 @@ const formatPercent = (value: number) =>
     maximumFractionDigits: 1,
     minimumFractionDigits: 1,
   }).format(value)}%`;
+
+const formatSignedPercent = (value: number) =>
+  `${value > 0 ? "+" : ""}${formatPercent(value)}`;
 
 const formatDate = (value: string) => {
   const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
@@ -2831,8 +2835,14 @@ function backtestFromApi(backtest: BacktestResult): Backtest {
     assumptions: backtest.assumptions,
     limitations: backtest.limitations,
     failureCases: backtest.failureCases,
-    benchmarkDelta: "n/a",
+    benchmarkDelta:
+      backtest.status !== "completed"
+        ? "Pending"
+        : backtest.benchmarkDeltaPct == null
+          ? "n/a"
+          : formatSignedPercent(backtest.benchmarkDeltaPct),
     benchmarkReturnPct: backtest.benchmarkReturnPct,
+    benchmarkDeltaPct: backtest.benchmarkDeltaPct,
     targetStockAllocationPct: backtest.targetStockAllocationPct,
     strategyDefinition: backtest.strategyDefinition,
     timeInCash: formatPercent(backtest.timeInCashPct),
@@ -10545,6 +10555,7 @@ function BacktestLabScreen({
             <span>Run</span>
             <span>Status</span>
             <span>Total return</span>
+            <span>Benchmark delta</span>
             <span>Drawdown</span>
             <span>Turnover</span>
             <span>Volatility</span>
@@ -10556,6 +10567,7 @@ function BacktestLabScreen({
               <span>{backtest.strategyName}</span>
               <span>{backtest.status}</span>
               <span>{backtest.totalReturn}</span>
+              <span>{backtest.benchmarkDelta}</span>
               <span>{backtest.maxDrawdown}</span>
               <span>{backtest.turnover}</span>
               <span>{backtest.volatility}</span>
@@ -19082,6 +19094,7 @@ function BacktestDetailScreen({
           value={`${formatDate(backtest.startDate)} - ${formatDate(backtest.endDate)}`}
         />
         <Metric label="Total return" value={backtest.totalReturn} />
+        <Metric label="Benchmark delta" value={backtest.benchmarkDelta} />
         <Metric label="Sharpe" value={backtest.sharpe} />
       </div>
 
