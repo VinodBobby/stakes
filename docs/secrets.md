@@ -111,4 +111,6 @@ APCA-API-SECRET-KEY
 
 When paper credentials are configured, the API calls Alpaca paper trading endpoints for account snapshots, positions, asset validation, paper order submission, and order reconciliation. `ALPACA_USE_STATIC_DATA=true` is only for local offline demos and tests; do not enable it in shared or production environments that should show real Alpaca paper account data.
 
+Backtests use the configured Alpaca market-data endpoint with paper credentials and fail closed when credentials, the endpoint, coverage, or normalized OHLCV data is invalid. The backtest evidence records the provider, request range, timeframe, adjustment, source metadata, and content hash needed for replay.
+
 Use `/health/ready` to verify Doppler injection without exposing secret values. The readiness response lists missing secret names, for example `ALPACA_PAPER_API_KEY`, but never returns secret contents.

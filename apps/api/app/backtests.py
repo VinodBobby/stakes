@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from datetime import UTC, date, datetime, timedelta
 from statistics import pstdev
 from typing import Protocol
@@ -13,8 +14,10 @@ from psycopg.types.json import Jsonb
 
 from app.alpaca import (
     AlpacaBarRecord,
+    AlpacaPaperTradingGateway,
     StaticAlpacaAssetGateway,
     StaticAlpacaHistoricalBarsGateway,
+    default_alpaca_historical_bars_gateway,
     validate_tradable_alpaca_asset,
 )
 from app.config import settings
@@ -375,6 +378,7 @@ def _snapshot_bar(bar: AlpacaBarRecord) -> BacktestMarketDataBarResponse:
         high=bar.high,
         low=bar.low,
         close=bar.close,
+        volume=bar.volume,
     )
 
 
@@ -388,6 +392,20 @@ def _snapshot_content_payload(
     end_date: str,
     series: list[BacktestMarketDataSeriesResponse],
 ) -> dict[str, object]:
+    def bar_payload(bar: BacktestMarketDataBarResponse) -> dict[str, object]:
+        payload = bar.model_dump(mode="json")
+        if "volume" not in bar.model_fields_set:
+            payload.pop("volume", None)
+        return payload
+
+    def request_metadata_payload(
+        metadata: AlpacaRequestMetadataResponse,
+    ) -> dict[str, object]:
+        payload = metadata.model_dump(mode="json")
+        if "source" not in metadata.model_fields_set:
+            payload.pop("source", None)
+        return payload
+
     return {
         "adjustment": adjustment,
         "end_date": end_date,
@@ -395,10 +413,11 @@ def _snapshot_content_payload(
         "provider_environment": provider_environment,
         "series": [
             {
-                "bars": [bar.model_dump(mode="json") for bar in sorted(
-                    item.bars, key=lambda bar: bar.timestamp
-                )],
-                "request_metadata": item.request_metadata.model_dump(mode="json"),
+                "bars": [
+                    bar_payload(bar)
+                    for bar in sorted(item.bars, key=lambda bar: bar.timestamp)
+                ],
+                "request_metadata": request_metadata_payload(item.request_metadata),
                 "symbol": item.symbol,
             }
             for item in sorted(series, key=lambda item: item.symbol)
@@ -955,8 +974,10 @@ def run_single_stock_backtest(
     platform_account_id: str,
     request: CreateBacktestRequest,
     *,
-    asset_gateway: StaticAlpacaAssetGateway | None = None,
-    gateway: StaticAlpacaHistoricalBarsGateway | None = None,
+    asset_gateway: StaticAlpacaAssetGateway | AlpacaPaperTradingGateway | None = None,
+    gateway: (
+        StaticAlpacaHistoricalBarsGateway | AlpacaPaperTradingGateway | None
+    ) = None,
     strategy_id: str | None = None,
     strategy_name: str | None = None,
     strategy_definition: dict[str, object] | None = None,
@@ -975,7 +996,7 @@ def run_single_stock_backtest(
         request.benchmark_symbol,
         gateway=asset_gateway,
     ).symbol
-    adapter = gateway or StaticAlpacaHistoricalBarsGateway()
+    adapter = gateway or default_alpaca_historical_bars_gateway()
     bars, request_metadata = adapter.fetch_bars(
         symbol=symbol,
         start_date=request.start_date,
@@ -984,7 +1005,14 @@ def run_single_stock_backtest(
         adjustment=request.adjustment,
     )
     if len(bars) < 2:
-        raise HTTPException(status_code=422, detail="BACKTEST_BARS_INSUFFICIENT")
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                {"code": "BACKTEST_MARKET_DATA_COVERAGE_INCOMPLETE", "symbol": symbol}
+                if request_metadata.source == "provider"
+                else "BACKTEST_BARS_INSUFFICIENT"
+            ),
+        )
     primary_failure = (
         "PRIMARY_PRICES_INVALID" if _primary_prices_are_invalid(bars) else None
     )
@@ -1015,7 +1043,11 @@ def run_single_stock_backtest(
     )
     benchmark_failure: str | None = None
     if len(benchmark_bars) < 2:
-        benchmark_failure = "BENCHMARK_BARS_INSUFFICIENT"
+        benchmark_failure = (
+            "BENCHMARK_MARKET_DATA_COVERAGE_INCOMPLETE"
+            if benchmark_metadata.source == "provider"
+            else "BENCHMARK_BARS_INSUFFICIENT"
+        )
     elif any(not math.isfinite(bar.close) or bar.close <= 0 for bar in benchmark_bars):
         benchmark_failure = "BENCHMARK_PRICES_INVALID"
     elif {bar.timestamp for bar in bars} - {
@@ -1186,16 +1218,30 @@ def run_single_stock_backtest(
             f"Fees applied at {request.fees_pct:g}% per 100% turnover",
             f"Slippage applied at {request.slippage_pct:g}% per 100% turnover",
         ],
-        limitations=[
-            "The static adapter uses deterministic fixture bars for local and test "
-            "execution",
-        ],
+        limitations=(
+            [
+                "The static adapter uses deterministic fixture bars for local and "
+                "test execution",
+            ]
+            if request_metadata.source == "static_fixture"
+            else [
+                "Provider bars are normalized before the backtest runtime consumes "
+                "them",
+            ]
+        ),
         failure_cases=failure_cases,
     )
 
 
 def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResponse]:
+    if not (
+        os.getenv("ALPACA_USE_STATIC_DATA", "").lower()
+        in {"1", "true", "yes"}
+        or os.getenv("STAKES_AUTH_MODE", "").lower() == "local"
+    ):
+        return []
     asset_gateway = StaticAlpacaAssetGateway()
+    historical_gateway = StaticAlpacaHistoricalBarsGateway()
     results = [
         run_single_stock_backtest(
             platform_account_id,
@@ -1208,6 +1254,7 @@ def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResp
                 benchmark_symbol="SPY",
             ),
             asset_gateway=asset_gateway,
+            gateway=historical_gateway,
         ),
         run_single_stock_backtest(
             platform_account_id,
@@ -1220,6 +1267,7 @@ def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResp
                 benchmark_symbol="SPY",
             ),
             asset_gateway=asset_gateway,
+            gateway=historical_gateway,
         )
     ]
     return [

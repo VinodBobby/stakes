@@ -11,6 +11,8 @@ from app.alpaca import (
     AlpacaPaperTradingGateway,
     AlpacaRequestError,
     StaticAlpacaAssetGateway,
+    StaticAlpacaHistoricalBarsGateway,
+    default_alpaca_historical_bars_gateway,
     load_alpaca_settings,
     validate_alpaca_account_credentials,
     validate_alpaca_assets,
@@ -85,6 +87,26 @@ class AlpacaSettingsTests(unittest.TestCase):
                 "APCA-API-SECRET-KEY": "paper-secret",
             },
         )
+
+    def test_historical_gateway_uses_static_data_only_in_local_mode(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"STAKES_AUTH_MODE": "local"},
+            clear=True,
+        ):
+            self.assertIsInstance(
+                default_alpaca_historical_bars_gateway(),
+                StaticAlpacaHistoricalBarsGateway,
+            )
+
+        with patch.dict(
+            os.environ,
+            {"STAKES_AUTH_MODE": "supabase"},
+            clear=True,
+        ):
+            gateway = default_alpaca_historical_bars_gateway()
+
+        self.assertIsInstance(gateway, AlpacaPaperTradingGateway)
 
     def test_static_gateway_normalizes_validated_asset_metadata(self) -> None:
         validation = validate_alpaca_assets(["aapl"])[0]
@@ -342,6 +364,7 @@ class AlpacaSettingsTests(unittest.TestCase):
                             "h": "195.00",
                             "l": "188.00",
                             "c": "193.00",
+                            "v": 1000,
                         }
                     ]
                 }
@@ -383,7 +406,9 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(bars[0].high, 195)
         self.assertEqual(bars[0].low, 188)
         self.assertEqual(bars[0].close, 193)
+        self.assertEqual(bars[0].volume, 1000)
         self.assertEqual(metadata.endpoint, "/v2/stocks/bars")
+        self.assertEqual(metadata.source, "provider")
 
     def test_live_gateway_fetches_latest_quote(self) -> None:
         requests = []
@@ -434,6 +459,101 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(quote.ask_price, 193.20)
         self.assertEqual(quote.timestamp, "2026-08-13T15:59:59Z")
         self.assertEqual(metadata.endpoint, "/v2/stocks/quotes/latest")
+
+    def test_live_gateway_normalizes_and_paginates_historical_bars(self) -> None:
+        requests = []
+        responses = [
+            {
+                "bars": {
+                    "AAPL": [
+                        {
+                            "t": "2026-08-02T09:30:00-05:00",
+                            "o": "191",
+                            "h": "194",
+                            "l": "190",
+                            "c": "193",
+                            "v": 120,
+                        }
+                    ]
+                },
+                "next_page_token": "next-page",
+            },
+            {
+                "bars": {
+                    "AAPL": [
+                        {
+                            "t": "2026-08-01T14:30:00Z",
+                            "o": "189",
+                            "h": "192",
+                            "l": "188",
+                            "c": "190",
+                            "v": 100,
+                        }
+                    ]
+                }
+            },
+        ]
+
+        def fake_request_json(credentials, *, method, path, body=None, query=None):
+            requests.append(query)
+            return responses.pop(0)
+
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+            },
+            clear=True,
+        ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
+            bars, _metadata = AlpacaPaperTradingGateway().fetch_bars(
+                symbol="AAPL",
+                start_date="2026-08-01",
+                end_date="2026-08-02",
+            )
+
+        self.assertEqual(
+            [bar.timestamp for bar in bars],
+            ["2026-08-01T14:30:00Z", "2026-08-02T14:30:00Z"],
+        )
+        self.assertEqual([bar.volume for bar in bars], [100, 120])
+        self.assertEqual(requests[1]["page_token"], "next-page")
+
+    def test_live_gateway_rejects_incomplete_historical_bar(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+            },
+            clear=True,
+        ), patch(
+            "app.alpaca._alpaca_http_json",
+            return_value={
+                "bars": {
+                    "AAPL": [
+                        {
+                            "t": "2026-08-01T00:00:00Z",
+                            "o": "190",
+                            "h": "195",
+                            "l": "188",
+                            "c": "193",
+                        }
+                    ]
+                }
+            },
+        ):
+            with self.assertRaises(HTTPException) as context:
+                AlpacaPaperTradingGateway().fetch_bars(
+                    symbol="AAPL",
+                    start_date="2026-08-01",
+                    end_date="2026-08-01",
+                )
+
+        self.assertEqual(
+            context.exception.detail["code"],
+            "ALPACA_BAR_VOLUME_INVALID",
+        )
 
     def test_rejects_unallowlisted_market_data_endpoint_before_request(self) -> None:
         with patch.dict(

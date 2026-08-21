@@ -1297,6 +1297,7 @@ class ProviderRequestMetadataResponse(BaseModel):
     endpoint: str
     requested_at: str
     raw_payload_stored: Literal[False]
+    source: Literal["provider", "static_fixture"] = "provider"
 
 
 class AlpacaRequestMetadataResponse(ProviderRequestMetadataResponse):
@@ -1960,6 +1961,7 @@ class BacktestMarketDataBarResponse(BaseModel):
     high: float | None = None
     low: float | None = None
     close: float
+    volume: int = Field(default=0, ge=0)
 
 
 class BacktestMarketDataSeriesResponse(BaseModel):
