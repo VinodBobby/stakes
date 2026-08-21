@@ -18,6 +18,7 @@ from app.alpaca import (
     StaticAlpacaHistoricalBarsGateway,
     default_alpaca_historical_bars_gateway,
     is_static_alpaca_data_enabled,
+    normalize_alpaca_symbol,
     validate_tradable_alpaca_asset,
 )
 from app.config import settings
@@ -854,11 +855,38 @@ def _bars_for_backtest(
     return bars
 
 
+_BENCHMARK_DATA_FAILURES = frozenset(
+    {
+        "BENCHMARK_BARS_INSUFFICIENT",
+        "BENCHMARK_MARKET_DATA_COVERAGE_INCOMPLETE",
+        "BENCHMARK_PRICES_INVALID",
+        "BENCHMARK_COVERAGE_INCOMPLETE",
+    }
+)
+
+
+def _assert_benchmark_data_usable(result: BacktestResultResponse) -> None:
+    failures = [
+        failure
+        for failure in result.failure_cases
+        if failure in _BENCHMARK_DATA_FAILURES
+    ]
+    if failures:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "BACKTEST_BENCHMARK_DATA_INVALID",
+                "reasons": failures,
+            },
+        )
+
+
 def build_backtest_trades(
     result: BacktestResultResponse,
     *,
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
 ) -> list[BacktestTradeResponse]:
+    _assert_benchmark_data_usable(result)
     if "PRIMARY_PRICES_INVALID" in result.failure_cases:
         return []
     bars = _bars_for_backtest(result, gateway=gateway)
@@ -929,6 +957,7 @@ def build_backtest_equity_curve(
     *,
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
 ) -> list[BacktestEquityCurvePointResponse]:
+    _assert_benchmark_data_usable(result)
     if "PRIMARY_PRICES_INVALID" in result.failure_cases:
         return []
     bars = _bars_for_backtest(result, gateway=gateway)
@@ -989,14 +1018,19 @@ def run_single_stock_backtest(
     if start >= end:
         raise HTTPException(status_code=422, detail="BACKTEST_DATE_RANGE_INVALID")
 
-    symbol = validate_tradable_alpaca_asset(
-        request.symbol,
-        gateway=asset_gateway,
-    ).symbol
-    benchmark_symbol = validate_tradable_alpaca_asset(
-        request.benchmark_symbol,
-        gateway=asset_gateway,
-    ).symbol
+    symbol = (
+        validate_tradable_alpaca_asset(request.symbol, gateway=asset_gateway).symbol
+        if asset_gateway is not None
+        else normalize_alpaca_symbol(request.symbol)
+    )
+    benchmark_symbol = (
+        validate_tradable_alpaca_asset(
+            request.benchmark_symbol,
+            gateway=asset_gateway,
+        ).symbol
+        if asset_gateway is not None
+        else normalize_alpaca_symbol(request.benchmark_symbol)
+    )
     adapter = gateway or default_alpaca_historical_bars_gateway()
     bars, request_metadata = adapter.fetch_bars(
         symbol=symbol,

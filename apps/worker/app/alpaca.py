@@ -1,14 +1,20 @@
+import json
+import math
 import os
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlparse
+from urllib.request import Request, urlopen
 
 AlpacaMode = Literal["paper", "real"]
 
 ALPACA_PAPER_API_URL_DEFAULT = "https://paper-api.alpaca.markets"
 ALPACA_REAL_API_URL_DEFAULT = "https://api.alpaca.markets"
 ALPACA_MARKET_DATA_API_URL_DEFAULT = "https://data.alpaca.markets"
+ALPACA_ALLOWED_MARKET_DATA_HOSTS = frozenset({"data.alpaca.markets"})
 SUPPORTED_US_SYMBOL_PATTERN = re.compile(r"^[A-Z]{1,5}$")
 
 
@@ -17,6 +23,9 @@ class AlpacaCredentials:
     api_key: str
     api_secret: str
     api_url: str
+
+    def is_configured(self) -> bool:
+        return bool(self.api_key and self.api_secret)
 
     def auth_headers(self) -> dict[str, str]:
         return {
@@ -29,7 +38,11 @@ class AlpacaCredentials:
 class AlpacaSettings:
     paper: AlpacaCredentials
     real: AlpacaCredentials
-    market_data_api_url: str
+    market_data: AlpacaCredentials
+
+    @property
+    def market_data_api_url(self) -> str:
+        return self.market_data.api_url
 
     def credentials_for(self, mode: AlpacaMode) -> AlpacaCredentials:
         if mode == "paper":
@@ -45,6 +58,8 @@ class AlpacaRequestMetadata:
     endpoint: str
     requested_at: str
     raw_payload_stored: bool
+    source: Literal["provider", "static_fixture"] = "provider"
+    feed: str | None = None
 
 
 @dataclass(frozen=True)
@@ -82,10 +97,43 @@ def load_alpaca_settings() -> AlpacaSettings:
             api_secret=os.getenv("ALPACA_REAL_API_SECRET", ""),
             api_url=os.getenv("ALPACA_REAL_API_URL", ALPACA_REAL_API_URL_DEFAULT),
         ),
-        market_data_api_url=os.getenv(
-            "ALPACA_MARKET_DATA_API_URL", ALPACA_MARKET_DATA_API_URL_DEFAULT
+        market_data=AlpacaCredentials(
+            api_key=os.getenv("ALPACA_MARKET_DATA_API_KEY", ""),
+            api_secret=os.getenv("ALPACA_MARKET_DATA_API_SECRET", ""),
+            api_url=os.getenv(
+                "ALPACA_MARKET_DATA_API_URL", ALPACA_MARKET_DATA_API_URL_DEFAULT
+            ),
         ),
     )
+
+
+def _static_data_enabled() -> bool:
+    return os.getenv("STAKES_AUTH_MODE", "").lower() in {"local", "test"}
+
+
+def _provider_error_code(message: str) -> ValueError:
+    return ValueError(message)
+
+
+def _market_data_json(
+    credentials: AlpacaCredentials,
+    *,
+    query: dict[str, str],
+) -> dict[str, object]:
+    request = Request(
+        f"{credentials.api_url.rstrip('/')}/v2/stocks/bars?{urlencode(query)}",
+        headers=credentials.auth_headers(),
+        method="GET",
+    )
+    try:
+        timeout = float(os.getenv("ALPACA_REQUEST_TIMEOUT_SECONDS", "10"))
+        with urlopen(request, timeout=timeout) as response:
+            payload = json.load(response)
+    except (HTTPError, URLError, TimeoutError, OSError) as error:
+        raise _provider_error_code("ALPACA_MARKET_DATA_PROVIDER_ERROR") from error
+    if not isinstance(payload, dict):
+        raise _provider_error_code("ALPACA_MARKET_DATA_RESPONSE_INVALID")
+    return payload
 
 
 class StaticAlpacaHistoricalBarsGateway:
@@ -124,8 +172,180 @@ class StaticAlpacaHistoricalBarsGateway:
                 timeframe,
                 adjustment,
                 mode,
+                source="static_fixture",
             ),
         )
+
+
+class AlpacaMarketDataHistoricalBarsGateway:
+    """Provider-backed historical bars adapter for production worker jobs."""
+
+    def fetch_bars(
+        self,
+        *,
+        symbol: str,
+        start_date: str,
+        end_date: str,
+        timeframe: str = "1Day",
+        adjustment: str = "all",
+        mode: AlpacaMode = "paper",
+    ) -> tuple[list[AlpacaBarRecord], AlpacaRequestMetadata]:
+        normalized_symbol = normalize_alpaca_symbol(symbol)
+        start = date.fromisoformat(start_date)
+        end = date.fromisoformat(end_date)
+        if end < start:
+            raise _provider_error_code("MARKET_DATA_DATE_RANGE_INVALID")
+        settings = load_alpaca_settings()
+        parsed_url = urlparse(settings.market_data_api_url)
+        if not (
+            parsed_url.scheme == "https"
+            and parsed_url.hostname in ALPACA_ALLOWED_MARKET_DATA_HOSTS
+            and parsed_url.port is None
+            and parsed_url.path in {"", "/"}
+            and not parsed_url.query
+            and not parsed_url.fragment
+        ):
+            raise _provider_error_code("ALPACA_MARKET_DATA_ENDPOINT_INVALID")
+        if not settings.market_data.is_configured():
+            raise _provider_error_code("ALPACA_MARKET_DATA_CREDENTIALS_REQUIRED")
+
+        bars: list[AlpacaBarRecord] = []
+        page_token: str | None = None
+        seen_tokens: set[str] = set()
+        for _ in range(100):
+            query = {
+                "symbols": normalized_symbol,
+                "start": f"{start_date}T00:00:00Z",
+                "end": f"{end_date}T23:59:59Z",
+                "timeframe": timeframe,
+                "adjustment": adjustment,
+                "feed": "iex",
+                "limit": "1000",
+                "sort": "asc",
+            }
+            if page_token is not None:
+                query["page_token"] = page_token
+            payload = _market_data_json(settings.market_data, query=query)
+            raw_bars = payload.get("bars")
+            if not isinstance(raw_bars, dict) or not isinstance(
+                raw_bars.get(normalized_symbol), list
+            ):
+                raise _provider_error_code("ALPACA_MARKET_DATA_RESPONSE_INVALID")
+            for raw_bar in raw_bars[normalized_symbol]:
+                if not isinstance(raw_bar, dict):
+                    raise _provider_error_code("ALPACA_MARKET_DATA_BAR_INVALID")
+                bars.append(_provider_bar(raw_bar, normalized_symbol))
+            next_token = payload.get("next_page_token")
+            if not next_token:
+                break
+            if not isinstance(next_token, str) or next_token in seen_tokens:
+                raise _provider_error_code("ALPACA_MARKET_DATA_PAGINATION_INVALID")
+            seen_tokens.add(next_token)
+            page_token = next_token
+        else:
+            raise _provider_error_code("ALPACA_MARKET_DATA_PAGINATION_LIMIT")
+
+        bars.sort(key=lambda bar: bar.timestamp)
+        if any(
+            not (start <= date.fromisoformat(bar.timestamp[:10]) <= end)
+            for bar in bars
+        ):
+            raise _provider_error_code("ALPACA_MARKET_DATA_BAR_OUT_OF_RANGE")
+        if len({bar.timestamp for bar in bars}) != len(bars):
+            raise _provider_error_code("ALPACA_MARKET_DATA_DUPLICATE_BAR")
+        _validate_provider_coverage(
+            bars,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+        )
+        return (
+            bars,
+            historical_bars_request_metadata(
+                normalized_symbol,
+                start_date,
+                end_date,
+                timeframe,
+                adjustment,
+                mode,
+                source="provider",
+            ),
+        )
+
+
+def _provider_bar(payload: dict[str, object], symbol: str) -> AlpacaBarRecord:
+    raw_timestamp = payload.get("t")
+    if not isinstance(raw_timestamp, str) or not raw_timestamp.strip():
+        raise _provider_error_code("ALPACA_MARKET_DATA_TIMESTAMP_INVALID")
+    try:
+        timestamp = datetime.fromisoformat(
+            raw_timestamp.replace("Z", "+00:00")
+        )
+        if timestamp.tzinfo is None:
+            raise ValueError
+        ohlc = [float(payload.get(key)) for key in ("o", "h", "l", "c")]
+        volume = float(payload.get("v"))
+    except (TypeError, ValueError) as error:
+        raise _provider_error_code("ALPACA_MARKET_DATA_BAR_INVALID") from error
+    if (
+        any(not math.isfinite(value) or value <= 0 for value in ohlc)
+        or not math.isfinite(volume)
+        or volume < 0
+        or not volume.is_integer()
+        or ohlc[1] < max(ohlc[0], ohlc[3])
+        or ohlc[2] > min(ohlc[0], ohlc[3])
+    ):
+        raise _provider_error_code("ALPACA_MARKET_DATA_BAR_INVALID")
+    return AlpacaBarRecord(
+        symbol=symbol,
+        timestamp=timestamp.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+        open=ohlc[0],
+        high=ohlc[1],
+        low=ohlc[2],
+        close=ohlc[3],
+        volume=int(volume),
+    )
+
+
+def _validate_provider_coverage(
+    bars: list[AlpacaBarRecord],
+    *,
+    timeframe: str,
+    start: date,
+    end: date,
+) -> None:
+    if len(bars) < 2:
+        raise _provider_error_code("ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE")
+    timestamps = [
+        datetime.fromisoformat(bar.timestamp.replace("Z", "+00:00"))
+        for bar in bars
+    ]
+    if timeframe == "1Day":
+        bar_dates = [timestamp.date() for timestamp in timestamps]
+        expected_business_days = sum(
+            (start + timedelta(days=offset)).weekday() < 5
+            for offset in range((end - start).days + 1)
+        )
+        if (
+            bar_dates[0] > start + timedelta(days=5)
+            or bar_dates[-1] < end - timedelta(days=5)
+            or len(bar_dates) < max(2, expected_business_days // 2)
+        ):
+            raise _provider_error_code("ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE")
+        if any(
+            current.date() == previous.date()
+            or current - previous < timedelta(hours=20)
+            for previous, current in zip(timestamps, timestamps[1:], strict=False)
+        ):
+            raise _provider_error_code("ALPACA_MARKET_DATA_TIMEFRAME_MISMATCH")
+        return
+    if timeframe != "1Hour":
+        raise _provider_error_code("ALPACA_MARKET_DATA_TIMEFRAME_INVALID")
+    bars_by_date: dict[date, list[datetime]] = {}
+    for timestamp in timestamps:
+        bars_by_date.setdefault(timestamp.date(), []).append(timestamp)
+    if any(len(day_bars) < 6 for day_bars in bars_by_date.values()):
+        raise _provider_error_code("ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE")
 
 
 def normalize_alpaca_symbol(symbol: str) -> str:
@@ -142,6 +362,8 @@ def historical_bars_request_metadata(
     timeframe: str,
     adjustment: str,
     mode: AlpacaMode,
+    *,
+    source: Literal["provider", "static_fixture"] = "provider",
 ) -> AlpacaRequestMetadata:
     normalized_start = start_date.replace("-", "")
     normalized_end = end_date.replace("-", "")
@@ -155,6 +377,8 @@ def historical_bars_request_metadata(
         endpoint="/v2/stocks/bars",
         requested_at=_timestamp(),
         raw_payload_stored=False,
+        source=source,
+        feed="iex" if source == "provider" else None,
     )
 
 
@@ -199,3 +423,11 @@ SAMPLE_ALPACA_BARS = {
         AlpacaBarRecord("QQQ", "2025-12-31T21:00:00Z", 544.1),
     ],
 }
+
+
+def default_alpaca_historical_bars_gateway() -> (
+    StaticAlpacaHistoricalBarsGateway | AlpacaMarketDataHistoricalBarsGateway
+):
+    if _static_data_enabled():
+        return StaticAlpacaHistoricalBarsGateway()
+    return AlpacaMarketDataHistoricalBarsGateway()

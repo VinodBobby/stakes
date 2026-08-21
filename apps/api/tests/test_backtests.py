@@ -121,7 +121,6 @@ class BacktestTests(unittest.TestCase):
                     initial_capital=100000,
                     benchmark_symbol="SPY",
                 ),
-                asset_gateway=StaticAlpacaAssetGateway(),
             )
 
         self.assertEqual(result.status, "completed")
@@ -316,6 +315,13 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(result.completed_at, None)
         self.assertEqual(result.missing_data_flags, ["BENCHMARK_BARS_INSUFFICIENT"])
         self.assertEqual(result.failure_cases, ["BENCHMARK_BARS_INSUFFICIENT"])
+        for builder in (build_backtest_trades, build_backtest_equity_curve):
+            with self.assertRaises(HTTPException) as context:
+                builder(result, gateway=gateway)
+            self.assertEqual(
+                context.exception.detail["code"],
+                "BACKTEST_BENCHMARK_DATA_INVALID",
+            )
 
     def test_invalid_primary_prices_are_failed_without_trade_calculation(self) -> None:
         gateway = StaticAlpacaHistoricalBarsGateway(

@@ -407,7 +407,7 @@ class AlpacaSettingsTests(unittest.TestCase):
             bars, metadata = AlpacaPaperTradingGateway().fetch_bars(
                 symbol="aapl",
                 start_date="2026-08-01",
-                end_date="2026-08-13",
+                end_date="2026-08-02",
             )
 
         self.assertEqual(requests[0]["api_url"], "https://data.alpaca.markets")
@@ -418,7 +418,7 @@ class AlpacaSettingsTests(unittest.TestCase):
             {
                 "symbols": "AAPL",
                 "start": "2026-08-01T00:00:00Z",
-                "end": "2026-08-13T23:59:59Z",
+                "end": "2026-08-02T23:59:59Z",
                 "timeframe": "1Day",
                 "adjustment": "all",
                 "feed": "iex",
@@ -461,8 +461,8 @@ class AlpacaSettingsTests(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                "ALPACA_PAPER_API_KEY": "paper-key",
-                "ALPACA_PAPER_API_SECRET": "paper-secret",
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
                 "ALPACA_MARKET_DATA_API_URL": "https://data.alpaca.markets",
             },
             clear=True,
@@ -623,8 +623,8 @@ class AlpacaSettingsTests(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                "ALPACA_PAPER_API_KEY": "paper-key",
-                "ALPACA_PAPER_API_SECRET": "paper-secret",
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
                 "ALPACA_MARKET_DATA_API_URL": "https://data.example.test",
             },
             clear=True,

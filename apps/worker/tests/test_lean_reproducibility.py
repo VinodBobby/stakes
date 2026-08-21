@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from app.alpaca import StaticAlpacaHistoricalBarsGateway
 from app.lean import (
     BacktestReproducibilityArtifact,
     LeanRuntime,
@@ -28,6 +29,7 @@ class LeanBacktestReproducibilityTests(unittest.TestCase):
                 symbols=["AAPL"],
                 start_date="2021-01-01",
                 end_date="2025-12-31",
+                gateway=StaticAlpacaHistoricalBarsGateway(),
             )
 
             record = build_backtest_reproducibility_record(
@@ -62,6 +64,7 @@ class LeanBacktestReproducibilityTests(unittest.TestCase):
                 symbols=["AAPL"],
                 start_date="2021-01-01",
                 end_date="2025-12-31",
+                gateway=StaticAlpacaHistoricalBarsGateway(),
             )
 
             first = build_backtest_reproducibility_record(
@@ -93,6 +96,7 @@ class LeanBacktestReproducibilityTests(unittest.TestCase):
                 symbols=["AAPL"],
                 start_date="2021-01-01",
                 end_date="2025-12-31",
+                gateway=StaticAlpacaHistoricalBarsGateway(),
             )
 
             record = build_backtest_reproducibility_record(

@@ -12,7 +12,7 @@ from typing import Literal, Protocol
 from app.alpaca import (
     AlpacaBarRecord,
     AlpacaRequestMetadata,
-    StaticAlpacaHistoricalBarsGateway,
+    default_alpaca_historical_bars_gateway,
     normalize_alpaca_symbol,
 )
 from app.lean.runtime import LeanRuntime
@@ -70,7 +70,7 @@ def materialize_historical_data(
     gateway: HistoricalBarsGateway | None = None,
 ) -> MaterializedLeanDataSet:
     resolution = _lean_resolution(timeframe)
-    bars_gateway = gateway or StaticAlpacaHistoricalBarsGateway()
+    bars_gateway = gateway or default_alpaca_historical_bars_gateway()
     files: list[MaterializedLeanDataFile] = []
 
     for symbol in _normalized_symbols(symbols):

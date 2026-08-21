@@ -498,6 +498,8 @@ def _validate_historical_bar_coverage(
     *,
     symbol: str,
     timeframe: str,
+    start: date,
+    end: date,
 ) -> None:
     if len(bars) < 2:
         raise HTTPException(
@@ -515,6 +517,23 @@ def _validate_historical_bar_coverage(
     ]
     if timeframe == "1Day":
         bar_dates = [timestamp.date() for timestamp in timestamps]
+        expected_business_days = sum(
+            (start + timedelta(days=offset)).weekday() < 5
+            for offset in range((end - start).days + 1)
+        )
+        if (
+            bar_dates[0] > start + timedelta(days=5)
+            or bar_dates[-1] < end - timedelta(days=5)
+            or len(bar_dates) < max(2, expected_business_days // 2)
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "code": "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                },
+            )
         if len(bar_dates) != len(set(bar_dates)) or any(
             current - previous < timedelta(hours=20)
             for previous, current in zip(timestamps, timestamps[1:], strict=False)
@@ -989,6 +1008,8 @@ class AlpacaPaperTradingGateway:
             bars,
             symbol=normalized_symbol,
             timeframe=timeframe,
+            start=start,
+            end=end,
         )
 
         return (
@@ -1014,18 +1035,13 @@ class AlpacaPaperTradingGateway:
 
         normalized_symbol = normalize_alpaca_symbol(symbol)
         requested_at = _now_timestamp()
-        credentials = self._credentials()
         market_data_api_url = load_alpaca_settings().market_data_api_url
         if not is_allowed_alpaca_market_data_url(market_data_api_url):
             raise HTTPException(
                 status_code=503,
                 detail={"code": "ALPACA_MARKET_DATA_ENDPOINT_INVALID"},
             )
-        market_data_credentials = AlpacaCredentials(
-            api_key=credentials.api_key,
-            api_secret=credentials.api_secret,
-            api_url=market_data_api_url,
-        )
+        market_data_credentials = self._market_data_credentials()
         try:
             payload = _alpaca_http_json(
                 market_data_credentials,

@@ -23,6 +23,7 @@ class LeanHistoricalDataMaterializerTests(unittest.TestCase):
                 symbols=["AAPL"],
                 start_date="2021-01-01",
                 end_date="2025-12-31",
+                gateway=StaticAlpacaHistoricalBarsGateway(),
             )
 
             self.assertEqual(dataset.symbols, ("AAPL",))
@@ -55,12 +56,14 @@ class LeanHistoricalDataMaterializerTests(unittest.TestCase):
                 symbols=["SPY", "AAPL"],
                 start_date="2021-01-01",
                 end_date="2025-12-31",
+                gateway=StaticAlpacaHistoricalBarsGateway(),
             )
             second = materialize_historical_data(
                 runtime=runtime,
                 symbols=["AAPL", "SPY"],
                 start_date="2021-01-01",
                 end_date="2025-12-31",
+                gateway=StaticAlpacaHistoricalBarsGateway(),
             )
 
             self.assertEqual(first.symbols, ("AAPL", "SPY"))
@@ -142,4 +145,5 @@ class LeanHistoricalDataMaterializerTests(unittest.TestCase):
                     symbols=["AAPL"],
                     start_date="2030-01-01",
                     end_date="2030-12-31",
+                    gateway=StaticAlpacaHistoricalBarsGateway(),
                 )
