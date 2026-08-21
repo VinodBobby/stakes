@@ -45,7 +45,15 @@ class BacktestTests(unittest.TestCase):
         self.assertFalse(result.request_metadata.raw_payload_stored)
         self.assertEqual(result.decision_counts.buy, 1)
         self.assertGreater(result.time_in_stock_pct, result.time_in_cash_pct)
-        self.assertEqual(result.warnings, ["RAW_ALPACA_BARS_NOT_STORED"])
+        self.assertEqual(result.warnings, [])
+        self.assertIsNotNone(result.market_data_snapshot)
+        assert result.market_data_snapshot is not None
+        self.assertEqual(
+            [series.symbol for series in result.market_data_snapshot.series],
+            ["AAPL", "SPY"],
+        )
+        self.assertEqual(len(result.market_data_snapshot.series[0].bars), 6)
+        self.assertEqual(len(result.market_data_snapshot.content_hash), 64)
         self.assertEqual(len(result.input_hash), 64)
         self.assertNotIn("secret", result.model_dump_json().lower())
 
@@ -506,6 +514,219 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual(
             [point.timestamp for point in equity_curve],
             ["2024-01-02T21:00:00Z", "2025-01-02T21:00:00Z"],
+        )
+
+    def test_backtest_detail_replays_the_stored_snapshot(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        changed_gateway = StaticAlpacaHistoricalBarsGateway(
+            bars={
+                "AAPL": [
+                    AlpacaBarRecord("AAPL", "2021-01-04T21:00:00Z", 1),
+                    AlpacaBarRecord("AAPL", "2025-12-31T21:00:00Z", 2),
+                ],
+                "SPY": [
+                    AlpacaBarRecord("SPY", "2021-01-04T21:00:00Z", 1),
+                    AlpacaBarRecord("SPY", "2025-12-31T21:00:00Z", 2),
+                ],
+            }
+        )
+
+        trades = build_backtest_trades(result, gateway=changed_gateway)
+
+        self.assertEqual(trades[0].price, 129.41)
+        self.assertEqual(trades[1].price, 256.42)
+
+    def test_backtest_detail_fails_closed_when_snapshot_hash_changes(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        assert result.market_data_snapshot is not None
+        tampered = result.model_copy(
+            update={
+                "market_data_snapshot": result.market_data_snapshot.model_copy(
+                    update={"content_hash": "0" * 64}
+                )
+            }
+        )
+
+        with self.assertRaises(HTTPException) as context:
+            build_backtest_trades(tampered)
+
+        self.assertEqual(context.exception.status_code, 409)
+        self.assertEqual(
+            context.exception.detail,
+            "BACKTEST_MARKET_DATA_SNAPSHOT_VERSION_MISMATCH",
+        )
+
+    def test_backtest_detail_rejects_snapshot_bar_symbol_mismatch(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        assert result.market_data_snapshot is not None
+        first_series = result.market_data_snapshot.series[0]
+        tampered_series = first_series.model_copy(
+            update={
+                "bars": [
+                    first_series.bars[0].model_copy(update={"symbol": "SPY"}),
+                    *first_series.bars[1:],
+                ]
+            }
+        )
+        tampered = result.model_copy(
+            update={
+                "market_data_snapshot": result.market_data_snapshot.model_copy(
+                    update={
+                        "series": [
+                            tampered_series,
+                            *result.market_data_snapshot.series[1:],
+                        ]
+                    }
+                )
+            }
+        )
+
+        with self.assertRaises(HTTPException) as context:
+            build_backtest_trades(tampered)
+
+        self.assertEqual(context.exception.status_code, 409)
+        self.assertEqual(
+            context.exception.detail,
+            "BACKTEST_MARKET_DATA_SNAPSHOT_BINDING_MISMATCH",
+        )
+
+    def test_backtest_detail_rejects_duplicate_snapshot_series(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        assert result.market_data_snapshot is not None
+        tampered = result.model_copy(
+            update={
+                "market_data_snapshot": result.market_data_snapshot.model_copy(
+                    update={
+                        "series": [
+                            result.market_data_snapshot.series[0],
+                            result.market_data_snapshot.series[0],
+                            result.market_data_snapshot.series[1],
+                        ]
+                    }
+                )
+            }
+        )
+
+        with self.assertRaises(HTTPException) as context:
+            build_backtest_trades(tampered)
+
+        self.assertEqual(context.exception.status_code, 409)
+        self.assertEqual(
+            context.exception.detail,
+            "BACKTEST_MARKET_DATA_SNAPSHOT_BINDING_MISMATCH",
+        )
+
+    def test_expired_snapshot_cannot_be_replayed(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        assert result.market_data_snapshot is not None
+        expired = result.model_copy(
+            update={
+                "market_data_snapshot": result.market_data_snapshot.model_copy(
+                    update={
+                        "captured_at": (
+                            datetime.now(UTC) - timedelta(days=181)
+                        ).isoformat().replace("+00:00", "Z")
+                    }
+                )
+            }
+        )
+
+        with self.assertRaises(HTTPException) as context:
+            build_backtest_trades(expired)
+
+        self.assertEqual(context.exception.status_code, 410)
+        self.assertEqual(
+            context.exception.detail,
+            "BACKTEST_MARKET_DATA_SNAPSHOT_EXPIRED",
+        )
+
+    def test_expired_snapshot_detail_endpoint_returns_gone(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        assert result.market_data_snapshot is not None
+        expired = result.model_copy(
+            update={
+                "backtest_id": "bt-expired-market-data-snapshot-api",
+                "market_data_snapshot": result.market_data_snapshot.model_copy(
+                    update={
+                        "captured_at": (
+                            datetime.now(UTC) - timedelta(days=181)
+                        ).isoformat().replace("+00:00", "Z")
+                    }
+                ),
+            }
+        )
+        persist_backtest_result(expired)
+
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        response = client.get(
+            f"/accounts/{self.platform_account_id}/backtests/"
+            f"{expired.backtest_id}/trades"
+        )
+
+        self.assertEqual(response.status_code, 410)
+        self.assertEqual(
+            response.json()["detail"],
+            "BACKTEST_MARKET_DATA_SNAPSHOT_EXPIRED",
         )
 
     def test_reads_backtest_trades_and_equity_curve_endpoints(self) -> None:

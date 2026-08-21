@@ -1953,6 +1953,35 @@ class BacktestDecisionCountsResponse(BaseModel):
     pause: int
 
 
+class BacktestMarketDataBarResponse(BaseModel):
+    symbol: str = Field(min_length=1)
+    timestamp: str
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
+    close: float
+
+
+class BacktestMarketDataSeriesResponse(BaseModel):
+    symbol: str = Field(min_length=1)
+    bars: list[BacktestMarketDataBarResponse]
+    request_metadata: AlpacaRequestMetadataResponse
+
+
+class BacktestMarketDataSnapshotResponse(BaseModel):
+    snapshot_id: str = Field(min_length=1)
+    provider: Literal["ALPACA"]
+    provider_environment: Literal["paper", "real"]
+    timeframe: Literal["1Day", "1Hour"]
+    adjustment: Literal["raw", "split", "dividend", "all"]
+    start_date: str
+    end_date: str
+    series: list[BacktestMarketDataSeriesResponse]
+    content_hash: str = Field(min_length=64, max_length=64)
+    captured_at: str
+    retention_days: int = Field(ge=1)
+
+
 class BacktestResultResponse(BaseModel):
     backtest_id: str
     platform_account_id: str
@@ -1980,6 +2009,7 @@ class BacktestResultResponse(BaseModel):
     bar_count: int
     missing_data_flags: list[str]
     request_metadata: AlpacaRequestMetadataResponse
+    market_data_snapshot: BacktestMarketDataSnapshotResponse | None = None
     warnings: list[str]
     started_at: str
     completed_at: str | None

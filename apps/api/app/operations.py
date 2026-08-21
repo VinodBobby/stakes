@@ -1869,7 +1869,7 @@ def _default_retention_policy(platform_account_id: str) -> RetentionPolicyRespon
         provider_request_metadata_days=365,
         raw_debug_payload_days=7,
         raw_debug_payloads_enabled=False,
-        full_historical_ohlcv_persisted=False,
+        full_historical_ohlcv_persisted=True,
     )
 
 

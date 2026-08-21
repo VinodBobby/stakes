@@ -383,6 +383,10 @@ type Backtest = {
   barCount: number;
   inputHash: string;
   requestId: string;
+  marketDataSnapshotId?: string | null;
+  marketDataContentHash?: string | null;
+  marketDataRetentionDays?: number | null;
+  marketDataSeries?: string;
   missingDataFlags: string[];
   warning: string;
 };
@@ -2809,6 +2813,13 @@ function backtestFromApi(backtest: BacktestResult): Backtest {
     barCount: backtest.barCount,
     inputHash: backtest.inputHash,
     requestId: backtest.requestMetadata.requestId,
+    marketDataSnapshotId: backtest.marketDataSnapshot?.snapshotId ?? null,
+    marketDataContentHash: backtest.marketDataSnapshot?.contentHash ?? null,
+    marketDataRetentionDays: backtest.marketDataSnapshot?.retentionDays ?? null,
+    marketDataSeries:
+      backtest.marketDataSnapshot?.series
+        .map((series) => `${series.symbol}: ${series.bars.length} bars`)
+        .join(", ") ?? "Not available",
     missingDataFlags: backtest.missingDataFlags,
     warning: backtest.warnings[0] ?? "No warnings",
   };
@@ -10301,6 +10312,7 @@ function BacktestLabScreen({
     (backtest) =>
       Boolean(backtest.inputHash) &&
       Boolean(backtest.requestId) &&
+      Boolean(backtest.marketDataContentHash) &&
       backtest.barCount > 0,
   );
   const missingDataBacktests = completedBacktests.filter(
@@ -10368,8 +10380,8 @@ function BacktestLabScreen({
       label: "Provider evidence",
       description:
         completedBacktestsWithEvidence.length > 0
-          ? `${completedBacktestsWithEvidence.length} completed run${completedBacktestsWithEvidence.length === 1 ? "" : "s"} include request and input hashes.`
-          : "Provider request ID, input hash, and bar count are needed for audit evidence.",
+          ? `${completedBacktestsWithEvidence.length} completed run${completedBacktestsWithEvidence.length === 1 ? "" : "s"} include request, input, and market-data snapshot hashes.`
+          : "Provider request ID, input hash, snapshot hash, and bar count are needed for audit evidence.",
       status:
         completedBacktestsWithEvidence.length > 0
           ? missingDataBacktests.length > 0
@@ -10547,7 +10559,7 @@ function BacktestLabScreen({
               <span>{backtest.barCount}</span>
               <span>{backtest.decisionCounts}</span>
               <span>{backtest.fees} fees + {backtest.slippage} slippage</span>
-              <span>{backtest.universe}</span>
+              <span>{backtest.marketDataSeries ?? backtest.universe}</span>
             </div>
           ))}
         </div>
@@ -10562,7 +10574,11 @@ function BacktestLabScreen({
               </span>
             )),
           )}
-          <span>Raw Alpaca bars not stored</span>
+          {backtests.map((backtest) => (
+            <span key={`${backtest.id}-snapshot`}>
+              {backtest.id}: snapshot {backtest.marketDataSnapshotId ?? "missing"} · hash {backtest.marketDataContentHash ?? "missing"} · retained {backtest.marketDataRetentionDays ? `${backtest.marketDataRetentionDays} days` : "not configured"}
+            </span>
+          ))}
         </div>
       </section>
       <section className="surface">
@@ -18935,6 +18951,7 @@ function BacktestDetailScreen({
   const providerEvidenceLinked =
     Boolean(backtest.inputHash) &&
     Boolean(backtest.requestId) &&
+    Boolean(backtest.marketDataContentHash) &&
     backtest.barCount > 0;
   const missingDataClear = backtest.missingDataFlags.length === 0;
   const hasMaterialWarning =
@@ -18987,8 +19004,8 @@ function BacktestDetailScreen({
       id: "provider-evidence",
       label: "Provider evidence",
       description: providerEvidenceLinked
-        ? "Request ID, input hash, and bar count are available for audit."
-        : "Provider request ID, input hash, or bar count is missing.",
+        ? "Request ID, input hash, market-data snapshot hash, and bar count are available for audit."
+        : "Provider request ID, input hash, market-data snapshot hash, or bar count is missing.",
       status: providerEvidenceLinked ? "complete" : "blocked",
       statusLabel: providerEvidenceLinked ? "linked" : "missing",
       targetScreen: "provider-requests",
@@ -19246,6 +19263,22 @@ function BacktestDetailScreen({
           <div>
             <dt>Request ID</dt>
             <dd>{backtest.requestId}</dd>
+          </div>
+          <div>
+            <dt>Market-data snapshot</dt>
+            <dd>{backtest.marketDataSnapshotId ?? "Not available"}</dd>
+          </div>
+          <div>
+            <dt>Snapshot content hash</dt>
+            <dd>{backtest.marketDataContentHash ?? "Not available"}</dd>
+          </div>
+          <div>
+            <dt>Snapshot retention</dt>
+            <dd>
+              {backtest.marketDataRetentionDays == null
+                ? "Not available"
+                : `${backtest.marketDataRetentionDays} days`}
+            </dd>
           </div>
           <div>
             <dt>Bound strategy definition</dt>
