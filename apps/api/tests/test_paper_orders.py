@@ -441,6 +441,11 @@ class PaperOrderSubmitTests(unittest.TestCase):
         )
         self.assertEqual(failed.status, "open")
         self.assertEqual(failed.action_history[-1].phase, "failed")
+        recovery_audits = list_audit_events(
+            preview.platform_account_id,
+            action="paper_order.recovery_retried",
+        )
+        self.assertEqual(recovery_audits[-1].outcome, "failed")
         event_count = recovery_store.event_count
         replay = retry_paper_order_recovery(
             platform_account_id=preview.platform_account_id,

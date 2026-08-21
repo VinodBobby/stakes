@@ -379,9 +379,13 @@ def _ensure_current_risk_limits(
           ),
           exists(
             select 1
-            from paper_order_recovery_events
-            where platform_account_id = %s
-              and status = 'open'
+            from (
+              select distinct on (recovery_id) status
+              from paper_order_recovery_events
+              where platform_account_id = %s
+              order by recovery_id, event_sequence desc
+            ) latest_recovery
+            where latest_recovery.status = 'open'
           )
         """,
         (

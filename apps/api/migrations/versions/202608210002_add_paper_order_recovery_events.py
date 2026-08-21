@@ -48,6 +48,7 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint(
+            "platform_account_id",
             "recovery_id",
             "event_sequence",
             name="paper_order_recovery_event_sequence_key",
