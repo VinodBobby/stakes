@@ -167,6 +167,7 @@ export const ConnectedAccountSchema = z.object({
   ]),
   nickname: z.string().min(1),
   kind: z.enum(["paper", "live_read_only", "live_executable"]),
+  status: z.enum(["active", "inactive"]).default("active"),
   equity: z.number().nonnegative(),
   cash: z.number().nonnegative(),
   buyingPower: z.number().nonnegative(),
@@ -2903,11 +2904,23 @@ export const PaperOrderReplaceRequestSchema = z.object({
 });
 export type PaperOrderReplaceRequest = z.infer<typeof PaperOrderReplaceRequestSchema>;
 
-export const EmergencyStopRequestSchema = z.object({
-  armed: z.boolean(),
-  reason: z.string().min(1).max(500),
-  confirmed: z.literal(true),
-});
+export const EmergencyStopRequestSchema = z
+  .object({
+    armed: z.boolean(),
+    reason: z.string().min(1).max(500),
+    confirmed: z.literal(true),
+    testRunId: z.string().min(1).max(128).optional(),
+    testEvidenceConfirmed: z.literal(true).optional(),
+  })
+  .refine(
+    ({ testRunId, testEvidenceConfirmed }) =>
+      (testRunId === undefined) === (testEvidenceConfirmed === undefined),
+    {
+      message:
+        "testRunId and testEvidenceConfirmed must be provided together",
+      path: ["testRunId"],
+    },
+  );
 export type EmergencyStopRequest = z.infer<typeof EmergencyStopRequestSchema>;
 
 export const ExecutionReconciliationOrderSchema = z.object({
@@ -2964,6 +2977,83 @@ export const ExecutionControlsSchema = z.object({
 });
 export type ExecutionControls = z.infer<typeof ExecutionControlsSchema>;
 
+export const ReleaseGateDecisionSchema = z.enum(["pass", "fail"]);
+export type ReleaseGateDecision = z.infer<typeof ReleaseGateDecisionSchema>;
+
+export const ReleaseGateRequiredForSchema = z.enum(["pilot", "production"]);
+export type ReleaseGateRequiredFor = z.infer<
+  typeof ReleaseGateRequiredForSchema
+>;
+
+export const ReleaseGateCapitalLimitSchema = z.object({
+  connectedFinancialAccountId: z.string().min(1),
+  accountName: z.string().min(1),
+  equityUsd: z.number().nonnegative(),
+  maxStrategyAllocationPct: z.number().min(0).max(10),
+  maxCapitalUsd: z.number().nonnegative(),
+});
+export type ReleaseGateCapitalLimit = z.infer<
+  typeof ReleaseGateCapitalLimitSchema
+>;
+
+export const ReleaseGateScopeSchema = z.object({
+  environment: z.literal("live"),
+  assetClass: z.literal("US equities and ETFs"),
+  accountIds: z.array(z.string()),
+  accountNames: z.array(z.string()),
+  strategyIds: z.array(z.string()),
+  strategyNames: z.array(z.string()),
+  durationDays: z.number().int().positive(),
+  maxCapitalUsd: z.number().nonnegative(),
+  maxStrategyAllocationPct: z.number().min(0).max(10),
+  maxStrategyDrawdownPct: z.number().min(0).max(30),
+  capitalLimits: z.array(ReleaseGateCapitalLimitSchema),
+});
+export type ReleaseGateScope = z.infer<typeof ReleaseGateScopeSchema>;
+
+export const ReleaseGateCheckSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  owner: z.string().min(1),
+  requiredFor: z.array(ReleaseGateRequiredForSchema),
+  decision: ReleaseGateDecisionSchema,
+  message: z.string().min(1),
+  evidence: z.array(z.string()),
+  reasonCodes: z.array(z.string()),
+});
+export type ReleaseGateCheck = z.infer<typeof ReleaseGateCheckSchema>;
+
+export const ReleaseGateApprovalSchema = z.object({
+  status: z.enum(["not_approved", "approved", "blocked"]),
+  actorUserId: z.string().nullable().default(null),
+  reason: z.string().nullable().default(null),
+  approvedAt: z.string().datetime().nullable().default(null),
+  auditEventId: z.string().nullable().default(null),
+  evidenceFingerprint: z.string().nullable().default(null),
+});
+export type ReleaseGateApproval = z.infer<typeof ReleaseGateApprovalSchema>;
+
+export const ReleaseGateReadinessResponseSchema = z.object({
+  platformAccountId: z.string().min(1),
+  generatedAt: z.string().datetime(),
+  status: z.enum(["ready", "blocked"]),
+  scope: ReleaseGateScopeSchema,
+  checks: z.array(ReleaseGateCheckSchema),
+  approval: ReleaseGateApprovalSchema,
+  warnings: z.array(z.string()),
+});
+export type ReleaseGateReadinessResponse = z.infer<
+  typeof ReleaseGateReadinessResponseSchema
+>;
+
+export const ReleaseGateSignoffRequestSchema = z.object({
+  confirmed: z.literal(true),
+  reason: z.string().trim().min(1).max(500),
+});
+export type ReleaseGateSignoffRequest = z.infer<
+  typeof ReleaseGateSignoffRequestSchema
+>;
+
 export const AuditEventActionSchema = z.enum([
   "strategy.created",
   "strategy.validation_completed",
@@ -2994,6 +3084,7 @@ export const AuditEventActionSchema = z.enum([
   "prediction_market.watchlist_item_removed",
   "prediction_market.watchlist_research_updated",
   "risk.override_created",
+  "release.gate_signed_off",
 ]);
 export type AuditEventAction = z.infer<typeof AuditEventActionSchema>;
 
@@ -3018,6 +3109,7 @@ export const AuditEventObjectTypeSchema = z.enum([
   "prediction_market_risk_evaluation",
   "prediction_market_watchlist_item",
   "risk_override",
+  "release_gate",
 ]);
 export type AuditEventObjectType = z.infer<
   typeof AuditEventObjectTypeSchema
@@ -3034,6 +3126,8 @@ export const AuditEventSchema = z.object({
   outcome: z.enum(["succeeded", "blocked", "failed"]),
   reasonCodes: z.array(z.string()),
   reason: z.string().nullable().default(null),
+  evidenceFingerprint: z.string().nullable().default(null),
+  testRunId: z.string().nullable().default(null),
   requestMetadata: ProviderRequestMetadataSchema.nullable(),
   idempotencyKey: z.string().min(1),
   occurredAt: z.string().datetime(),

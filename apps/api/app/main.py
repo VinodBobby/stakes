@@ -127,6 +127,7 @@ from app.rbac import (
     require_account_role,
     roles_for_profile,
 )
+from app.release_gates import get_release_gate_readiness, sign_off_release_gates
 from app.robinhood_crypto import discover_robinhood_crypto_accounts
 from app.schemas import (
     AccountSettingsResponse,
@@ -208,6 +209,8 @@ from app.schemas import (
     PriceHistoryResponse,
     ProviderRequestResponse,
     ReadinessResponse,
+    ReleaseGateReadinessResponse,
+    ReleaseGateSignoffRequest,
     RetentionPolicyResponse,
     RetentionPolicyUpdateRequest,
     RiskCheckResponse,
@@ -1661,6 +1664,31 @@ def update_retention_policy(
 
 
 @app.get(
+    "/accounts/{platform_account_id}/release-gates",
+    response_model=ReleaseGateReadinessResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def release_gates(platform_account_id: str) -> ReleaseGateReadinessResponse:
+    return get_release_gate_readiness(platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/release-gates/sign-off",
+    response_model=ReleaseGateReadinessResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def release_gates_sign_off(
+    platform_account_id: str,
+    request: ReleaseGateSignoffRequest,
+) -> ReleaseGateReadinessResponse:
+    return sign_off_release_gates(
+        platform_account_id,
+        request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.get(
     "/accounts/{platform_account_id}/backtests/{backtest_id}",
     response_model=BacktestResultResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -2011,6 +2039,7 @@ def audit_events(
         "prediction_market.watchlist_item_removed",
         "prediction_market.watchlist_research_updated",
         "risk.override_created",
+        "release.gate_signed_off",
     ]
     | None = None,
     object_type: Literal[
@@ -2034,6 +2063,7 @@ def audit_events(
         "prediction_market_risk_evaluation",
         "prediction_market_watchlist_item",
         "risk_override",
+        "release_gate",
     ]
     | None = None,
     outcome: Literal["succeeded", "blocked", "failed"] | None = None,

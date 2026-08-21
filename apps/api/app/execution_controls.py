@@ -1142,6 +1142,15 @@ def update_emergency_stop(
             platform_account_id,
             armed=request.armed,
         )
+    reason_codes = ["EMERGENCY_STOP_UPDATED"]
+    if request.test_run_id is not None:
+        reason_codes.extend(
+            [
+                "EMERGENCY_STOP_TEST_PASSED",
+                "ROLLBACK_TEST_PASSED",
+                "INCIDENT_RESPONSE_TESTED",
+            ]
+        )
     record_audit_event(
         platform_account_id=platform_account_id,
         actor_type="user",
@@ -1153,7 +1162,9 @@ def update_emergency_stop(
         ),
         object_type="execution_control",
         object_id=f"kill-switch-{platform_account_id}",
-        reason_codes=["EMERGENCY_STOP_UPDATED"],
+        reason_codes=reason_codes,
         reason=request.reason,
+        test_run_id=request.test_run_id,
+        occurred_at=_timestamp(),
     )
     return get_execution_controls(account.id)

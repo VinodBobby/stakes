@@ -2,7 +2,15 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 
 class HealthResponse(BaseModel):
@@ -71,6 +79,7 @@ class ConnectedAccountResponse(BaseModel):
     provider: Literal["Alpaca", "Manual CSV", "Charles Schwab", "Robinhood Crypto"]
     nickname: str
     kind: Literal["paper", "live_read_only", "live_executable"]
+    status: Literal["active", "inactive"] = "active"
     equity: float
     cash: float
     buying_power: float
@@ -2193,6 +2202,7 @@ class AuditEventResponse(BaseModel):
         "prediction_market.watchlist_item_removed",
         "prediction_market.watchlist_research_updated",
         "risk.override_created",
+        "release.gate_signed_off",
     ]
     object_type: Literal[
         "strategy",
@@ -2215,11 +2225,14 @@ class AuditEventResponse(BaseModel):
         "prediction_market_risk_evaluation",
         "prediction_market_watchlist_item",
         "risk_override",
+        "release_gate",
     ]
     object_id: str
     outcome: Literal["succeeded", "blocked", "failed"]
     reason_codes: list[str]
     reason: str | None = None
+    evidence_fingerprint: str | None = None
+    test_run_id: str | None = None
     request_metadata: ProviderRequestMetadataResponse | None
     idempotency_key: str
     occurred_at: str
@@ -2335,6 +2348,16 @@ class EmergencyStopRequest(BaseModel):
     armed: bool
     reason: str = Field(min_length=1, max_length=500)
     confirmed: Literal[True]
+    test_run_id: str | None = Field(default=None, min_length=1, max_length=128)
+    test_evidence_confirmed: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def validate_test_evidence(self) -> EmergencyStopRequest:
+        if (self.test_run_id is None) != (self.test_evidence_confirmed is None):
+            raise ValueError(
+                "test_run_id and test_evidence_confirmed must be provided together"
+            )
+        return self
 
 
 class ExecutionReconciliationOrderResponse(BaseModel):
@@ -2667,3 +2690,75 @@ class RetentionPolicyUpdateRequest(BaseModel):
     raw_debug_payload_days: int | None = Field(default=None, ge=1)
     raw_debug_payloads_enabled: bool | None = None
     full_historical_ohlcv_persisted: bool | None = None
+
+
+ReleaseGateDecision = Literal["pass", "fail"]
+ReleaseGateRequiredFor = Literal["pilot", "production"]
+ReleaseGateReadinessStatus = Literal["ready", "blocked"]
+ReleaseGateApprovalStatus = Literal["not_approved", "approved", "blocked"]
+
+
+class ReleaseGateCapitalLimitResponse(BaseModel):
+    connected_financial_account_id: str
+    account_name: str
+    equity_usd: float = Field(ge=0)
+    max_strategy_allocation_pct: float = Field(ge=0, le=10)
+    max_capital_usd: float = Field(ge=0)
+
+
+class ReleaseGateScopeResponse(BaseModel):
+    environment: Literal["live"]
+    asset_class: Literal["US equities and ETFs"]
+    account_ids: list[str]
+    account_names: list[str]
+    strategy_ids: list[str]
+    strategy_names: list[str]
+    duration_days: int = Field(gt=0)
+    max_capital_usd: float = Field(ge=0)
+    max_strategy_allocation_pct: float = Field(ge=0, le=10)
+    max_strategy_drawdown_pct: float = Field(ge=0, le=30)
+    capital_limits: list[ReleaseGateCapitalLimitResponse]
+
+
+class ReleaseGateCheckResponse(BaseModel):
+    id: str
+    label: str
+    owner: str
+    required_for: list[ReleaseGateRequiredFor]
+    decision: ReleaseGateDecision
+    message: str
+    evidence: list[str]
+    reason_codes: list[str]
+
+
+class ReleaseGateApprovalResponse(BaseModel):
+    status: ReleaseGateApprovalStatus
+    actor_user_id: str | None = None
+    reason: str | None = None
+    approved_at: str | None = None
+    audit_event_id: str | None = None
+    evidence_fingerprint: str | None = None
+
+
+class ReleaseGateReadinessResponse(BaseModel):
+    platform_account_id: str
+    generated_at: str
+    status: ReleaseGateReadinessStatus
+    scope: ReleaseGateScopeResponse
+    checks: list[ReleaseGateCheckResponse]
+    approval: ReleaseGateApprovalResponse
+    warnings: list[str]
+
+
+class ReleaseGateSignoffRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirmed: Literal[True]
+    reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def reason_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("reason must contain non-whitespace characters")
+        return value

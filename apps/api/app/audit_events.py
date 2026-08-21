@@ -44,6 +44,7 @@ AuditAction = Literal[
     "prediction_market.watchlist_item_removed",
     "prediction_market.watchlist_research_updated",
     "risk.override_created",
+    "release.gate_signed_off",
 ]
 AuditObjectType = Literal[
     "strategy",
@@ -66,6 +67,7 @@ AuditObjectType = Literal[
     "prediction_market_risk_evaluation",
     "prediction_market_watchlist_item",
     "risk_override",
+    "release_gate",
 ]
 AuditOutcome = Literal["succeeded", "blocked", "failed"]
 
@@ -216,6 +218,8 @@ def _build_audit_event(
     outcome: AuditOutcome = "succeeded",
     reason_codes: list[str] | None = None,
     reason: str | None = None,
+    evidence_fingerprint: str | None = None,
+    test_run_id: str | None = None,
     request_metadata: ProviderRequestMetadataResponse | None = None,
     occurred_at: str | None = None,
 ) -> AuditEventResponse:
@@ -242,6 +246,8 @@ def _build_audit_event(
         outcome=outcome,
         reason_codes=event_reason_codes,
         reason=reason,
+        evidence_fingerprint=evidence_fingerprint,
+        test_run_id=test_run_id,
         request_metadata=request_metadata,
         idempotency_key=f"audit:{stable_suffix}",
         occurred_at=event_time,
@@ -259,6 +265,8 @@ def record_audit_event(
     outcome: AuditOutcome = "succeeded",
     reason_codes: list[str] | None = None,
     reason: str | None = None,
+    evidence_fingerprint: str | None = None,
+    test_run_id: str | None = None,
     request_metadata: ProviderRequestMetadataResponse | None = None,
     occurred_at: str | None = None,
     store: AuditEventRepository | None = None,
@@ -273,6 +281,8 @@ def record_audit_event(
         outcome=outcome,
         reason_codes=reason_codes,
         reason=reason,
+        evidence_fingerprint=evidence_fingerprint,
+        test_run_id=test_run_id,
         request_metadata=request_metadata,
         occurred_at=occurred_at,
     )
