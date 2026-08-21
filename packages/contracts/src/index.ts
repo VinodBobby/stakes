@@ -2515,6 +2515,44 @@ export type BacktestDecisionCounts = z.infer<
   typeof BacktestDecisionCountsSchema
 >;
 
+export const BacktestMarketDataBarSchema = z.object({
+  symbol: z.string().min(1),
+  timestamp: z.string().datetime(),
+  open: z.number().nullable(),
+  high: z.number().nullable(),
+  low: z.number().nullable(),
+  close: z.number(),
+});
+export type BacktestMarketDataBar = z.infer<
+  typeof BacktestMarketDataBarSchema
+>;
+
+export const BacktestMarketDataSeriesSchema = z.object({
+  symbol: z.string().min(1),
+  bars: z.array(BacktestMarketDataBarSchema),
+  requestMetadata: AlpacaRequestMetadataSchema,
+});
+export type BacktestMarketDataSeries = z.infer<
+  typeof BacktestMarketDataSeriesSchema
+>;
+
+export const BacktestMarketDataSnapshotSchema = z.object({
+  snapshotId: z.string().min(1),
+  provider: z.literal("ALPACA"),
+  providerEnvironment: z.enum(["paper", "real"]),
+  timeframe: z.enum(["1Day", "1Hour"]),
+  adjustment: z.enum(["raw", "split", "dividend", "all"]),
+  startDate: z.string().date(),
+  endDate: z.string().date(),
+  series: z.array(BacktestMarketDataSeriesSchema),
+  contentHash: z.string().length(64),
+  capturedAt: z.string().datetime(),
+  retentionDays: z.number().int().positive(),
+});
+export type BacktestMarketDataSnapshot = z.infer<
+  typeof BacktestMarketDataSnapshotSchema
+>;
+
 export const BacktestResultSchema = z.object({
   backtestId: z.string().min(1),
   platformAccountId: z.string().min(1),
@@ -2542,6 +2580,7 @@ export const BacktestResultSchema = z.object({
   barCount: z.number().int().nonnegative(),
   missingDataFlags: z.array(z.string()),
   requestMetadata: AlpacaRequestMetadataSchema,
+  marketDataSnapshot: BacktestMarketDataSnapshotSchema.nullable().default(null),
   warnings: z.array(z.string()),
   startedAt: z.string().datetime(),
   completedAt: z.string().datetime().nullable(),

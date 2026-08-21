@@ -1195,7 +1195,10 @@ def _require_backtest_approval_evidence(
     strategy_version_id: str,
     evidence: list[str],
 ) -> None:
-    from app.backtests import get_persisted_backtest_result
+    from app.backtests import (
+        get_persisted_backtest_result,
+        market_data_snapshot_is_valid,
+    )
 
     for evidence_id in evidence:
         try:
@@ -1212,6 +1215,7 @@ def _require_backtest_approval_evidence(
             and result.completed_at is not None
             and not result.missing_data_flags
             and not result.failure_cases
+            and market_data_snapshot_is_valid(result)
         ):
             return
     raise HTTPException(

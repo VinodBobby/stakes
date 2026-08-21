@@ -188,6 +188,40 @@ class EvaluationScorecardTests(unittest.TestCase):
         self.assertEqual(data_gate.actual_value, self.backtest.bar_count)
         self.assertNotIn("FABRICATED_INPUT", data_gate.reason_codes)
 
+    def test_invalid_market_data_snapshot_blocks_approval(self) -> None:
+        invalid_snapshot = self.backtest.market_data_snapshot.model_copy(
+            update={"content_hash": "0" * 64}
+        )
+        invalid_backtest = self.backtest.model_copy(
+            update={
+                "backtest_id": "bt-invalid-market-data-snapshot",
+                "market_data_snapshot": invalid_snapshot,
+            }
+        )
+        persist_backtest_result(invalid_backtest)
+
+        scorecard = build_evaluation_scorecard(
+            platform_account_id=self.platform_account_id,
+            strategy_id="strat-aapl-cash",
+            strategy_version_id="strat-aapl-cash-v1",
+            request=CreateEvaluationScorecardRequest(
+                backtest_run_id=invalid_backtest.backtest_id,
+                reviewer_decision="approved",
+                metrics=self.passing_metrics(),
+            ),
+            reviewer=current_user_profile(),
+        )
+
+        evidence_gate = next(
+            gate for gate in scorecard.gates if gate.section == "backtest_evidence"
+        )
+        self.assertEqual(scorecard.verdict, "fail")
+        self.assertEqual(evidence_gate.status, "fail")
+        self.assertIn(
+            "BACKTEST_MARKET_DATA_SNAPSHOT_INVALID",
+            evidence_gate.reason_codes,
+        )
+
     def test_turnover_gate_uses_executed_portfolio_notional(self) -> None:
         gateway = StaticAlpacaHistoricalBarsGateway(
             bars={

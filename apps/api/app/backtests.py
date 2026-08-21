@@ -19,8 +19,12 @@ from app.alpaca import (
 )
 from app.config import settings
 from app.schemas import (
+    AlpacaRequestMetadataResponse,
     BacktestDecisionCountsResponse,
     BacktestEquityCurvePointResponse,
+    BacktestMarketDataBarResponse,
+    BacktestMarketDataSeriesResponse,
+    BacktestMarketDataSnapshotResponse,
     BacktestResultResponse,
     BacktestTradeResponse,
     CreateBacktestRequest,
@@ -48,6 +52,27 @@ class BacktestRepository(Protocol):
     ) -> BacktestResultResponse | None: ...
 
     def save(self, result: BacktestResultResponse) -> BacktestResultResponse: ...
+
+
+def _stored_backtest_result(
+    metrics: object,
+    data_hash: str | None,
+) -> BacktestResultResponse:
+    result = BacktestResultResponse.model_validate(metrics)
+    snapshot = result.market_data_snapshot
+    if data_hash is not None and (
+        snapshot is None or snapshot.content_hash != data_hash
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail="BACKTEST_MARKET_DATA_STORAGE_INVALID",
+        )
+    if snapshot is not None and not market_data_snapshot_is_valid(result):
+        raise HTTPException(
+            status_code=503,
+            detail="BACKTEST_MARKET_DATA_STORAGE_INVALID",
+        )
+    return result
 
 
 class MemoryBacktestStore:
@@ -97,7 +122,7 @@ class PostgresBacktestStore:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    select metrics
+                    select metrics, data_hash
                     from backtest_runs
                     where platform_account_id = %s
                     order by created_at, id
@@ -105,7 +130,7 @@ class PostgresBacktestStore:
                     (platform_account_id,),
                 )
                 rows = cursor.fetchall()
-        return [BacktestResultResponse.model_validate(row[0]) for row in rows]
+        return [_stored_backtest_result(row[0], row[1]) for row in rows]
 
     def get(
         self,
@@ -116,14 +141,14 @@ class PostgresBacktestStore:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    select metrics
+                    select metrics, data_hash
                     from backtest_runs
                     where id = %s and platform_account_id = %s
                     """,
                     (backtest_id, platform_account_id),
                 )
                 row = cursor.fetchone()
-        return BacktestResultResponse.model_validate(row[0]) if row else None
+        return _stored_backtest_result(row[0], row[1]) if row else None
 
     def save(self, result: BacktestResultResponse) -> BacktestResultResponse:
         with self._connect() as connection:
@@ -143,6 +168,7 @@ class PostgresBacktestStore:
                       status,
                       started_at,
                       completed_at,
+                      data_hash,
                       metrics,
                       error_message
                     )
@@ -159,6 +185,7 @@ class PostgresBacktestStore:
                       %(status)s,
                       %(started_at)s,
                       %(completed_at)s,
+                      %(data_hash)s,
                       %(metrics)s,
                       %(error_message)s
                     )
@@ -168,7 +195,7 @@ class PostgresBacktestStore:
                 )
                 if cursor.rowcount == 0:
                     cursor.execute(
-                        "select metrics from backtest_runs where id = %s",
+                        "select metrics, data_hash from backtest_runs where id = %s",
                         (result.backtest_id,),
                     )
                     row = cursor.fetchone()
@@ -177,7 +204,7 @@ class PostgresBacktestStore:
                             status_code=409,
                             detail="BACKTEST_RESULT_IMMUTABLE_CONFLICT",
                         )
-                    existing = BacktestResultResponse.model_validate(row[0])
+                    existing = _stored_backtest_result(row[0], row[1])
                     if existing.model_dump(mode="json") != result.model_dump(
                         mode="json"
                     ):
@@ -223,7 +250,12 @@ def _parse_date(value: str) -> date:
         raise HTTPException(status_code=422, detail="BACKTEST_DATE_INVALID") from error
 
 
-def _input_hash(platform_account_id: str, request: CreateBacktestRequest) -> str:
+def _input_hash(
+    platform_account_id: str,
+    request: CreateBacktestRequest,
+    *,
+    market_data_hash: str,
+) -> str:
     payload = {
         "platform_account_id": platform_account_id,
         "strategy_version_id": request.strategy_version_id,
@@ -236,9 +268,171 @@ def _input_hash(platform_account_id: str, request: CreateBacktestRequest) -> str
         "adjustment": request.adjustment,
         "fees_pct": request.fees_pct,
         "slippage_pct": request.slippage_pct,
+        "market_data_hash": market_data_hash,
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _snapshot_bar(bar: AlpacaBarRecord) -> BacktestMarketDataBarResponse:
+    return BacktestMarketDataBarResponse(
+        symbol=bar.symbol,
+        timestamp=bar.timestamp,
+        open=bar.open,
+        high=bar.high,
+        low=bar.low,
+        close=bar.close,
+    )
+
+
+def _snapshot_content_payload(
+    *,
+    provider: str,
+    provider_environment: str,
+    timeframe: str,
+    adjustment: str,
+    start_date: str,
+    end_date: str,
+    series: list[BacktestMarketDataSeriesResponse],
+) -> dict[str, object]:
+    return {
+        "adjustment": adjustment,
+        "end_date": end_date,
+        "provider": provider,
+        "provider_environment": provider_environment,
+        "series": [
+            {
+                "bars": [bar.model_dump(mode="json") for bar in sorted(
+                    item.bars, key=lambda bar: bar.timestamp
+                )],
+                "request_metadata": item.request_metadata.model_dump(mode="json"),
+                "symbol": item.symbol,
+            }
+            for item in sorted(series, key=lambda item: item.symbol)
+        ],
+        "start_date": start_date,
+        "timeframe": timeframe,
+    }
+
+
+def _market_data_snapshot(
+    *,
+    symbol: str,
+    bars: list[AlpacaBarRecord],
+    request_metadata: AlpacaRequestMetadataResponse,
+    benchmark_symbol: str,
+    benchmark_bars: list[AlpacaBarRecord],
+    benchmark_metadata: AlpacaRequestMetadataResponse,
+    start_date: str,
+    end_date: str,
+    timeframe: str,
+    adjustment: str,
+) -> BacktestMarketDataSnapshotResponse:
+    series_by_symbol: dict[str, BacktestMarketDataSeriesResponse] = {}
+    for current_symbol, current_bars, current_metadata in (
+        (symbol, bars, request_metadata),
+        (benchmark_symbol, benchmark_bars, benchmark_metadata),
+    ):
+        series_by_symbol[current_symbol] = BacktestMarketDataSeriesResponse(
+            symbol=current_symbol,
+            bars=[_snapshot_bar(bar) for bar in current_bars],
+            request_metadata=current_metadata,
+        )
+
+    series = list(series_by_symbol.values())
+    provider = series[0].request_metadata.provider
+    provider_environment = series[0].request_metadata.provider_environment
+    if any(
+        item.request_metadata.provider != provider
+        or item.request_metadata.provider_environment != provider_environment
+        for item in series
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail="BACKTEST_MARKET_DATA_METADATA_MISMATCH",
+        )
+    payload = _snapshot_content_payload(
+        provider=provider,
+        provider_environment=provider_environment,
+        timeframe=timeframe,
+        adjustment=adjustment,
+        start_date=start_date,
+        end_date=end_date,
+        series=series,
+    )
+    content_hash = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    return BacktestMarketDataSnapshotResponse(
+        snapshot_id=f"mds-{content_hash[:32]}",
+        provider=provider,
+        provider_environment=provider_environment,
+        timeframe=timeframe,
+        adjustment=adjustment,
+        start_date=start_date,
+        end_date=end_date,
+        series=series,
+        content_hash=content_hash,
+        captured_at=_timestamp(),
+        retention_days=180,
+    )
+
+
+def _validated_snapshot(
+    result: BacktestResultResponse,
+) -> BacktestMarketDataSnapshotResponse:
+    snapshot = result.market_data_snapshot
+    if snapshot is None:
+        raise HTTPException(
+            status_code=409,
+            detail="BACKTEST_MARKET_DATA_SNAPSHOT_MISSING",
+        )
+    if (
+        snapshot.provider != result.request_metadata.provider
+        or snapshot.provider_environment
+        != result.request_metadata.provider_environment
+        or snapshot.timeframe != result.timeframe
+        or snapshot.adjustment != result.adjustment
+        or snapshot.start_date != result.start_date
+        or snapshot.end_date != result.end_date
+        or not {
+            result.symbol,
+            result.benchmark_symbol,
+        }.issubset({item.symbol for item in snapshot.series})
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="BACKTEST_MARKET_DATA_SNAPSHOT_BINDING_MISMATCH",
+        )
+    payload = _snapshot_content_payload(
+        provider=snapshot.provider,
+        provider_environment=snapshot.provider_environment,
+        timeframe=snapshot.timeframe,
+        adjustment=snapshot.adjustment,
+        start_date=snapshot.start_date,
+        end_date=snapshot.end_date,
+        series=snapshot.series,
+    )
+    content_hash = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    if (
+        content_hash != snapshot.content_hash
+        or snapshot.snapshot_id != f"mds-{content_hash[:32]}"
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="BACKTEST_MARKET_DATA_SNAPSHOT_VERSION_MISMATCH",
+        )
+    return snapshot
+
+
+def market_data_snapshot_is_valid(result: BacktestResultResponse) -> bool:
+    try:
+        _validated_snapshot(result)
+    except HTTPException:
+        return False
+    return True
 
 
 def _strategy_metadata(strategy_version_id: str, symbol: str) -> dict[str, str]:
@@ -478,6 +672,11 @@ def _backtest_row(result: BacktestResultResponse) -> dict[str, object]:
             if result.completed_at
             else None
         ),
+        "data_hash": (
+            result.market_data_snapshot.content_hash
+            if result.market_data_snapshot is not None
+            else None
+        ),
         "metrics": Jsonb(result.model_dump(mode="json")),
         "error_message": ";".join(result.failure_cases) or None,
     }
@@ -488,14 +687,28 @@ def _bars_for_backtest(
     *,
     gateway: StaticAlpacaHistoricalBarsGateway | None = None,
 ) -> list[AlpacaBarRecord]:
-    adapter = gateway or StaticAlpacaHistoricalBarsGateway()
-    bars, _metadata = adapter.fetch_bars(
-        symbol=result.symbol,
-        start_date=result.start_date,
-        end_date=result.end_date,
-        timeframe=result.timeframe,
-        adjustment=result.adjustment,
+    del gateway
+    snapshot = _validated_snapshot(result)
+    series = next(
+        (item for item in snapshot.series if item.symbol == result.symbol),
+        None,
     )
+    if series is None:
+        raise HTTPException(
+            status_code=409,
+            detail="BACKTEST_MARKET_DATA_SYMBOL_MISSING",
+        )
+    bars = [
+        AlpacaBarRecord(
+            symbol=bar.symbol,
+            timestamp=bar.timestamp,
+            close=bar.close,
+            open=bar.open,
+            high=bar.high,
+            low=bar.low,
+        )
+        for bar in series.bars
+    ]
     if len(bars) < 2:
         raise HTTPException(status_code=422, detail="BACKTEST_BARS_INSUFFICIENT")
     return bars
@@ -673,7 +886,7 @@ def run_single_stock_backtest(
             status_code=422,
             detail="BACKTEST_STRATEGY_ALLOCATION_INVALID",
         )
-    benchmark_bars, _benchmark_metadata = adapter.fetch_bars(
+    benchmark_bars, benchmark_metadata = adapter.fetch_bars(
         symbol=benchmark_symbol,
         start_date=request.start_date,
         end_date=request.end_date,
@@ -759,7 +972,23 @@ def run_single_stock_backtest(
         if strategy_id is not None
         else _strategy_metadata(request.strategy_version_id, symbol)
     )
-    input_hash = _input_hash(platform_account_id, request)
+    market_data_snapshot = _market_data_snapshot(
+        symbol=symbol,
+        bars=bars,
+        request_metadata=request_metadata,
+        benchmark_symbol=benchmark_symbol,
+        benchmark_bars=benchmark_bars,
+        benchmark_metadata=benchmark_metadata,
+        start_date=request.start_date,
+        end_date=request.end_date,
+        timeframe=request.timeframe,
+        adjustment=request.adjustment,
+    )
+    input_hash = _input_hash(
+        platform_account_id,
+        request,
+        market_data_hash=market_data_snapshot.content_hash,
+    )
     failure_cases = [
         failure for failure in (primary_failure, benchmark_failure) if failure
     ]
@@ -811,7 +1040,8 @@ def run_single_stock_backtest(
         bar_count=len(bars),
         missing_data_flags=missing_data_flags,
         request_metadata=request_metadata,
-        warnings=["RAW_ALPACA_BARS_NOT_STORED"],
+        market_data_snapshot=market_data_snapshot,
+        warnings=[],
         started_at=started_at,
         completed_at=_timestamp() if status == "completed" else None,
         universe_symbols=[symbol, "CASH"],
@@ -837,8 +1067,6 @@ def run_single_stock_backtest(
             f"Slippage applied at {request.slippage_pct:g}% per 100% turnover",
         ],
         limitations=[
-            "Raw historical bars are not persisted; request metadata and input hash "
-            "are retained",
             "The static adapter uses deterministic fixture bars for local and test "
             "execution",
         ],
@@ -891,6 +1119,19 @@ def persist_backtest_result(
     *,
     store: BacktestRepository | None = None,
 ) -> BacktestResultResponse:
+    if result.market_data_snapshot is not None:
+        from app.operations import get_retention_policy
+
+        retention_days = get_retention_policy(
+            result.platform_account_id
+        ).backtest_results_days
+        result = result.model_copy(
+            update={
+                "market_data_snapshot": result.market_data_snapshot.model_copy(
+                    update={"retention_days": retention_days}
+                )
+            }
+        )
     return (store or default_backtest_store()).save(result)
 
 

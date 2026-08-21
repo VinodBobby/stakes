@@ -335,7 +335,7 @@ def sample_audit_events(platform_account_id: str) -> list[AuditEventResponse]:
             action="backtest.completed",
             object_type="backtest",
             object_id="bt-strat-aapl-cash-v1-aapl",
-            reason_codes=["RAW_ALPACA_BARS_NOT_STORED"],
+            reason_codes=["MARKET_DATA_SNAPSHOT_STORED"],
             occurred_at=_timestamp(3),
         ),
         _build_audit_event(

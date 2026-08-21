@@ -433,7 +433,10 @@ def _backtest_evidence_gate(
             ),
         )
 
-    from app.backtests import get_persisted_backtest_result
+    from app.backtests import (
+        get_persisted_backtest_result,
+        market_data_snapshot_is_valid,
+    )
 
     try:
         result = get_persisted_backtest_result(
@@ -469,6 +472,10 @@ def _backtest_evidence_gate(
         reason_codes.append("BACKTEST_DATA_MISSING")
     if result.failure_cases:
         reason_codes.append("BACKTEST_FAILURE_CASES_PRESENT")
+    if result.market_data_snapshot is None:
+        reason_codes.append("BACKTEST_MARKET_DATA_SNAPSHOT_MISSING")
+    elif not market_data_snapshot_is_valid(result):
+        reason_codes.append("BACKTEST_MARKET_DATA_SNAPSHOT_INVALID")
 
     return _gate(
         "backtest_evidence",

@@ -94,7 +94,7 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(retention_response.status_code, 200)
         self.assertTrue(risk_response.json()["paper_only"])
         self.assertFalse(settings_response.json()["raw_debug_payloads_enabled"])
-        self.assertFalse(retention_response.json()["full_historical_ohlcv_persisted"])
+        self.assertTrue(retention_response.json()["full_historical_ohlcv_persisted"])
 
     def test_connected_account_positions_do_not_include_cash(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})

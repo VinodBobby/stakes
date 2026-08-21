@@ -21,7 +21,7 @@ class StrategyComparisonTests(unittest.TestCase):
         self.assertEqual(results[0].strategy_id, "strat-aapl-cash")
         self.assertGreater(results[0].total_return_pct, results[1].total_return_pct)
         self.assertEqual(results[0].confidence_score, 55)
-        self.assertIn("RAW_ALPACA_BARS_NOT_STORED", results[0].warnings)
+        self.assertNotIn("RAW_ALPACA_BARS_NOT_STORED", results[0].warnings)
         self.assertIn("Backtest evidence pending", results[0].warnings)
 
     def test_sorts_by_drawdown_and_filters_by_confidence(self) -> None:
