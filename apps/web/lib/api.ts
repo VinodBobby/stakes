@@ -70,6 +70,8 @@ import type {
   PredictionMarketWatchlistResponse,
   CreateRiskOverrideRequest as ContractCreateRiskOverrideRequest,
   RiskOverride as ContractRiskOverride,
+  ReleaseGateReadinessResponse,
+  ReleaseGateSignoffRequest,
   Decision,
   StrategyComparisonItem,
   StrategyLifecycleTransitionRequest,
@@ -327,6 +329,9 @@ export type RetentionPolicy = {
   rawDebugPayloadsEnabled: boolean;
   fullHistoricalOhlcvPersisted: boolean;
 };
+
+export type ReleaseGateReadiness = ReleaseGateReadinessResponse;
+export type ReleaseGateSignoff = ReleaseGateSignoffRequest;
 
 export type BacktestTrade = {
   tradeId: string;
@@ -1049,6 +1054,19 @@ export const stakesApi = {
     apiFetch<RetentionPolicy>(`/accounts/${accountId}/retention-policy`, {
       token,
     }),
+  releaseGates: (accountId: string, token?: string | null) =>
+    apiFetch<ReleaseGateReadiness>(`/accounts/${accountId}/release-gates`, {
+      token,
+    }),
+  signOffReleaseGates: (
+    accountId: string,
+    body: ReleaseGateSignoff,
+    token?: string | null,
+  ) =>
+    apiFetch<ReleaseGateReadiness>(
+      `/accounts/${accountId}/release-gates/sign-off`,
+      { method: "POST", token, body },
+    ),
   strategies: (accountId: string, token?: string | null) =>
     apiFetch<StrategyVersion[]>(`/accounts/${accountId}/strategies`, { token }),
   createStrategy: (

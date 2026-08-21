@@ -101,6 +101,7 @@ import {
   type PlatformAccountView,
   type PredictionMarketSearchParams,
   type ProviderRequest,
+  type ReleaseGateReadiness,
   type RetentionPolicy,
   type RiskCheck,
   type RiskPolicy,
@@ -488,7 +489,8 @@ type AuditEvent = {
     | "prediction_market.watchlist_item_added"
     | "prediction_market.watchlist_item_removed"
     | "prediction_market.watchlist_research_updated"
-    | "risk.override_created";
+    | "risk.override_created"
+    | "release.gate_signed_off";
   objectType:
     | "strategy"
     | "validation"
@@ -509,7 +511,8 @@ type AuditEvent = {
     | "prediction_market_resolution_sync"
     | "prediction_market_risk_evaluation"
     | "prediction_market_watchlist_item"
-    | "risk_override";
+    | "risk_override"
+    | "release_gate";
   objectId: string;
   outcome: "succeeded" | "blocked" | "failed";
   reasonCodes: string[];
@@ -2994,6 +2997,8 @@ export default function Home() {
     useState<AccountSettings | null>(null);
   const [accountRetentionPolicyState, setAccountRetentionPolicyState] =
     useState<RetentionPolicy | null>(null);
+  const [accountReleaseGateState, setAccountReleaseGateState] =
+    useState<ReleaseGateReadiness | null>(null);
   const [accountSupportedStrategySymbolsState, setAccountSupportedStrategySymbolsState] =
     useState<SupportedStrategySymbols | null>(null);
   const [accountAuditEventsState, setAccountAuditEventsState] = useState<
@@ -3081,6 +3086,9 @@ export default function Home() {
       const performanceAttributionRequest = stakesApi
         .performanceAttribution(accountId, token)
         .catch(() => null);
+      const releaseGateRequest = stakesApi
+        .releaseGates(accountId, token)
+        .catch(() => null);
       const [
         account,
         users,
@@ -3117,6 +3125,7 @@ export default function Home() {
         auditRows,
         executionControls,
         performanceAttribution,
+        releaseGateReadiness,
       ] = await Promise.all([
         stakesApi.platformAccount(accountId, token),
         stakesApi.platformAccountUsers(accountId, token),
@@ -3157,6 +3166,7 @@ export default function Home() {
         stakesApi.auditEvents(accountId, token),
         executionControlsRequest,
         performanceAttributionRequest,
+        releaseGateRequest,
       ]);
 
       setActiveAccountState(account);
@@ -3221,6 +3231,7 @@ export default function Home() {
       setAccountAuditEventsState(auditRows.map(auditEventFromApi));
       setAccountExecutionControlsState(executionControls);
       setAccountPerformanceAttributionState(performanceAttribution);
+      setAccountReleaseGateState(releaseGateReadiness);
     } catch (error) {
       setDataError(
         error instanceof Error ? error.message : "Unable to load account data.",
@@ -3264,6 +3275,7 @@ export default function Home() {
       setAccountAuditEventsState([]);
       setAccountExecutionControlsState(null);
       setAccountPerformanceAttributionState(null);
+      setAccountReleaseGateState(null);
     } finally {
       setIsAccountDataLoading(false);
     }
@@ -3302,6 +3314,27 @@ export default function Home() {
         error instanceof Error ? error.message : "Emergency stop update failed.",
       );
       return false;
+    }
+  }
+
+  async function handleReleaseGateSignoff(reason: string) {
+    if (!activeAccountState) return;
+    try {
+      const readiness = await stakesApi.signOffReleaseGates(
+        activeAccountState.id,
+        { confirmed: true, reason },
+        sessionToken,
+      );
+      setAccountReleaseGateState(readiness);
+      await loadAccountResources(activeAccountState.id, sessionToken);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Release-gate sign-off failed.";
+      await loadAccountResources(activeAccountState.id, sessionToken);
+      setDataError(message);
+      throw error;
     }
   }
 
@@ -4982,7 +5015,9 @@ export default function Home() {
                   riskChecks={accountRiskChecks}
                   riskPolicy={accountRiskPolicyState}
                   onNavigate={handleNavigate}
+                  onReleaseGateSignoff={handleReleaseGateSignoff}
                   onUpdateSupportedStrategySymbols={updateSupportedStrategySymbols}
+                  releaseGates={accountReleaseGateState}
                   settings={accountSettingsState}
                   supportedStrategySymbols={accountSupportedStrategySymbolsState}
                 />
@@ -20240,7 +20275,9 @@ function OperationsManagementScreen({
   connectedAccounts,
   jobs,
   onNavigate,
+  onReleaseGateSignoff,
   providerRequests,
+  releaseGates,
   retentionPolicy,
   riskChecks,
   riskPolicy,
@@ -20253,8 +20290,10 @@ function OperationsManagementScreen({
   connectedAccounts: ConnectedAccount[];
   jobs: Job[];
   onNavigate: (screen: ScreenId) => void;
+  onReleaseGateSignoff: (reason: string) => Promise<void>;
   onUpdateSupportedStrategySymbols: (symbols: string[]) => Promise<void>;
   providerRequests: ProviderRequest[];
+  releaseGates: ReleaseGateReadiness | null;
   retentionPolicy: RetentionPolicy | null;
   riskChecks: RiskCheck[];
   riskPolicy: RiskPolicy | null;
@@ -20331,6 +20370,10 @@ function OperationsManagementScreen({
   const [supportedSymbolsError, setSupportedSymbolsError] = useState("");
   const [supportedSymbolsSaved, setSupportedSymbolsSaved] = useState("");
   const [isSavingSupportedSymbols, setIsSavingSupportedSymbols] = useState(false);
+  const [releaseSignoffReason, setReleaseSignoffReason] = useState("");
+  const [releaseSignoffConfirmed, setReleaseSignoffConfirmed] = useState(false);
+  const [releaseSignoffError, setReleaseSignoffError] = useState("");
+  const [releaseSignoffSaved, setReleaseSignoffSaved] = useState("");
 
   useEffect(() => {
     setSupportedSymbolsInput(configuredStrategySymbols.join(", "));
@@ -20353,6 +20396,20 @@ function OperationsManagementScreen({
       );
     } finally {
       setIsSavingSupportedSymbols(false);
+    }
+  }
+
+  async function submitReleaseSignoff() {
+    setReleaseSignoffError("");
+    setReleaseSignoffSaved("");
+    try {
+      await onReleaseGateSignoff(releaseSignoffReason.trim());
+      setReleaseSignoffSaved("Approval recorded");
+      setReleaseSignoffConfirmed(false);
+    } catch (error) {
+      setReleaseSignoffError(
+        error instanceof Error ? error.message : "Approval was not recorded.",
+      );
     }
   }
 
@@ -20443,6 +20500,8 @@ function OperationsManagementScreen({
         providerRequestErrors.length > 0 ? "Open requests" : "Review retention",
     },
   ];
+  const blockedReleaseGates =
+    releaseGates?.checks.filter((check) => check.decision === "fail") ?? [];
 
   return (
     <div className="stack">
@@ -20511,6 +20570,125 @@ function OperationsManagementScreen({
             value={riskPolicy ? `${riskPolicy.confidenceThreshold}/100` : "40/100"}
           />
         </div>
+      </section>
+
+      <section className="surface" aria-label="Live pilot release gates">
+        <div className="panel-heading">
+          <div>
+            <h3>Live pilot and production gates</h3>
+            <p className="body-copy">
+              The checklist defines the controlled live scope. It never enables
+              live execution by itself.
+            </p>
+          </div>
+          <StatusChip
+            label={releaseGates?.status ?? "unavailable"}
+            tone={releaseGates?.status === "ready" ? "good" : "warn"}
+          />
+        </div>
+        {releaseGates ? (
+          <>
+            <dl className="definition-list">
+              <div>
+                <dt>Pilot scope</dt>
+                <dd>
+                  {releaseGates.scope.assetClass} · {releaseGates.scope.durationDays} days
+                </dd>
+              </div>
+              <div>
+                <dt>Accounts</dt>
+                <dd>{releaseGates.scope.accountNames.join(", ") || "None selected"}</dd>
+              </div>
+              <div>
+                <dt>Strategies</dt>
+                <dd>{releaseGates.scope.strategyNames.join(", ") || "None selected"}</dd>
+              </div>
+              <div>
+                <dt>Capital limit</dt>
+                <dd>
+                  ${releaseGates.scope.maxCapitalUsd.toLocaleString()} total · {releaseGates.scope.maxStrategyAllocationPct}% allocation · {releaseGates.scope.maxStrategyDrawdownPct}% drawdown
+                </dd>
+              </div>
+              <div>
+                <dt>Approval record</dt>
+                <dd>
+                  {releaseGates.approval.status}
+                  {releaseGates.approval.auditEventId
+                    ? ` · ${releaseGates.approval.auditEventId}`
+                    : ""}
+                </dd>
+              </div>
+            </dl>
+            <div className="table compact">
+              <div className="table-row table-head">
+                <span>Gate</span>
+                <span>Owner</span>
+                <span>Decision</span>
+                <span>Evidence</span>
+              </div>
+              {releaseGates.checks.map((check) => (
+                <div className="table-row" key={check.id}>
+                  <span>{check.label}</span>
+                  <span>{check.owner}</span>
+                  <span>
+                    <StatusChip
+                      label={check.decision}
+                      tone={check.decision === "pass" ? "good" : "warn"}
+                    />
+                  </span>
+                  <span>
+                    {check.reasonCodes.length > 0
+                      ? check.reasonCodes.join(", ")
+                      : check.evidence.join(" ")}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <form
+              className="form-grid"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submitReleaseSignoff();
+              }}
+            >
+              <label>
+                Sign-off reason
+                <textarea
+                  required
+                  value={releaseSignoffReason}
+                  onChange={(event) => setReleaseSignoffReason(event.target.value)}
+                />
+              </label>
+              <label>
+                <input
+                  checked={releaseSignoffConfirmed}
+                  onChange={(event) => setReleaseSignoffConfirmed(event.target.checked)}
+                  type="checkbox"
+                />
+                I confirm the release evidence and scope.
+              </label>
+              <button
+                disabled={
+                  releaseGates.status !== "ready" ||
+                  !releaseSignoffConfirmed ||
+                  !releaseSignoffReason.trim()
+                }
+                type="submit"
+              >
+                Record production sign-off
+              </button>
+            </form>
+            {blockedReleaseGates.length > 0 && (
+              <p className="body-copy">
+                {blockedReleaseGates.length} gate{blockedReleaseGates.length === 1 ? "" : "s"} must pass before sign-off.
+              </p>
+            )}
+            {releaseSignoffSaved && <p>{releaseSignoffSaved}</p>}
+            {releaseSignoffError && <p>{releaseSignoffError}</p>}
+          </>
+        ) : (
+          <EmptyState label="Release-gate readiness is not available for this account." />
+        )}
       </section>
 
       <OperationsAttentionQueue

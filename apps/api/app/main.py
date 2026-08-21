@@ -127,6 +127,7 @@ from app.rbac import (
     require_account_role,
     roles_for_profile,
 )
+from app.release_gates import get_release_gate_readiness, sign_off_release_gates
 from app.robinhood_crypto import discover_robinhood_crypto_accounts
 from app.schemas import (
     AccountSettingsResponse,
@@ -208,6 +209,8 @@ from app.schemas import (
     PriceHistoryResponse,
     ProviderRequestResponse,
     ReadinessResponse,
+    ReleaseGateReadinessResponse,
+    ReleaseGateSignoffRequest,
     RetentionPolicyResponse,
     RetentionPolicyUpdateRequest,
     RiskCheckResponse,
@@ -1658,6 +1661,31 @@ def update_retention_policy(
     request: RetentionPolicyUpdateRequest | None = None,
 ) -> RetentionPolicyResponse:
     return persist_retention_policy(platform_account_id, request)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/release-gates",
+    response_model=ReleaseGateReadinessResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def release_gates(platform_account_id: str) -> ReleaseGateReadinessResponse:
+    return get_release_gate_readiness(platform_account_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/release-gates/sign-off",
+    response_model=ReleaseGateReadinessResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def release_gates_sign_off(
+    platform_account_id: str,
+    request: ReleaseGateSignoffRequest,
+) -> ReleaseGateReadinessResponse:
+    return sign_off_release_gates(
+        platform_account_id,
+        request,
+        actor_user_id=current_user_profile().user_id,
+    )
 
 
 @app.get(
