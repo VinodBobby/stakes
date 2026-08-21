@@ -69,6 +69,8 @@ export const PortfolioPerformanceSchema = z.object({
   periodStart: z.string().datetime().nullable(),
   periodEnd: z.string().datetime().nullable(),
   periodSource: z.enum(["snapshot_history", "unavailable"]),
+  cashFlows: z.number().nullable().default(null),
+  fees: z.number().nullable().default(null),
 });
 export type PortfolioPerformance = z.infer<typeof PortfolioPerformanceSchema>;
 
@@ -2910,6 +2912,7 @@ export const PaperOrderSchema = z.object({
   symbol: z.string().min(1),
   side: PaperOrderSideSchema,
   notional: z.number().nonnegative(),
+  fees: z.number().nonnegative().nullable().default(null),
   status: PaperOrderStatusSchema,
   filled: PaperOrderFillSchema,
   riskCheckStatus: z.literal("passed"),
@@ -3190,6 +3193,9 @@ export const PerformanceSourceSchema = z.object({
   connectedFinancialAccountId: z.string().nullable().default(null),
   recordedAt: z.string().datetime(),
   dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
+  evaluatedPeriodStart: z.string().datetime().nullable().default(null),
+  evaluatedPeriodEnd: z.string().datetime().nullable().default(null),
+  limitations: z.array(z.string()).default([]),
 });
 export type PerformanceSource = z.infer<typeof PerformanceSourceSchema>;
 

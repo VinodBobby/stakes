@@ -26,6 +26,9 @@ def _snapshot(
     *,
     equity: float,
     baseline_equity: float | None,
+    cash_flows: float | None = None,
+    fees: float | None = None,
+    positions: list[PortfolioPosition] | None = None,
 ) -> PortfolioSnapshotResponse:
     return build_portfolio_snapshot(
         platform_account_id=ACCOUNT_ID,
@@ -33,10 +36,16 @@ def _snapshot(
         provider_environment="paper",
         total_equity=equity,
         cash_balance=equity - 60,
-        positions=[PortfolioPosition("AAPL", 1, 60, 50)],
+        positions=(
+            positions
+            if positions is not None
+            else [PortfolioPosition("AAPL", 1, 60, 50)]
+        ),
         as_of=datetime(2026, 8, 20, 14, 5, tzinfo=UTC),
         period_baseline_equity=baseline_equity,
         period_start="2026-08-19T14:00:00Z" if baseline_equity else None,
+        period_cash_flows=cash_flows,
+        period_fees=fees,
     )
 
 
@@ -75,6 +84,77 @@ def _order(account_id: str, order_id: str) -> PaperOrderResponse:
 
 
 class PerformanceAttributionTests(unittest.TestCase):
+    def test_completes_fifo_components_and_net_pnl_when_evidence_is_present(
+        self,
+    ) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=71.5,
+            cash_flows=2,
+            fees=1.5,
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "buy-a").model_copy(
+                update={
+                    "notional": 100,
+                    "submitted_at": "2026-08-19T13:59:00Z",
+                    "reconciled_at": "2026-08-19T14:00:00Z",
+                    "fees": 0.5,
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=2,
+                        average_fill_price=50,
+                        filled_at="2026-08-19T13:59:00Z",
+                    ),
+                }
+            )
+        )
+        orders.upsert(
+            _order("cfa-paper-lab", "sell-a").model_copy(
+                update={
+                    "side": "sell",
+                    "notional": 70,
+                    "submitted_at": "2026-08-20T14:00:45Z",
+                    "reconciled_at": "2026-08-20T14:01:00Z",
+                    "fees": 1.0,
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=1,
+                        average_fill_price=70,
+                        filled_at="2026-08-20T14:00:45Z",
+                    ),
+                }
+            )
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertEqual(result.realized_pnl, 20)
+        self.assertEqual(result.unrealized_pnl, 10)
+        self.assertEqual(result.cash_flows, 2)
+        self.assertEqual(result.fees, 1.5)
+        self.assertEqual(result.net_pnl, 26.5)
+        self.assertEqual(result.account_attributions[0].net_pnl, 26.5)
+        self.assertEqual(result.strategy_attributions[0].realized_pnl, 20)
+        self.assertEqual(result.strategy_attributions[0].unrealized_pnl, 10)
+        self.assertIn("CASH_FLOW_ALLOCATION_UNAVAILABLE", result.limitations)
+        self.assertEqual(
+            result.source_data[-1].evaluated_period_start,
+            "2026-08-19T14:00:00Z",
+        )
+
     def test_endpoint_exposes_traceable_attribution_and_audit_metadata(self) -> None:
         response = TestClient(
             app,
@@ -114,6 +194,11 @@ class PerformanceAttributionTests(unittest.TestCase):
                 update={
                     "submitted_at": "2026-08-01T14:00:00Z",
                     "reconciled_at": "2026-08-01T14:01:00Z",
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=1,
+                        average_fill_price=15,
+                        filled_at="2026-08-01T14:01:00Z",
+                    ),
                 }
             )
         )
@@ -275,11 +360,13 @@ class PerformanceAttributionTests(unittest.TestCase):
                 for row in result.account_attributions
                 if row.connected_financial_account_id == "cfa-paper-lab"
             ).activity_count,
-            0,
+            1,
         )
-        self.assertEqual(result.strategy_attributions, [])
+        self.assertIsNone(result.net_pnl)
+        self.assertEqual(len(result.strategy_attributions), 1)
+        self.assertIsNone(result.strategy_attributions[0].net_pnl)
 
-    def test_filters_orders_by_submission_time(self) -> None:
+    def test_filters_filled_orders_by_fill_time(self) -> None:
         snapshots = MemoryPortfolioSnapshotStore()
         current = _snapshot(
             "cfa-paper-lab",
@@ -295,7 +382,10 @@ class PerformanceAttributionTests(unittest.TestCase):
         orders = PaperOrderStore()
         orders.upsert(
             _order("cfa-paper-lab", "order-submitted-in-period").model_copy(
-                update={"reconciled_at": "2026-08-01T14:01:00Z"}
+                update={
+                    "submitted_at": "2026-08-20T13:59:00Z",
+                    "reconciled_at": "2026-08-20T14:01:00Z",
+                }
             )
         )
 
@@ -313,4 +403,47 @@ class PerformanceAttributionTests(unittest.TestCase):
             for source in result.source_data
             if source.source_id == "order-submitted-in-period"
         )
-        self.assertEqual(order_source.recorded_at, "2026-08-20T14:00:45Z")
+        self.assertEqual(order_source.recorded_at, "2026-08-20T14:01:00Z")
+
+    def test_includes_carried_strategy_lots_and_fifo_sources(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=90,
+            cash_flows=0,
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "historical-buy").model_copy(
+                update={
+                    "submitted_at": "2026-08-18T14:00:00Z",
+                    "reconciled_at": "2026-08-18T14:01:00Z",
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=1,
+                        average_fill_price=50,
+                        filled_at="2026-08-18T14:01:00Z",
+                    ),
+                    "fees": 0,
+                }
+            )
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        strategy = result.strategy_attributions[0]
+        self.assertEqual(strategy.activity_count, 0)
+        self.assertEqual(strategy.unrealized_pnl, 10)
+        self.assertIn("historical-buy", strategy.source_ids)
+        self.assertIn("ps-", strategy.source_ids[0])

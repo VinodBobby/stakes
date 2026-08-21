@@ -6048,6 +6048,14 @@ function UnifiedStockTradeDesk({
                   )}
                 />
                 <Metric
+                  label="Cash flows"
+                  value={formatNullableCurrency(performanceAttribution.cashFlows)}
+                />
+                <Metric
+                  label="Fees"
+                  value={formatNullableCurrency(performanceAttribution.fees)}
+                />
+                <Metric
                   label="Audit events"
                   value={String(performanceAttribution.auditCoverage.eventCount)}
                 />
@@ -6056,8 +6064,13 @@ function UnifiedStockTradeDesk({
                 <div className="table-row table-head">
                   <span>Account</span>
                   <span>Observed change</span>
+                  <span>Realized</span>
                   <span>Unrealized</span>
+                  <span>Cash flows</span>
+                  <span>Fees</span>
+                  <span>Net P&L</span>
                   <span>Activity</span>
+                  <span>Status</span>
                   <span>Sources</span>
                 </div>
                 {performanceAttribution.accountAttributions.map((row) => (
@@ -6066,9 +6079,16 @@ function UnifiedStockTradeDesk({
                     <span>
                       {formatNullableCurrency(row.observedEquityChange)}
                     </span>
+                    <span>{formatNullableCurrency(row.realizedPnl)}</span>
                     <span>{formatNullableCurrency(row.unrealizedPnl)}</span>
+                    <span>{formatNullableCurrency(row.cashFlows)}</span>
+                    <span>{formatNullableCurrency(row.fees)}</span>
+                    <span>{formatNullableCurrency(row.netPnl)}</span>
                     <span>
                       {row.activityCount} · {formatCurrency(row.activityNotional)}
+                    </span>
+                    <span>
+                      {row.attributionStatus} · {row.limitations.join(", ")}
                     </span>
                     <span>{row.sourceIds.join(", ")}</span>
                   </div>
@@ -6078,23 +6098,29 @@ function UnifiedStockTradeDesk({
                 <div className="table-row table-head">
                   <span>Strategy</span>
                   <span>Accounts</span>
-                  <span>Observed change</span>
+                  <span>Realized</span>
+                  <span>Unrealized</span>
+                  <span>Cash flows</span>
+                  <span>Fees</span>
+                  <span>Net P&L</span>
                   <span>Orders</span>
                   <span>Notional</span>
-                  <span>Attribution</span>
-                  <span>Limitations</span>
+                  <span>Status</span>
                 </div>
                 {performanceAttribution.strategyAttributions.map((row) => (
                   <div className="table-row" key={row.id}>
                     <span>{row.label}</span>
                     <span>{row.connectedFinancialAccountIds.join(", ")}</span>
-                    <span>
-                      {formatNullableCurrency(row.observedEquityChange)}
-                    </span>
+                    <span>{formatNullableCurrency(row.realizedPnl)}</span>
+                    <span>{formatNullableCurrency(row.unrealizedPnl)}</span>
+                    <span>{formatNullableCurrency(row.cashFlows)}</span>
+                    <span>{formatNullableCurrency(row.fees)}</span>
+                    <span>{formatNullableCurrency(row.netPnl)}</span>
                     <span>{row.activityCount}</span>
                     <span>{formatCurrency(row.activityNotional)}</span>
-                    <span>{row.attributionStatus}</span>
-                    <span>{row.limitations.join(", ")}</span>
+                    <span>
+                      {row.attributionStatus} · {row.limitations.join(", ")}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -6103,7 +6129,12 @@ function UnifiedStockTradeDesk({
                   <span>Position</span>
                   <span>Account</span>
                   <span>Market value</span>
+                  <span>Realized P&L</span>
                   <span>Unrealized P&L</span>
+                  <span>Cash flows</span>
+                  <span>Fees</span>
+                  <span>Net P&L</span>
+                  <span>Status</span>
                   <span>Source time</span>
                 </div>
                 {performanceAttribution.positionAttributions.map((row) => (
@@ -6111,7 +6142,14 @@ function UnifiedStockTradeDesk({
                     <span>{row.symbol}</span>
                     <span>{row.connectedFinancialAccountId}</span>
                     <span>{formatNullableCurrency(row.marketValue)}</span>
+                    <span>{formatNullableCurrency(row.realizedPnl)}</span>
                     <span>{formatNullableCurrency(row.unrealizedPnl)}</span>
+                    <span>{formatNullableCurrency(row.cashFlows)}</span>
+                    <span>{formatNullableCurrency(row.fees)}</span>
+                    <span>{formatNullableCurrency(row.netPnl)}</span>
+                    <span>
+                      {row.dataStatus} · {row.limitations.join(", ")}
+                    </span>
                     <span>{row.sourceTimes[0] ?? "Unavailable"}</span>
                   </div>
                 ))}

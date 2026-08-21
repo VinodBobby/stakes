@@ -1338,6 +1338,8 @@ class PortfolioPerformanceResponse(BaseModel):
     period_start: str | None = None
     period_end: str | None = None
     period_source: Literal["snapshot_history", "unavailable"] = "unavailable"
+    cash_flows: float | None = None
+    fees: float | None = None
 
 
 class PerformanceSourceResponse(BaseModel):
@@ -1346,6 +1348,9 @@ class PerformanceSourceResponse(BaseModel):
     connected_financial_account_id: str | None = None
     recorded_at: str
     data_status: Literal["fresh", "stale", "incomplete", "missing"]
+    evaluated_period_start: str | None = None
+    evaluated_period_end: str | None = None
+    limitations: list[str] = Field(default_factory=list)
 
 
 class PerformanceAttributionRowResponse(BaseModel):
@@ -2322,6 +2327,7 @@ class PaperOrderResponse(BaseModel):
     symbol: str
     side: Literal["buy", "sell"]
     notional: float
+    fees: float | None = None
     status: Literal[
         "accepted",
         "filled",
