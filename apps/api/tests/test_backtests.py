@@ -10,6 +10,7 @@ from app.alpaca import (
 )
 from app.backtests import (
     MemoryBacktestStore,
+    _stored_backtest_result,
     build_backtest_equity_curve,
     build_backtest_trades,
     list_backtest_results,
@@ -112,6 +113,30 @@ class BacktestTests(unittest.TestCase):
 
                 self.assertEqual(result.status, "completed")
                 self.assertEqual(result.benchmark_delta_pct, expected_delta)
+
+    def test_legacy_stored_backtest_derives_benchmark_delta(self) -> None:
+        result = run_single_stock_backtest(
+            self.platform_account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+        )
+        legacy_metrics = result.model_dump(mode="json")
+        legacy_metrics.pop("benchmark_delta_pct")
+
+        restored = _stored_backtest_result(
+            legacy_metrics,
+            result.market_data_snapshot.content_hash
+            if result.market_data_snapshot is not None
+            else None,
+        )
+
+        self.assertEqual(restored.benchmark_delta_pct, result.benchmark_delta_pct)
 
     def test_invalid_benchmark_prices_leave_benchmark_delta_unavailable(self) -> None:
         gateway = StaticAlpacaHistoricalBarsGateway(
