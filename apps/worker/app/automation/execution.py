@@ -848,6 +848,8 @@ def _order_outcome(
 
 def _coordinated_result_status(orders: list[Mapping[str, Any]]) -> str:
     successful_statuses = {"submitted", "accepted", "filled"}
+    if any(order.get("status") == "partially_filled" for order in orders):
+        return "partial_failure"
     failures = [
         order
         for order in orders

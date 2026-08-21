@@ -360,6 +360,12 @@ class AutomationExecutionTests(unittest.TestCase):
         self.assertEqual(orders[1]["reason"], "PAPER_ORDER_SUBMISSION_FAILED")
         self.assertEqual(_coordinated_result_status(orders), "partial_failure")
 
+    def test_partially_filled_set_is_a_partial_failure(self) -> None:
+        self.assertEqual(
+            _coordinated_result_status([{"status": "partially_filled"}]),
+            "partial_failure",
+        )
+
 
 class _CoordinatedCursor:
     def __init__(
