@@ -10,6 +10,8 @@ from psycopg.types.json import Jsonb
 
 from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
+from app.execution_controls import get_execution_controls
+from app.identity import get_platform_account, list_connected_accounts
 from app.release_gates import _readiness_fingerprint, get_release_gate_readiness
 from app.schemas import (
     PilotEnrollmentActivateRequest,
@@ -409,6 +411,157 @@ def _validate_activation(
             ]),
         )
     return approval.evidence_fingerprint
+
+
+def ensure_pilot_action_allowed(
+    platform_account_id: str,
+    *,
+    connected_financial_account_id: str,
+    strategy_version_id: str,
+    capital_limit_usd: float | None = None,
+    strategy_allocation_pct: float | None = None,
+    drawdown_pct: float | None = None,
+    store: PilotEnrollmentRepository | None = None,
+) -> PilotEnrollmentResponse:
+    """Validate every durable gate before a live pilot action is attempted."""
+    active_store = store or default_pilot_enrollment_store()
+    now = _now()
+    enrollments = active_store.list_for_account(platform_account_id)
+    expired_enrollment_found = False
+    for enrollment in enrollments:
+        if enrollment.status == "active" and enrollment.expires_at <= now:
+            expired_enrollment_found = True
+            expire_pilot_enrollment(
+                platform_account_id,
+                enrollment.id,
+                now=now,
+                store=active_store,
+            )
+
+    active_enrollments = [
+        enrollment
+        for enrollment in active_store.list_for_account(platform_account_id)
+        if enrollment.status == "active"
+    ]
+    if not active_enrollments:
+        reason = (
+            "PILOT_ENROLLMENT_EXPIRED"
+            if expired_enrollment_found
+            or any(enrollment.status == "expired" for enrollment in enrollments)
+            else "PILOT_ENROLLMENT_REQUIRED"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_blocked_detail("PILOT_ACTION_BLOCKED", [reason]),
+        )
+
+    account_matches = [
+        enrollment
+        for enrollment in active_enrollments
+        if connected_financial_account_id
+        in enrollment.connected_financial_account_ids
+    ]
+    if not account_matches:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_blocked_detail(
+                "PILOT_ACTION_BLOCKED",
+                ["PILOT_ACCOUNT_SCOPE_OUT_OF_RANGE"],
+            ),
+        )
+    enrollment = next(
+        (
+            item
+            for item in account_matches
+            if strategy_version_id in item.strategy_version_ids
+        ),
+        None,
+    )
+    if enrollment is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_blocked_detail(
+                "PILOT_ACTION_BLOCKED",
+                ["PILOT_STRATEGY_SCOPE_OUT_OF_RANGE"],
+            ),
+        )
+
+    account = get_platform_account(platform_account_id)
+    if account.kill_switch != "inactive":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_blocked_detail("PILOT_ACTION_BLOCKED", ["KILL_SWITCH_ARMED"]),
+        )
+
+    connected_account = next(
+        (
+            item
+            for item in list_connected_accounts(platform_account_id)
+            if item.id == connected_financial_account_id
+        ),
+        None,
+    )
+    if connected_account is None:
+        reason_codes = ["PILOT_CONNECTED_ACCOUNT_NOT_FOUND"]
+    else:
+        reason_codes = []
+        if connected_account.kind != "live_executable":
+            reason_codes.append("PILOT_LIVE_ACCOUNT_REQUIRED")
+        if connected_account.status != "active":
+            reason_codes.append("PILOT_ACCOUNT_INACTIVE")
+        if connected_account.freshness != "fresh":
+            reason_codes.append("PILOT_ACCOUNT_DATA_NOT_FRESH")
+        if connected_account.reconciliation_status != "reconciled":
+            reason_codes.append("PILOT_RECONCILIATION_BLOCKED")
+        if connected_account.sync_status != "synced":
+            reason_codes.append("PILOT_ACCOUNT_SYNC_NOT_CURRENT")
+
+    controls = get_execution_controls(platform_account_id)
+    if controls.kill_switch != "inactive":
+        reason_codes.append("KILL_SWITCH_ARMED")
+    if controls.reconciliation.status != "reconciled":
+        reason_codes.append("PILOT_RECONCILIATION_BLOCKED")
+
+    readiness = get_release_gate_readiness(platform_account_id)
+    current_fingerprint = _readiness_fingerprint(readiness.scope, readiness.checks)
+    if readiness.status != "ready":
+        reason_codes.extend(
+            reason_code
+            for check in readiness.checks
+            if check.decision == "fail"
+            for reason_code in check.reason_codes
+        )
+    approval = readiness.approval
+    if (
+        approval.status != "approved"
+        or approval.evidence_fingerprint != current_fingerprint
+        or enrollment.approval_fingerprint != current_fingerprint
+    ):
+        reason_codes.append("PILOT_RELEASE_EVIDENCE_STALE")
+    if connected_financial_account_id not in readiness.scope.account_ids:
+        reason_codes.append("PILOT_ACCOUNT_SCOPE_OUT_OF_RANGE")
+    if strategy_version_id not in readiness.scope.strategy_ids:
+        reason_codes.append("PILOT_STRATEGY_SCOPE_OUT_OF_RANGE")
+
+    if (
+        capital_limit_usd is not None
+        and capital_limit_usd > enrollment.capital_limit_usd
+    ):
+        reason_codes.append("PILOT_CAPITAL_LIMIT_EXCEEDED")
+    if (
+        strategy_allocation_pct is not None
+        and strategy_allocation_pct > enrollment.max_strategy_allocation_pct
+    ):
+        reason_codes.append("PILOT_ALLOCATION_LIMIT_EXCEEDED")
+    if drawdown_pct is not None and drawdown_pct > enrollment.max_drawdown_pct:
+        reason_codes.append("PILOT_DRAWDOWN_LIMIT_EXCEEDED")
+
+    if reason_codes:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_blocked_detail("PILOT_ACTION_BLOCKED", reason_codes),
+        )
+    return enrollment
 
 
 def activate_pilot_enrollment(

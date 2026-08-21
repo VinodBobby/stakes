@@ -21,6 +21,7 @@ from app.operations import (
     update_retention_policy,
     update_supported_strategy_symbols,
 )
+from app.pilot_enrollment import reset_pilot_enrollment_store
 from app.portfolio import sample_current_portfolio
 from app.schemas import (
     AccountSettingsUpdateRequest,
@@ -510,6 +511,22 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(body["next_run"], "blocked by kill switch")
         self.assertEqual(body["caps"]["max_notional_per_order"], 20_000)
         self.assertEqual(body["approved_by_user_id"], "usr-admin")
+
+    def test_live_running_deployment_requires_pilot_enrollment(self) -> None:
+        reset_pilot_enrollment_store()
+
+        with self.assertRaisesRegex(HTTPException, "PILOT_ACTION_BLOCKED"):
+            create_automation_deployment(
+                self.account_id,
+                CreateDeploymentRequest(
+                    strategy_version_id="strat-aapl-cash-v1",
+                    strategy_name="AAPL vs Cash Momentum",
+                    connected_financial_account_id="cfa-live-1",
+                    environment="live",
+                    status="running",
+                ),
+                store=MemoryOperationsStore(),
+            )
 
     def test_settings_patch_persists_and_updates_risk_policy(self) -> None:
         store = MemoryOperationsStore()

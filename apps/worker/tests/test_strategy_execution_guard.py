@@ -1,4 +1,5 @@
 import unittest
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from app.jobs import WorkerJobEnvelope
@@ -443,6 +444,128 @@ class StrategyExecutionGuardTests(unittest.TestCase):
 
         self.assertEqual(len(connection.cursor_instance.queries), 1)
 
+    def test_live_pilot_is_validated_then_fails_closed(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "live",
+                    "active",
+                    "cfa-live-1",
+                    {},
+                ),
+                (
+                    "active",
+                    ["cfa-live-1"],
+                    ["strat-aapl-cash-v1"],
+                    datetime.now(UTC) + timedelta(hours=1),
+                    5_000,
+                    8,
+                    20,
+                    "release-fingerprint",
+                ),
+                (
+                    {
+                        "freshness_status": "fresh",
+                        "reconciliation_status": "reconciled",
+                        "sync_status": "succeeded",
+                    },
+                ),
+                (
+                    {
+                        "outcome": "succeeded",
+                        "evidence_fingerprint": "release-fingerprint",
+                    },
+                ),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "LIVE_EXECUTION_DISABLED",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _live_envelope()
+                )
+
+    def test_live_pilot_requires_active_enrollment(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "live",
+                    "active",
+                    "cfa-live-1",
+                    {},
+                ),
+                None,
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "PILOT_ENROLLMENT_REQUIRED",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _live_envelope()
+                )
+
+    def test_live_pilot_requires_current_release_evidence(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "live",
+                    "active",
+                    "cfa-live-1",
+                    {},
+                ),
+                (
+                    "active",
+                    ["cfa-live-1"],
+                    ["strat-aapl-cash-v1"],
+                    datetime.now(UTC) + timedelta(hours=1),
+                    5_000,
+                    8,
+                    20,
+                    "release-fingerprint",
+                ),
+                (
+                    {
+                        "freshness_status": "fresh",
+                        "reconciliation_status": "reconciled",
+                        "sync_status": "succeeded",
+                    },
+                ),
+                (
+                    {
+                        "outcome": "succeeded",
+                        "evidence_fingerprint": "stale-fingerprint",
+                    },
+                ),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "PILOT_RELEASE_EVIDENCE_STALE",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _live_envelope()
+                )
+
 
 def _envelope() -> WorkerJobEnvelope:
     return WorkerJobEnvelope(
@@ -457,6 +580,24 @@ def _envelope() -> WorkerJobEnvelope:
             "automation_deployment_id": "dep-1",
             "strategy_version_id": "strat-aapl-cash-v1",
             "strategy_policy_version": 1,
+        },
+    )
+
+
+def _live_envelope() -> WorkerJobEnvelope:
+    return WorkerJobEnvelope(
+        job_id="job-live-1",
+        job_name="paper_execution",
+        queue_name="stakes:paper_execution",
+        platform_account_id="platform-account-id",
+        requested_by_user_id="user-id",
+        trace_id="trace-id",
+        request_key="request-key-live",
+        payload={
+            "automation_deployment_id": "dep-live-1",
+            "strategy_version_id": "strat-aapl-cash-v1",
+            "strategy_policy_version": 1,
+            "environment": "live",
         },
     )
 

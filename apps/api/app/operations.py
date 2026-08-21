@@ -1055,6 +1055,15 @@ def create_automation_deployment(
             connected_accounts[0].id if connected_accounts else None,
         )
     strategy_policy_version = request.strategy_policy_version
+    if request.environment == "live" and request.status == "running":
+        from app.pilot_enrollment import ensure_pilot_action_allowed
+
+        ensure_pilot_action_allowed(
+            platform_account_id,
+            connected_financial_account_id=connected_financial_account_id or "",
+            strategy_version_id=request.strategy_version_id,
+            capital_limit_usd=request.caps.max_daily_notional,
+        )
     if request.status == "running":
         strategy_id = strategy_id_from_version_id(request.strategy_version_id)
         policy = ensure_strategy_can_execute(

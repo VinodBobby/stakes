@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Protocol
 
 import psycopg
@@ -14,7 +16,7 @@ MAX_STRATEGY_DRAWDOWN_PCT = 30.0
 
 
 class StrategyExecutionBlockedError(RuntimeError):
-    """Raised when a queued paper job no longer matches an approved policy."""
+    """Raised when a queued execution no longer meets safety controls."""
 
 
 class StrategyExecutionGuard(Protocol):
@@ -74,10 +76,20 @@ class PostgresStrategyExecutionGuard:
                     raise StrategyExecutionBlockedError(
                         "AUTOMATION_DEPLOYMENT_STRATEGY_MISMATCH"
                     )
-                if environment != "paper" or deployment_status != "active":
+                if deployment_status != "active":
                     raise StrategyExecutionBlockedError(
                         "AUTOMATION_DEPLOYMENT_NOT_EXECUTABLE"
                     )
+                if environment == "live":
+                    _ensure_pilot_enrollment_allowed(
+                        cursor,
+                        envelope,
+                        connected_financial_account_id,
+                        strategy_version_id,
+                    )
+                    raise StrategyExecutionBlockedError("LIVE_EXECUTION_DISABLED")
+                if environment != "paper":
+                    raise StrategyExecutionBlockedError("PAPER_EXECUTION_REQUIRED")
                 cursor.execute(
                     """
                     select policy_version, lifecycle_status,
@@ -114,6 +126,169 @@ class PostgresStrategyExecutionGuard:
                     policy,
                     deployment_config,
                 )
+
+
+def _ensure_pilot_enrollment_allowed(
+    cursor: _Cursor,
+    envelope: WorkerJobEnvelope,
+    connected_financial_account_id: object,
+    strategy_version_id: str,
+) -> None:
+    if (
+        not isinstance(connected_financial_account_id, str)
+        or not connected_financial_account_id
+    ):
+        raise StrategyExecutionBlockedError("PILOT_ACCOUNT_SCOPE_REQUIRED")
+
+    cursor.execute(
+        """
+        select status,
+               connected_financial_account_ids,
+               strategy_version_ids,
+               expires_at,
+               capital_limit_usd,
+               max_strategy_allocation_pct,
+               max_drawdown_pct,
+               approval_fingerprint
+        from pilot_enrollments
+        where platform_account_id = %s
+          and connected_financial_account_ids @> %s::jsonb
+          and strategy_version_ids @> %s::jsonb
+        order by updated_at desc, id desc
+        limit 1
+        """,
+        (
+            envelope.platform_account_id,
+            json.dumps([connected_financial_account_id]),
+            json.dumps([strategy_version_id]),
+        ),
+    )
+    enrollment_row = cursor.fetchone()
+    if enrollment_row is None:
+        raise StrategyExecutionBlockedError("PILOT_ENROLLMENT_REQUIRED")
+    (
+        enrollment_status,
+        account_ids,
+        strategy_ids,
+        expires_at,
+        capital_limit_usd,
+        max_strategy_allocation_pct,
+        max_drawdown_pct,
+        approval_fingerprint,
+    ) = enrollment_row
+    if enrollment_status != "active":
+        raise StrategyExecutionBlockedError("PILOT_ENROLLMENT_NOT_ACTIVE")
+    if not _is_current_timestamp(expires_at):
+        raise StrategyExecutionBlockedError("PILOT_ENROLLMENT_EXPIRED")
+    if (
+        not isinstance(account_ids, list)
+        or connected_financial_account_id not in account_ids
+    ):
+        raise StrategyExecutionBlockedError("PILOT_ACCOUNT_SCOPE_OUT_OF_RANGE")
+    if not isinstance(strategy_ids, list) or strategy_version_id not in strategy_ids:
+        raise StrategyExecutionBlockedError("PILOT_STRATEGY_SCOPE_OUT_OF_RANGE")
+
+    payload = envelope.payload
+    requested_capital = payload.get("pilot_capital_limit_usd")
+    if (
+        requested_capital is not None
+        and (
+            isinstance(requested_capital, bool)
+            or not isinstance(requested_capital, int | float)
+            or _exceeds_limit(requested_capital, capital_limit_usd)
+        )
+    ):
+        raise StrategyExecutionBlockedError("PILOT_CAPITAL_LIMIT_EXCEEDED")
+    requested_allocation = payload.get("pilot_strategy_allocation_pct")
+    if (
+        requested_allocation is not None
+        and (
+            isinstance(requested_allocation, bool)
+            or not isinstance(requested_allocation, int | float)
+            or _exceeds_limit(requested_allocation, max_strategy_allocation_pct)
+        )
+    ):
+        raise StrategyExecutionBlockedError("PILOT_ALLOCATION_LIMIT_EXCEEDED")
+    requested_drawdown = payload.get("pilot_drawdown_pct")
+    if (
+        requested_drawdown is not None
+        and (
+            isinstance(requested_drawdown, bool)
+            or not isinstance(requested_drawdown, int | float)
+            or _exceeds_limit(requested_drawdown, max_drawdown_pct)
+        )
+    ):
+        raise StrategyExecutionBlockedError("PILOT_DRAWDOWN_LIMIT_EXCEEDED")
+
+    cursor.execute(
+        """
+        select snapshot_payload
+        from portfolio_snapshots
+        where platform_account_id = %s
+          and connected_financial_account_id = %s
+        order by sync_started_at desc nulls last, as_of desc, id
+        limit 1
+        """,
+        (envelope.platform_account_id, connected_financial_account_id),
+    )
+    snapshot_row = cursor.fetchone()
+    if snapshot_row is None or not isinstance(snapshot_row[0], Mapping):
+        raise StrategyExecutionBlockedError("PILOT_RECONCILIATION_BLOCKED")
+    snapshot = snapshot_row[0]
+    if (
+        snapshot.get("freshness_status") != "fresh"
+        or snapshot.get("reconciliation_status") != "reconciled"
+        or snapshot.get("sync_status") not in {"succeeded", "synced"}
+    ):
+        raise StrategyExecutionBlockedError("PILOT_RECONCILIATION_BLOCKED")
+
+    cursor.execute(
+        """
+        select metadata
+        from audit_events
+        where platform_account_id = %s
+          and action = 'release.gate_signed_off'
+          and resource_type = 'release_gate'
+        order by created_at desc, id desc
+        limit 1
+        """,
+        (envelope.platform_account_id,),
+    )
+    approval_row = cursor.fetchone()
+    approval = approval_row[0] if approval_row else None
+    if (
+        not isinstance(approval, Mapping)
+        or approval.get("outcome") != "succeeded"
+        or approval.get("evidence_fingerprint") != approval_fingerprint
+    ):
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+
+
+def _is_current_timestamp(value: object) -> bool:
+    if isinstance(value, datetime):
+        timestamp = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        return timestamp > datetime.now(UTC)
+    if isinstance(value, str):
+        try:
+            timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return timestamp > datetime.now(UTC)
+        except ValueError:
+            return False
+    return False
+
+
+def _exceeds_limit(value: object, limit: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return True
+    try:
+        limit_value = float(limit)
+    except (TypeError, ValueError):
+        return True
+    return (
+        not math.isfinite(limit_value)
+        or float(value) < 0
+        or float(value) > limit_value
+    )
 
 
 def _ensure_current_risk_limits(

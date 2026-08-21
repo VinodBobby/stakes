@@ -3,16 +3,21 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from app.audit_events import list_audit_events, reset_audit_event_store
+from app.identity import get_platform_account
 from app.pilot_enrollment import (
     MemoryPilotEnrollmentStore,
     activate_pilot_enrollment,
     deactivate_pilot_enrollment,
+    ensure_pilot_action_allowed,
     expire_pilot_enrollment,
     get_pilot_enrollment,
     renew_pilot_enrollment,
 )
 from app.release_gates import _readiness_fingerprint, get_release_gate_readiness
 from app.schemas import (
+    ConnectedAccountResponse,
+    ExecutionControlsResponse,
+    ExecutionReconciliationResponse,
     PilotEnrollmentActivateRequest,
     PilotEnrollmentDeactivateRequest,
     PilotEnrollmentRenewRequest,
@@ -76,6 +81,50 @@ def _request(key: str = "activate-1") -> PilotEnrollmentActivateRequest:
         max_strategy_allocation_pct=8,
         max_drawdown_pct=20,
         idempotency_key=key,
+    )
+
+
+def _live_connected_account() -> ConnectedAccountResponse:
+    return ConnectedAccountResponse(
+        id="cfa-live-1",
+        platform_account_id=ACCOUNT_ID,
+        provider="Alpaca",
+        nickname="Live fixture",
+        kind="live_executable",
+        equity=100_000,
+        cash=100_000,
+        buying_power=100_000,
+        freshness="fresh",
+        reconciliation_status="reconciled",
+        sync_status="synced",
+        request_metadata=[],
+        capabilities=["order_submit"],
+    )
+
+
+def _reconciled_execution_controls() -> ExecutionControlsResponse:
+    return ExecutionControlsResponse(
+        platform_account_id=ACCOUNT_ID,
+        selected_environment="paper",
+        live_execution_enabled=False,
+        live_execution_label="Live execution disabled",
+        manual_actions_enabled=True,
+        automated_orders_enabled=True,
+        kill_switch="inactive",
+        reconciliation=ExecutionReconciliationResponse(
+            status="reconciled",
+            missing_order_count=0,
+            stale_order_count=0,
+            rejected_order_count=0,
+            mismatched_order_count=0,
+            missing_position_count=0,
+            stale_position_count=0,
+            mismatched_position_count=0,
+            orders=[],
+            positions=[],
+            reason_codes=[],
+            generated_at="2026-08-21T22:00:00Z",
+        ),
     )
 
 
@@ -316,6 +365,147 @@ class PilotEnrollmentTests(unittest.TestCase):
             ),
             1,
         )
+
+    def test_pilot_action_gate_requires_current_scope_and_evidence(self) -> None:
+        readiness = _ready_readiness()
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=readiness,
+        ):
+            enrollment = activate_pilot_enrollment(
+                ACCOUNT_ID,
+                _request(),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+
+        with (
+            patch(
+                "app.pilot_enrollment.get_platform_account",
+                return_value=get_platform_account(ACCOUNT_ID),
+            ),
+            patch(
+                "app.pilot_enrollment.list_connected_accounts",
+                return_value=[_live_connected_account()],
+            ),
+            patch(
+                "app.pilot_enrollment.get_execution_controls",
+                return_value=_reconciled_execution_controls(),
+            ),
+            patch(
+                "app.pilot_enrollment.get_release_gate_readiness",
+                return_value=readiness,
+            ),
+        ):
+            allowed = ensure_pilot_action_allowed(
+                ACCOUNT_ID,
+                connected_financial_account_id="cfa-live-1",
+                strategy_version_id="strategy-version-1",
+                capital_limit_usd=4_000,
+                store=self.store,
+            )
+
+        self.assertEqual(allowed.id, enrollment.id)
+
+    def test_pilot_action_gate_blocks_expired_enrollment(self) -> None:
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=_ready_readiness(),
+        ):
+            enrollment = activate_pilot_enrollment(
+                ACCOUNT_ID,
+                _request(),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+        self.store.update(
+            enrollment.model_copy(
+                update={"expires_at": datetime.now(UTC) - timedelta(seconds=1)}
+            )
+        )
+
+        with self.assertRaisesRegex(HTTPException, "PILOT_ENROLLMENT_EXPIRED"):
+            ensure_pilot_action_allowed(
+                ACCOUNT_ID,
+                connected_financial_account_id="cfa-live-1",
+                strategy_version_id="strategy-version-1",
+                store=self.store,
+            )
+        self.assertEqual(
+            self.store.get_by_id(ACCOUNT_ID, enrollment.id).status,
+            "expired",
+        )
+
+    def test_pilot_action_gate_blocks_kill_switch_and_reconciliation(self) -> None:
+        readiness = _ready_readiness()
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=readiness,
+        ):
+            activate_pilot_enrollment(
+                ACCOUNT_ID,
+                _request(),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+
+        account = get_platform_account(ACCOUNT_ID)
+        armed_account = account.model_copy(update={"kill_switch": "armed"})
+        with patch(
+            "app.pilot_enrollment.get_platform_account",
+            return_value=armed_account,
+        ):
+            with self.assertRaisesRegex(HTTPException, "KILL_SWITCH_ARMED"):
+                ensure_pilot_action_allowed(
+                    ACCOUNT_ID,
+                    connected_financial_account_id="cfa-live-1",
+                    strategy_version_id="strategy-version-1",
+                    store=self.store,
+                )
+
+    def test_pilot_action_gate_blocks_stale_release_evidence(self) -> None:
+        readiness = _ready_readiness()
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=readiness,
+        ):
+            activate_pilot_enrollment(
+                ACCOUNT_ID,
+                _request(),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+
+        changed_checks = readiness.checks.copy()
+        changed_checks[0] = changed_checks[0].model_copy(
+            update={"evidence": ["changed evidence"]}
+        )
+        changed_readiness = readiness.model_copy(update={"checks": changed_checks})
+        with (
+            patch(
+                "app.pilot_enrollment.get_platform_account",
+                return_value=get_platform_account(ACCOUNT_ID),
+            ),
+            patch(
+                "app.pilot_enrollment.list_connected_accounts",
+                return_value=[_live_connected_account()],
+            ),
+            patch(
+                "app.pilot_enrollment.get_execution_controls",
+                return_value=_reconciled_execution_controls(),
+            ),
+            patch(
+                "app.pilot_enrollment.get_release_gate_readiness",
+                return_value=changed_readiness,
+            ),
+        ):
+            with self.assertRaisesRegex(HTTPException, "PILOT_RELEASE_EVIDENCE_STALE"):
+                ensure_pilot_action_allowed(
+                    ACCOUNT_ID,
+                    connected_financial_account_id="cfa-live-1",
+                    strategy_version_id="strategy-version-1",
+                    store=self.store,
+                )
 
 
 if __name__ == "__main__":
