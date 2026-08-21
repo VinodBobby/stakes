@@ -26,6 +26,7 @@ import type {
   ManualPaperOrderRequest,
   PaperOrderActionRequest,
   PaperOrderReplaceRequest,
+  PaperOrderRecovery,
   RobinhoodCryptoAccountDiscoveryRequest,
   RobinhoodCryptoAccountDiscoveryResponse,
   ValidateAlpacaBrokerCredentialRequest,
@@ -1179,6 +1180,11 @@ export const stakesApi = {
     ),
   paperOrders: (accountId: string, token?: string | null) =>
     apiFetch<PaperOrder[]>(`/accounts/${accountId}/paper-orders`, { token }),
+  paperOrderRecoveries: (accountId: string, token?: string | null) =>
+    apiFetch<PaperOrderRecovery[]>(
+      `/accounts/${accountId}/paper-order-recoveries`,
+      { token },
+    ),
   executionControls: (accountId: string, token?: string | null) =>
     apiFetch<ExecutionControls>(
       `/accounts/${accountId}/execution-controls`,
@@ -1211,6 +1217,46 @@ export const stakesApi = {
   ) =>
     apiFetch<PaperOrder>(
       `/accounts/${accountId}/paper-orders/${paperOrderId}/replace`,
+      { method: "POST", token, body },
+    ),
+  retryPaperOrderRecovery: (
+    accountId: string,
+    recoveryId: string,
+    body: PaperOrderActionRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<PaperOrderRecovery>(
+      `/accounts/${accountId}/paper-order-recoveries/${recoveryId}/retry`,
+      { method: "POST", token, body },
+    ),
+  confirmPaperOrderRecovery: (
+    accountId: string,
+    recoveryId: string,
+    body: PaperOrderActionRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<PaperOrderRecovery>(
+      `/accounts/${accountId}/paper-order-recoveries/${recoveryId}/confirm`,
+      { method: "POST", token, body },
+    ),
+  cancelPaperOrderRecovery: (
+    accountId: string,
+    recoveryId: string,
+    body: PaperOrderActionRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<PaperOrderRecovery>(
+      `/accounts/${accountId}/paper-order-recoveries/${recoveryId}/cancel`,
+      { method: "POST", token, body },
+    ),
+  resolvePaperOrderRecovery: (
+    accountId: string,
+    recoveryId: string,
+    body: PaperOrderActionRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<PaperOrderRecovery>(
+      `/accounts/${accountId}/paper-order-recoveries/${recoveryId}/resolve`,
       { method: "POST", token, body },
     ),
   updateEmergencyStop: (

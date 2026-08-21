@@ -27,8 +27,12 @@ from app.identity import (
 from app.kill_switch import require_kill_switch_inactive
 from app.operations import get_risk_policy
 from app.paper_orders import (
+    PaperOrderRecoveryRepository,
     PaperOrderRepository,
+    create_paper_order_recovery,
+    default_paper_order_recovery_store,
     default_paper_order_store,
+    list_paper_order_recoveries,
     list_paper_orders,
 )
 from app.portfolio import (
@@ -134,6 +138,7 @@ def _account_lock(store: PaperOrderRepository, platform_account_id: str):
 def _action_result(
     order: PaperOrderResponse,
     *,
+    platform_account_id: str,
     action: Literal["cancel", "replace"],
     idempotency_key: str,
     store: PaperOrderRepository,
@@ -145,7 +150,10 @@ def _action_result(
     )
     if action_record is None or action_record.phase != "completed":
         return None
-    result = store.get_by_paper_order_id(action_record.result_paper_order_id)
+    result = store.get_by_paper_order_id(
+        platform_account_id,
+        action_record.result_paper_order_id,
+    )
     if result is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -300,8 +308,11 @@ def _reconciliation_for_account(
     platform_account_id: str,
 ) -> ExecutionReconciliationResponse:
     orders = list_paper_orders(platform_account_id)
+    recoveries = list_paper_order_recoveries(platform_account_id)
     reconciliation_orders: list[ExecutionReconciliationOrderResponse] = []
     reason_codes: list[str] = []
+    if any(recovery.status == "open" for recovery in recoveries):
+        reason_codes.append("PAPER_ORDER_RECOVERY_UNRESOLVED")
     snapshots = {}
     missing_connected_account_ids: list[str] = []
 
@@ -552,6 +563,7 @@ def _reconciliation_for_account(
         ),
         orders=reconciliation_orders,
         positions=reconciliation_positions,
+        recoveries=recoveries,
         reason_codes=reason_codes,
         generated_at=_timestamp(),
     )
@@ -696,6 +708,7 @@ def create_manual_paper_order(
     *,
     actor_user_id: str,
     store: PaperOrderRepository | None = None,
+    recovery_store: PaperOrderRecoveryRepository | None = None,
     gateway: PaperOrdersGateway | None = None,
 ) -> PaperOrderResponse:
     if request.environment == "live":
@@ -707,6 +720,7 @@ def create_manual_paper_order(
             },
         )
     active_store = store or default_paper_order_store()
+    active_recovery_store = recovery_store or default_paper_order_recovery_store()
     with _account_lock(active_store, platform_account_id):
         require_kill_switch_inactive(
             platform_account_id,
@@ -774,17 +788,59 @@ def create_manual_paper_order(
             manual_reason=request.reason,
         )
         active_store.upsert(order)
-        record_audit_event(
-            platform_account_id=platform_account_id,
-            actor_type="user",
-            actor_id=actor_user_id,
-            action="paper_order.submitted",
-            object_type="paper_order",
-            object_id=order.paper_order_id,
-            reason_codes=["MANUAL_OVERRIDE_CONFIRMED", "PAPER_MODE"],
-            reason=request.reason,
-            occurred_at=submitted_at,
-        )
+        try:
+            record_audit_event(
+                platform_account_id=platform_account_id,
+                actor_type="user",
+                actor_id=actor_user_id,
+                action="paper_order.submitted",
+                object_type="paper_order",
+                object_id=order.paper_order_id,
+                reason_codes=["MANUAL_OVERRIDE_CONFIRMED", "PAPER_MODE"],
+                reason=request.reason,
+                occurred_at=submitted_at,
+            )
+        except Exception:
+            try:
+                cancelled_record, cancel_metadata = active_gateway.cancel_order(
+                    order.client_order_id,
+                    mode="paper",
+                )
+                active_store.upsert(
+                    order.model_copy(
+                        update={
+                            "status": cancelled_record.status,
+                            "filled": PaperOrderFillResponse(
+                                filled_quantity=cancelled_record.filled_quantity,
+                                average_fill_price=cancelled_record.filled_average_price,
+                                filled_at=cancelled_record.filled_at,
+                            ),
+                            "provider_request_metadata": [
+                                *order.provider_request_metadata,
+                                cancel_metadata,
+                            ],
+                            "reconciled_at": _timestamp(),
+                        }
+                    )
+                )
+            except Exception as cancel_error:
+                create_paper_order_recovery(
+                    order,
+                    failure_reason=(
+                        "AUDIT_PERSISTENCE_FAILED_AND_PROVIDER_CANCELLATION_FAILED"
+                    ),
+                    reason_codes=[
+                        "AUDIT_PERSISTENCE_FAILED",
+                        "PAPER_ORDER_CANCELLATION_FAILED",
+                    ],
+                    source_id=metadata.request_id,
+                    source_timestamp=metadata.requested_at,
+                    recovery_store=active_recovery_store,
+                )
+                raise RuntimeError(
+                    "paper order audit failed and provider cancellation failed"
+                ) from cancel_error
+            raise
         return order
 
 
@@ -793,7 +849,7 @@ def _get_account_order(
     paper_order_id: str,
     store: PaperOrderRepository,
 ) -> PaperOrderResponse:
-    order = store.get_by_paper_order_id(paper_order_id)
+    order = store.get_by_paper_order_id(platform_account_id, paper_order_id)
     if order is None or order.platform_account_id != platform_account_id:
         raise HTTPException(status_code=404, detail="PAPER_ORDER_NOT_FOUND")
     return order
@@ -817,6 +873,7 @@ def cancel_paper_order(
         )
         existing = _action_result(
             order,
+            platform_account_id=platform_account_id,
             action="cancel",
             idempotency_key=request.idempotency_key,
             store=active_store,
@@ -935,9 +992,11 @@ def replace_paper_order(
     *,
     actor_user_id: str,
     store: PaperOrderRepository | None = None,
+    recovery_store: PaperOrderRecoveryRepository | None = None,
     gateway: PaperOrdersGateway | None = None,
 ) -> PaperOrderResponse:
     active_store = store or default_paper_order_store()
+    active_recovery_store = recovery_store or default_paper_order_recovery_store()
     replacement_client_order_id = _manual_client_order_id(
         platform_account_id,
         f"replace:{paper_order_id}:{request.idempotency_key}",
@@ -950,6 +1009,7 @@ def replace_paper_order(
         )
         existing = _action_result(
             order,
+            platform_account_id=platform_account_id,
             action="replace",
             idempotency_key=request.idempotency_key,
             store=active_store,
@@ -1049,6 +1109,7 @@ def replace_paper_order(
         except HTTPException as error:
             if error.status_code != 404:
                 raise
+        replacement_submission_metadata = None
         if replacement_record is None:
             require_kill_switch_inactive(
                 platform_account_id,
@@ -1084,6 +1145,7 @@ def replace_paper_order(
                 mode="paper",
             )
             metadata_items.append(submit_metadata)
+            replacement_submission_metadata = submit_metadata
         else:
             record = replacement_record
         completed_at = _timestamp()
@@ -1116,16 +1178,61 @@ def replace_paper_order(
         )
         active_store.upsert(updated_source)
         active_store.upsert(replacement)
-        record_audit_event(
-            platform_account_id=platform_account_id,
-            actor_type="user",
-            actor_id=actor_user_id,
-            action="paper_order.replaced",
-            object_type="paper_order",
-            object_id=replacement.paper_order_id,
-            reason_codes=["PAPER_CANCEL_CONFIRMED", "PAPER_REPLACEMENT_SUBMITTED"],
-            reason=request.reason,
-        )
+        try:
+            record_audit_event(
+                platform_account_id=platform_account_id,
+                actor_type="user",
+                actor_id=actor_user_id,
+                action="paper_order.replaced",
+                object_type="paper_order",
+                object_id=replacement.paper_order_id,
+                reason_codes=["PAPER_CANCEL_CONFIRMED", "PAPER_REPLACEMENT_SUBMITTED"],
+                reason=request.reason,
+            )
+        except Exception:
+            try:
+                cancelled_record, cancel_metadata = active_gateway.cancel_order(
+                    replacement.client_order_id,
+                    mode="paper",
+                )
+                active_store.upsert(
+                    replacement.model_copy(
+                        update={
+                            "status": cancelled_record.status,
+                            "filled": PaperOrderFillResponse(
+                                filled_quantity=cancelled_record.filled_quantity,
+                                average_fill_price=cancelled_record.filled_average_price,
+                                filled_at=cancelled_record.filled_at,
+                            ),
+                            "provider_request_metadata": [
+                                *replacement.provider_request_metadata,
+                                cancel_metadata,
+                            ],
+                            "reconciled_at": _timestamp(),
+                        }
+                    )
+                )
+            except Exception as cancel_error:
+                recovery_metadata = (
+                    replacement_submission_metadata or metadata_items[-1]
+                )
+                create_paper_order_recovery(
+                    replacement,
+                    failure_reason=(
+                        "AUDIT_PERSISTENCE_FAILED_AND_PROVIDER_CANCELLATION_FAILED"
+                    ),
+                    reason_codes=[
+                        "AUDIT_PERSISTENCE_FAILED",
+                        "PAPER_ORDER_CANCELLATION_FAILED",
+                    ],
+                    source_id=recovery_metadata.request_id,
+                    source_timestamp=recovery_metadata.requested_at,
+                    recovery_store=active_recovery_store,
+                )
+                raise RuntimeError(
+                    "paper order audit failed and provider cancellation failed"
+                ) from cancel_error
+            raise
         return replacement
 
 

@@ -483,6 +483,10 @@ type AuditEvent = {
     | "order_preview.created"
     | "paper_order.submitted"
     | "paper_order.reconciled"
+    | "paper_order.recovery_retried"
+    | "paper_order.recovery_confirmed"
+    | "paper_order.recovery_cancelled"
+    | "paper_order.recovery_resolved"
     | "paper_order.cancelled"
     | "paper_order.replaced"
     | "execution.emergency_stop_armed"
@@ -3471,6 +3475,37 @@ export default function Home() {
     }
   }
 
+  async function handlePaperOrderRecoveryAction(
+    recoveryId: string,
+    action: "retry" | "confirm" | "cancel" | "resolve",
+    request: PaperOrderActionRequest,
+  ) {
+    if (!activeAccountState) return false;
+    try {
+      const recoveryRequest = {
+        retry: stakesApi.retryPaperOrderRecovery,
+        confirm: stakesApi.confirmPaperOrderRecovery,
+        cancel: stakesApi.cancelPaperOrderRecovery,
+        resolve: stakesApi.resolvePaperOrderRecovery,
+      }[action];
+      await recoveryRequest(
+        activeAccountState.id,
+        recoveryId,
+        request,
+        sessionToken,
+      );
+      await loadAccountResources(activeAccountState.id, sessionToken);
+      return true;
+    } catch (error) {
+      setDataError(
+        error instanceof Error
+          ? error.message
+          : "Paper-order recovery action failed.",
+      );
+      return false;
+    }
+  }
+
   async function handleReplacePaperOrder(
     paperOrderId: string,
     request: PaperOrderReplaceRequest,
@@ -5104,6 +5139,7 @@ export default function Home() {
                   deployments={accountDeployments}
                   executionControls={accountExecutionControlsState}
                   onCancelPaperOrder={handleCancelPaperOrder}
+                  onPaperOrderRecoveryAction={handlePaperOrderRecoveryAction}
                   onEmergencyStop={handleEmergencyStop}
                   onManualPaperOrder={handleManualPaperOrder}
                   onReplacePaperOrder={handleReplacePaperOrder}
@@ -11252,6 +11288,7 @@ function ExecutionControlsPanel({
   connectedAccount,
   controls,
   onCancelPaperOrder,
+  onPaperOrderRecoveryAction,
   onEmergencyStop,
   onManualPaperOrder,
   onReplacePaperOrder,
@@ -11260,6 +11297,11 @@ function ExecutionControlsPanel({
   controls: ExecutionControls | null;
   onCancelPaperOrder: (
     paperOrderId: string,
+    request: PaperOrderActionRequest,
+  ) => Promise<boolean>;
+  onPaperOrderRecoveryAction: (
+    recoveryId: string,
+    action: "retry" | "confirm" | "cancel" | "resolve",
     request: PaperOrderActionRequest,
   ) => Promise<boolean>;
   onEmergencyStop: (request: EmergencyStopRequest) => Promise<boolean>;
@@ -11428,6 +11470,72 @@ function ExecutionControlsPanel({
               })}
             </div>
           )}
+          {reconciliation.recoveries.length > 0 && (
+            <div className="status-stack">
+              <h4>Paper-order recovery</h4>
+              {reconciliation.recoveries.map((recovery) => {
+                const actionable = recovery.status === "open";
+                const runRecoveryAction = async (
+                  action: "retry" | "confirm" | "cancel" | "resolve",
+                ) => {
+                  if (!confirmed || !reason.trim() || stopArmed) return;
+                  setMessage("");
+                  const succeeded = await onPaperOrderRecoveryAction(
+                    recovery.recoveryId,
+                    action,
+                    {
+                      reason: reason.trim(),
+                      confirmed: true,
+                      idempotencyKey: `${action}-recovery-ui-${recovery.recoveryId}-${Date.now()}`,
+                    },
+                  );
+                  if (succeeded) {
+                    setMessage(`Paper-order recovery ${action} submitted.`);
+                    setConfirmed(false);
+                  }
+                };
+                return (
+                  <div key={recovery.recoveryId} className="action-row">
+                    <span>
+                      {recovery.clientOrderId} · {recovery.status} · {recovery.failureReason}
+                    </span>
+                    {actionable && (
+                      <>
+                        <button
+                          disabled={!confirmed || !reason.trim() || stopArmed}
+                          onClick={() => runRecoveryAction("retry")}
+                          type="button"
+                        >
+                          Retry reconciliation
+                        </button>
+                        <button
+                          disabled={!confirmed || !reason.trim() || stopArmed}
+                          onClick={() => runRecoveryAction("confirm")}
+                          type="button"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          disabled={!confirmed || !reason.trim() || stopArmed}
+                          onClick={() => runRecoveryAction("cancel")}
+                          type="button"
+                        >
+                          Cancel provider order
+                        </button>
+                        <button
+                          disabled={!confirmed || !reason.trim() || stopArmed}
+                          onClick={() => runRecoveryAction("resolve")}
+                          type="button"
+                        >
+                          Resolve
+                        </button>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
         <form className="form-grid" onSubmit={submitManualAction}>
           <h4>Confirmed paper action</h4>
@@ -11483,6 +11591,7 @@ function ExecutionManagementScreen({
   connectedAccount,
   executionControls,
   onCancelPaperOrder,
+  onPaperOrderRecoveryAction,
   onEmergencyStop,
   onManualPaperOrder,
   onReplacePaperOrder,
@@ -11495,6 +11604,11 @@ function ExecutionManagementScreen({
   executionControls: ExecutionControls | null;
   onCancelPaperOrder: (
     paperOrderId: string,
+    request: PaperOrderActionRequest,
+  ) => Promise<boolean>;
+  onPaperOrderRecoveryAction: (
+    recoveryId: string,
+    action: "retry" | "confirm" | "cancel" | "resolve",
     request: PaperOrderActionRequest,
   ) => Promise<boolean>;
   onEmergencyStop: (request: EmergencyStopRequest) => Promise<boolean>;
@@ -11690,6 +11804,7 @@ function ExecutionManagementScreen({
         connectedAccount={connectedAccount}
         controls={executionControls}
         onCancelPaperOrder={onCancelPaperOrder}
+        onPaperOrderRecoveryAction={onPaperOrderRecoveryAction}
         onEmergencyStop={onEmergencyStop}
         onManualPaperOrder={onManualPaperOrder}
         onReplacePaperOrder={onReplacePaperOrder}
