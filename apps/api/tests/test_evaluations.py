@@ -1,4 +1,5 @@
 import unittest
+from datetime import UTC, datetime, timedelta
 
 from app.alpaca import AlpacaBarRecord, StaticAlpacaHistoricalBarsGateway
 from app.backtests import (
@@ -221,6 +222,41 @@ class EvaluationScorecardTests(unittest.TestCase):
             "BACKTEST_MARKET_DATA_SNAPSHOT_INVALID",
             evidence_gate.reason_codes,
         )
+
+    def test_expired_market_data_snapshot_is_pruned_before_approval(self) -> None:
+        assert self.backtest.market_data_snapshot is not None
+        expired_backtest = self.backtest.model_copy(
+            update={
+                "backtest_id": "bt-expired-market-data-snapshot",
+                "market_data_snapshot": self.backtest.market_data_snapshot.model_copy(
+                    update={
+                        "captured_at": (
+                            datetime.now(UTC) - timedelta(days=181)
+                        ).isoformat().replace("+00:00", "Z")
+                    }
+                ),
+            }
+        )
+        persist_backtest_result(expired_backtest)
+
+        scorecard = build_evaluation_scorecard(
+            platform_account_id=self.platform_account_id,
+            strategy_id="strat-aapl-cash",
+            strategy_version_id="strat-aapl-cash-v1",
+            request=CreateEvaluationScorecardRequest(
+                backtest_run_id=expired_backtest.backtest_id,
+                reviewer_decision="approved",
+                metrics=self.passing_metrics(),
+            ),
+            reviewer=current_user_profile(),
+        )
+
+        evidence_gate = next(
+            gate for gate in scorecard.gates if gate.section == "backtest_evidence"
+        )
+        self.assertEqual(scorecard.verdict, "fail")
+        self.assertEqual(evidence_gate.status, "fail")
+        self.assertIn("BACKTEST_EVIDENCE_NOT_FOUND", evidence_gate.reason_codes)
 
     def test_turnover_gate_uses_executed_portfolio_notional(self) -> None:
         gateway = StaticAlpacaHistoricalBarsGateway(

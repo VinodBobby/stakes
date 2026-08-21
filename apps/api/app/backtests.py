@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from statistics import pstdev
 from typing import Protocol
 
@@ -52,6 +52,8 @@ class BacktestRepository(Protocol):
     ) -> BacktestResultResponse | None: ...
 
     def save(self, result: BacktestResultResponse) -> BacktestResultResponse: ...
+
+    def prune_expired(self, platform_account_id: str) -> None: ...
 
 
 def _stored_backtest_result(
@@ -109,6 +111,14 @@ class MemoryBacktestStore:
             return existing
         self._results[result.backtest_id] = result
         return result
+
+    def prune_expired(self, platform_account_id: str) -> None:
+        self._results = {
+            backtest_id: result
+            for backtest_id, result in self._results.items()
+            if result.platform_account_id != platform_account_id
+            or not market_data_snapshot_is_expired(result)
+        }
 
 
 class PostgresBacktestStore:
@@ -215,6 +225,33 @@ class PostgresBacktestStore:
                     return existing
         return result
 
+    def prune_expired(self, platform_account_id: str) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select id, metrics
+                    from backtest_runs
+                    where platform_account_id = %s
+                    """,
+                    (platform_account_id,),
+                )
+                expired_ids = [
+                    row[0]
+                    for row in cursor.fetchall()
+                    if market_data_snapshot_is_expired(
+                        BacktestResultResponse.model_validate(row[1])
+                    )
+                ]
+                for backtest_id in expired_ids:
+                    cursor.execute(
+                        """
+                        delete from backtest_runs
+                        where id = %s and platform_account_id = %s
+                        """,
+                        (backtest_id, platform_account_id),
+                    )
+
     def _connect(self) -> psycopg.Connection:
         return psycopg.connect(self.database_url, connect_timeout=2)
 
@@ -248,6 +285,41 @@ def _parse_date(value: str) -> date:
         return date.fromisoformat(value)
     except ValueError as error:
         raise HTTPException(status_code=422, detail="BACKTEST_DATE_INVALID") from error
+
+
+def _snapshot_captured_at(snapshot: BacktestMarketDataSnapshotResponse) -> datetime:
+    try:
+        captured_at = datetime.fromisoformat(
+            snapshot.captured_at.replace("Z", "+00:00")
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=409,
+            detail="BACKTEST_MARKET_DATA_SNAPSHOT_VERSION_MISMATCH",
+        ) from error
+    if captured_at.tzinfo is None:
+        raise HTTPException(
+            status_code=409,
+            detail="BACKTEST_MARKET_DATA_SNAPSHOT_VERSION_MISMATCH",
+        )
+    return captured_at.astimezone(UTC)
+
+
+def market_data_snapshot_is_expired(
+    result: BacktestResultResponse,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    snapshot = result.market_data_snapshot
+    if snapshot is None:
+        return False
+    try:
+        captured_at = _snapshot_captured_at(snapshot)
+    except HTTPException:
+        return False
+    return captured_at + timedelta(days=snapshot.retention_days) <= (
+        now or datetime.now(UTC)
+    )
 
 
 def _input_hash(
@@ -387,6 +459,8 @@ def _validated_snapshot(
             status_code=409,
             detail="BACKTEST_MARKET_DATA_SNAPSHOT_MISSING",
         )
+    series_symbols = [item.symbol for item in snapshot.series]
+    required_symbols = {result.symbol, result.benchmark_symbol}
     if (
         snapshot.provider != result.request_metadata.provider
         or snapshot.provider_environment
@@ -395,10 +469,12 @@ def _validated_snapshot(
         or snapshot.adjustment != result.adjustment
         or snapshot.start_date != result.start_date
         or snapshot.end_date != result.end_date
-        or not {
-            result.symbol,
-            result.benchmark_symbol,
-        }.issubset({item.symbol for item in snapshot.series})
+        or len(series_symbols) != len(set(series_symbols))
+        or not required_symbols.issubset(set(series_symbols))
+        or any(
+            not item.bars or any(bar.symbol != item.symbol for bar in item.bars)
+            for item in snapshot.series
+        )
     ):
         raise HTTPException(
             status_code=409,
@@ -424,6 +500,11 @@ def _validated_snapshot(
             status_code=409,
             detail="BACKTEST_MARKET_DATA_SNAPSHOT_VERSION_MISMATCH",
         )
+    if market_data_snapshot_is_expired(result):
+        raise HTTPException(
+            status_code=410,
+            detail="BACKTEST_MARKET_DATA_SNAPSHOT_EXPIRED",
+        )
     return snapshot
 
 
@@ -433,6 +514,18 @@ def market_data_snapshot_is_valid(result: BacktestResultResponse) -> bool:
     except HTTPException:
         return False
     return True
+
+
+def _prune_expired_backtest_results(
+    platform_account_id: str,
+    *,
+    store: BacktestRepository | None = None,
+) -> BacktestRepository:
+    active_store = store or default_backtest_store()
+    prune_expired = getattr(active_store, "prune_expired", None)
+    if prune_expired is not None:
+        prune_expired(platform_account_id)
+    return active_store
 
 
 def _strategy_metadata(strategy_version_id: str, symbol: str) -> dict[str, str]:
@@ -1119,6 +1212,10 @@ def persist_backtest_result(
     *,
     store: BacktestRepository | None = None,
 ) -> BacktestResultResponse:
+    active_store = _prune_expired_backtest_results(
+        result.platform_account_id,
+        store=store,
+    )
     if result.market_data_snapshot is not None:
         from app.operations import get_retention_policy
 
@@ -1132,7 +1229,7 @@ def persist_backtest_result(
                 )
             }
         )
-    return (store or default_backtest_store()).save(result)
+    return active_store.save(result)
 
 
 def list_backtest_results(
@@ -1140,11 +1237,15 @@ def list_backtest_results(
     *,
     store: BacktestRepository | None = None,
 ) -> list[BacktestResultResponse]:
+    active_store = _prune_expired_backtest_results(
+        platform_account_id,
+        store=store,
+    )
     results = {
         result.input_hash: result
         for result in sample_backtest_results(platform_account_id)
     }
-    for result in (store or default_backtest_store()).list(platform_account_id):
+    for result in active_store.list(platform_account_id):
         # A persisted result is the immutable source of truth for its input.
         # Keep non-overlapping read-only demo fixtures available for comparison
         # views, but never let one hide stored evidence.
@@ -1157,7 +1258,11 @@ def list_persisted_backtest_results(
     *,
     store: BacktestRepository | None = None,
 ) -> list[BacktestResultResponse]:
-    return (store or default_backtest_store()).list(platform_account_id)
+    active_store = _prune_expired_backtest_results(
+        platform_account_id,
+        store=store,
+    )
+    return active_store.list(platform_account_id)
 
 
 def get_backtest_result(
@@ -1187,7 +1292,8 @@ def _get_persisted_backtest_result(
     platform_account_id: str,
     backtest_id: str,
 ) -> BacktestResultResponse | None:
-    return default_backtest_store().get(platform_account_id, backtest_id)
+    active_store = _prune_expired_backtest_results(platform_account_id)
+    return active_store.get(platform_account_id, backtest_id)
 
 
 def get_backtest_trades(
