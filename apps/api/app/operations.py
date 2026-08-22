@@ -1055,6 +1055,7 @@ def create_automation_deployment(
             connected_accounts[0].id if connected_accounts else None,
         )
     strategy_policy_version = request.strategy_policy_version
+    running_portfolio = None
     if request.environment == "live" and request.status == "running":
         from app.pilot_enrollment import ensure_pilot_action_allowed
 
@@ -1062,7 +1063,6 @@ def create_automation_deployment(
             platform_account_id,
             connected_financial_account_id=connected_financial_account_id or "",
             strategy_version_id=request.strategy_version_id,
-            capital_limit_usd=request.caps.max_daily_notional,
         )
     if request.status == "running":
         strategy_id = strategy_id_from_version_id(request.strategy_version_id)
@@ -1072,12 +1072,54 @@ def create_automation_deployment(
             strategy_version_id=request.strategy_version_id,
             policy_version=request.strategy_policy_version,
         )
+        if request.environment == "live":
+            from app.pilot_enrollment import ensure_pilot_action_allowed
+
+            running_portfolio = get_current_portfolio(
+                platform_account_id,
+                connected_financial_account_id,
+            )
+            requested_allocation = _allocation_value(
+                request.allocation,
+                running_portfolio.total_equity,
+            )
+            if requested_allocation is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="DEPLOYMENT_ALLOCATION_VALUE_INVALID",
+                )
+            strategy_symbols = {
+                symbol.upper() for symbol in policy.position_size_by_symbol
+            }
+            current_drawdown = live_strategy_drawdown_pct(
+                (
+                    holding.model_dump(mode="python")
+                    for holding in running_portfolio.holdings
+                ),
+                strategy_symbols,
+            )
+            if current_drawdown is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="DEPLOYMENT_DRAWDOWN_DATA_UNAVAILABLE",
+                )
+            ensure_pilot_action_allowed(
+                platform_account_id,
+                connected_financial_account_id=connected_financial_account_id or "",
+                strategy_version_id=request.strategy_version_id,
+                capital_limit_usd=requested_allocation,
+                notional_limit_usd=request.caps.max_daily_notional,
+                strategy_allocation_pct=(
+                    requested_allocation / running_portfolio.total_equity * 100
+                ),
+                drawdown_pct=current_drawdown,
+            )
         require_persisted_backtest_for_execution(
             platform_account_id=platform_account_id,
             strategy_version_id=policy.execution_version_id,
         )
         risk_policy = get_risk_policy(platform_account_id, store=store)
-        portfolio = get_current_portfolio(
+        portfolio = running_portfolio or get_current_portfolio(
             platform_account_id,
             connected_financial_account_id,
         )

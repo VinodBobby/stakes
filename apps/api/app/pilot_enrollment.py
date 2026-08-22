@@ -44,12 +44,33 @@ class PilotEnrollmentRepository(Protocol):
 
     def update(self, enrollment: PilotEnrollmentResponse) -> None: ...
 
+    def apply_transition(
+        self,
+        enrollment: PilotEnrollmentResponse,
+        *,
+        transition: str,
+        idempotency_key: str,
+        audit_payload: dict[str, object],
+        create: bool = False,
+    ) -> tuple[PilotEnrollmentResponse, bool, dict[str, object]]: ...
+
+    def mark_transition_audited(
+        self,
+        platform_account_id: str,
+        enrollment_id: str,
+        transition: str,
+        idempotency_key: str,
+    ) -> None: ...
+
 
 class MemoryPilotEnrollmentStore:
     """In-process pilot enrollment store for tests and local auth mode."""
 
     def __init__(self) -> None:
         self._enrollments: dict[str, PilotEnrollmentResponse] = {}
+        self._transitions: dict[
+            tuple[str, str, str, str], tuple[dict[str, object], bool]
+        ] = {}
 
     def get_by_id(
         self,
@@ -101,8 +122,55 @@ class MemoryPilotEnrollmentStore:
             return
         self._enrollments[enrollment.id] = enrollment
 
+    def apply_transition(
+        self,
+        enrollment: PilotEnrollmentResponse,
+        *,
+        transition: str,
+        idempotency_key: str,
+        audit_payload: dict[str, object],
+        create: bool = False,
+    ) -> tuple[PilotEnrollmentResponse, bool, dict[str, object]]:
+        key = (
+            enrollment.platform_account_id,
+            enrollment.id,
+            transition,
+            idempotency_key,
+        )
+        existing_transition = self._transitions.get(key)
+        if existing_transition is not None:
+            persisted = self.get_by_id(enrollment.platform_account_id, enrollment.id)
+            if persisted is None:
+                raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
+            payload, audited = existing_transition
+            return persisted, not audited, payload
+
+        if create:
+            self._enrollments.setdefault(enrollment.id, enrollment)
+        else:
+            self.update(enrollment)
+        persisted = self.get_by_id(enrollment.platform_account_id, enrollment.id)
+        if persisted is None:
+            raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
+        self._transitions[key] = (audit_payload, False)
+        return persisted, True, audit_payload
+
+    def mark_transition_audited(
+        self,
+        platform_account_id: str,
+        enrollment_id: str,
+        transition: str,
+        idempotency_key: str,
+    ) -> None:
+        key = (platform_account_id, enrollment_id, transition, idempotency_key)
+        transition_record = self._transitions.get(key)
+        if transition_record is not None:
+            payload, _ = transition_record
+            self._transitions[key] = (payload, True)
+
     def clear(self) -> None:
         self._enrollments.clear()
+        self._transitions.clear()
 
 
 class PostgresPilotEnrollmentStore:
@@ -247,6 +315,205 @@ class PostgresPilotEnrollmentStore:
                     _row(enrollment),
                 )
 
+    def apply_transition(
+        self,
+        enrollment: PilotEnrollmentResponse,
+        *,
+        transition: str,
+        idempotency_key: str,
+        audit_payload: dict[str, object],
+        create: bool = False,
+    ) -> tuple[PilotEnrollmentResponse, bool, dict[str, object]]:
+        transition_row = {
+            "id": _transition_id(
+                enrollment.platform_account_id,
+                enrollment.id,
+                transition,
+                idempotency_key,
+            ),
+            "platform_account_id": enrollment.platform_account_id,
+            "enrollment_id": enrollment.id,
+            "transition": transition,
+            "idempotency_key": idempotency_key,
+            "audit_event_id": str(audit_payload["audit_event_id"]),
+            "audit_recorded": False,
+            "audit_payload": Jsonb(audit_payload),
+        }
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                if create:
+                    cursor.execute(
+                        """
+                        insert into pilot_enrollments (
+                          id,
+                          platform_account_id,
+                          connected_financial_account_ids,
+                          strategy_version_ids,
+                          started_at,
+                          expires_at,
+                          capital_limit_usd,
+                          max_strategy_allocation_pct,
+                          max_drawdown_pct,
+                          approval_fingerprint,
+                          activated_by,
+                          status,
+                          blocker_reason_codes,
+                          idempotency_key,
+                          last_transition,
+                          last_transition_idempotency_key,
+                          payload,
+                          created_at,
+                          updated_at
+                        )
+                        values (
+                          %(id)s,
+                          %(platform_account_id)s,
+                          %(connected_financial_account_ids)s,
+                          %(strategy_version_ids)s,
+                          %(started_at)s,
+                          %(expires_at)s,
+                          %(capital_limit_usd)s,
+                          %(max_strategy_allocation_pct)s,
+                          %(max_drawdown_pct)s,
+                          %(approval_fingerprint)s,
+                          %(activated_by)s,
+                          %(status)s,
+                          %(blocker_reason_codes)s,
+                          %(idempotency_key)s,
+                          %(last_transition)s,
+                          %(last_transition_idempotency_key)s,
+                          %(payload)s,
+                          %(created_at)s,
+                          %(updated_at)s
+                        )
+                        on conflict (platform_account_id, idempotency_key) do nothing
+                        """,
+                        _row(enrollment),
+                    )
+                cursor.execute(
+                    """
+                    insert into pilot_enrollment_transitions (
+                      id,
+                      platform_account_id,
+                      enrollment_id,
+                      transition,
+                      idempotency_key,
+                      audit_event_id,
+                      audit_recorded,
+                      audit_payload
+                    )
+                    values (
+                      %(id)s,
+                      %(platform_account_id)s,
+                      %(enrollment_id)s,
+                      %(transition)s,
+                      %(idempotency_key)s,
+                      %(audit_event_id)s,
+                      %(audit_recorded)s,
+                      %(audit_payload)s
+                    )
+                    on conflict (
+                      platform_account_id, enrollment_id, transition, idempotency_key
+                    ) do nothing
+                    returning audit_payload, audit_recorded
+                    """,
+                    transition_row,
+                )
+                inserted = cursor.fetchone()
+                if inserted is None:
+                    cursor.execute(
+                        """
+                        select audit_payload, audit_recorded
+                        from pilot_enrollment_transitions
+                        where platform_account_id = %s
+                          and enrollment_id = %s
+                          and transition = %s
+                          and idempotency_key = %s
+                        limit 1
+                        """,
+                        (
+                            enrollment.platform_account_id,
+                            enrollment.id,
+                            transition,
+                            idempotency_key,
+                        ),
+                    )
+                    transition_row_result = cursor.fetchone()
+                else:
+                    transition_row_result = inserted
+                if transition_row_result is None:
+                    raise RuntimeError("PILOT_ENROLLMENT_TRANSITION_PERSISTENCE_FAILED")
+                if inserted is not None and not create:
+                    cursor.execute(
+                        """
+                        update pilot_enrollments
+                        set connected_financial_account_ids =
+                                %(connected_financial_account_ids)s,
+                            strategy_version_ids = %(strategy_version_ids)s,
+                            started_at = %(started_at)s,
+                            expires_at = %(expires_at)s,
+                            capital_limit_usd = %(capital_limit_usd)s,
+                            max_strategy_allocation_pct =
+                                %(max_strategy_allocation_pct)s,
+                            max_drawdown_pct = %(max_drawdown_pct)s,
+                            approval_fingerprint = %(approval_fingerprint)s,
+                            activated_by = %(activated_by)s,
+                            status = %(status)s,
+                            blocker_reason_codes = %(blocker_reason_codes)s,
+                            last_transition = %(last_transition)s,
+                            last_transition_idempotency_key =
+                                %(last_transition_idempotency_key)s,
+                            payload = %(payload)s,
+                            updated_at = %(updated_at)s
+                        where platform_account_id = %(platform_account_id)s
+                          and id = %(id)s
+                        """,
+                        _row(enrollment),
+                    )
+                cursor.execute(
+                    """
+                    select payload
+                    from pilot_enrollments
+                    where platform_account_id = %s and id = %s
+                    limit 1
+                    """,
+                    (enrollment.platform_account_id, enrollment.id),
+                )
+                enrollment_row = cursor.fetchone()
+        persisted = _from_row(enrollment_row)
+        if persisted is None:
+            raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
+        payload = transition_row_result[0]
+        if not isinstance(payload, dict):
+            payload = audit_payload
+        return persisted, not bool(transition_row_result[1]), payload
+
+    def mark_transition_audited(
+        self,
+        platform_account_id: str,
+        enrollment_id: str,
+        transition: str,
+        idempotency_key: str,
+    ) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update pilot_enrollment_transitions
+                    set audit_recorded = true
+                    where platform_account_id = %s
+                      and enrollment_id = %s
+                      and transition = %s
+                      and idempotency_key = %s
+                    """,
+                    (
+                        platform_account_id,
+                        enrollment_id,
+                        transition,
+                        idempotency_key,
+                    ),
+                )
+
     def _connect(self) -> psycopg.Connection:
         return psycopg.connect(self.database_url, connect_timeout=2)
 
@@ -282,6 +549,18 @@ def _enrollment_id(platform_account_id: str, idempotency_key: str) -> str:
         f"{platform_account_id}|{idempotency_key}".encode()
     ).hexdigest()[:24]
     return f"pilot-{digest}"
+
+
+def _transition_id(
+    platform_account_id: str,
+    enrollment_id: str,
+    transition: str,
+    idempotency_key: str,
+) -> str:
+    digest = hashlib.sha256(
+        f"{platform_account_id}|{enrollment_id}|{transition}|{idempotency_key}".encode()
+    ).hexdigest()[:32]
+    return f"pilot-transition-{digest}"
 
 
 def _row(enrollment: PilotEnrollmentResponse) -> dict[str, object]:
@@ -323,6 +602,86 @@ def _blocked_detail(code: str, reason_codes: list[str]) -> dict[str, object]:
         "message": "Pilot enrollment activation is blocked.",
         "reason_codes": sorted(set(reason_codes)),
     }
+
+
+def _transition_audit_payload(
+    *,
+    platform_account_id: str,
+    enrollment_id: str,
+    action: str,
+    actor_type: str,
+    actor_id: str,
+    reason_codes: list[str],
+    reason: str,
+    evidence_fingerprint: str,
+    occurred_at: datetime,
+) -> dict[str, object]:
+    occurred_at_value = occurred_at.isoformat().replace("+00:00", "Z")
+    audit_suffix = hashlib.sha256(
+        "|".join(
+            (
+                platform_account_id,
+                action,
+                "pilot_enrollment",
+                enrollment_id,
+                "succeeded",
+                occurred_at_value,
+            )
+        ).encode()
+    ).hexdigest()[:16]
+    return {
+        "audit_event_id": f"aud-{audit_suffix}",
+        "platform_account_id": platform_account_id,
+        "action": action,
+        "object_type": "pilot_enrollment",
+        "object_id": enrollment_id,
+        "actor_type": actor_type,
+        "actor_id": actor_id,
+        "reason_codes": reason_codes,
+        "reason": reason,
+        "evidence_fingerprint": evidence_fingerprint,
+        "occurred_at": occurred_at_value,
+    }
+
+
+def _complete_transition(
+    store: PilotEnrollmentRepository,
+    enrollment: PilotEnrollmentResponse,
+    *,
+    transition: str,
+    idempotency_key: str,
+    audit_payload: dict[str, object],
+    audit_store: AuditEventRepository | None,
+    create: bool = False,
+) -> PilotEnrollmentResponse:
+    persisted, audit_pending, stored_payload = store.apply_transition(
+        enrollment,
+        transition=transition,
+        idempotency_key=idempotency_key,
+        audit_payload=audit_payload,
+        create=create,
+    )
+    if audit_pending:
+        record_audit_event(
+            platform_account_id=str(stored_payload["platform_account_id"]),
+            actor_type=str(stored_payload["actor_type"]),  # type: ignore[arg-type]
+            actor_id=str(stored_payload["actor_id"]),
+            action=str(stored_payload["action"]),  # type: ignore[arg-type]
+            object_type=str(stored_payload["object_type"]),  # type: ignore[arg-type]
+            object_id=str(stored_payload["object_id"]),
+            reason_codes=list(stored_payload["reason_codes"]),  # type: ignore[arg-type]
+            reason=str(stored_payload["reason"]),
+            evidence_fingerprint=str(stored_payload["evidence_fingerprint"]),
+            occurred_at=str(stored_payload["occurred_at"]),
+            store=audit_store,
+        )
+        store.mark_transition_audited(
+            persisted.platform_account_id,
+            persisted.id,
+            transition,
+            idempotency_key,
+        )
+    return persisted
 
 
 def _validate_activation(
@@ -375,7 +734,23 @@ def _validate_activation(
                 "PILOT_STRATEGY_SCOPE_OUT_OF_RANGE"
             ]),
         )
-    if request.capital_limit_usd > scope.max_capital_usd:
+    selected_capital_limits = [
+        capital_limit
+        for capital_limit in scope.capital_limits
+        if capital_limit.connected_financial_account_id in requested_accounts
+    ]
+    if len(selected_capital_limits) != len(requested_accounts):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_blocked_detail("PILOT_SCOPE_OUT_OF_RANGE", [
+                "PILOT_ACCOUNT_CAPITAL_LIMIT_MISSING"
+            ]),
+        )
+    selected_max_capital = round(
+        sum(item.max_capital_usd for item in selected_capital_limits),
+        2,
+    )
+    if request.capital_limit_usd > selected_max_capital:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=_blocked_detail("PILOT_CAPITAL_LIMIT_EXCEEDED", [
@@ -419,6 +794,7 @@ def ensure_pilot_action_allowed(
     connected_financial_account_id: str,
     strategy_version_id: str,
     capital_limit_usd: float | None = None,
+    notional_limit_usd: float | None = None,
     strategy_allocation_pct: float | None = None,
     drawdown_pct: float | None = None,
     store: PilotEnrollmentRepository | None = None,
@@ -549,6 +925,11 @@ def ensure_pilot_action_allowed(
     ):
         reason_codes.append("PILOT_CAPITAL_LIMIT_EXCEEDED")
     if (
+        notional_limit_usd is not None
+        and notional_limit_usd > enrollment.capital_limit_usd
+    ):
+        reason_codes.append("PILOT_NOTIONAL_LIMIT_EXCEEDED")
+    if (
         strategy_allocation_pct is not None
         and strategy_allocation_pct > enrollment.max_strategy_allocation_pct
     ):
@@ -578,7 +959,27 @@ def activate_pilot_enrollment(
         request.idempotency_key,
     )
     if existing is not None:
-        return existing
+        return _complete_transition(
+            active_store,
+            existing,
+            transition="activated",
+            idempotency_key=request.idempotency_key,
+            audit_payload=_transition_audit_payload(
+                platform_account_id=platform_account_id,
+                enrollment_id=existing.id,
+                action="pilot.enrollment_activated",
+                actor_type="user",
+                actor_id=existing.activated_by,
+                reason_codes=["PILOT_ENROLLMENT_ACTIVATED"],
+                reason=(
+                    "Pilot enrollment activated from current approved release "
+                    "evidence."
+                ),
+                evidence_fingerprint=existing.approval_fingerprint,
+                occurred_at=existing.created_at,
+            ),
+            audit_store=audit_store,
+        )
 
     readiness = get_release_gate_readiness(platform_account_id)
     approval_fingerprint = _validate_activation(request, readiness)
@@ -604,29 +1005,25 @@ def activate_pilot_enrollment(
         created_at=now,
         updated_at=now,
     )
-    active_store.create(enrollment)
-    persisted = active_store.get_by_idempotency_key(
-        platform_account_id,
-        request.idempotency_key,
+    return _complete_transition(
+        active_store,
+        enrollment,
+        transition="activated",
+        idempotency_key=request.idempotency_key,
+        audit_payload=_transition_audit_payload(
+            platform_account_id=platform_account_id,
+            enrollment_id=enrollment.id,
+            action="pilot.enrollment_activated",
+            actor_type="user",
+            actor_id=actor_user_id,
+            reason_codes=["PILOT_ENROLLMENT_ACTIVATED"],
+            reason="Pilot enrollment activated from current approved release evidence.",
+            evidence_fingerprint=approval_fingerprint,
+            occurred_at=now,
+        ),
+        audit_store=audit_store,
+        create=True,
     )
-    if persisted is None:
-        raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
-    if persisted.id != enrollment.id:
-        return persisted
-    record_audit_event(
-        platform_account_id=platform_account_id,
-        actor_type="user",
-        actor_id=actor_user_id,
-        action="pilot.enrollment_activated",
-        object_type="pilot_enrollment",
-        object_id=enrollment.id,
-        reason_codes=["PILOT_ENROLLMENT_ACTIVATED"],
-        reason="Pilot enrollment activated from current approved release evidence.",
-        evidence_fingerprint=approval_fingerprint,
-        occurred_at=now.isoformat().replace("+00:00", "Z"),
-        store=audit_store,
-    )
-    return persisted
 
 
 def _not_found(enrollment_id: str) -> HTTPException:
@@ -649,6 +1046,30 @@ def expire_pilot_enrollment(
     if enrollment is None:
         raise _not_found(enrollment_id)
     current_time = now or _now()
+    expiry_key = f"expiry:{enrollment.expires_at.isoformat()}"
+    if (
+        enrollment.status == "expired"
+        and enrollment.last_transition == "expired"
+        and enrollment.last_transition_idempotency_key == expiry_key
+    ):
+        return _complete_transition(
+            active_store,
+            enrollment,
+            transition="expired",
+            idempotency_key=expiry_key,
+            audit_payload=_transition_audit_payload(
+                platform_account_id=platform_account_id,
+                enrollment_id=enrollment.id,
+                action="pilot.enrollment_expired",
+                actor_type="system",
+                actor_id="stakes-api",
+                reason_codes=["PILOT_ENROLLMENT_EXPIRED"],
+                reason="Pilot enrollment expired at its configured expiry time.",
+                evidence_fingerprint=enrollment.approval_fingerprint,
+                occurred_at=enrollment.updated_at,
+            ),
+            audit_store=audit_store,
+        )
     if enrollment.status != "active" or enrollment.expires_at > current_time:
         return enrollment
 
@@ -660,30 +1081,28 @@ def expire_pilot_enrollment(
                 | {"PILOT_ENROLLMENT_EXPIRED"}
             ),
             "last_transition": "expired",
-            "last_transition_idempotency_key": (
-                f"expiry:{enrollment.expires_at.isoformat()}"
-            ),
+            "last_transition_idempotency_key": expiry_key,
             "updated_at": current_time,
         }
     )
-    active_store.update(expired)
-    persisted = active_store.get_by_id(platform_account_id, enrollment_id)
-    if persisted is None:
-        raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
-    record_audit_event(
-        platform_account_id=platform_account_id,
-        actor_type="system",
-        actor_id="stakes-api",
-        action="pilot.enrollment_expired",
-        object_type="pilot_enrollment",
-        object_id=enrollment.id,
-        reason_codes=["PILOT_ENROLLMENT_EXPIRED"],
-        reason="Pilot enrollment expired at its configured expiry time.",
-        evidence_fingerprint=enrollment.approval_fingerprint,
-        occurred_at=current_time.isoformat().replace("+00:00", "Z"),
-        store=audit_store,
+    return _complete_transition(
+        active_store,
+        expired,
+        transition="expired",
+        idempotency_key=expiry_key,
+        audit_payload=_transition_audit_payload(
+            platform_account_id=platform_account_id,
+            enrollment_id=enrollment.id,
+            action="pilot.enrollment_expired",
+            actor_type="system",
+            actor_id="stakes-api",
+            reason_codes=["PILOT_ENROLLMENT_EXPIRED"],
+            reason="Pilot enrollment expired at its configured expiry time.",
+            evidence_fingerprint=enrollment.approval_fingerprint,
+            occurred_at=current_time,
+        ),
+        audit_store=audit_store,
     )
-    return persisted
 
 
 def deactivate_pilot_enrollment(
@@ -699,6 +1118,32 @@ def deactivate_pilot_enrollment(
     enrollment = active_store.get_by_id(platform_account_id, enrollment_id)
     if enrollment is None:
         raise _not_found(enrollment_id)
+    if (
+        enrollment.status == "withdrawn"
+        and enrollment.last_transition == "deactivated"
+        and enrollment.last_transition_idempotency_key == request.idempotency_key
+    ):
+        return _complete_transition(
+            active_store,
+            enrollment,
+            transition="deactivated",
+            idempotency_key=request.idempotency_key,
+            audit_payload=_transition_audit_payload(
+                platform_account_id=platform_account_id,
+                enrollment_id=enrollment.id,
+                action="pilot.enrollment_deactivated",
+                actor_type="user",
+                actor_id=actor_user_id,
+                reason_codes=["PILOT_ENROLLMENT_WITHDRAWN"],
+                reason=(
+                    "Pilot enrollment was explicitly deactivated by an "
+                    "administrator."
+                ),
+                evidence_fingerprint=enrollment.approval_fingerprint,
+                occurred_at=enrollment.updated_at,
+            ),
+            audit_store=audit_store,
+        )
     if enrollment.status in {"withdrawn", "expired", "blocked"}:
         return enrollment
     if enrollment.status != "active":
@@ -730,24 +1175,24 @@ def deactivate_pilot_enrollment(
             "updated_at": now,
         }
     )
-    active_store.update(withdrawn)
-    persisted = active_store.get_by_id(platform_account_id, enrollment_id)
-    if persisted is None:
-        raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
-    record_audit_event(
-        platform_account_id=platform_account_id,
-        actor_type="user",
-        actor_id=actor_user_id,
-        action="pilot.enrollment_deactivated",
-        object_type="pilot_enrollment",
-        object_id=enrollment.id,
-        reason_codes=["PILOT_ENROLLMENT_WITHDRAWN"],
-        reason="Pilot enrollment was explicitly deactivated by an administrator.",
-        evidence_fingerprint=enrollment.approval_fingerprint,
-        occurred_at=now.isoformat().replace("+00:00", "Z"),
-        store=audit_store,
+    return _complete_transition(
+        active_store,
+        withdrawn,
+        transition="deactivated",
+        idempotency_key=request.idempotency_key,
+        audit_payload=_transition_audit_payload(
+            platform_account_id=platform_account_id,
+            enrollment_id=enrollment.id,
+            action="pilot.enrollment_deactivated",
+            actor_type="user",
+            actor_id=actor_user_id,
+            reason_codes=["PILOT_ENROLLMENT_WITHDRAWN"],
+            reason="Pilot enrollment was explicitly deactivated by an administrator.",
+            evidence_fingerprint=enrollment.approval_fingerprint,
+            occurred_at=now,
+        ),
+        audit_store=audit_store,
     )
-    return persisted
 
 
 def renew_pilot_enrollment(
@@ -768,7 +1213,24 @@ def renew_pilot_enrollment(
         and enrollment.last_transition == "renewed"
         and enrollment.last_transition_idempotency_key == request.idempotency_key
     ):
-        return enrollment
+        return _complete_transition(
+            active_store,
+            enrollment,
+            transition="renewed",
+            idempotency_key=request.idempotency_key,
+            audit_payload=_transition_audit_payload(
+                platform_account_id=platform_account_id,
+                enrollment_id=enrollment.id,
+                action="pilot.enrollment_renewed",
+                actor_type="user",
+                actor_id=actor_user_id,
+                reason_codes=["PILOT_ENROLLMENT_RENEWED"],
+                reason="Pilot enrollment renewed from fresh approved release evidence.",
+                evidence_fingerprint=enrollment.approval_fingerprint,
+                occurred_at=enrollment.updated_at,
+            ),
+            audit_store=audit_store,
+        )
     if enrollment.status == "active" and enrollment.expires_at <= _now():
         enrollment = expire_pilot_enrollment(
             platform_account_id,
@@ -817,24 +1279,24 @@ def renew_pilot_enrollment(
             "updated_at": now,
         }
     )
-    active_store.update(renewed)
-    persisted = active_store.get_by_id(platform_account_id, enrollment_id)
-    if persisted is None:
-        raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
-    record_audit_event(
-        platform_account_id=platform_account_id,
-        actor_type="user",
-        actor_id=actor_user_id,
-        action="pilot.enrollment_renewed",
-        object_type="pilot_enrollment",
-        object_id=enrollment.id,
-        reason_codes=["PILOT_ENROLLMENT_RENEWED"],
-        reason="Pilot enrollment renewed from fresh approved release evidence.",
-        evidence_fingerprint=approval_fingerprint,
-        occurred_at=now.isoformat().replace("+00:00", "Z"),
-        store=audit_store,
+    return _complete_transition(
+        active_store,
+        renewed,
+        transition="renewed",
+        idempotency_key=request.idempotency_key,
+        audit_payload=_transition_audit_payload(
+            platform_account_id=platform_account_id,
+            enrollment_id=enrollment.id,
+            action="pilot.enrollment_renewed",
+            actor_type="user",
+            actor_id=actor_user_id,
+            reason_codes=["PILOT_ENROLLMENT_RENEWED"],
+            reason="Pilot enrollment renewed from fresh approved release evidence.",
+            evidence_fingerprint=approval_fingerprint,
+            occurred_at=now,
+        ),
+        audit_store=audit_store,
     )
-    return persisted
 
 
 def list_pilot_enrollments(

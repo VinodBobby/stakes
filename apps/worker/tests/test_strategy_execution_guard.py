@@ -452,9 +452,16 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     "live",
                     "active",
                     "cfa-live-1",
-                    {},
+                    {"allocation": "$4,000"},
                 ),
                 (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                (
+                    "enrollment-live-1",
                     "active",
                     ["cfa-live-1"],
                     ["strat-aapl-cash-v1"],
@@ -466,9 +473,26 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 ),
                 (
                     {
+                        "kind": "live_executable",
+                        "status": "active",
+                        "provider": "Alpaca",
+                        "capabilities": ["order_submit"],
+                    },
+                ),
+                (
+                    {
                         "freshness_status": "fresh",
                         "reconciliation_status": "reconciled",
                         "sync_status": "succeeded",
+                        "total_equity": 100_000,
+                        "holdings": [
+                            {
+                                "symbol": "AAPL",
+                                "quantity": 100,
+                                "average_entry_price": 100,
+                                "market_value": 8_000,
+                            }
+                        ],
                     },
                 ),
                 (
@@ -500,7 +524,13 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     "live",
                     "active",
                     "cfa-live-1",
-                    {},
+                    {"allocation": "$4,000"},
+                ),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
                 ),
                 None,
             ]
@@ -526,9 +556,16 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     "live",
                     "active",
                     "cfa-live-1",
-                    {},
+                    {"allocation": "$4,000"},
                 ),
                 (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                (
+                    "enrollment-live-1",
                     "active",
                     ["cfa-live-1"],
                     ["strat-aapl-cash-v1"],
@@ -540,9 +577,26 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 ),
                 (
                     {
+                        "kind": "live_executable",
+                        "status": "active",
+                        "provider": "Alpaca",
+                        "capabilities": ["order_submit"],
+                    },
+                ),
+                (
+                    {
                         "freshness_status": "fresh",
                         "reconciliation_status": "reconciled",
                         "sync_status": "succeeded",
+                        "total_equity": 100_000,
+                        "holdings": [
+                            {
+                                "symbol": "AAPL",
+                                "quantity": 100,
+                                "average_entry_price": 100,
+                                "market_value": 8_000,
+                            }
+                        ],
                     },
                 ),
                 (
@@ -598,6 +652,7 @@ def _live_envelope() -> WorkerJobEnvelope:
             "strategy_version_id": "strat-aapl-cash-v1",
             "strategy_policy_version": 1,
             "environment": "live",
+            "caps": {"max_daily_notional": 4_000},
         },
     )
 
@@ -614,6 +669,9 @@ class FakeConnection:
 
     def cursor(self) -> "FakeCursor":
         return self.cursor_instance
+
+    def commit(self) -> None:
+        return None
 
 
 class FakeCursor:

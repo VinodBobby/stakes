@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -8,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from app.jobs import WorkerJobEnvelope
 
@@ -81,43 +83,33 @@ class PostgresStrategyExecutionGuard:
                         "AUTOMATION_DEPLOYMENT_NOT_EXECUTABLE"
                     )
                 if environment == "live":
+                    policy = _load_current_strategy_policy(
+                        cursor,
+                        envelope.platform_account_id,
+                        strategy_id,
+                        strategy_version_id,
+                        policy_version,
+                    )
                     _ensure_pilot_enrollment_allowed(
                         cursor,
                         envelope,
                         connected_financial_account_id,
                         strategy_version_id,
+                        strategy_id=strategy_id,
+                        policy=policy,
+                        deployment_config=deployment_config,
+                        connection=connection,
                     )
                     raise StrategyExecutionBlockedError("LIVE_EXECUTION_DISABLED")
                 if environment != "paper":
                     raise StrategyExecutionBlockedError("PAPER_EXECUTION_REQUIRED")
-                cursor.execute(
-                    """
-                    select policy_version, lifecycle_status,
-                           policy->>'execution_version_id', policy
-                    from strategy_policy_versions
-                    where platform_account_id = %s
-                      and strategy_id = %s
-                    order by policy_version desc
-                    limit 1
-                    """,
-                    (envelope.platform_account_id, strategy_id),
+                policy = _load_current_strategy_policy(
+                    cursor,
+                    envelope.platform_account_id,
+                    strategy_id,
+                    strategy_version_id,
+                    policy_version,
                 )
-                row = cursor.fetchone()
-                if row is None:
-                    raise StrategyExecutionBlockedError(
-                        "STRATEGY_POLICY_VERSION_NOT_FOUND"
-                    )
-                latest_policy_version, lifecycle, execution_version_id, policy = row
-                if latest_policy_version != policy_version:
-                    raise StrategyExecutionBlockedError("STRATEGY_POLICY_VERSION_STALE")
-                if lifecycle not in {"approved", "pilot", "active"}:
-                    raise StrategyExecutionBlockedError(
-                        "STRATEGY_LIFECYCLE_NOT_EXECUTABLE"
-                    )
-                if execution_version_id != strategy_version_id:
-                    raise StrategyExecutionBlockedError(
-                        "STRATEGY_EXECUTION_VERSION_STALE"
-                    )
                 _ensure_current_risk_limits(
                     cursor,
                     envelope.platform_account_id,
@@ -128,11 +120,48 @@ class PostgresStrategyExecutionGuard:
                 )
 
 
+def _load_current_strategy_policy(
+    cursor: _Cursor,
+    platform_account_id: str,
+    strategy_id: str,
+    strategy_version_id: str,
+    policy_version: int,
+) -> object:
+    cursor.execute(
+        """
+        select policy_version, lifecycle_status,
+               policy->>'execution_version_id', policy
+        from strategy_policy_versions
+        where platform_account_id = %s
+          and strategy_id = %s
+        order by policy_version desc
+        limit 1
+        """,
+        (platform_account_id, strategy_id),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        raise StrategyExecutionBlockedError("STRATEGY_POLICY_VERSION_NOT_FOUND")
+    latest_policy_version, lifecycle, execution_version_id, policy = row
+    if latest_policy_version != policy_version:
+        raise StrategyExecutionBlockedError("STRATEGY_POLICY_VERSION_STALE")
+    if lifecycle not in {"approved", "pilot", "active"}:
+        raise StrategyExecutionBlockedError("STRATEGY_LIFECYCLE_NOT_EXECUTABLE")
+    if execution_version_id != strategy_version_id:
+        raise StrategyExecutionBlockedError("STRATEGY_EXECUTION_VERSION_STALE")
+    return policy
+
+
 def _ensure_pilot_enrollment_allowed(
     cursor: _Cursor,
     envelope: WorkerJobEnvelope,
     connected_financial_account_id: object,
     strategy_version_id: str,
+    *,
+    strategy_id: str,
+    policy: object,
+    deployment_config: object,
+    connection: object,
 ) -> None:
     if (
         not isinstance(connected_financial_account_id, str)
@@ -142,7 +171,8 @@ def _ensure_pilot_enrollment_allowed(
 
     cursor.execute(
         """
-        select status,
+        select id,
+               status,
                connected_financial_account_ids,
                strategy_version_ids,
                expires_at,
@@ -152,6 +182,7 @@ def _ensure_pilot_enrollment_allowed(
                approval_fingerprint
         from pilot_enrollments
         where platform_account_id = %s
+          and status = 'active'
           and connected_financial_account_ids @> %s::jsonb
           and strategy_version_ids @> %s::jsonb
         order by updated_at desc, id desc
@@ -167,6 +198,7 @@ def _ensure_pilot_enrollment_allowed(
     if enrollment_row is None:
         raise StrategyExecutionBlockedError("PILOT_ENROLLMENT_REQUIRED")
     (
+        enrollment_id,
         enrollment_status,
         account_ids,
         strategy_ids,
@@ -176,9 +208,15 @@ def _ensure_pilot_enrollment_allowed(
         max_drawdown_pct,
         approval_fingerprint,
     ) = enrollment_row
-    if enrollment_status != "active":
-        raise StrategyExecutionBlockedError("PILOT_ENROLLMENT_NOT_ACTIVE")
     if not _is_current_timestamp(expires_at):
+        _persist_worker_expiry(
+            cursor,
+            connection,
+            envelope.platform_account_id,
+            str(enrollment_id),
+            expires_at,
+            str(approval_fingerprint),
+        )
         raise StrategyExecutionBlockedError("PILOT_ENROLLMENT_EXPIRED")
     if (
         not isinstance(account_ids, list)
@@ -188,37 +226,29 @@ def _ensure_pilot_enrollment_allowed(
     if not isinstance(strategy_ids, list) or strategy_version_id not in strategy_ids:
         raise StrategyExecutionBlockedError("PILOT_STRATEGY_SCOPE_OUT_OF_RANGE")
 
-    payload = envelope.payload
-    requested_capital = payload.get("pilot_capital_limit_usd")
-    if (
-        requested_capital is not None
-        and (
-            isinstance(requested_capital, bool)
-            or not isinstance(requested_capital, int | float)
-            or _exceeds_limit(requested_capital, capital_limit_usd)
-        )
-    ):
-        raise StrategyExecutionBlockedError("PILOT_CAPITAL_LIMIT_EXCEEDED")
-    requested_allocation = payload.get("pilot_strategy_allocation_pct")
-    if (
-        requested_allocation is not None
-        and (
-            isinstance(requested_allocation, bool)
-            or not isinstance(requested_allocation, int | float)
-            or _exceeds_limit(requested_allocation, max_strategy_allocation_pct)
-        )
-    ):
-        raise StrategyExecutionBlockedError("PILOT_ALLOCATION_LIMIT_EXCEEDED")
-    requested_drawdown = payload.get("pilot_drawdown_pct")
-    if (
-        requested_drawdown is not None
-        and (
-            isinstance(requested_drawdown, bool)
-            or not isinstance(requested_drawdown, int | float)
-            or _exceeds_limit(requested_drawdown, max_drawdown_pct)
-        )
-    ):
-        raise StrategyExecutionBlockedError("PILOT_DRAWDOWN_LIMIT_EXCEEDED")
+    cursor.execute(
+        """
+        select account_payload
+        from connected_financial_accounts
+        where platform_account_id = %s
+          and connected_financial_account_id = %s
+        limit 1
+        """,
+        (envelope.platform_account_id, connected_financial_account_id),
+    )
+    account_row = cursor.fetchone()
+    account_payload = account_row[0] if account_row else None
+    if not isinstance(account_payload, Mapping):
+        raise StrategyExecutionBlockedError("PILOT_CONNECTED_ACCOUNT_NOT_FOUND")
+    if account_payload.get("kind") != "live_executable":
+        raise StrategyExecutionBlockedError("PILOT_LIVE_ACCOUNT_REQUIRED")
+    if account_payload.get("status") != "active":
+        raise StrategyExecutionBlockedError("PILOT_ACCOUNT_INACTIVE")
+    if account_payload.get("provider") != "Alpaca":
+        raise StrategyExecutionBlockedError("PILOT_PROVIDER_NOT_ALLOWED")
+    capabilities = account_payload.get("capabilities")
+    if not isinstance(capabilities, list) or "order_submit" not in capabilities:
+        raise StrategyExecutionBlockedError("PILOT_ORDER_SUBMIT_CAPABILITY_REQUIRED")
 
     cursor.execute(
         """
@@ -242,6 +272,53 @@ def _ensure_pilot_enrollment_allowed(
     ):
         raise StrategyExecutionBlockedError("PILOT_RECONCILIATION_BLOCKED")
 
+    payload = envelope.payload
+    deployment_values = (
+        deployment_config if isinstance(deployment_config, Mapping) else {}
+    )
+    requested_capital = payload.get("pilot_capital_limit_usd")
+    if requested_capital is None:
+        requested_capital = _deployment_allocation_usd(
+            deployment_values.get("allocation"),
+            snapshot.get("total_equity"),
+        )
+    if _exceeds_limit(requested_capital, capital_limit_usd):
+        raise StrategyExecutionBlockedError("PILOT_CAPITAL_LIMIT_EXCEEDED")
+    caps = payload.get("caps")
+    requested_notional = (
+        caps.get("max_daily_notional") if isinstance(caps, Mapping) else None
+    )
+    if _exceeds_limit(requested_notional, capital_limit_usd):
+        raise StrategyExecutionBlockedError("PILOT_NOTIONAL_LIMIT_EXCEEDED")
+    total_equity = snapshot.get("total_equity")
+    if (
+        isinstance(total_equity, bool)
+        or not isinstance(total_equity, int | float)
+        or not math.isfinite(float(total_equity))
+        or float(total_equity) <= 0
+    ):
+        raise StrategyExecutionBlockedError("PILOT_CAPITAL_CONTEXT_INVALID")
+    requested_allocation = float(requested_capital) / float(total_equity) * 100
+    if _exceeds_limit(requested_allocation, max_strategy_allocation_pct):
+        raise StrategyExecutionBlockedError("PILOT_ALLOCATION_LIMIT_EXCEEDED")
+    if not isinstance(policy, Mapping):
+        raise StrategyExecutionBlockedError("PILOT_STRATEGY_POLICY_REQUIRED")
+    allocations = policy.get("position_size_by_symbol")
+    if not isinstance(allocations, Mapping) or not allocations:
+        raise StrategyExecutionBlockedError("PILOT_STRATEGY_POLICY_REQUIRED")
+    strategy_symbols = {
+        symbol.upper() for symbol in allocations if isinstance(symbol, str)
+    }
+    holdings = snapshot.get("holdings")
+    if not isinstance(holdings, list):
+        raise StrategyExecutionBlockedError("PILOT_DRAWDOWN_CONTEXT_REQUIRED")
+    requested_drawdown = _live_strategy_drawdown_pct(holdings, strategy_symbols)
+    if requested_drawdown is None or _exceeds_limit(
+        requested_drawdown,
+        max_drawdown_pct,
+    ):
+        raise StrategyExecutionBlockedError("PILOT_DRAWDOWN_LIMIT_EXCEEDED")
+
     cursor.execute(
         """
         select metadata
@@ -262,6 +339,135 @@ def _ensure_pilot_enrollment_allowed(
         or approval.get("evidence_fingerprint") != approval_fingerprint
     ):
         raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+
+
+def _deployment_allocation_usd(value: object, total_equity: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return float(value) if math.isfinite(float(value)) and value >= 0 else None
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().replace("$", "").replace(",", "")
+    try:
+        parsed = float(normalized.rstrip("%"))
+    except ValueError:
+        return None
+    if not math.isfinite(parsed) or parsed < 0:
+        return None
+    if normalized.endswith("%"):
+        if (
+            isinstance(total_equity, bool)
+            or not isinstance(total_equity, int | float)
+            or not math.isfinite(float(total_equity))
+            or total_equity < 0
+        ):
+            return None
+        return float(total_equity) * parsed / 100
+    return parsed
+
+
+def _persist_worker_expiry(
+    cursor: _Cursor,
+    connection: object,
+    platform_account_id: str,
+    enrollment_id: str,
+    expires_at: object,
+    approval_fingerprint: str,
+) -> None:
+    occurred_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    audit_event_id = "aud-" + hashlib.sha256(
+        "|".join(
+            (
+                platform_account_id,
+                "pilot.enrollment_expired",
+                "pilot_enrollment",
+                enrollment_id,
+                "succeeded",
+                occurred_at,
+            )
+        ).encode()
+    ).hexdigest()[:16]
+    reason_codes = ["PILOT_ENROLLMENT_EXPIRED"]
+    metadata = {
+        "audit_event_id": audit_event_id,
+        "platform_account_id": platform_account_id,
+        "actor_type": "system",
+        "actor_id": "stakes-worker",
+        "action": "pilot.enrollment_expired",
+        "object_type": "pilot_enrollment",
+        "object_id": enrollment_id,
+        "outcome": "succeeded",
+        "reason_codes": reason_codes,
+        "reason": "Pilot enrollment expired at its configured expiry time.",
+        "evidence_fingerprint": approval_fingerprint,
+        "test_run_id": None,
+        "request_metadata": None,
+        "idempotency_key": f"audit:{audit_event_id[4:]}",
+        "occurred_at": occurred_at,
+    }
+    expiry_key = str(expires_at)
+    cursor.execute(
+        """
+        update pilot_enrollments
+        set status = 'expired',
+            blocker_reason_codes = %s::jsonb,
+            last_transition = 'expired',
+            last_transition_idempotency_key = %s,
+            payload = jsonb_set(
+                      jsonb_set(
+                        jsonb_set(
+                          jsonb_set(payload, '{status}', '"expired"'::jsonb, true),
+                          '{blocker_reason_codes}', %s::jsonb, true
+                        ),
+                        '{last_transition}', '"expired"'::jsonb, true
+                      ),
+                      '{last_transition_idempotency_key}', %s::jsonb, true
+                    ),
+            updated_at = now()
+        where platform_account_id = %s
+          and id = %s
+          and status = 'active'
+        """,
+        (
+            json.dumps(reason_codes),
+            f"expiry:{expiry_key}",
+            json.dumps(reason_codes),
+            json.dumps(f"expiry:{expiry_key}"),
+            platform_account_id,
+            enrollment_id,
+        ),
+    )
+    cursor.execute(
+        """
+        insert into audit_events (
+          id,
+          platform_account_id,
+          supabase_user_id,
+          supabase_profile_id,
+          connected_broker_account_id,
+          broker_credential_id,
+          credential_source,
+          event_type,
+          actor_user_id,
+          action,
+          resource_type,
+          resource_id,
+          metadata,
+          created_at
+        )
+        values (
+          %s, %s, null, null, null, null, 'none',
+          'pilot.enrollment_expired', 'stakes-worker',
+          'pilot.enrollment_expired', 'pilot_enrollment', %s, %s, now()
+        )
+        on conflict (id) do nothing
+        """,
+        (audit_event_id, platform_account_id, enrollment_id, Jsonb(metadata)),
+    )
+    commit = getattr(connection, "commit", None)
+    if callable(commit):
+        commit()
 
 
 def _is_current_timestamp(value: object) -> bool:

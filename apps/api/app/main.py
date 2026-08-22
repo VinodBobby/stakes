@@ -2284,6 +2284,7 @@ def audit_events(
         "prediction_market_watchlist_item",
         "risk_override",
         "release_gate",
+        "pilot_enrollment",
     ]
     | None = None,
     outcome: Literal["succeeded", "blocked", "failed"] | None = None,

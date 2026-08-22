@@ -188,6 +188,88 @@ class PilotEnrollmentTests(unittest.TestCase):
             [],
         )
 
+    def test_activation_uses_selected_account_capital_limit(self) -> None:
+        readiness = _ready_readiness()
+        second_account_limit = ReleaseGateCapitalLimitResponse(
+            connected_financial_account_id="cfa-live-2",
+            account_name="Other live fixture",
+            equity_usd=1_000_000,
+            max_strategy_allocation_pct=10,
+            max_capital_usd=100_000,
+        )
+        expanded_scope = readiness.scope.model_copy(
+            update={
+                "account_ids": ["cfa-live-1", "cfa-live-2"],
+                "capital_limits": [
+                    *readiness.scope.capital_limits,
+                    second_account_limit,
+                ],
+                "max_capital_usd": 110_000,
+            }
+        )
+        readiness = readiness.model_copy(
+            update={
+                "scope": expanded_scope,
+                "approval": ReleaseGateApprovalResponse(
+                    status="approved",
+                    actor_user_id="usr-admin",
+                    reason="Approved fixture evidence.",
+                    approved_at="2026-08-21T20:00:00Z",
+                    audit_event_id="aud-release-1",
+                    evidence_fingerprint=_readiness_fingerprint(
+                        expanded_scope,
+                        readiness.checks,
+                    ),
+                ),
+            }
+        )
+        request = _request().model_copy(update={"capital_limit_usd": 15_000})
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=readiness,
+        ):
+            with self.assertRaisesRegex(HTTPException, "PILOT_CAPITAL_LIMIT_EXCEEDED"):
+                activate_pilot_enrollment(
+                    ACCOUNT_ID,
+                    request,
+                    actor_user_id="usr-admin",
+                    store=self.store,
+                )
+
+    def test_pending_activation_audit_is_replayed_on_retry(self) -> None:
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=_ready_readiness(),
+        ), patch(
+            "app.pilot_enrollment.record_audit_event",
+            side_effect=RuntimeError("audit store unavailable"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "audit store unavailable"):
+                activate_pilot_enrollment(
+                    ACCOUNT_ID,
+                    _request(),
+                    actor_user_id="usr-admin",
+                    store=self.store,
+                )
+
+        enrollment = activate_pilot_enrollment(
+            ACCOUNT_ID,
+            _request(),
+            actor_user_id="usr-admin",
+            store=self.store,
+        )
+        self.assertEqual(
+            len(
+                list_audit_events(
+                    ACCOUNT_ID,
+                    action="pilot.enrollment_activated",
+                    object_type="pilot_enrollment",
+                )
+            ),
+            1,
+        )
+        self.assertEqual(enrollment.status, "active")
+
     def test_duplicate_activation_is_idempotent_and_not_reaudited(self) -> None:
         with patch(
             "app.pilot_enrollment.get_release_gate_readiness",
