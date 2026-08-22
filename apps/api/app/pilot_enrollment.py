@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -795,6 +796,8 @@ def ensure_pilot_action_allowed(
     strategy_version_id: str,
     capital_limit_usd: float | None = None,
     notional_limit_usd: float | None = None,
+    order_notional_limit_usd: float | None = None,
+    daily_notional_limit_usd: float | None = None,
     strategy_allocation_pct: float | None = None,
     drawdown_pct: float | None = None,
     store: PilotEnrollmentRepository | None = None,
@@ -919,22 +922,26 @@ def ensure_pilot_action_allowed(
     if strategy_version_id not in readiness.scope.strategy_ids:
         reason_codes.append("PILOT_STRATEGY_SCOPE_OUT_OF_RANGE")
 
-    if (
-        capital_limit_usd is not None
-        and capital_limit_usd > enrollment.capital_limit_usd
-    ):
+    if _pilot_limit_exceeded(capital_limit_usd, enrollment.capital_limit_usd):
         reason_codes.append("PILOT_CAPITAL_LIMIT_EXCEEDED")
-    if (
-        notional_limit_usd is not None
-        and notional_limit_usd > enrollment.capital_limit_usd
-    ):
+    order_limit = (
+        order_notional_limit_usd
+        if order_notional_limit_usd is not None
+        else notional_limit_usd
+    )
+    if _pilot_limit_exceeded(order_limit, enrollment.capital_limit_usd):
         reason_codes.append("PILOT_NOTIONAL_LIMIT_EXCEEDED")
-    if (
-        strategy_allocation_pct is not None
-        and strategy_allocation_pct > enrollment.max_strategy_allocation_pct
+    if _pilot_limit_exceeded(
+        daily_notional_limit_usd,
+        enrollment.capital_limit_usd,
+    ):
+        reason_codes.append("PILOT_DAILY_NOTIONAL_LIMIT_EXCEEDED")
+    if _pilot_limit_exceeded(
+        strategy_allocation_pct,
+        enrollment.max_strategy_allocation_pct,
     ):
         reason_codes.append("PILOT_ALLOCATION_LIMIT_EXCEEDED")
-    if drawdown_pct is not None and drawdown_pct > enrollment.max_drawdown_pct:
+    if _pilot_limit_exceeded(drawdown_pct, enrollment.max_drawdown_pct):
         reason_codes.append("PILOT_DRAWDOWN_LIMIT_EXCEEDED")
 
     if reason_codes:
@@ -943,6 +950,24 @@ def ensure_pilot_action_allowed(
             detail=_blocked_detail("PILOT_ACTION_BLOCKED", reason_codes),
         )
     return enrollment
+
+
+def _pilot_limit_exceeded(value: float | None, limit: float) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return True
+    try:
+        value_number = float(value)
+        limit_number = float(limit)
+    except (TypeError, ValueError):
+        return True
+    return (
+        not math.isfinite(value_number)
+        or not math.isfinite(limit_number)
+        or value_number < 0
+        or value_number > limit_number
+    )
 
 
 def activate_pilot_enrollment(

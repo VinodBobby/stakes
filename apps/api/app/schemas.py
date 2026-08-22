@@ -2542,8 +2542,8 @@ class DeploymentPaperOrderResponse(BaseModel):
 
 
 class DeploymentCapsResponse(BaseModel):
-    max_notional_per_order: float = Field(gt=0)
-    max_daily_notional: float = Field(gt=0)
+    max_notional_per_order: float = Field(gt=0, allow_inf_nan=False)
+    max_daily_notional: float = Field(gt=0, allow_inf_nan=False)
     max_daily_orders: int = Field(gt=0)
 
 
@@ -2814,9 +2814,13 @@ PilotEnrollmentTransition = Literal[
 class ReleaseGateCapitalLimitResponse(BaseModel):
     connected_financial_account_id: str
     account_name: str
-    equity_usd: float = Field(ge=0)
-    max_strategy_allocation_pct: float = Field(ge=0, le=10)
-    max_capital_usd: float = Field(ge=0)
+    equity_usd: float = Field(ge=0, allow_inf_nan=False)
+    max_strategy_allocation_pct: float = Field(
+        ge=0,
+        le=10,
+        allow_inf_nan=False,
+    )
+    max_capital_usd: float = Field(ge=0, allow_inf_nan=False)
 
 
 class ReleaseGateScopeResponse(BaseModel):
@@ -2827,9 +2831,17 @@ class ReleaseGateScopeResponse(BaseModel):
     strategy_ids: list[str]
     strategy_names: list[str]
     duration_days: int = Field(gt=0)
-    max_capital_usd: float = Field(ge=0)
-    max_strategy_allocation_pct: float = Field(ge=0, le=10)
-    max_strategy_drawdown_pct: float = Field(ge=0, le=30)
+    max_capital_usd: float = Field(ge=0, allow_inf_nan=False)
+    max_strategy_allocation_pct: float = Field(
+        ge=0,
+        le=10,
+        allow_inf_nan=False,
+    )
+    max_strategy_drawdown_pct: float = Field(
+        ge=0,
+        le=30,
+        allow_inf_nan=False,
+    )
     capital_limits: list[ReleaseGateCapitalLimitResponse]
 
 
@@ -2884,9 +2896,17 @@ class PilotEnrollmentResponse(BaseModel):
     strategy_version_ids: list[str]
     started_at: datetime
     expires_at: datetime
-    capital_limit_usd: float = Field(gt=0)
-    max_strategy_allocation_pct: float = Field(ge=0, le=10)
-    max_drawdown_pct: float = Field(ge=0, le=30)
+    capital_limit_usd: float = Field(gt=0, allow_inf_nan=False)
+    max_strategy_allocation_pct: float = Field(
+        ge=0,
+        le=10,
+        allow_inf_nan=False,
+    )
+    max_drawdown_pct: float = Field(
+        ge=0,
+        le=30,
+        allow_inf_nan=False,
+    )
     approval_fingerprint: str = Field(min_length=64, max_length=64)
     activated_by: str = Field(min_length=1)
     status: PilotEnrollmentStatus
@@ -2905,9 +2925,17 @@ class PilotEnrollmentActivateRequest(BaseModel):
     connected_financial_account_ids: list[str] = Field(min_length=1, max_length=25)
     strategy_version_ids: list[str] = Field(min_length=1, max_length=25)
     expires_at: datetime
-    capital_limit_usd: float = Field(gt=0)
-    max_strategy_allocation_pct: float = Field(ge=0, le=10)
-    max_drawdown_pct: float = Field(ge=0, le=30)
+    capital_limit_usd: float = Field(gt=0, allow_inf_nan=False)
+    max_strategy_allocation_pct: float = Field(
+        ge=0,
+        le=10,
+        allow_inf_nan=False,
+    )
+    max_drawdown_pct: float = Field(
+        ge=0,
+        le=30,
+        allow_inf_nan=False,
+    )
     idempotency_key: str = Field(min_length=1, max_length=128)
 
     @field_validator(
@@ -2954,9 +2982,17 @@ class PilotEnrollmentRenewRequest(BaseModel):
 
     confirmed: Literal[True]
     expires_at: datetime
-    capital_limit_usd: float = Field(gt=0)
-    max_strategy_allocation_pct: float = Field(ge=0, le=10)
-    max_drawdown_pct: float = Field(ge=0, le=30)
+    capital_limit_usd: float = Field(gt=0, allow_inf_nan=False)
+    max_strategy_allocation_pct: float = Field(
+        ge=0,
+        le=10,
+        allow_inf_nan=False,
+    )
+    max_drawdown_pct: float = Field(
+        ge=0,
+        le=30,
+        allow_inf_nan=False,
+    )
     idempotency_key: str = Field(min_length=1, max_length=128)
 
     @field_validator("idempotency_key")

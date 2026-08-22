@@ -98,7 +98,7 @@ class PostgresStrategyExecutionGuard:
                         strategy_id=strategy_id,
                         policy=policy,
                         deployment_config=deployment_config,
-                        connection=connection,
+                        database_url=self.database_url,
                     )
                     raise StrategyExecutionBlockedError("LIVE_EXECUTION_DISABLED")
                 if environment != "paper":
@@ -161,7 +161,7 @@ def _ensure_pilot_enrollment_allowed(
     strategy_id: str,
     policy: object,
     deployment_config: object,
-    connection: object,
+    database_url: str,
 ) -> None:
     if (
         not isinstance(connected_financial_account_id, str)
@@ -210,8 +210,7 @@ def _ensure_pilot_enrollment_allowed(
     ) = enrollment_row
     if not _is_current_timestamp(expires_at):
         _persist_worker_expiry(
-            cursor,
-            connection,
+            database_url,
             envelope.platform_account_id,
             str(enrollment_id),
             expires_at,
@@ -285,11 +284,14 @@ def _ensure_pilot_enrollment_allowed(
     if _exceeds_limit(requested_capital, capital_limit_usd):
         raise StrategyExecutionBlockedError("PILOT_CAPITAL_LIMIT_EXCEEDED")
     caps = payload.get("caps")
-    requested_notional = (
-        caps.get("max_daily_notional") if isinstance(caps, Mapping) else None
-    )
-    if _exceeds_limit(requested_notional, capital_limit_usd):
+    if not isinstance(caps, Mapping):
+        raise StrategyExecutionBlockedError("PILOT_EXECUTION_CAPS_REQUIRED")
+    requested_order_notional = caps.get("max_notional_per_order")
+    if _exceeds_limit(requested_order_notional, capital_limit_usd):
         raise StrategyExecutionBlockedError("PILOT_NOTIONAL_LIMIT_EXCEEDED")
+    requested_daily_notional = caps.get("max_daily_notional")
+    if _exceeds_limit(requested_daily_notional, capital_limit_usd):
+        raise StrategyExecutionBlockedError("PILOT_DAILY_NOTIONAL_LIMIT_EXCEEDED")
     total_equity = snapshot.get("total_equity")
     if (
         isinstance(total_equity, bool)
@@ -321,7 +323,7 @@ def _ensure_pilot_enrollment_allowed(
 
     cursor.execute(
         """
-        select metadata
+        select metadata, created_at
         from audit_events
         where platform_account_id = %s
           and action = 'release.gate_signed_off'
@@ -339,6 +341,12 @@ def _ensure_pilot_enrollment_allowed(
         or approval.get("evidence_fingerprint") != approval_fingerprint
     ):
         raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+    _ensure_current_release_evidence(
+        cursor,
+        envelope.platform_account_id,
+        approval,
+        approval_row[1] if approval_row and len(approval_row) > 1 else None,
+    )
 
 
 def _deployment_allocation_usd(value: object, total_equity: object) -> float | None:
@@ -368,106 +376,283 @@ def _deployment_allocation_usd(value: object, total_equity: object) -> float | N
 
 
 def _persist_worker_expiry(
-    cursor: _Cursor,
-    connection: object,
+    database_url: str,
     platform_account_id: str,
     enrollment_id: str,
     expires_at: object,
     approval_fingerprint: str,
 ) -> None:
-    occurred_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-    audit_event_id = "aud-" + hashlib.sha256(
-        "|".join(
-            (
-                platform_account_id,
-                "pilot.enrollment_expired",
-                "pilot_enrollment",
-                enrollment_id,
-                "succeeded",
-                occurred_at,
+    """Persist expiry before attempting its audit, so audit retries are durable."""
+    expiry_key = f"expiry:{expires_at}"
+    transition_id = _transition_id(
+        platform_account_id,
+        enrollment_id,
+        "expired",
+        expiry_key,
+    )
+
+    with psycopg.connect(database_url, connect_timeout=2) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                select audit_payload, audit_recorded
+                from pilot_enrollment_transitions
+                where platform_account_id = %s
+                  and enrollment_id = %s
+                  and transition = 'expired'
+                  and idempotency_key = %s
+                limit 1
+                """,
+                (platform_account_id, enrollment_id, expiry_key),
             )
-        ).encode()
-    ).hexdigest()[:16]
-    reason_codes = ["PILOT_ENROLLMENT_EXPIRED"]
-    metadata = {
-        "audit_event_id": audit_event_id,
-        "platform_account_id": platform_account_id,
-        "actor_type": "system",
-        "actor_id": "stakes-worker",
-        "action": "pilot.enrollment_expired",
-        "object_type": "pilot_enrollment",
-        "object_id": enrollment_id,
-        "outcome": "succeeded",
-        "reason_codes": reason_codes,
-        "reason": "Pilot enrollment expired at its configured expiry time.",
-        "evidence_fingerprint": approval_fingerprint,
-        "test_run_id": None,
-        "request_metadata": None,
-        "idempotency_key": f"audit:{audit_event_id[4:]}",
-        "occurred_at": occurred_at,
-    }
-    expiry_key = str(expires_at)
+            transition_row = cursor.fetchone()
+            if transition_row is None:
+                occurred_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+                audit_event_id = "aud-" + hashlib.sha256(
+                    "|".join(
+                        (
+                            platform_account_id,
+                            "pilot.enrollment_expired",
+                            "pilot_enrollment",
+                            enrollment_id,
+                            "succeeded",
+                            occurred_at,
+                        )
+                    ).encode()
+                ).hexdigest()[:16]
+                metadata = {
+                    "audit_event_id": audit_event_id,
+                    "platform_account_id": platform_account_id,
+                    "actor_type": "system",
+                    "actor_id": "stakes-worker",
+                    "action": "pilot.enrollment_expired",
+                    "object_type": "pilot_enrollment",
+                    "object_id": enrollment_id,
+                    "outcome": "succeeded",
+                    "reason_codes": ["PILOT_ENROLLMENT_EXPIRED"],
+                    "reason": (
+                        "Pilot enrollment expired at its configured expiry time."
+                    ),
+                    "evidence_fingerprint": approval_fingerprint,
+                    "test_run_id": None,
+                    "request_metadata": None,
+                    "idempotency_key": f"audit:{audit_event_id[4:]}",
+                    "occurred_at": occurred_at,
+                }
+                cursor.execute(
+                    """
+                    insert into pilot_enrollment_transitions (
+                      id,
+                      platform_account_id,
+                      enrollment_id,
+                      transition,
+                      idempotency_key,
+                      audit_event_id,
+                      audit_recorded,
+                      audit_payload
+                    )
+                    values (%s, %s, %s, 'expired', %s, %s, false, %s)
+                    on conflict (
+                      platform_account_id, enrollment_id, transition, idempotency_key
+                    ) do nothing
+                    """,
+                    (
+                        transition_id,
+                        platform_account_id,
+                        enrollment_id,
+                        expiry_key,
+                        audit_event_id,
+                        Jsonb(metadata),
+                    ),
+                )
+                cursor.execute(
+                    """
+                    select audit_payload, audit_recorded
+                    from pilot_enrollment_transitions
+                    where platform_account_id = %s
+                      and enrollment_id = %s
+                      and transition = 'expired'
+                      and idempotency_key = %s
+                    limit 1
+                    """,
+                    (platform_account_id, enrollment_id, expiry_key),
+                )
+                transition_row = cursor.fetchone()
+                if transition_row is None:
+                    raise RuntimeError("PILOT_ENROLLMENT_TRANSITION_PERSISTENCE_FAILED")
+                cursor.execute(
+                    """
+                    update pilot_enrollments
+                    set status = 'expired',
+                        blocker_reason_codes = %s::jsonb,
+                        last_transition = 'expired',
+                        last_transition_idempotency_key = %s,
+                        payload = jsonb_set(
+                                  jsonb_set(
+                                    jsonb_set(
+                                      jsonb_set(
+                                        payload,
+                                        '{status}',
+                                        '"expired"'::jsonb,
+                                        true
+                                      ),
+                                      '{blocker_reason_codes}',
+                                      %s::jsonb,
+                                      true
+                                    ),
+                                    '{last_transition}',
+                                    '"expired"'::jsonb,
+                                    true
+                                  ),
+                                  '{last_transition_idempotency_key}',
+                                  %s::jsonb,
+                                  true
+                                ),
+                        updated_at = now()
+                    where platform_account_id = %s
+                      and id = %s
+                      and status = 'active'
+                    """,
+                    (
+                        json.dumps(["PILOT_ENROLLMENT_EXPIRED"]),
+                        expiry_key,
+                        json.dumps(["PILOT_ENROLLMENT_EXPIRED"]),
+                        json.dumps(expiry_key),
+                        platform_account_id,
+                        enrollment_id,
+                    ),
+                )
+
+    stored_payload = transition_row[0]
+    audit_recorded = bool(transition_row[1])
+    if audit_recorded or not isinstance(stored_payload, Mapping):
+        return
+
+    with psycopg.connect(database_url, connect_timeout=2) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                insert into audit_events (
+                  id,
+                  platform_account_id,
+                  supabase_user_id,
+                  supabase_profile_id,
+                  connected_broker_account_id,
+                  broker_credential_id,
+                  credential_source,
+                  event_type,
+                  actor_user_id,
+                  action,
+                  resource_type,
+                  resource_id,
+                  metadata,
+                  created_at
+                )
+                values (
+                  %s, %s, null, null, null, null, 'none',
+                  'pilot.enrollment_expired', 'stakes-worker',
+                  'pilot.enrollment_expired', 'pilot_enrollment', %s, %s, now()
+                )
+                on conflict (id) do nothing
+                """,
+                (
+                    str(stored_payload["audit_event_id"]),
+                    platform_account_id,
+                    enrollment_id,
+                    Jsonb(dict(stored_payload)),
+                ),
+            )
+            cursor.execute(
+                """
+                update pilot_enrollment_transitions
+                set audit_recorded = true
+                where platform_account_id = %s
+                  and enrollment_id = %s
+                  and transition = 'expired'
+                  and idempotency_key = %s
+                """,
+                (platform_account_id, enrollment_id, expiry_key),
+            )
+
+
+def _transition_id(
+    platform_account_id: str,
+    enrollment_id: str,
+    transition: str,
+    idempotency_key: str,
+) -> str:
+    digest = hashlib.sha256(
+        f"{platform_account_id}|{enrollment_id}|{transition}|{idempotency_key}".encode()
+    ).hexdigest()[:32]
+    return f"pilot-transition-{digest}"
+
+
+def _ensure_current_release_evidence(
+    cursor: _Cursor,
+    platform_account_id: str,
+    approval: object,
+    approval_created_at: object,
+) -> None:
+    """Fail closed when durable release-gate inputs changed after sign-off."""
+    if not isinstance(approval, Mapping):
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+    approval_time = _parse_timestamp(
+        approval.get("occurred_at") or approval_created_at
+    )
+    if approval_time is None:
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+
     cursor.execute(
         """
-        update pilot_enrollments
-        set status = 'expired',
-            blocker_reason_codes = %s::jsonb,
-            last_transition = 'expired',
-            last_transition_idempotency_key = %s,
-            payload = jsonb_set(
-                      jsonb_set(
-                        jsonb_set(
-                          jsonb_set(payload, '{status}', '"expired"'::jsonb, true),
-                          '{blocker_reason_codes}', %s::jsonb, true
-                        ),
-                        '{last_transition}', '"expired"'::jsonb, true
-                      ),
-                      '{last_transition_idempotency_key}', %s::jsonb, true
-                    ),
-            updated_at = now()
-        where platform_account_id = %s
-          and id = %s
-          and status = 'active'
+        select max(source_updated_at)
+        from (
+          select max(updated_at) as source_updated_at
+          from connected_financial_accounts
+          where platform_account_id = %s
+          union all
+          select max(updated_at)
+          from portfolio_snapshots
+          where platform_account_id = %s
+          union all
+          select max(updated_at)
+          from strategy_policy_versions
+          where platform_account_id = %s
+          union all
+          select max(updated_at)
+          from risk_policy_versions
+          where platform_account_id = %s
+          union all
+          select max(coalesce(completed_at, created_at))
+          from backtest_runs
+          where platform_account_id = %s
+        ) source_versions
         """,
         (
-            json.dumps(reason_codes),
-            f"expiry:{expiry_key}",
-            json.dumps(reason_codes),
-            json.dumps(f"expiry:{expiry_key}"),
             platform_account_id,
-            enrollment_id,
+            platform_account_id,
+            platform_account_id,
+            platform_account_id,
+            platform_account_id,
         ),
     )
-    cursor.execute(
-        """
-        insert into audit_events (
-          id,
-          platform_account_id,
-          supabase_user_id,
-          supabase_profile_id,
-          connected_broker_account_id,
-          broker_credential_id,
-          credential_source,
-          event_type,
-          actor_user_id,
-          action,
-          resource_type,
-          resource_id,
-          metadata,
-          created_at
-        )
-        values (
-          %s, %s, null, null, null, null, 'none',
-          'pilot.enrollment_expired', 'stakes-worker',
-          'pilot.enrollment_expired', 'pilot_enrollment', %s, %s, now()
-        )
-        on conflict (id) do nothing
-        """,
-        (audit_event_id, platform_account_id, enrollment_id, Jsonb(metadata)),
-    )
-    commit = getattr(connection, "commit", None)
-    if callable(commit):
-        commit()
+    source_row = cursor.fetchone()
+    if source_row is None or source_row[0] is None:
+        return
+    latest_source_update = _parse_timestamp(source_row[0])
+    if latest_source_update is not None and latest_source_update > approval_time:
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+
+
+def _parse_timestamp(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    return None
 
 
 def _is_current_timestamp(value: object) -> bool:
@@ -487,13 +672,15 @@ def _exceeds_limit(value: object, limit: object) -> bool:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return True
     try:
+        value_number = float(value)
         limit_value = float(limit)
     except (TypeError, ValueError):
         return True
     return (
-        not math.isfinite(limit_value)
-        or float(value) < 0
-        or float(value) > limit_value
+        not math.isfinite(value_number)
+        or not math.isfinite(limit_value)
+        or value_number < 0
+        or value_number > limit_value
     )
 
 

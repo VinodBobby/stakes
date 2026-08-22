@@ -1108,7 +1108,8 @@ def create_automation_deployment(
                 connected_financial_account_id=connected_financial_account_id or "",
                 strategy_version_id=request.strategy_version_id,
                 capital_limit_usd=requested_allocation,
-                notional_limit_usd=request.caps.max_daily_notional,
+                order_notional_limit_usd=request.caps.max_notional_per_order,
+                daily_notional_limit_usd=request.caps.max_daily_notional,
                 strategy_allocation_pct=(
                     requested_allocation / running_portfolio.total_equity * 100
                 ),

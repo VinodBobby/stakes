@@ -25,6 +25,7 @@ from app.schemas import (
     ReleaseGateCapitalLimitResponse,
 )
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
 OTHER_ACCOUNT_ID = "7e15af42-8e5c-471f-bb25-8ef38cdd6887"
@@ -488,6 +489,70 @@ class PilotEnrollmentTests(unittest.TestCase):
             )
 
         self.assertEqual(allowed.id, enrollment.id)
+
+    def test_pilot_action_gate_enforces_order_and_daily_limits(self) -> None:
+        readiness = _ready_readiness()
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=readiness,
+        ):
+            activate_pilot_enrollment(
+                ACCOUNT_ID,
+                _request(),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+
+        with (
+            patch(
+                "app.pilot_enrollment.get_platform_account",
+                return_value=get_platform_account(ACCOUNT_ID),
+            ),
+            patch(
+                "app.pilot_enrollment.list_connected_accounts",
+                return_value=[_live_connected_account()],
+            ),
+            patch(
+                "app.pilot_enrollment.get_execution_controls",
+                return_value=_reconciled_execution_controls(),
+            ),
+            patch(
+                "app.pilot_enrollment.get_release_gate_readiness",
+                return_value=readiness,
+            ),
+        ):
+            with self.assertRaisesRegex(
+                HTTPException,
+                "PILOT_NOTIONAL_LIMIT_EXCEEDED",
+            ):
+                ensure_pilot_action_allowed(
+                    ACCOUNT_ID,
+                    connected_financial_account_id="cfa-live-1",
+                    strategy_version_id="strategy-version-1",
+                    capital_limit_usd=4_000,
+                    order_notional_limit_usd=5_001,
+                    store=self.store,
+                )
+            with self.assertRaisesRegex(
+                HTTPException,
+                "PILOT_DAILY_NOTIONAL_LIMIT_EXCEEDED",
+            ):
+                ensure_pilot_action_allowed(
+                    ACCOUNT_ID,
+                    connected_financial_account_id="cfa-live-1",
+                    strategy_version_id="strategy-version-1",
+                    capital_limit_usd=4_000,
+                    order_notional_limit_usd=1_000,
+                    daily_notional_limit_usd=5_001,
+                    store=self.store,
+                )
+
+    def test_pilot_requests_reject_non_finite_limits(self) -> None:
+        payload = _request().model_dump()
+        payload["capital_limit_usd"] = float("nan")
+
+        with self.assertRaises(ValidationError):
+            PilotEnrollmentActivateRequest(**payload)
 
     def test_pilot_action_gate_blocks_expired_enrollment(self) -> None:
         with patch(

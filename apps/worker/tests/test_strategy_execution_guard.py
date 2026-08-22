@@ -6,6 +6,8 @@ from app.jobs import WorkerJobEnvelope
 from app.strategy_execution_guard import (
     PostgresStrategyExecutionGuard,
     StrategyExecutionBlockedError,
+    _ensure_current_release_evidence,
+    _persist_worker_expiry,
 )
 
 
@@ -499,6 +501,9 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     {
                         "outcome": "succeeded",
                         "evidence_fingerprint": "release-fingerprint",
+                        "occurred_at": (
+                            datetime.now(UTC) - timedelta(hours=1)
+                        ).isoformat(),
                     },
                 ),
             ]
@@ -620,6 +625,78 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     _live_envelope()
                 )
 
+    def test_worker_rejects_release_evidence_when_source_version_is_newer(self) -> None:
+        approval_time = datetime.now(UTC) - timedelta(hours=1)
+        cursor = FakeCursor([(datetime.now(UTC),)])
+
+        with self.assertRaisesRegex(
+            StrategyExecutionBlockedError,
+            "PILOT_RELEASE_EVIDENCE_STALE",
+        ):
+            _ensure_current_release_evidence(
+                cursor,
+                "platform-account-id",
+                {"occurred_at": approval_time.isoformat()},
+                None,
+            )
+
+    def test_worker_expiry_persists_transition_before_audit(self) -> None:
+        connection = FakeConnection([None, ({"audit_event_id": "aud-expiry-1"}, False)])
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            _persist_worker_expiry(
+                "postgres://test",
+                "platform-account-id",
+                "enrollment-live-1",
+                datetime.now(UTC) - timedelta(seconds=1),
+                "release-fingerprint",
+            )
+
+        queries = [query for query, _params in connection.cursor_instance.queries]
+        self.assertTrue(
+            any(
+                "insert into pilot_enrollment_transitions" in query
+                for query in queries
+            )
+        )
+        self.assertTrue(any("insert into audit_events" in query for query in queries))
+
+    def test_worker_expiry_replays_pending_audit(self) -> None:
+        transition = {"audit_event_id": "aud-expiry-replay-1"}
+        expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        first_connection = FakeConnection([None, (transition, False)])
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            side_effect=[first_connection, RuntimeError("audit unavailable")],
+        ):
+            with self.assertRaisesRegex(RuntimeError, "audit unavailable"):
+                _persist_worker_expiry(
+                    "postgres://test",
+                    "platform-account-id",
+                    "enrollment-live-1",
+                    expires_at,
+                    "release-fingerprint",
+                )
+
+        retry_connection = FakeConnection([(transition, False)])
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=retry_connection,
+        ):
+            _persist_worker_expiry(
+                "postgres://test",
+                "platform-account-id",
+                "enrollment-live-1",
+                expires_at,
+                "release-fingerprint",
+            )
+
+        queries = [query for query, _params in retry_connection.cursor_instance.queries]
+        self.assertTrue(any("insert into audit_events" in query for query in queries))
+
 
 def _envelope() -> WorkerJobEnvelope:
     return WorkerJobEnvelope(
@@ -652,7 +729,10 @@ def _live_envelope() -> WorkerJobEnvelope:
             "strategy_version_id": "strat-aapl-cash-v1",
             "strategy_policy_version": 1,
             "environment": "live",
-            "caps": {"max_daily_notional": 4_000},
+            "caps": {
+                "max_notional_per_order": 4_000,
+                "max_daily_notional": 4_000,
+            },
         },
     )
 
