@@ -168,6 +168,24 @@ class AuditEventTests(unittest.TestCase):
         self.assertFalse(body[0]["request_metadata"])
         self.assertNotIn("secret", response.text.lower())
 
+    def test_endpoint_accepts_pilot_enrollment_object_type(self) -> None:
+        record_audit_event(
+            platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            action="pilot.enrollment_activated",
+            object_type="pilot_enrollment",
+            object_id="pilot-enrollment-test",
+            reason_codes=["PILOT_ENROLLMENT_ACTIVATED"],
+        )
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+
+        response = client.get(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/audit-events",
+            params={"object_type": "pilot_enrollment"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()[0]["object_type"], "pilot_enrollment")
+
     def test_endpoint_filters_blocked_events(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 

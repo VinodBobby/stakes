@@ -10,6 +10,9 @@ import {
 } from "react";
 import type {
   AuditEvent as ApiAuditEvent,
+  AuditEventAction,
+  AuditEventObjectType,
+  PilotEnrollment as ApiPilotEnrollment,
   AutomationCycle,
   BacktestResult,
   BrokerCapability,
@@ -471,70 +474,19 @@ type AuditEvent = {
   platformAccountId: string;
   actorType: "user" | "system" | "provider";
   actorId: string;
-  action:
-    | "strategy.created"
-    | "strategy.validation_completed"
-    | "strategy.lifecycle_changed"
-    | "strategy.policy_revised"
-    | "decision.evaluated"
-    | "backtest.completed"
-    | "confidence.changed"
-    | "paper_order.approved"
-    | "order_preview.created"
-    | "paper_order.submitted"
-    | "paper_order.reconciled"
-    | "paper_order.recovery_retried"
-    | "paper_order.recovery_confirmed"
-    | "paper_order.recovery_cancelled"
-    | "paper_order.recovery_resolved"
-    | "paper_order.cancelled"
-    | "paper_order.replaced"
-    | "execution.emergency_stop_armed"
-    | "execution.emergency_stop_released"
-    | "alpaca.request_recorded"
-    | "broker_fallback.used"
-    | "prediction_market.position_sync_blocked"
-    | "prediction_market.real_cancel_blocked"
-    | "prediction_market.real_preview_blocked"
-    | "prediction_market.real_reconciliation_blocked"
-    | "prediction_market.real_submit_blocked"
-    | "prediction_market.resolution_sync_blocked"
-    | "prediction_market.risk_evaluated"
-    | "prediction_market.simulated_preview_created"
-    | "prediction_market.watchlist_item_added"
-    | "prediction_market.watchlist_item_removed"
-    | "prediction_market.watchlist_research_updated"
-    | "risk.override_created"
-    | "release.gate_signed_off";
-  objectType:
-    | "strategy"
-    | "validation"
-    | "decision"
-    | "backtest"
-    | "confidence"
-    | "order_preview"
-    | "paper_order"
-    | "execution_control"
-    | "alpaca_request"
-    | "broker_fallback_policy"
-    | "prediction_market_position_sync"
-    | "prediction_market_order_cancel"
-    | "prediction_market_order_preview"
-    | "prediction_market_order_reconciliation"
-    | "prediction_market_order_submit"
-    | "prediction_market_simulated_order_preview"
-    | "prediction_market_resolution_sync"
-    | "prediction_market_risk_evaluation"
-    | "prediction_market_watchlist_item"
-    | "risk_override"
-    | "release_gate";
+  action: AuditEventAction;
+  objectType: AuditEventObjectType;
   objectId: string;
   outcome: "succeeded" | "blocked" | "failed";
   reasonCodes: string[];
   reason?: string | null;
+  evidenceFingerprint?: string | null;
+  idempotencyKey?: string;
   requestId?: string;
   occurredAt: string;
 };
+
+type PilotEnrollment = ApiPilotEnrollment;
 
 type Job = {
   id: string;
@@ -2878,6 +2830,8 @@ function auditEventFromApi(event: ApiAuditEvent): AuditEvent {
     outcome: event.outcome,
     reasonCodes: event.reasonCodes,
     reason: event.reason,
+    evidenceFingerprint: event.evidenceFingerprint,
+    idempotencyKey: event.idempotencyKey,
     requestId: event.requestMetadata?.requestId,
     occurredAt: event.occurredAt,
   };
@@ -3063,6 +3017,8 @@ export default function Home() {
   const [accountAuditEventsState, setAccountAuditEventsState] = useState<
     AuditEvent[]
   >([]);
+  const [accountPilotEnrollmentsState, setAccountPilotEnrollmentsState] =
+    useState<PilotEnrollment[]>([]);
   const [accountExecutionControlsState, setAccountExecutionControlsState] =
     useState<ExecutionControls | null>(null);
   const [isAccountDataLoading, setIsAccountDataLoading] = useState(true);
@@ -3183,6 +3139,7 @@ export default function Home() {
         retentionPolicy,
         paperOrderRows,
         auditRows,
+        pilotEnrollmentRows,
         executionControls,
         performanceAttribution,
         releaseGateReadiness,
@@ -3224,6 +3181,9 @@ export default function Home() {
         stakesApi.retentionPolicy(accountId, token),
         stakesApi.paperOrders(accountId, token),
         stakesApi.auditEvents(accountId, token),
+        stakesApi.pilotEnrollments(accountId, token).catch(
+          () => [] as PilotEnrollment[],
+        ),
         executionControlsRequest,
         performanceAttributionRequest,
         releaseGateRequest,
@@ -3298,6 +3258,7 @@ export default function Home() {
       setAccountSupportedStrategySymbolsState(supportedStrategySymbols);
       setAccountRetentionPolicyState(retentionPolicy);
       setAccountAuditEventsState(auditRows.map(auditEventFromApi));
+      setAccountPilotEnrollmentsState(pilotEnrollmentRows);
       setAccountExecutionControlsState(executionControls);
       setAccountPerformanceAttributionState(performanceAttribution);
       setAccountReleaseGateState(releaseGateReadiness);
@@ -3348,6 +3309,7 @@ export default function Home() {
       setAccountSettingsState(null);
       setAccountRetentionPolicyState(null);
       setAccountAuditEventsState([]);
+      setAccountPilotEnrollmentsState([]);
       setAccountExecutionControlsState(null);
       setAccountPerformanceAttributionState(null);
       setAccountReleaseGateState(null);
@@ -3815,6 +3777,9 @@ export default function Home() {
   );
   const accountAuditEvents = accountAuditEventsState.filter(
     (event) => event.platformAccountId === activeAccount?.id,
+  );
+  const accountPilotEnrollments = accountPilotEnrollmentsState.filter(
+    (enrollment) => enrollment.platformAccountId === activeAccount?.id,
   );
   const accountJobs = accountJobsState.filter(
     (job) => job.platformAccountId === activeAccount?.id,
@@ -5163,6 +5128,7 @@ export default function Home() {
                   account={activeAccount}
                   auditEvents={accountAuditEvents}
                   connectedAccounts={accountConnectedAccounts}
+                  pilotEnrollments={accountPilotEnrollments}
                   jobs={accountJobs}
                   providerRequests={accountProviderRequests}
                   retentionPolicy={accountRetentionPolicyState}
@@ -20592,6 +20558,7 @@ function OperationsManagementScreen({
   account,
   auditEvents,
   connectedAccounts,
+  pilotEnrollments,
   jobs,
   onNavigate,
   onReleaseGateSignoff,
@@ -20607,6 +20574,7 @@ function OperationsManagementScreen({
   account?: PlatformAccountView;
   auditEvents: AuditEvent[];
   connectedAccounts: ConnectedAccount[];
+  pilotEnrollments: PilotEnrollment[];
   jobs: Job[];
   onNavigate: (screen: ScreenId) => void;
   onReleaseGateSignoff: (reason: string) => Promise<void>;
@@ -21011,6 +20979,53 @@ function OperationsManagementScreen({
         )}
       </section>
 
+      <section className="surface" aria-label="Pilot enrollment state">
+        <div className="panel-heading">
+          <div>
+            <h3>Pilot enrollment state</h3>
+            <p className="body-copy">
+              Read-only enrollment state, limits, expiry, approver, and blockers.
+            </p>
+          </div>
+          <span className="step-indicator">
+            {pilotEnrollments.length} enrollment{pilotEnrollments.length === 1 ? "" : "s"}
+          </span>
+        </div>
+        {pilotEnrollments.length > 0 ? (
+          <div className="table compact">
+            <div className="table-row table-head">
+              <span>Status</span>
+              <span>Scope</span>
+              <span>Limits</span>
+              <span>Expiry / approver</span>
+              <span>Blockers</span>
+            </div>
+            {pilotEnrollments.map((enrollment) => (
+              <div className="table-row" key={enrollment.id}>
+                <span>
+                  <StatusChip
+                    label={enrollment.status}
+                    tone={enrollment.status === "active" ? "good" : "warn"}
+                  />
+                </span>
+                <span>
+                  {enrollment.connectedFinancialAccountIds.join(", ")} · {enrollment.strategyVersionIds.join(", ")}
+                </span>
+                <span>
+                  ${enrollment.capitalLimitUsd.toLocaleString()} · {enrollment.maxStrategyAllocationPct}% allocation · {enrollment.maxDrawdownPct}% drawdown
+                </span>
+                <span>
+                  {enrollment.expiresAt} · {enrollment.activatedBy}
+                </span>
+                <span>{enrollment.blockerReasonCodes.join(", ") || "None"}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <EmptyState label="No pilot enrollment has been recorded for this account." />
+        )}
+      </section>
+
       <OperationsAttentionQueue
         items={operationsAttentionItems}
         onNavigate={onNavigate}
@@ -21115,7 +21130,16 @@ function OperationsManagementScreen({
             </div>
             <div>
               <dt>Evidence</dt>
-              <dd>{latestAuditEvent?.requestId ?? latestAuditEvent?.reasonCodes[0] ?? "n/a"}</dd>
+              <dd>
+                {latestAuditEvent?.evidenceFingerprint ??
+                  latestAuditEvent?.requestId ??
+                  latestAuditEvent?.reasonCodes[0] ??
+                  "n/a"}
+              </dd>
+            </div>
+            <div>
+              <dt>Idempotency</dt>
+              <dd>{latestAuditEvent?.idempotencyKey ?? "n/a"}</dd>
             </div>
           </dl>
           <div className="table compact">

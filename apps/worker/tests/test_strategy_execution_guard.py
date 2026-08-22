@@ -1,10 +1,14 @@
 import unittest
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from app.jobs import WorkerJobEnvelope
 from app.strategy_execution_guard import (
     PostgresStrategyExecutionGuard,
     StrategyExecutionBlockedError,
+    _ensure_current_release_evidence,
+    _expiry_idempotency_key,
+    _persist_worker_expiry,
 )
 
 
@@ -443,6 +447,344 @@ class StrategyExecutionGuardTests(unittest.TestCase):
 
         self.assertEqual(len(connection.cursor_instance.queries), 1)
 
+    def test_live_pilot_is_validated_then_fails_closed(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "live",
+                    "active",
+                    "cfa-live-1",
+                    {"allocation": "$4,000"},
+                ),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                (
+                    "enrollment-live-1",
+                    "active",
+                    ["cfa-live-1"],
+                    ["strat-aapl-cash-v1"],
+                    datetime.now(UTC) + timedelta(hours=1),
+                    5_000,
+                    8,
+                    20,
+                    "release-fingerprint",
+                ),
+                (
+                    {
+                        "kind": "live_executable",
+                        "status": "active",
+                        "provider": "Alpaca",
+                        "capabilities": ["order_submit"],
+                    },
+                    "fresh",
+                    "reconciled",
+                    "synced",
+                ),
+                (
+                    {
+                        "freshness_status": "fresh",
+                        "reconciliation_status": "reconciled",
+                        "sync_status": "succeeded",
+                        "total_equity": 100_000,
+                        "holdings": [
+                            {
+                                "symbol": "AAPL",
+                                "quantity": 100,
+                                "average_entry_price": 100,
+                                "market_value": 8_000,
+                            }
+                        ],
+                    },
+                ),
+                (False, False),
+                (
+                    {
+                        "outcome": "succeeded",
+                        "evidence_fingerprint": "release-fingerprint",
+                        "occurred_at": (
+                            datetime.now(UTC) - timedelta(hours=1)
+                        ).isoformat(),
+                    },
+                ),
+                (datetime.now(UTC) - timedelta(hours=2),),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "LIVE_EXECUTION_DISABLED",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _live_envelope()
+                )
+
+    def test_live_pilot_requires_active_enrollment(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "live",
+                    "active",
+                    "cfa-live-1",
+                    {"allocation": "$4,000"},
+                ),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                None,
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "PILOT_ENROLLMENT_REQUIRED",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _live_envelope()
+                )
+
+    def test_live_pilot_blocks_durable_reconciliation_state(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "live",
+                    "active",
+                    "cfa-live-1",
+                    {"allocation": "$4,000"},
+                ),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                (
+                    "enrollment-live-1",
+                    "active",
+                    ["cfa-live-1"],
+                    ["strat-aapl-cash-v1"],
+                    datetime.now(UTC) + timedelta(hours=1),
+                    5_000,
+                    8,
+                    20,
+                    "release-fingerprint",
+                ),
+                (
+                    {
+                        "kind": "live_executable",
+                        "status": "active",
+                        "provider": "Alpaca",
+                        "capabilities": ["order_submit"],
+                    },
+                    "fresh",
+                    "reconciled",
+                    "synced",
+                ),
+                (
+                    {
+                        "freshness_status": "fresh",
+                        "reconciliation_status": "reconciled",
+                        "sync_status": "succeeded",
+                        "total_equity": 100_000,
+                        "holdings": [
+                            {
+                                "symbol": "AAPL",
+                                "quantity": 100,
+                                "average_entry_price": 100,
+                                "market_value": 8_000,
+                            }
+                        ],
+                    },
+                ),
+                (True, False),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "PILOT_RECONCILIATION_BLOCKED",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _live_envelope()
+                )
+
+    def test_live_pilot_requires_current_release_evidence(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "live",
+                    "active",
+                    "cfa-live-1",
+                    {"allocation": "$4,000"},
+                ),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                (
+                    "enrollment-live-1",
+                    "active",
+                    ["cfa-live-1"],
+                    ["strat-aapl-cash-v1"],
+                    datetime.now(UTC) + timedelta(hours=1),
+                    5_000,
+                    8,
+                    20,
+                    "release-fingerprint",
+                ),
+                (
+                    {
+                        "kind": "live_executable",
+                        "status": "active",
+                        "provider": "Alpaca",
+                        "capabilities": ["order_submit"],
+                    },
+                    "fresh",
+                    "reconciled",
+                    "synced",
+                ),
+                (
+                    {
+                        "freshness_status": "fresh",
+                        "reconciliation_status": "reconciled",
+                        "sync_status": "succeeded",
+                        "total_equity": 100_000,
+                        "holdings": [
+                            {
+                                "symbol": "AAPL",
+                                "quantity": 100,
+                                "average_entry_price": 100,
+                                "market_value": 8_000,
+                            }
+                        ],
+                    },
+                ),
+                (False, False),
+                (
+                    {
+                        "outcome": "succeeded",
+                        "evidence_fingerprint": "stale-fingerprint",
+                    },
+                ),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "PILOT_RELEASE_EVIDENCE_STALE",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _live_envelope()
+                )
+
+    def test_worker_rejects_release_evidence_when_source_version_is_newer(self) -> None:
+        approval_time = datetime.now(UTC) - timedelta(hours=1)
+        cursor = FakeCursor([(datetime.now(UTC),)])
+
+        with self.assertRaisesRegex(
+            StrategyExecutionBlockedError,
+            "PILOT_RELEASE_EVIDENCE_STALE",
+        ):
+            _ensure_current_release_evidence(
+                cursor,
+                "platform-account-id",
+                {"occurred_at": approval_time.isoformat()},
+                None,
+            )
+
+    def test_worker_uses_api_canonical_expiry_idempotency_key(self) -> None:
+        expires_at = datetime(2026, 8, 22, 12, 34, 56, 123456, tzinfo=UTC)
+
+        self.assertEqual(
+            _expiry_idempotency_key(expires_at),
+            "expiry:2026-08-22T12:34:56.123456Z",
+        )
+
+    def test_worker_expiry_persists_transition_before_audit(self) -> None:
+        connection = FakeConnection([None, ({"audit_event_id": "aud-expiry-1"}, False)])
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            _persist_worker_expiry(
+                "postgres://test",
+                "platform-account-id",
+                "enrollment-live-1",
+                datetime.now(UTC) - timedelta(seconds=1),
+                "release-fingerprint",
+            )
+
+        queries = [query for query, _params in connection.cursor_instance.queries]
+        self.assertTrue(
+            any(
+                "insert into pilot_enrollment_transitions" in query
+                for query in queries
+            )
+        )
+        self.assertTrue(any("insert into audit_events" in query for query in queries))
+
+    def test_worker_expiry_replays_pending_audit(self) -> None:
+        transition = {"audit_event_id": "aud-expiry-replay-1"}
+        expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        first_connection = FakeConnection([None, (transition, False)])
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            side_effect=[first_connection, RuntimeError("audit unavailable")],
+        ):
+            with self.assertRaisesRegex(RuntimeError, "audit unavailable"):
+                _persist_worker_expiry(
+                    "postgres://test",
+                    "platform-account-id",
+                    "enrollment-live-1",
+                    expires_at,
+                    "release-fingerprint",
+                )
+
+        retry_connection = FakeConnection([(transition, False)])
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=retry_connection,
+        ):
+            _persist_worker_expiry(
+                "postgres://test",
+                "platform-account-id",
+                "enrollment-live-1",
+                expires_at,
+                "release-fingerprint",
+            )
+
+        queries = [query for query, _params in retry_connection.cursor_instance.queries]
+        self.assertTrue(any("insert into audit_events" in query for query in queries))
+
 
 def _envelope() -> WorkerJobEnvelope:
     return WorkerJobEnvelope(
@@ -461,6 +803,28 @@ def _envelope() -> WorkerJobEnvelope:
     )
 
 
+def _live_envelope() -> WorkerJobEnvelope:
+    return WorkerJobEnvelope(
+        job_id="job-live-1",
+        job_name="paper_execution",
+        queue_name="stakes:paper_execution",
+        platform_account_id="platform-account-id",
+        requested_by_user_id="user-id",
+        trace_id="trace-id",
+        request_key="request-key-live",
+        payload={
+            "automation_deployment_id": "dep-live-1",
+            "strategy_version_id": "strat-aapl-cash-v1",
+            "strategy_policy_version": 1,
+            "environment": "live",
+            "caps": {
+                "max_notional_per_order": 4_000,
+                "max_daily_notional": 4_000,
+            },
+        },
+    )
+
+
 class FakeConnection:
     def __init__(self, rows: list[tuple[object, ...]]) -> None:
         self.cursor_instance = FakeCursor(rows)
@@ -473,6 +837,9 @@ class FakeConnection:
 
     def cursor(self) -> "FakeCursor":
         return self.cursor_instance
+
+    def commit(self) -> None:
+        return None
 
 
 class FakeCursor:

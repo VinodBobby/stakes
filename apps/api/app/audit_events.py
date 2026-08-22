@@ -49,6 +49,10 @@ AuditAction = Literal[
     "prediction_market.watchlist_research_updated",
     "risk.override_created",
     "release.gate_signed_off",
+    "pilot.enrollment_activated",
+    "pilot.enrollment_deactivated",
+    "pilot.enrollment_expired",
+    "pilot.enrollment_renewed",
 ]
 AuditObjectType = Literal[
     "strategy",
@@ -72,6 +76,7 @@ AuditObjectType = Literal[
     "prediction_market_watchlist_item",
     "risk_override",
     "release_gate",
+    "pilot_enrollment",
 ]
 AuditOutcome = Literal["succeeded", "blocked", "failed"]
 

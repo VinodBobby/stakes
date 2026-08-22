@@ -88,6 +88,14 @@ from app.paper_orders import (
     submit_paper_order,
 )
 from app.performance import get_performance_attribution
+from app.pilot_enrollment import (
+    activate_pilot_enrollment,
+    deactivate_pilot_enrollment,
+    expire_pilot_enrollment,
+    get_pilot_enrollment,
+    list_pilot_enrollments,
+    renew_pilot_enrollment,
+)
 from app.portfolio import (
     build_alpaca_portfolio_gateway,
     default_portfolio_snapshot_store,
@@ -187,6 +195,10 @@ from app.schemas import (
     PaperOrderReplaceRequest,
     PaperOrderResponse,
     PerformanceAttributionResponse,
+    PilotEnrollmentActivateRequest,
+    PilotEnrollmentDeactivateRequest,
+    PilotEnrollmentRenewRequest,
+    PilotEnrollmentResponse,
     PlatformAccountResponse,
     PortfolioSnapshotResponse,
     PredictionMarketComplianceGateResponse,
@@ -1708,6 +1720,92 @@ def release_gates_sign_off(
 
 
 @app.get(
+    "/accounts/{platform_account_id}/pilot-enrollment",
+    response_model=list[PilotEnrollmentResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def pilot_enrollments(platform_account_id: str) -> list[PilotEnrollmentResponse]:
+    return list_pilot_enrollments(platform_account_id)
+
+
+@app.get(
+    "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}",
+    response_model=PilotEnrollmentResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def pilot_enrollment(
+    platform_account_id: str,
+    enrollment_id: str,
+) -> PilotEnrollmentResponse:
+    return get_pilot_enrollment(platform_account_id, enrollment_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/pilot-enrollment/activate",
+    response_model=PilotEnrollmentResponse,
+    status_code=201,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def activate_pilot_enrollment_route(
+    platform_account_id: str,
+    request: PilotEnrollmentActivateRequest,
+) -> PilotEnrollmentResponse:
+    return activate_pilot_enrollment(
+        platform_account_id,
+        request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/deactivate",
+    response_model=PilotEnrollmentResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def deactivate_pilot_enrollment_route(
+    platform_account_id: str,
+    enrollment_id: str,
+    request: PilotEnrollmentDeactivateRequest,
+) -> PilotEnrollmentResponse:
+    return deactivate_pilot_enrollment(
+        platform_account_id,
+        enrollment_id,
+        request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.post(
+    "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/expire",
+    response_model=PilotEnrollmentResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def expire_pilot_enrollment_route(
+    platform_account_id: str,
+    enrollment_id: str,
+) -> PilotEnrollmentResponse:
+    return expire_pilot_enrollment(platform_account_id, enrollment_id)
+
+
+@app.post(
+    "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/renew",
+    response_model=PilotEnrollmentResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def renew_pilot_enrollment_route(
+    platform_account_id: str,
+    enrollment_id: str,
+    request: PilotEnrollmentRenewRequest,
+) -> PilotEnrollmentResponse:
+    return renew_pilot_enrollment(
+        platform_account_id,
+        enrollment_id,
+        request,
+        actor_user_id=current_user_profile().user_id,
+    )
+
+
+@app.get(
     "/accounts/{platform_account_id}/backtests/{backtest_id}",
     response_model=BacktestResultResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -2158,6 +2256,10 @@ def audit_events(
         "prediction_market.watchlist_research_updated",
         "risk.override_created",
         "release.gate_signed_off",
+        "pilot.enrollment_activated",
+        "pilot.enrollment_deactivated",
+        "pilot.enrollment_expired",
+        "pilot.enrollment_renewed",
     ]
     | None = None,
     object_type: Literal[
@@ -2182,6 +2284,7 @@ def audit_events(
         "prediction_market_watchlist_item",
         "risk_override",
         "release_gate",
+        "pilot_enrollment",
     ]
     | None = None,
     outcome: Literal["succeeded", "blocked", "failed"] | None = None,

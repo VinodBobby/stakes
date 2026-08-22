@@ -26,6 +26,10 @@ class Settings:
             "STAKES_AUDIT_EVENT_STORE",
             "memory" if self.auth_mode == "local" else "postgres",
         ).lower()
+        self.pilot_enrollment_store = os.getenv(
+            "STAKES_PILOT_ENROLLMENT_STORE",
+            "memory" if self.auth_mode == "local" else "postgres",
+        ).lower()
         self.strategy_policy_store = os.getenv(
             "STAKES_STRATEGY_POLICY_STORE",
             "memory" if self.auth_mode == "local" else "postgres",

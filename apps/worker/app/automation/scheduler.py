@@ -575,6 +575,28 @@ def build_automation_tick(
         "automation_cycle_id": cycle_id,
         "caps": deployment.caps,
     }
+    if deployment.environment == "live":
+        allocation = deployment.deployment_config.get("allocation")
+        if isinstance(allocation, int | float) and not isinstance(allocation, bool):
+            payload["pilot_capital_limit_usd"] = allocation
+        elif isinstance(allocation, str):
+            normalized_allocation = allocation.strip().replace("$", "").replace(
+                ",", ""
+            )
+            try:
+                parsed_allocation = float(normalized_allocation.rstrip("%"))
+            except ValueError:
+                parsed_allocation = None
+            if parsed_allocation is not None:
+                field = (
+                    "pilot_strategy_allocation_pct"
+                    if normalized_allocation.endswith("%")
+                    else "pilot_capital_limit_usd"
+                )
+                payload[field] = parsed_allocation
+        drawdown = deployment.deployment_config.get("strategy_drawdown_pct")
+        if isinstance(drawdown, int | float) and not isinstance(drawdown, bool):
+            payload["pilot_drawdown_pct"] = drawdown
     policy_version = deployment.deployment_config.get("strategy_policy_version")
     if policy_version is not None:
         payload["strategy_policy_version"] = policy_version

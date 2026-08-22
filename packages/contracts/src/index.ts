@@ -3150,6 +3150,75 @@ export type ReleaseGateSignoffRequest = z.infer<
   typeof ReleaseGateSignoffRequestSchema
 >;
 
+export const PilotEnrollmentStatusSchema = z.enum([
+  "pending",
+  "active",
+  "expired",
+  "withdrawn",
+  "blocked",
+]);
+export type PilotEnrollmentStatus = z.infer<
+  typeof PilotEnrollmentStatusSchema
+>;
+
+export const PilotEnrollmentSchema = z.object({
+  id: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  connectedFinancialAccountIds: z.array(z.string().min(1)).min(1),
+  strategyVersionIds: z.array(z.string().min(1)).min(1),
+  startedAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+  capitalLimitUsd: z.number().finite().positive(),
+  maxStrategyAllocationPct: z.number().finite().min(0).max(10),
+  maxDrawdownPct: z.number().finite().min(0).max(30),
+  approvalFingerprint: z.string().length(64),
+  activatedBy: z.string().min(1),
+  status: PilotEnrollmentStatusSchema,
+  blockerReasonCodes: z.array(z.string()),
+  idempotencyKey: z.string().min(1),
+  lastTransition: z
+    .enum(["activated", "deactivated", "expired", "renewed"])
+    .nullable(),
+  lastTransitionIdempotencyKey: z.string().min(1).nullable(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type PilotEnrollment = z.infer<typeof PilotEnrollmentSchema>;
+
+export const PilotEnrollmentActivateRequestSchema = z.object({
+  confirmed: z.literal(true),
+  connectedFinancialAccountIds: z.array(z.string().trim().min(1)).min(1).max(25),
+  strategyVersionIds: z.array(z.string().trim().min(1)).min(1).max(25),
+  expiresAt: z.string().datetime(),
+  capitalLimitUsd: z.number().finite().positive(),
+  maxStrategyAllocationPct: z.number().finite().min(0).max(10),
+  maxDrawdownPct: z.number().finite().min(0).max(30),
+  idempotencyKey: z.string().trim().min(1).max(128),
+});
+export type PilotEnrollmentActivateRequest = z.infer<
+  typeof PilotEnrollmentActivateRequestSchema
+>;
+
+export const PilotEnrollmentDeactivateRequestSchema = z.object({
+  confirmed: z.literal(true),
+  idempotencyKey: z.string().trim().min(1).max(128),
+});
+export type PilotEnrollmentDeactivateRequest = z.infer<
+  typeof PilotEnrollmentDeactivateRequestSchema
+>;
+
+export const PilotEnrollmentRenewRequestSchema = z.object({
+  confirmed: z.literal(true),
+  expiresAt: z.string().datetime(),
+  capitalLimitUsd: z.number().finite().positive(),
+  maxStrategyAllocationPct: z.number().finite().min(0).max(10),
+  maxDrawdownPct: z.number().finite().min(0).max(30),
+  idempotencyKey: z.string().trim().min(1).max(128),
+});
+export type PilotEnrollmentRenewRequest = z.infer<
+  typeof PilotEnrollmentRenewRequestSchema
+>;
+
 export const AuditEventActionSchema = z.enum([
   "strategy.created",
   "strategy.validation_completed",
@@ -3185,6 +3254,10 @@ export const AuditEventActionSchema = z.enum([
   "prediction_market.watchlist_research_updated",
   "risk.override_created",
   "release.gate_signed_off",
+  "pilot.enrollment_activated",
+  "pilot.enrollment_deactivated",
+  "pilot.enrollment_expired",
+  "pilot.enrollment_renewed",
 ]);
 export type AuditEventAction = z.infer<typeof AuditEventActionSchema>;
 
@@ -3210,6 +3283,7 @@ export const AuditEventObjectTypeSchema = z.enum([
   "prediction_market_watchlist_item",
   "risk_override",
   "release_gate",
+  "pilot_enrollment",
 ]);
 export type AuditEventObjectType = z.infer<
   typeof AuditEventObjectTypeSchema

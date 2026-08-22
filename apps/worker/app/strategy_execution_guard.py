@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Protocol
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from app.jobs import WorkerJobEnvelope
 
@@ -14,7 +18,7 @@ MAX_STRATEGY_DRAWDOWN_PCT = 30.0
 
 
 class StrategyExecutionBlockedError(RuntimeError):
-    """Raised when a queued paper job no longer matches an approved policy."""
+    """Raised when a queued execution no longer meets safety controls."""
 
 
 class StrategyExecutionGuard(Protocol):
@@ -74,38 +78,38 @@ class PostgresStrategyExecutionGuard:
                     raise StrategyExecutionBlockedError(
                         "AUTOMATION_DEPLOYMENT_STRATEGY_MISMATCH"
                     )
-                if environment != "paper" or deployment_status != "active":
+                if deployment_status != "active":
                     raise StrategyExecutionBlockedError(
                         "AUTOMATION_DEPLOYMENT_NOT_EXECUTABLE"
                     )
-                cursor.execute(
-                    """
-                    select policy_version, lifecycle_status,
-                           policy->>'execution_version_id', policy
-                    from strategy_policy_versions
-                    where platform_account_id = %s
-                      and strategy_id = %s
-                    order by policy_version desc
-                    limit 1
-                    """,
-                    (envelope.platform_account_id, strategy_id),
+                if environment == "live":
+                    policy = _load_current_strategy_policy(
+                        cursor,
+                        envelope.platform_account_id,
+                        strategy_id,
+                        strategy_version_id,
+                        policy_version,
+                    )
+                    _ensure_pilot_enrollment_allowed(
+                        cursor,
+                        envelope,
+                        connected_financial_account_id,
+                        strategy_version_id,
+                        strategy_id=strategy_id,
+                        policy=policy,
+                        deployment_config=deployment_config,
+                        database_url=self.database_url,
+                    )
+                    raise StrategyExecutionBlockedError("LIVE_EXECUTION_DISABLED")
+                if environment != "paper":
+                    raise StrategyExecutionBlockedError("PAPER_EXECUTION_REQUIRED")
+                policy = _load_current_strategy_policy(
+                    cursor,
+                    envelope.platform_account_id,
+                    strategy_id,
+                    strategy_version_id,
+                    policy_version,
                 )
-                row = cursor.fetchone()
-                if row is None:
-                    raise StrategyExecutionBlockedError(
-                        "STRATEGY_POLICY_VERSION_NOT_FOUND"
-                    )
-                latest_policy_version, lifecycle, execution_version_id, policy = row
-                if latest_policy_version != policy_version:
-                    raise StrategyExecutionBlockedError("STRATEGY_POLICY_VERSION_STALE")
-                if lifecycle not in {"approved", "pilot", "active"}:
-                    raise StrategyExecutionBlockedError(
-                        "STRATEGY_LIFECYCLE_NOT_EXECUTABLE"
-                    )
-                if execution_version_id != strategy_version_id:
-                    raise StrategyExecutionBlockedError(
-                        "STRATEGY_EXECUTION_VERSION_STALE"
-                    )
                 _ensure_current_risk_limits(
                     cursor,
                     envelope.platform_account_id,
@@ -114,6 +118,655 @@ class PostgresStrategyExecutionGuard:
                     policy,
                     deployment_config,
                 )
+
+
+def _load_current_strategy_policy(
+    cursor: _Cursor,
+    platform_account_id: str,
+    strategy_id: str,
+    strategy_version_id: str,
+    policy_version: int,
+) -> object:
+    cursor.execute(
+        """
+        select policy_version, lifecycle_status,
+               policy->>'execution_version_id', policy
+        from strategy_policy_versions
+        where platform_account_id = %s
+          and strategy_id = %s
+        order by policy_version desc
+        limit 1
+        """,
+        (platform_account_id, strategy_id),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        raise StrategyExecutionBlockedError("STRATEGY_POLICY_VERSION_NOT_FOUND")
+    latest_policy_version, lifecycle, execution_version_id, policy = row
+    if latest_policy_version != policy_version:
+        raise StrategyExecutionBlockedError("STRATEGY_POLICY_VERSION_STALE")
+    if lifecycle not in {"approved", "pilot", "active"}:
+        raise StrategyExecutionBlockedError("STRATEGY_LIFECYCLE_NOT_EXECUTABLE")
+    if execution_version_id != strategy_version_id:
+        raise StrategyExecutionBlockedError("STRATEGY_EXECUTION_VERSION_STALE")
+    return policy
+
+
+def _ensure_pilot_enrollment_allowed(
+    cursor: _Cursor,
+    envelope: WorkerJobEnvelope,
+    connected_financial_account_id: object,
+    strategy_version_id: str,
+    *,
+    strategy_id: str,
+    policy: object,
+    deployment_config: object,
+    database_url: str,
+) -> None:
+    if (
+        not isinstance(connected_financial_account_id, str)
+        or not connected_financial_account_id
+    ):
+        raise StrategyExecutionBlockedError("PILOT_ACCOUNT_SCOPE_REQUIRED")
+
+    cursor.execute(
+        """
+        select id,
+               status,
+               connected_financial_account_ids,
+               strategy_version_ids,
+               expires_at,
+               capital_limit_usd,
+               max_strategy_allocation_pct,
+               max_drawdown_pct,
+               approval_fingerprint
+        from pilot_enrollments
+        where platform_account_id = %s
+          and status = 'active'
+          and connected_financial_account_ids @> %s::jsonb
+          and strategy_version_ids @> %s::jsonb
+        order by updated_at desc, id desc
+        limit 1
+        """,
+        (
+            envelope.platform_account_id,
+            json.dumps([connected_financial_account_id]),
+            json.dumps([strategy_version_id]),
+        ),
+    )
+    enrollment_row = cursor.fetchone()
+    if enrollment_row is None:
+        raise StrategyExecutionBlockedError("PILOT_ENROLLMENT_REQUIRED")
+    (
+        enrollment_id,
+        enrollment_status,
+        account_ids,
+        strategy_ids,
+        expires_at,
+        capital_limit_usd,
+        max_strategy_allocation_pct,
+        max_drawdown_pct,
+        approval_fingerprint,
+    ) = enrollment_row
+    if not _is_current_timestamp(expires_at):
+        _persist_worker_expiry(
+            database_url,
+            envelope.platform_account_id,
+            str(enrollment_id),
+            expires_at,
+            str(approval_fingerprint),
+        )
+        raise StrategyExecutionBlockedError("PILOT_ENROLLMENT_EXPIRED")
+    if (
+        not isinstance(account_ids, list)
+        or connected_financial_account_id not in account_ids
+    ):
+        raise StrategyExecutionBlockedError("PILOT_ACCOUNT_SCOPE_OUT_OF_RANGE")
+    if not isinstance(strategy_ids, list) or strategy_version_id not in strategy_ids:
+        raise StrategyExecutionBlockedError("PILOT_STRATEGY_SCOPE_OUT_OF_RANGE")
+
+    cursor.execute(
+        """
+        select account_payload,
+               freshness_status,
+               reconciliation_status,
+               sync_status
+        from connected_financial_accounts
+        where platform_account_id = %s
+          and connected_financial_account_id = %s
+        limit 1
+        """,
+        (envelope.platform_account_id, connected_financial_account_id),
+    )
+    account_row = cursor.fetchone()
+    account_payload = account_row[0] if account_row else None
+    if not isinstance(account_payload, Mapping):
+        raise StrategyExecutionBlockedError("PILOT_CONNECTED_ACCOUNT_NOT_FOUND")
+    if account_payload.get("kind") != "live_executable":
+        raise StrategyExecutionBlockedError("PILOT_LIVE_ACCOUNT_REQUIRED")
+    if account_payload.get("status") != "active":
+        raise StrategyExecutionBlockedError("PILOT_ACCOUNT_INACTIVE")
+    if account_payload.get("provider") != "Alpaca":
+        raise StrategyExecutionBlockedError("PILOT_PROVIDER_NOT_ALLOWED")
+    capabilities = account_payload.get("capabilities")
+    if not isinstance(capabilities, list) or "order_submit" not in capabilities:
+        raise StrategyExecutionBlockedError("PILOT_ORDER_SUBMIT_CAPABILITY_REQUIRED")
+    if (
+        account_row is None
+        or len(account_row) < 4
+        or account_row[1] != "fresh"
+        or account_row[2] != "reconciled"
+        or account_row[3] != "synced"
+    ):
+        raise StrategyExecutionBlockedError("PILOT_RECONCILIATION_BLOCKED")
+
+    cursor.execute(
+        """
+        select snapshot_payload
+        from portfolio_snapshots
+        where platform_account_id = %s
+          and connected_financial_account_id = %s
+        order by sync_started_at desc nulls last, as_of desc, id
+        limit 1
+        """,
+        (envelope.platform_account_id, connected_financial_account_id),
+    )
+    snapshot_row = cursor.fetchone()
+    if snapshot_row is None or not isinstance(snapshot_row[0], Mapping):
+        raise StrategyExecutionBlockedError("PILOT_RECONCILIATION_BLOCKED")
+    snapshot = snapshot_row[0]
+    if (
+        snapshot.get("freshness_status") != "fresh"
+        or snapshot.get("reconciliation_status") != "reconciled"
+        or snapshot.get("sync_status") not in {"succeeded", "synced"}
+    ):
+        raise StrategyExecutionBlockedError("PILOT_RECONCILIATION_BLOCKED")
+    cursor.execute(
+        """
+        select
+          exists(
+            select 1
+            from (
+              select distinct on (recovery_id) status
+              from paper_order_recovery_events
+              where platform_account_id = %s
+              order by recovery_id, event_sequence desc
+            ) latest_recovery
+            where latest_recovery.status = 'open'
+          ),
+          exists(
+            select 1
+            from paper_orders
+            where platform_account_id = %s
+              and (
+                provider_order_id is null
+                or status = 'rejected'
+                or reconciled_at is null
+              )
+          )
+        """,
+        (envelope.platform_account_id, envelope.platform_account_id),
+    )
+    reconciliation_row = cursor.fetchone()
+    if reconciliation_row and any(bool(value) for value in reconciliation_row[:2]):
+        raise StrategyExecutionBlockedError("PILOT_RECONCILIATION_BLOCKED")
+
+    payload = envelope.payload
+    deployment_values = (
+        deployment_config if isinstance(deployment_config, Mapping) else {}
+    )
+    requested_capital = payload.get("pilot_capital_limit_usd")
+    if requested_capital is None:
+        requested_capital = _deployment_allocation_usd(
+            deployment_values.get("allocation"),
+            snapshot.get("total_equity"),
+        )
+    if _exceeds_limit(requested_capital, capital_limit_usd):
+        raise StrategyExecutionBlockedError("PILOT_CAPITAL_LIMIT_EXCEEDED")
+    caps = payload.get("caps")
+    if not isinstance(caps, Mapping):
+        raise StrategyExecutionBlockedError("PILOT_EXECUTION_CAPS_REQUIRED")
+    requested_order_notional = caps.get("max_notional_per_order")
+    if _exceeds_limit(requested_order_notional, capital_limit_usd):
+        raise StrategyExecutionBlockedError("PILOT_NOTIONAL_LIMIT_EXCEEDED")
+    requested_daily_notional = caps.get("max_daily_notional")
+    if _exceeds_limit(requested_daily_notional, capital_limit_usd):
+        raise StrategyExecutionBlockedError("PILOT_DAILY_NOTIONAL_LIMIT_EXCEEDED")
+    total_equity = snapshot.get("total_equity")
+    if (
+        isinstance(total_equity, bool)
+        or not isinstance(total_equity, int | float)
+        or not math.isfinite(float(total_equity))
+        or float(total_equity) <= 0
+    ):
+        raise StrategyExecutionBlockedError("PILOT_CAPITAL_CONTEXT_INVALID")
+    requested_allocation = float(requested_capital) / float(total_equity) * 100
+    if _exceeds_limit(requested_allocation, max_strategy_allocation_pct):
+        raise StrategyExecutionBlockedError("PILOT_ALLOCATION_LIMIT_EXCEEDED")
+    if not isinstance(policy, Mapping):
+        raise StrategyExecutionBlockedError("PILOT_STRATEGY_POLICY_REQUIRED")
+    allocations = policy.get("position_size_by_symbol")
+    if not isinstance(allocations, Mapping) or not allocations:
+        raise StrategyExecutionBlockedError("PILOT_STRATEGY_POLICY_REQUIRED")
+    strategy_symbols = {
+        symbol.upper() for symbol in allocations if isinstance(symbol, str)
+    }
+    holdings = snapshot.get("holdings")
+    if not isinstance(holdings, list):
+        raise StrategyExecutionBlockedError("PILOT_DRAWDOWN_CONTEXT_REQUIRED")
+    requested_drawdown = _live_strategy_drawdown_pct(holdings, strategy_symbols)
+    if requested_drawdown is None or _exceeds_limit(
+        requested_drawdown,
+        max_drawdown_pct,
+    ):
+        raise StrategyExecutionBlockedError("PILOT_DRAWDOWN_LIMIT_EXCEEDED")
+
+    cursor.execute(
+        """
+        select metadata, created_at
+        from audit_events
+        where platform_account_id = %s
+          and action = 'release.gate_signed_off'
+          and resource_type = 'release_gate'
+        order by created_at desc, id desc
+        limit 1
+        """,
+        (envelope.platform_account_id,),
+    )
+    approval_row = cursor.fetchone()
+    approval = approval_row[0] if approval_row else None
+    if (
+        not isinstance(approval, Mapping)
+        or approval.get("outcome") != "succeeded"
+        or approval.get("evidence_fingerprint") != approval_fingerprint
+    ):
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+    _ensure_current_release_evidence(
+        cursor,
+        envelope.platform_account_id,
+        approval,
+        approval_row[1] if approval_row and len(approval_row) > 1 else None,
+    )
+
+
+def _deployment_allocation_usd(value: object, total_equity: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return float(value) if math.isfinite(float(value)) and value >= 0 else None
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().replace("$", "").replace(",", "")
+    try:
+        parsed = float(normalized.rstrip("%"))
+    except ValueError:
+        return None
+    if not math.isfinite(parsed) or parsed < 0:
+        return None
+    if normalized.endswith("%"):
+        if (
+            isinstance(total_equity, bool)
+            or not isinstance(total_equity, int | float)
+            or not math.isfinite(float(total_equity))
+            or total_equity < 0
+        ):
+            return None
+        return float(total_equity) * parsed / 100
+    return parsed
+
+
+def _persist_worker_expiry(
+    database_url: str,
+    platform_account_id: str,
+    enrollment_id: str,
+    expires_at: object,
+    approval_fingerprint: str,
+) -> None:
+    """Persist expiry before attempting its audit, so audit retries are durable."""
+    expiry_key = _expiry_idempotency_key(expires_at)
+    transition_id = _transition_id(
+        platform_account_id,
+        enrollment_id,
+        "expired",
+        expiry_key,
+    )
+
+    with psycopg.connect(database_url, connect_timeout=2) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                select audit_payload, audit_recorded
+                from pilot_enrollment_transitions
+                where platform_account_id = %s
+                  and enrollment_id = %s
+                  and transition = 'expired'
+                  and idempotency_key = %s
+                limit 1
+                """,
+                (platform_account_id, enrollment_id, expiry_key),
+            )
+            transition_row = cursor.fetchone()
+            if transition_row is None:
+                occurred_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+                audit_event_id = "aud-" + hashlib.sha256(
+                    "|".join(
+                        (
+                            platform_account_id,
+                            "pilot.enrollment_expired",
+                            "pilot_enrollment",
+                            enrollment_id,
+                            "succeeded",
+                            occurred_at,
+                        )
+                    ).encode()
+                ).hexdigest()[:16]
+                metadata = {
+                    "audit_event_id": audit_event_id,
+                    "platform_account_id": platform_account_id,
+                    "actor_type": "system",
+                    "actor_id": "stakes-worker",
+                    "action": "pilot.enrollment_expired",
+                    "object_type": "pilot_enrollment",
+                    "object_id": enrollment_id,
+                    "outcome": "succeeded",
+                    "reason_codes": ["PILOT_ENROLLMENT_EXPIRED"],
+                    "reason": (
+                        "Pilot enrollment expired at its configured expiry time."
+                    ),
+                    "evidence_fingerprint": approval_fingerprint,
+                    "test_run_id": None,
+                    "request_metadata": None,
+                    "idempotency_key": f"audit:{audit_event_id[4:]}",
+                    "occurred_at": occurred_at,
+                }
+                cursor.execute(
+                    """
+                    insert into pilot_enrollment_transitions (
+                      id,
+                      platform_account_id,
+                      enrollment_id,
+                      transition,
+                      idempotency_key,
+                      audit_event_id,
+                      audit_recorded,
+                      audit_payload
+                    )
+                    values (%s, %s, %s, 'expired', %s, %s, false, %s)
+                    on conflict (
+                      platform_account_id, enrollment_id, transition, idempotency_key
+                    ) do nothing
+                    """,
+                    (
+                        transition_id,
+                        platform_account_id,
+                        enrollment_id,
+                        expiry_key,
+                        audit_event_id,
+                        Jsonb(metadata),
+                    ),
+                )
+                cursor.execute(
+                    """
+                    select audit_payload, audit_recorded
+                    from pilot_enrollment_transitions
+                    where platform_account_id = %s
+                      and enrollment_id = %s
+                      and transition = 'expired'
+                      and idempotency_key = %s
+                    limit 1
+                    """,
+                    (platform_account_id, enrollment_id, expiry_key),
+                )
+                transition_row = cursor.fetchone()
+                if transition_row is None:
+                    raise RuntimeError("PILOT_ENROLLMENT_TRANSITION_PERSISTENCE_FAILED")
+                cursor.execute(
+                    """
+                    update pilot_enrollments
+                    set status = 'expired',
+                        blocker_reason_codes = %s::jsonb,
+                        last_transition = 'expired',
+                        last_transition_idempotency_key = %s,
+                        payload = jsonb_set(
+                                  jsonb_set(
+                                    jsonb_set(
+                                      jsonb_set(
+                                        payload,
+                                        '{status}',
+                                        '"expired"'::jsonb,
+                                        true
+                                      ),
+                                      '{blocker_reason_codes}',
+                                      %s::jsonb,
+                                      true
+                                    ),
+                                    '{last_transition}',
+                                    '"expired"'::jsonb,
+                                    true
+                                  ),
+                                  '{last_transition_idempotency_key}',
+                                  %s::jsonb,
+                                  true
+                                ),
+                        updated_at = now()
+                    where platform_account_id = %s
+                      and id = %s
+                      and status = 'active'
+                    """,
+                    (
+                        json.dumps(["PILOT_ENROLLMENT_EXPIRED"]),
+                        expiry_key,
+                        json.dumps(["PILOT_ENROLLMENT_EXPIRED"]),
+                        json.dumps(expiry_key),
+                        platform_account_id,
+                        enrollment_id,
+                    ),
+                )
+
+    stored_payload = transition_row[0]
+    audit_recorded = bool(transition_row[1])
+    if audit_recorded or not isinstance(stored_payload, Mapping):
+        return
+
+    with psycopg.connect(database_url, connect_timeout=2) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                insert into audit_events (
+                  id,
+                  platform_account_id,
+                  supabase_user_id,
+                  supabase_profile_id,
+                  connected_broker_account_id,
+                  broker_credential_id,
+                  credential_source,
+                  event_type,
+                  actor_user_id,
+                  action,
+                  resource_type,
+                  resource_id,
+                  metadata,
+                  created_at
+                )
+                values (
+                  %s, %s, null, null, null, null, 'none',
+                  'pilot.enrollment_expired', 'stakes-worker',
+                  'pilot.enrollment_expired', 'pilot_enrollment', %s, %s, now()
+                )
+                on conflict (id) do nothing
+                """,
+                (
+                    str(stored_payload["audit_event_id"]),
+                    platform_account_id,
+                    enrollment_id,
+                    Jsonb(dict(stored_payload)),
+                ),
+            )
+            cursor.execute(
+                """
+                update pilot_enrollment_transitions
+                set audit_recorded = true
+                where platform_account_id = %s
+                  and enrollment_id = %s
+                  and transition = 'expired'
+                  and idempotency_key = %s
+                """,
+                (platform_account_id, enrollment_id, expiry_key),
+            )
+
+
+def _transition_id(
+    platform_account_id: str,
+    enrollment_id: str,
+    transition: str,
+    idempotency_key: str,
+) -> str:
+    digest = hashlib.sha256(
+        f"{platform_account_id}|{enrollment_id}|{transition}|{idempotency_key}".encode()
+    ).hexdigest()[:32]
+    return f"pilot-transition-{digest}"
+
+
+def _expiry_idempotency_key(expires_at: object) -> str:
+    timestamp = _parse_timestamp(expires_at)
+    if timestamp is None:
+        raise StrategyExecutionBlockedError("PILOT_ENROLLMENT_EXPIRY_INVALID")
+    return f"expiry:{timestamp.astimezone(UTC).isoformat().replace('+00:00', 'Z')}"
+
+
+def _ensure_current_release_evidence(
+    cursor: _Cursor,
+    platform_account_id: str,
+    approval: object,
+    approval_created_at: object,
+) -> None:
+    """Fail closed when durable release-gate inputs changed after sign-off."""
+    if not isinstance(approval, Mapping):
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+    approval_time = _parse_timestamp(
+        approval.get("occurred_at") or approval_created_at
+    )
+    if approval_time is None:
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+
+    try:
+        cursor.execute(
+            """
+            select max(source_updated_at)
+            from (
+              select max(updated_at) as source_updated_at
+              from connected_financial_accounts
+              where platform_account_id = %s
+              union all
+              select max(updated_at)
+              from portfolio_snapshots
+              where platform_account_id = %s
+              union all
+              select max(updated_at)
+              from strategy_policy_versions
+              where platform_account_id = %s
+              union all
+              select max(created_at)
+              from strategy_policy_events
+              where platform_account_id = %s
+              union all
+              select max(created_at)
+              from risk_policy_versions
+              where platform_account_id = %s
+              union all
+              select max(created_at)
+              from risk_limit_overrides
+              where platform_account_id = %s
+              union all
+              select max(coalesce(completed_at, created_at))
+              from backtest_runs
+              where platform_account_id = %s
+              union all
+              select max(created_at)
+              from paper_order_recovery_events
+              where platform_account_id = %s
+              union all
+              select max(coalesce(reconciled_at, filled_at, submitted_at))
+              from paper_orders
+              where platform_account_id = %s
+              union all
+              select max(updated_at)
+              from worker_jobs
+              where platform_account_id = %s
+                and status = 'failed'
+              union all
+              select max(updated_at)
+              from retention_policies
+              where platform_account_id = %s
+            ) source_versions
+            """,
+            (
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+            ),
+        )
+    except psycopg.Error as error:
+        raise StrategyExecutionBlockedError(
+            "PILOT_RELEASE_EVIDENCE_UNAVAILABLE"
+        ) from error
+    source_row = cursor.fetchone()
+    if source_row is None or source_row[0] is None:
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_UNAVAILABLE")
+    latest_source_update = _parse_timestamp(source_row[0])
+    if latest_source_update is None:
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_UNAVAILABLE")
+    if latest_source_update > approval_time:
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+
+
+def _parse_timestamp(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    return None
+
+
+def _is_current_timestamp(value: object) -> bool:
+    if isinstance(value, datetime):
+        timestamp = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        return timestamp > datetime.now(UTC)
+    if isinstance(value, str):
+        try:
+            timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return timestamp > datetime.now(UTC)
+        except ValueError:
+            return False
+    return False
+
+
+def _exceeds_limit(value: object, limit: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return True
+    try:
+        value_number = float(value)
+        limit_value = float(limit)
+    except (TypeError, ValueError):
+        return True
+    return (
+        not math.isfinite(value_number)
+        or not math.isfinite(limit_value)
+        or value_number < 0
+        or value_number > limit_value
+    )
 
 
 def _ensure_current_risk_limits(

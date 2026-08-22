@@ -42,6 +42,7 @@ import type {
   PriceHistory,
   PortfolioSnapshot,
   PerformanceAttribution,
+  PilotEnrollment,
   ProviderRequestMetadata,
   PredictionMarketComplianceGateResponse,
   PredictionMarketCredentialReadinessResponse,
@@ -1270,6 +1271,8 @@ export const stakesApi = {
     ),
   auditEvents: (accountId: string, token?: string | null) =>
     apiFetch<AuditEvent[]>(`/accounts/${accountId}/audit-events`, { token }),
+  pilotEnrollments: (accountId: string, token?: string | null) =>
+    apiFetch<PilotEnrollment[]>(`/accounts/${accountId}/pilot-enrollment`, { token }),
 };
 
 export { apiBaseUrl };
