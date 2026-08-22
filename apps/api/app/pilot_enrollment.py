@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import math
 from datetime import UTC, datetime, timedelta
+from threading import RLock
 from typing import Protocol
 
 import psycopg
@@ -13,6 +14,7 @@ from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
 from app.execution_controls import get_execution_controls
 from app.identity import get_platform_account, list_connected_accounts
+from app.portfolio import default_portfolio_snapshot_store
 from app.release_gates import _readiness_fingerprint, get_release_gate_readiness
 from app.schemas import (
     PilotEnrollmentActivateRequest,
@@ -53,6 +55,7 @@ class PilotEnrollmentRepository(Protocol):
         idempotency_key: str,
         audit_payload: dict[str, object],
         create: bool = False,
+        expected_statuses: tuple[str, ...] | None = None,
     ) -> tuple[PilotEnrollmentResponse, bool, dict[str, object]]: ...
 
     def mark_transition_audited(
@@ -72,6 +75,7 @@ class MemoryPilotEnrollmentStore:
         self._transitions: dict[
             tuple[str, str, str, str], tuple[dict[str, object], bool]
         ] = {}
+        self._lock = RLock()
 
     def get_by_id(
         self,
@@ -108,7 +112,7 @@ class MemoryPilotEnrollmentStore:
                 for enrollment in self._enrollments.values()
                 if enrollment.platform_account_id == platform_account_id
             ),
-            key=lambda enrollment: (enrollment.created_at, enrollment.id),
+            key=lambda enrollment: (enrollment.updated_at, enrollment.id),
             reverse=True,
         )
 
@@ -131,30 +135,50 @@ class MemoryPilotEnrollmentStore:
         idempotency_key: str,
         audit_payload: dict[str, object],
         create: bool = False,
+        expected_statuses: tuple[str, ...] | None = None,
     ) -> tuple[PilotEnrollmentResponse, bool, dict[str, object]]:
-        key = (
-            enrollment.platform_account_id,
-            enrollment.id,
-            transition,
-            idempotency_key,
-        )
-        existing_transition = self._transitions.get(key)
-        if existing_transition is not None:
-            persisted = self.get_by_id(enrollment.platform_account_id, enrollment.id)
+        with self._lock:
+            key = (
+                enrollment.platform_account_id,
+                enrollment.id,
+                transition,
+                idempotency_key,
+            )
+            existing_transition = self._transitions.get(key)
+            if existing_transition is not None:
+                persisted = self.get_by_id(
+                    enrollment.platform_account_id,
+                    enrollment.id,
+                )
+                if persisted is None:
+                    raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
+                payload, audited = existing_transition
+                return persisted, not audited, payload
+
+            persisted = self.get_by_id(
+                enrollment.platform_account_id,
+                enrollment.id,
+            )
+            if not create and (
+                persisted is None
+                or (
+                    expected_statuses is not None
+                    and persisted.status not in expected_statuses
+                )
+            ):
+                raise _transition_conflict()
+            if create:
+                self._enrollments.setdefault(enrollment.id, enrollment)
+            else:
+                self.update(enrollment)
+            persisted = self.get_by_id(
+                enrollment.platform_account_id,
+                enrollment.id,
+            )
             if persisted is None:
                 raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
-            payload, audited = existing_transition
-            return persisted, not audited, payload
-
-        if create:
-            self._enrollments.setdefault(enrollment.id, enrollment)
-        else:
-            self.update(enrollment)
-        persisted = self.get_by_id(enrollment.platform_account_id, enrollment.id)
-        if persisted is None:
-            raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
-        self._transitions[key] = (audit_payload, False)
-        return persisted, True, audit_payload
+            self._transitions[key] = (audit_payload, False)
+            return persisted, True, audit_payload
 
     def mark_transition_audited(
         self,
@@ -229,7 +253,7 @@ class PostgresPilotEnrollmentStore:
                     select payload
                     from pilot_enrollments
                     where platform_account_id = %s
-                    order by created_at desc, id desc
+                    order by updated_at desc, id desc
                     """,
                     (platform_account_id,),
                 )
@@ -324,6 +348,7 @@ class PostgresPilotEnrollmentStore:
         idempotency_key: str,
         audit_payload: dict[str, object],
         create: bool = False,
+        expected_statuses: tuple[str, ...] | None = None,
     ) -> tuple[PilotEnrollmentResponse, bool, dict[str, object]]:
         transition_row = {
             "id": _transition_id(
@@ -342,6 +367,20 @@ class PostgresPilotEnrollmentStore:
         }
         with self._connect() as connection:
             with connection.cursor() as cursor:
+                locked_enrollment: PilotEnrollmentResponse | None = None
+                if not create:
+                    cursor.execute(
+                        """
+                        select payload
+                        from pilot_enrollments
+                        where platform_account_id = %s and id = %s
+                        for update
+                        """,
+                        (enrollment.platform_account_id, enrollment.id),
+                    )
+                    locked_enrollment = _from_row(cursor.fetchone())
+                    if locked_enrollment is None:
+                        raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
                 if create:
                     cursor.execute(
                         """
@@ -445,6 +484,13 @@ class PostgresPilotEnrollmentStore:
                 if transition_row_result is None:
                     raise RuntimeError("PILOT_ENROLLMENT_TRANSITION_PERSISTENCE_FAILED")
                 if inserted is not None and not create:
+                    if locked_enrollment is None:
+                        raise RuntimeError("PILOT_ENROLLMENT_PERSISTENCE_FAILED")
+                    if (
+                        expected_statuses is not None
+                        and locked_enrollment.status not in expected_statuses
+                    ):
+                        raise _transition_conflict()
                     cursor.execute(
                         """
                         update pilot_enrollments
@@ -468,9 +514,23 @@ class PostgresPilotEnrollmentStore:
                             updated_at = %(updated_at)s
                         where platform_account_id = %(platform_account_id)s
                           and id = %(id)s
+                          and status = %(expected_status)s
+                          and expires_at is not distinct from %(expected_expires_at)s
+                          and last_transition_idempotency_key is not distinct from
+                              %(expected_last_transition_idempotency_key)s
+                        returning id
                         """,
-                        _row(enrollment),
+                        {
+                            **_row(enrollment),
+                            "expected_status": locked_enrollment.status,
+                            "expected_expires_at": locked_enrollment.expires_at,
+                            "expected_last_transition_idempotency_key": (
+                                locked_enrollment.last_transition_idempotency_key
+                            ),
+                        },
                     )
+                    if cursor.fetchone() is None:
+                        raise _transition_conflict()
                 cursor.execute(
                     """
                     select payload
@@ -612,6 +672,16 @@ def _blocked_detail(code: str, reason_codes: list[str]) -> dict[str, object]:
     }
 
 
+def _transition_conflict() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=_blocked_detail(
+            "PILOT_ENROLLMENT_TRANSITION_CONFLICT",
+            ["PILOT_ENROLLMENT_STATE_CHANGED"],
+        ),
+    )
+
+
 def _transition_audit_payload(
     *,
     platform_account_id: str,
@@ -668,6 +738,15 @@ def _complete_transition(
         idempotency_key=idempotency_key,
         audit_payload=audit_payload,
         create=create,
+        expected_statuses=(
+            None
+            if create
+            else {
+                "expired": ("active",),
+                "deactivated": ("active",),
+                "renewed": ("active", "expired"),
+            }.get(transition)
+        ),
     )
     if audit_pending:
         record_audit_event(
@@ -872,6 +951,11 @@ def ensure_pilot_action_allowed(
             ),
         )
 
+    portfolio_snapshot = default_portfolio_snapshot_store().get_snapshot(
+        platform_account_id,
+        connected_financial_account_id,
+    )
+
     account = get_platform_account(platform_account_id)
     if account.kill_switch != "inactive":
         raise HTTPException(
@@ -901,6 +985,12 @@ def ensure_pilot_action_allowed(
             reason_codes.append("PILOT_RECONCILIATION_BLOCKED")
         if connected_account.sync_status != "synced":
             reason_codes.append("PILOT_ACCOUNT_SYNC_NOT_CURRENT")
+    if portfolio_snapshot is None or (
+        portfolio_snapshot.freshness_status != "fresh"
+        or portfolio_snapshot.reconciliation_status != "reconciled"
+        or portfolio_snapshot.sync_status not in {"succeeded", "synced"}
+    ):
+        reason_codes.append("PILOT_RECONCILIATION_BLOCKED")
 
     controls = get_execution_controls(platform_account_id)
     if controls.kill_switch != "inactive":

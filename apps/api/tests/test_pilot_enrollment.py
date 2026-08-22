@@ -21,6 +21,7 @@ from app.schemas import (
     PilotEnrollmentActivateRequest,
     PilotEnrollmentDeactivateRequest,
     PilotEnrollmentRenewRequest,
+    PortfolioSnapshotResponse,
     ReleaseGateApprovalResponse,
     ReleaseGateCapitalLimitResponse,
 )
@@ -29,6 +30,47 @@ from pydantic import ValidationError
 
 ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
 OTHER_ACCOUNT_ID = "7e15af42-8e5c-471f-bb25-8ef38cdd6887"
+
+
+class _PortfolioSnapshotStore:
+    def __init__(self, snapshot: PortfolioSnapshotResponse | None) -> None:
+        self.snapshot = snapshot
+
+    def get_snapshot(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str,
+    ) -> PortfolioSnapshotResponse | None:
+        return self.snapshot
+
+
+def _portfolio_snapshot(
+    *,
+    freshness_status: str = "fresh",
+    reconciliation_status: str = "reconciled",
+    sync_status: str = "succeeded",
+) -> PortfolioSnapshotResponse:
+    return PortfolioSnapshotResponse(
+        id="snapshot-live-1",
+        platform_account_id=ACCOUNT_ID,
+        connected_financial_account_id="cfa-live-1",
+        provider="Alpaca",
+        provider_environment="live_read_only",
+        currency="USD",
+        total_equity=100_000,
+        stock_market_value=0,
+        cash_balance=100_000,
+        cash_allocation_pct=100,
+        holdings=[],
+        freshness_status=freshness_status,  # type: ignore[arg-type]
+        reconciliation_status=reconciliation_status,  # type: ignore[arg-type]
+        as_of="2026-08-21T22:00:00Z",
+        sync_started_at="2026-08-21T22:00:00Z",
+        source="alpaca_account_sync",
+        request_metadata=[],
+        warnings=[],
+        sync_status=sync_status,  # type: ignore[arg-type]
+    )
 
 
 def _ready_readiness():
@@ -294,6 +336,60 @@ class PilotEnrollmentTests(unittest.TestCase):
         self.assertEqual(len(list_audit_events(ACCOUNT_ID)), 1)
         readiness.assert_called_once()
 
+    def test_pilot_action_gate_selects_latest_updated_enrollment(self) -> None:
+        readiness = _ready_readiness()
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=readiness,
+        ):
+            first = activate_pilot_enrollment(
+                ACCOUNT_ID,
+                _request("activate-1"),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+            second = activate_pilot_enrollment(
+                ACCOUNT_ID,
+                _request("activate-2"),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+        second = second.model_copy(
+            update={"updated_at": first.updated_at + timedelta(minutes=1)}
+        )
+        self.store.update(second)
+
+        with (
+            patch(
+                "app.pilot_enrollment.get_platform_account",
+                return_value=get_platform_account(ACCOUNT_ID),
+            ),
+            patch(
+                "app.pilot_enrollment.list_connected_accounts",
+                return_value=[_live_connected_account()],
+            ),
+            patch(
+                "app.pilot_enrollment.get_execution_controls",
+                return_value=_reconciled_execution_controls(),
+            ),
+            patch(
+                "app.pilot_enrollment.default_portfolio_snapshot_store",
+                return_value=_PortfolioSnapshotStore(_portfolio_snapshot()),
+            ),
+            patch(
+                "app.pilot_enrollment.get_release_gate_readiness",
+                return_value=readiness,
+            ),
+        ):
+            allowed = ensure_pilot_action_allowed(
+                ACCOUNT_ID,
+                connected_financial_account_id="cfa-live-1",
+                strategy_version_id="strategy-version-1",
+                store=self.store,
+            )
+
+        self.assertEqual(allowed.id, second.id)
+
     def test_scope_isolation_rejects_cross_account_lookup(self) -> None:
         with patch(
             "app.pilot_enrollment.get_release_gate_readiness",
@@ -357,6 +453,42 @@ class PilotEnrollmentTests(unittest.TestCase):
                 )
             ),
             1,
+        )
+
+    def test_stale_lifecycle_transition_cannot_overwrite_current_state(self) -> None:
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=_ready_readiness(),
+        ):
+            enrollment = activate_pilot_enrollment(
+                ACCOUNT_ID,
+                _request(),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+
+        self.store.apply_transition(
+            enrollment.model_copy(update={"status": "withdrawn"}),
+            transition="deactivated",
+            idempotency_key="deactivate-1",
+            audit_payload={},
+            expected_statuses=("active",),
+        )
+        with self.assertRaisesRegex(
+            HTTPException,
+            "PILOT_ENROLLMENT_STATE_CHANGED",
+        ):
+            self.store.apply_transition(
+                enrollment.model_copy(update={"status": "expired"}),
+                transition="expired",
+                idempotency_key="expiry-1",
+                audit_payload={},
+                expected_statuses=("active",),
+            )
+
+        self.assertEqual(
+            self.store.get_by_id(ACCOUNT_ID, enrollment.id).status,
+            "withdrawn",
         )
 
     def test_expiry_transition_is_idempotent_and_audited_once(self) -> None:
@@ -483,6 +615,10 @@ class PilotEnrollmentTests(unittest.TestCase):
                 return_value=_reconciled_execution_controls(),
             ),
             patch(
+                "app.pilot_enrollment.default_portfolio_snapshot_store",
+                return_value=_PortfolioSnapshotStore(_portfolio_snapshot()),
+            ),
+            patch(
                 "app.pilot_enrollment.get_release_gate_readiness",
                 return_value=readiness,
             ),
@@ -522,6 +658,10 @@ class PilotEnrollmentTests(unittest.TestCase):
             patch(
                 "app.pilot_enrollment.get_execution_controls",
                 return_value=_reconciled_execution_controls(),
+            ),
+            patch(
+                "app.pilot_enrollment.default_portfolio_snapshot_store",
+                return_value=_PortfolioSnapshotStore(_portfolio_snapshot()),
             ),
             patch(
                 "app.pilot_enrollment.get_release_gate_readiness",
@@ -617,6 +757,60 @@ class PilotEnrollmentTests(unittest.TestCase):
                     store=self.store,
                 )
 
+    def test_pilot_action_gate_requires_current_portfolio_snapshot(self) -> None:
+        readiness = _ready_readiness()
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=readiness,
+        ):
+            activate_pilot_enrollment(
+                ACCOUNT_ID,
+                _request(),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+
+        snapshots = (
+            None,
+            _portfolio_snapshot(freshness_status="stale"),
+            _portfolio_snapshot(reconciliation_status="unreconciled"),
+            _portfolio_snapshot(sync_status="failed"),
+        )
+        for snapshot in snapshots:
+            with self.subTest(snapshot=snapshot):
+                with (
+                    patch(
+                        "app.pilot_enrollment.get_platform_account",
+                        return_value=get_platform_account(ACCOUNT_ID),
+                    ),
+                    patch(
+                        "app.pilot_enrollment.list_connected_accounts",
+                        return_value=[_live_connected_account()],
+                    ),
+                    patch(
+                        "app.pilot_enrollment.get_execution_controls",
+                        return_value=_reconciled_execution_controls(),
+                    ),
+                    patch(
+                        "app.pilot_enrollment.default_portfolio_snapshot_store",
+                        return_value=_PortfolioSnapshotStore(snapshot),
+                    ),
+                    patch(
+                        "app.pilot_enrollment.get_release_gate_readiness",
+                        return_value=readiness,
+                    ),
+                ):
+                    with self.assertRaisesRegex(
+                        HTTPException,
+                        "PILOT_RECONCILIATION_BLOCKED",
+                    ):
+                        ensure_pilot_action_allowed(
+                            ACCOUNT_ID,
+                            connected_financial_account_id="cfa-live-1",
+                            strategy_version_id="strategy-version-1",
+                            store=self.store,
+                        )
+
     def test_pilot_action_gate_blocks_stale_release_evidence(self) -> None:
         readiness = _ready_readiness()
         with patch(
@@ -647,6 +841,10 @@ class PilotEnrollmentTests(unittest.TestCase):
             patch(
                 "app.pilot_enrollment.get_execution_controls",
                 return_value=_reconciled_execution_controls(),
+            ),
+            patch(
+                "app.pilot_enrollment.default_portfolio_snapshot_store",
+                return_value=_PortfolioSnapshotStore(_portfolio_snapshot()),
             ),
             patch(
                 "app.pilot_enrollment.get_release_gate_readiness",
