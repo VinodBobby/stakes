@@ -227,7 +227,10 @@ def _ensure_pilot_enrollment_allowed(
 
     cursor.execute(
         """
-        select account_payload
+        select account_payload,
+               freshness_status,
+               reconciliation_status,
+               sync_status
         from connected_financial_accounts
         where platform_account_id = %s
           and connected_financial_account_id = %s
@@ -248,6 +251,14 @@ def _ensure_pilot_enrollment_allowed(
     capabilities = account_payload.get("capabilities")
     if not isinstance(capabilities, list) or "order_submit" not in capabilities:
         raise StrategyExecutionBlockedError("PILOT_ORDER_SUBMIT_CAPABILITY_REQUIRED")
+    if (
+        account_row is None
+        or len(account_row) < 4
+        or account_row[1] != "fresh"
+        or account_row[2] != "reconciled"
+        or account_row[3] != "synced"
+    ):
+        raise StrategyExecutionBlockedError("PILOT_RECONCILIATION_BLOCKED")
 
     cursor.execute(
         """
@@ -269,6 +280,35 @@ def _ensure_pilot_enrollment_allowed(
         or snapshot.get("reconciliation_status") != "reconciled"
         or snapshot.get("sync_status") not in {"succeeded", "synced"}
     ):
+        raise StrategyExecutionBlockedError("PILOT_RECONCILIATION_BLOCKED")
+    cursor.execute(
+        """
+        select
+          exists(
+            select 1
+            from (
+              select distinct on (recovery_id) status
+              from paper_order_recovery_events
+              where platform_account_id = %s
+              order by recovery_id, event_sequence desc
+            ) latest_recovery
+            where latest_recovery.status = 'open'
+          ),
+          exists(
+            select 1
+            from paper_orders
+            where platform_account_id = %s
+              and (
+                provider_order_id is null
+                or status = 'rejected'
+                or reconciled_at is null
+              )
+          )
+        """,
+        (envelope.platform_account_id, envelope.platform_account_id),
+    )
+    reconciliation_row = cursor.fetchone()
+    if reconciliation_row and any(bool(value) for value in reconciliation_row[:2]):
         raise StrategyExecutionBlockedError("PILOT_RECONCILIATION_BLOCKED")
 
     payload = envelope.payload
@@ -383,7 +423,7 @@ def _persist_worker_expiry(
     approval_fingerprint: str,
 ) -> None:
     """Persist expiry before attempting its audit, so audit retries are durable."""
-    expiry_key = f"expiry:{expires_at}"
+    expiry_key = _expiry_idempotency_key(expires_at)
     transition_id = _transition_id(
         platform_account_id,
         enrollment_id,
@@ -587,6 +627,13 @@ def _transition_id(
     return f"pilot-transition-{digest}"
 
 
+def _expiry_idempotency_key(expires_at: object) -> str:
+    timestamp = _parse_timestamp(expires_at)
+    if timestamp is None:
+        raise StrategyExecutionBlockedError("PILOT_ENROLLMENT_EXPIRY_INVALID")
+    return f"expiry:{timestamp.astimezone(UTC).isoformat().replace('+00:00', 'Z')}"
+
+
 def _ensure_current_release_evidence(
     cursor: _Cursor,
     platform_account_id: str,
@@ -602,44 +649,82 @@ def _ensure_current_release_evidence(
     if approval_time is None:
         raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
 
-    cursor.execute(
-        """
-        select max(source_updated_at)
-        from (
-          select max(updated_at) as source_updated_at
-          from connected_financial_accounts
-          where platform_account_id = %s
-          union all
-          select max(updated_at)
-          from portfolio_snapshots
-          where platform_account_id = %s
-          union all
-          select max(updated_at)
-          from strategy_policy_versions
-          where platform_account_id = %s
-          union all
-          select max(updated_at)
-          from risk_policy_versions
-          where platform_account_id = %s
-          union all
-          select max(coalesce(completed_at, created_at))
-          from backtest_runs
-          where platform_account_id = %s
-        ) source_versions
-        """,
-        (
-            platform_account_id,
-            platform_account_id,
-            platform_account_id,
-            platform_account_id,
-            platform_account_id,
-        ),
-    )
+    try:
+        cursor.execute(
+            """
+            select max(source_updated_at)
+            from (
+              select max(updated_at) as source_updated_at
+              from connected_financial_accounts
+              where platform_account_id = %s
+              union all
+              select max(updated_at)
+              from portfolio_snapshots
+              where platform_account_id = %s
+              union all
+              select max(updated_at)
+              from strategy_policy_versions
+              where platform_account_id = %s
+              union all
+              select max(created_at)
+              from strategy_policy_events
+              where platform_account_id = %s
+              union all
+              select max(created_at)
+              from risk_policy_versions
+              where platform_account_id = %s
+              union all
+              select max(created_at)
+              from risk_limit_overrides
+              where platform_account_id = %s
+              union all
+              select max(coalesce(completed_at, created_at))
+              from backtest_runs
+              where platform_account_id = %s
+              union all
+              select max(created_at)
+              from paper_order_recovery_events
+              where platform_account_id = %s
+              union all
+              select max(coalesce(reconciled_at, filled_at, submitted_at))
+              from paper_orders
+              where platform_account_id = %s
+              union all
+              select max(updated_at)
+              from worker_jobs
+              where platform_account_id = %s
+                and status = 'failed'
+              union all
+              select max(updated_at)
+              from retention_policies
+              where platform_account_id = %s
+            ) source_versions
+            """,
+            (
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+                platform_account_id,
+            ),
+        )
+    except psycopg.Error as error:
+        raise StrategyExecutionBlockedError(
+            "PILOT_RELEASE_EVIDENCE_UNAVAILABLE"
+        ) from error
     source_row = cursor.fetchone()
     if source_row is None or source_row[0] is None:
-        return
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_UNAVAILABLE")
     latest_source_update = _parse_timestamp(source_row[0])
-    if latest_source_update is not None and latest_source_update > approval_time:
+    if latest_source_update is None:
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_UNAVAILABLE")
+    if latest_source_update > approval_time:
         raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
 
 

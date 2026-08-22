@@ -3168,9 +3168,9 @@ export const PilotEnrollmentSchema = z.object({
   strategyVersionIds: z.array(z.string().min(1)).min(1),
   startedAt: z.string().datetime(),
   expiresAt: z.string().datetime(),
-  capitalLimitUsd: z.number().positive(),
-  maxStrategyAllocationPct: z.number().min(0).max(10),
-  maxDrawdownPct: z.number().min(0).max(30),
+  capitalLimitUsd: z.number().finite().positive(),
+  maxStrategyAllocationPct: z.number().finite().min(0).max(10),
+  maxDrawdownPct: z.number().finite().min(0).max(30),
   approvalFingerprint: z.string().length(64),
   activatedBy: z.string().min(1),
   status: PilotEnrollmentStatusSchema,
@@ -3190,9 +3190,9 @@ export const PilotEnrollmentActivateRequestSchema = z.object({
   connectedFinancialAccountIds: z.array(z.string().trim().min(1)).min(1).max(25),
   strategyVersionIds: z.array(z.string().trim().min(1)).min(1).max(25),
   expiresAt: z.string().datetime(),
-  capitalLimitUsd: z.number().positive(),
-  maxStrategyAllocationPct: z.number().min(0).max(10),
-  maxDrawdownPct: z.number().min(0).max(30),
+  capitalLimitUsd: z.number().finite().positive(),
+  maxStrategyAllocationPct: z.number().finite().min(0).max(10),
+  maxDrawdownPct: z.number().finite().min(0).max(30),
   idempotencyKey: z.string().trim().min(1).max(128),
 });
 export type PilotEnrollmentActivateRequest = z.infer<
@@ -3210,9 +3210,9 @@ export type PilotEnrollmentDeactivateRequest = z.infer<
 export const PilotEnrollmentRenewRequestSchema = z.object({
   confirmed: z.literal(true),
   expiresAt: z.string().datetime(),
-  capitalLimitUsd: z.number().positive(),
-  maxStrategyAllocationPct: z.number().min(0).max(10),
-  maxDrawdownPct: z.number().min(0).max(30),
+  capitalLimitUsd: z.number().finite().positive(),
+  maxStrategyAllocationPct: z.number().finite().min(0).max(10),
+  maxDrawdownPct: z.number().finite().min(0).max(30),
   idempotencyKey: z.string().trim().min(1).max(128),
 });
 export type PilotEnrollmentRenewRequest = z.infer<

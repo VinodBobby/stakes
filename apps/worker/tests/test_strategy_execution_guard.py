@@ -7,6 +7,7 @@ from app.strategy_execution_guard import (
     PostgresStrategyExecutionGuard,
     StrategyExecutionBlockedError,
     _ensure_current_release_evidence,
+    _expiry_idempotency_key,
     _persist_worker_expiry,
 )
 
@@ -480,6 +481,9 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                         "provider": "Alpaca",
                         "capabilities": ["order_submit"],
                     },
+                    "fresh",
+                    "reconciled",
+                    "synced",
                 ),
                 (
                     {
@@ -497,6 +501,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                         ],
                     },
                 ),
+                (False, False),
                 (
                     {
                         "outcome": "succeeded",
@@ -506,6 +511,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                         ).isoformat(),
                     },
                 ),
+                (datetime.now(UTC) - timedelta(hours=2),),
             ]
         )
 
@@ -553,6 +559,76 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     _live_envelope()
                 )
 
+    def test_live_pilot_blocks_durable_reconciliation_state(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "live",
+                    "active",
+                    "cfa-live-1",
+                    {"allocation": "$4,000"},
+                ),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                (
+                    "enrollment-live-1",
+                    "active",
+                    ["cfa-live-1"],
+                    ["strat-aapl-cash-v1"],
+                    datetime.now(UTC) + timedelta(hours=1),
+                    5_000,
+                    8,
+                    20,
+                    "release-fingerprint",
+                ),
+                (
+                    {
+                        "kind": "live_executable",
+                        "status": "active",
+                        "provider": "Alpaca",
+                        "capabilities": ["order_submit"],
+                    },
+                    "fresh",
+                    "reconciled",
+                    "synced",
+                ),
+                (
+                    {
+                        "freshness_status": "fresh",
+                        "reconciliation_status": "reconciled",
+                        "sync_status": "succeeded",
+                        "total_equity": 100_000,
+                        "holdings": [
+                            {
+                                "symbol": "AAPL",
+                                "quantity": 100,
+                                "average_entry_price": 100,
+                                "market_value": 8_000,
+                            }
+                        ],
+                    },
+                ),
+                (True, False),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "PILOT_RECONCILIATION_BLOCKED",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _live_envelope()
+                )
+
     def test_live_pilot_requires_current_release_evidence(self) -> None:
         connection = FakeConnection(
             [
@@ -587,6 +663,9 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                         "provider": "Alpaca",
                         "capabilities": ["order_submit"],
                     },
+                    "fresh",
+                    "reconciled",
+                    "synced",
                 ),
                 (
                     {
@@ -604,6 +683,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                         ],
                     },
                 ),
+                (False, False),
                 (
                     {
                         "outcome": "succeeded",
@@ -639,6 +719,14 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 {"occurred_at": approval_time.isoformat()},
                 None,
             )
+
+    def test_worker_uses_api_canonical_expiry_idempotency_key(self) -> None:
+        expires_at = datetime(2026, 8, 22, 12, 34, 56, 123456, tzinfo=UTC)
+
+        self.assertEqual(
+            _expiry_idempotency_key(expires_at),
+            "expiry:2026-08-22T12:34:56.123456Z",
+        )
 
     def test_worker_expiry_persists_transition_before_audit(self) -> None:
         connection = FakeConnection([None, ({"audit_event_id": "aud-expiry-1"}, False)])

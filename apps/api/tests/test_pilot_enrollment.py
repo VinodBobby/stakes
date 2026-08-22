@@ -388,6 +388,13 @@ class PilotEnrollmentTests(unittest.TestCase):
         self.assertEqual(first.status, "expired")
         self.assertEqual(second.status, "expired")
         self.assertEqual(
+            first.last_transition_idempotency_key,
+            "expiry:"
+            + enrollment.expires_at.astimezone(UTC).isoformat().replace(
+                "+00:00", "Z"
+            ),
+        )
+        self.assertEqual(
             len(
                 list_audit_events(
                     ACCOUNT_ID,

@@ -6,6 +6,10 @@ ALEMBIC_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202605270600_create_trading_persistence_schema.py"
 )
+PAPER_ORDER_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202605270630_persist_paper_orders.py"
+)
 SUPABASE_MIGRATION = (
     REPO_ROOT
     / "supabase/migrations/20260527060000_create_platform_accounts_memberships.sql"
@@ -44,6 +48,14 @@ AUTOMATION_CYCLE_PAGINATION_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/"
     "202608210001_add_automation_cycle_pagination_index.py"
+)
+STRATEGY_LIFECYCLE_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202608190003_add_strategy_lifecycle.py"
+)
+PAPER_ORDER_RECOVERY_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202608210002_add_paper_order_recovery_events.py"
 )
 
 
@@ -220,3 +232,34 @@ class PersistenceSchemaTests(unittest.TestCase):
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, migration)
+
+    def test_worker_release_evidence_sources_match_migrated_columns(self) -> None:
+        migrations = "\n".join(
+            path.read_text()
+            for path in (
+                ALEMBIC_MIGRATION,
+                PAPER_ORDER_MIGRATION,
+                DURABLE_PORTFOLIO_SYNC_MIGRATION,
+                STRATEGY_LIFECYCLE_MIGRATION,
+                RISK_LIMIT_OVERRIDES_MIGRATION,
+                PAPER_ORDER_RECOVERY_MIGRATION,
+            )
+        )
+        for expected in (
+            '"connected_financial_accounts"',
+            '"portfolio_snapshots"',
+            '"strategy_policy_versions"',
+            '"strategy_policy_events"',
+            '"risk_policy_versions"',
+            '"risk_limit_overrides"',
+            '"backtest_runs"',
+            '"paper_order_recovery_events"',
+            '"paper_orders"',
+            '"worker_jobs"',
+            '"retention_policies"',
+            '"created_at"',
+            '"updated_at"',
+            '"reconciled_at"',
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migrations)

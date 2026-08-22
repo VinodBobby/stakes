@@ -564,6 +564,13 @@ def _transition_id(
     return f"pilot-transition-{digest}"
 
 
+def _expiry_idempotency_key(expires_at: datetime) -> str:
+    normalized = expires_at
+    if normalized.tzinfo is None:
+        normalized = normalized.replace(tzinfo=UTC)
+    return f"expiry:{normalized.astimezone(UTC).isoformat().replace('+00:00', 'Z')}"
+
+
 def _row(enrollment: PilotEnrollmentResponse) -> dict[str, object]:
     payload = enrollment.model_dump(mode="json")
     return {
@@ -1071,7 +1078,7 @@ def expire_pilot_enrollment(
     if enrollment is None:
         raise _not_found(enrollment_id)
     current_time = now or _now()
-    expiry_key = f"expiry:{enrollment.expires_at.isoformat()}"
+    expiry_key = _expiry_idempotency_key(enrollment.expires_at)
     if (
         enrollment.status == "expired"
         and enrollment.last_transition == "expired"
