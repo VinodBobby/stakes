@@ -10,6 +10,8 @@ import {
 } from "react";
 import type {
   AuditEvent as ApiAuditEvent,
+  AuditEventAction,
+  AuditEventObjectType,
   AutomationCycle,
   BacktestResult,
   BrokerCapability,
@@ -471,63 +473,8 @@ type AuditEvent = {
   platformAccountId: string;
   actorType: "user" | "system" | "provider";
   actorId: string;
-  action:
-    | "strategy.created"
-    | "strategy.validation_completed"
-    | "strategy.lifecycle_changed"
-    | "strategy.policy_revised"
-    | "decision.evaluated"
-    | "backtest.completed"
-    | "confidence.changed"
-    | "paper_order.approved"
-    | "order_preview.created"
-    | "paper_order.submitted"
-    | "paper_order.reconciled"
-    | "paper_order.recovery_retried"
-    | "paper_order.recovery_confirmed"
-    | "paper_order.recovery_cancelled"
-    | "paper_order.recovery_resolved"
-    | "paper_order.cancelled"
-    | "paper_order.replaced"
-    | "execution.emergency_stop_armed"
-    | "execution.emergency_stop_released"
-    | "alpaca.request_recorded"
-    | "broker_fallback.used"
-    | "prediction_market.position_sync_blocked"
-    | "prediction_market.real_cancel_blocked"
-    | "prediction_market.real_preview_blocked"
-    | "prediction_market.real_reconciliation_blocked"
-    | "prediction_market.real_submit_blocked"
-    | "prediction_market.resolution_sync_blocked"
-    | "prediction_market.risk_evaluated"
-    | "prediction_market.simulated_preview_created"
-    | "prediction_market.watchlist_item_added"
-    | "prediction_market.watchlist_item_removed"
-    | "prediction_market.watchlist_research_updated"
-    | "risk.override_created"
-    | "release.gate_signed_off";
-  objectType:
-    | "strategy"
-    | "validation"
-    | "decision"
-    | "backtest"
-    | "confidence"
-    | "order_preview"
-    | "paper_order"
-    | "execution_control"
-    | "alpaca_request"
-    | "broker_fallback_policy"
-    | "prediction_market_position_sync"
-    | "prediction_market_order_cancel"
-    | "prediction_market_order_preview"
-    | "prediction_market_order_reconciliation"
-    | "prediction_market_order_submit"
-    | "prediction_market_simulated_order_preview"
-    | "prediction_market_resolution_sync"
-    | "prediction_market_risk_evaluation"
-    | "prediction_market_watchlist_item"
-    | "risk_override"
-    | "release_gate";
+  action: AuditEventAction;
+  objectType: AuditEventObjectType;
   objectId: string;
   outcome: "succeeded" | "blocked" | "failed";
   reasonCodes: string[];
