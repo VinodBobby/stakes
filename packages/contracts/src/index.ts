@@ -3142,6 +3142,16 @@ export type ReleaseGateReadinessResponse = z.infer<
   typeof ReleaseGateReadinessResponseSchema
 >;
 
+export const PilotEnrollmentAccountLimitSchema = z.object({
+  connectedFinancialAccountId: z.string().min(1),
+  maxCapitalUsd: z.number().finite().nonnegative(),
+  maxStrategyAllocationPct: z.number().finite().min(0).max(10),
+  maxDrawdownPct: z.number().finite().min(0).max(30),
+});
+export type PilotEnrollmentAccountLimit = z.infer<
+  typeof PilotEnrollmentAccountLimitSchema
+>;
+
 export const ReleaseGateSignoffRequestSchema = z.object({
   confirmed: z.literal(true),
   reason: z.string().trim().min(1).max(500),
@@ -3171,6 +3181,8 @@ export const PilotEnrollmentSchema = z.object({
   capitalLimitUsd: z.number().finite().positive(),
   maxStrategyAllocationPct: z.number().finite().min(0).max(10),
   maxDrawdownPct: z.number().finite().min(0).max(30),
+  accountLimits: z.array(PilotEnrollmentAccountLimitSchema).default([]),
+  releaseGateEvidence: ReleaseGateReadinessResponseSchema.nullable().default(null),
   approvalFingerprint: z.string().length(64),
   activatedBy: z.string().min(1),
   status: PilotEnrollmentStatusSchema,

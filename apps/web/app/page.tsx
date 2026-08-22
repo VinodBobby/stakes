@@ -3019,6 +3019,8 @@ export default function Home() {
   >([]);
   const [accountPilotEnrollmentsState, setAccountPilotEnrollmentsState] =
     useState<PilotEnrollment[]>([]);
+  const [accountPilotEnrollmentError, setAccountPilotEnrollmentError] =
+    useState("");
   const [accountExecutionControlsState, setAccountExecutionControlsState] =
     useState<ExecutionControls | null>(null);
   const [isAccountDataLoading, setIsAccountDataLoading] = useState(true);
@@ -3105,6 +3107,16 @@ export default function Home() {
       const releaseGateRequest = stakesApi
         .releaseGates(accountId, token)
         .catch(() => null);
+      const pilotEnrollmentRequest = stakesApi
+        .pilotEnrollments(accountId, token)
+        .then((rows) => ({ rows, error: "" }))
+        .catch((error) => ({
+          rows: [] as PilotEnrollment[],
+          error:
+            error instanceof Error
+              ? error.message
+              : "Pilot enrollment state is unavailable.",
+        }));
       const [
         account,
         users,
@@ -3139,7 +3151,7 @@ export default function Home() {
         retentionPolicy,
         paperOrderRows,
         auditRows,
-        pilotEnrollmentRows,
+        pilotEnrollmentResult,
         executionControls,
         performanceAttribution,
         releaseGateReadiness,
@@ -3181,9 +3193,7 @@ export default function Home() {
         stakesApi.retentionPolicy(accountId, token),
         stakesApi.paperOrders(accountId, token),
         stakesApi.auditEvents(accountId, token),
-        stakesApi.pilotEnrollments(accountId, token).catch(
-          () => [] as PilotEnrollment[],
-        ),
+        pilotEnrollmentRequest,
         executionControlsRequest,
         performanceAttributionRequest,
         releaseGateRequest,
@@ -3258,7 +3268,8 @@ export default function Home() {
       setAccountSupportedStrategySymbolsState(supportedStrategySymbols);
       setAccountRetentionPolicyState(retentionPolicy);
       setAccountAuditEventsState(auditRows.map(auditEventFromApi));
-      setAccountPilotEnrollmentsState(pilotEnrollmentRows);
+      setAccountPilotEnrollmentsState(pilotEnrollmentResult.rows);
+      setAccountPilotEnrollmentError(pilotEnrollmentResult.error);
       setAccountExecutionControlsState(executionControls);
       setAccountPerformanceAttributionState(performanceAttribution);
       setAccountReleaseGateState(releaseGateReadiness);
@@ -3272,6 +3283,7 @@ export default function Home() {
       setActiveAccountState(null);
       setAccountUsers([]);
       setAccountConnectedAccountsState([]);
+      setAccountPilotEnrollmentError("");
       setPredictionMarketIntegrationSetups(defaultPredictionMarketIntegrationSetups);
       setPredictionMarketSearchState(null);
       setPredictionMarketCredentialReadinessState(null);
@@ -5129,6 +5141,7 @@ export default function Home() {
                   auditEvents={accountAuditEvents}
                   connectedAccounts={accountConnectedAccounts}
                   pilotEnrollments={accountPilotEnrollments}
+                  pilotEnrollmentError={accountPilotEnrollmentError}
                   jobs={accountJobs}
                   providerRequests={accountProviderRequests}
                   retentionPolicy={accountRetentionPolicyState}
@@ -20559,6 +20572,7 @@ function OperationsManagementScreen({
   auditEvents,
   connectedAccounts,
   pilotEnrollments,
+  pilotEnrollmentError,
   jobs,
   onNavigate,
   onReleaseGateSignoff,
@@ -20575,6 +20589,7 @@ function OperationsManagementScreen({
   auditEvents: AuditEvent[];
   connectedAccounts: ConnectedAccount[];
   pilotEnrollments: PilotEnrollment[];
+  pilotEnrollmentError: string;
   jobs: Job[];
   onNavigate: (screen: ScreenId) => void;
   onReleaseGateSignoff: (reason: string) => Promise<void>;
@@ -20991,7 +21006,11 @@ function OperationsManagementScreen({
             {pilotEnrollments.length} enrollment{pilotEnrollments.length === 1 ? "" : "s"}
           </span>
         </div>
-        {pilotEnrollments.length > 0 ? (
+        {pilotEnrollmentError ? (
+          <p className="body-copy" role="alert">
+            Pilot enrollment state unavailable: {pilotEnrollmentError}
+          </p>
+        ) : pilotEnrollments.length > 0 ? (
           <div className="table compact">
             <div className="table-row table-head">
               <span>Status</span>

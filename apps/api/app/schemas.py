@@ -2875,6 +2875,21 @@ class ReleaseGateReadinessResponse(BaseModel):
     warnings: list[str]
 
 
+class PilotEnrollmentAccountLimitResponse(BaseModel):
+    connected_financial_account_id: str
+    max_capital_usd: float = Field(ge=0, allow_inf_nan=False)
+    max_strategy_allocation_pct: float = Field(
+        ge=0,
+        le=10,
+        allow_inf_nan=False,
+    )
+    max_drawdown_pct: float = Field(
+        ge=0,
+        le=30,
+        allow_inf_nan=False,
+    )
+
+
 class ReleaseGateSignoffRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -2907,6 +2922,10 @@ class PilotEnrollmentResponse(BaseModel):
         le=30,
         allow_inf_nan=False,
     )
+    account_limits: list[PilotEnrollmentAccountLimitResponse] = Field(
+        default_factory=list
+    )
+    release_gate_evidence: ReleaseGateReadinessResponse | None = None
     approval_fingerprint: str = Field(min_length=64, max_length=64)
     activated_by: str = Field(min_length=1)
     status: PilotEnrollmentStatus
