@@ -36,6 +36,10 @@ ROLLBACK_CONFIRM=ROLLBACK IMAGE_TAG=<old-sha> IMAGE_PREFIX=<registry> \
   infra/scripts/rollback.sh <postgres-backup.dump> <redis-backup.rdb>
 ```
 
+Rollback accepts only a matching pair named
+`stakes_YYYYMMDDTHHMMSSZ.dump` and `stakes_YYYYMMDDTHHMMSSZ.rdb`. The UTC
+timestamp must be identical in both names.
+
 Redis restoration covers queued Streams, pending deliveries, legacy lists, and
 processing lists. Never start an older worker against a migrated database or a
 Redis instance that was not restored from the matching pre-migration snapshot.

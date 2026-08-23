@@ -920,6 +920,15 @@ def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
     if not isinstance(stored_event_payload, dict):
         raise ValueError("Stored automation outbox payload must be an object")
     event_payload = dict(stored_event_payload)
+    cycle_id = event_payload.get("automation_cycle_id")
+    if not isinstance(cycle_id, str) or not cycle_id.strip():
+        raise ValueError(
+            "Stored automation outbox automation_cycle_id must be a non-empty string"
+        )
+    if event_payload.get("environment") != "paper":
+        raise ValueError(
+            "Stored automation outbox environment must be paper"
+        )
     queue_name = _automation_queue_name(event_payload.get("queue_name"))
     if "job_payload" in event_payload:
         stored_job_payload = event_payload["job_payload"]
@@ -973,7 +982,7 @@ def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
         raise ValueError("Stored automation outbox job must be paper_execution")
     _validate_stored_job_identity(event_payload, row, parsed_job)
     return AutomationTick(
-        cycle_id=str(event_payload["automation_cycle_id"]),
+        cycle_id=cycle_id,
         event_id=str(row["id"]),
         queue_name=queue_name,
         job_payload=job_payload,

@@ -32,6 +32,23 @@ if [[ ! -f "${redis_backup_file}" ]]; then
   exit 1
 fi
 
+backup_name="$(basename "${backup_file}")"
+redis_backup_name="$(basename "${redis_backup_file}")"
+if [[ ! "${backup_name}" =~ ^stakes_([0-9]{8}T[0-9]{6}Z)\.dump$ ]]; then
+  echo "Postgres backup filename must match stakes_YYYYMMDDTHHMMSSZ.dump" >&2
+  exit 1
+fi
+postgres_backup_stamp="${BASH_REMATCH[1]}"
+if [[ ! "${redis_backup_name}" =~ ^stakes_([0-9]{8}T[0-9]{6}Z)\.rdb$ ]]; then
+  echo "Redis backup filename must match stakes_YYYYMMDDTHHMMSSZ.rdb" >&2
+  exit 1
+fi
+redis_backup_stamp="${BASH_REMATCH[1]}"
+if [[ "${postgres_backup_stamp}" != "${redis_backup_stamp}" ]]; then
+  echo "Postgres and Redis backup timestamps must match" >&2
+  exit 1
+fi
+
 export API_IMAGE="${IMAGE_PREFIX}/api:${IMAGE_TAG}"
 export WORKER_IMAGE="${IMAGE_PREFIX}/worker:${IMAGE_TAG}"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-stakes}"

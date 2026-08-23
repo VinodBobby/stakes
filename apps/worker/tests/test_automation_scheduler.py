@@ -280,6 +280,30 @@ class AutomationSchedulerTests(unittest.TestCase):
                     "payload": {"automation_cycle_id": "cycle-bad"},
                 },
                 {
+                    "id": "bad-cycle-type-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {**tick.event_payload, "automation_cycle_id": 7},
+                },
+                {
+                    "id": "bad-cycle-empty-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {**tick.event_payload, "automation_cycle_id": "  "},
+                },
+                {
+                    "id": "bad-live-environment-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {**tick.event_payload, "environment": "live"},
+                },
+                {
                     "id": "bad-nested-event",
                     "platform_account_id": tick.platform_account_id,
                     "supabase_user_id": tick.supabase_user_id,
@@ -374,7 +398,7 @@ class AutomationSchedulerTests(unittest.TestCase):
         ticks = repository.list_unpublished_ticks()
 
         self.assertEqual([item.event_id for item in ticks], [tick.event_id])
-        self.assertEqual(len(connection.cursor_instance.executed), 10)
+        self.assertEqual(len(connection.cursor_instance.executed), 13)
         for query, _params in connection.cursor_instance.executed[1:]:
             self.assertIn("quarantined", query)
 
