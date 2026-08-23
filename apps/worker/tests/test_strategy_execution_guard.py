@@ -141,7 +141,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 _envelope()
             )
 
-        self.assertEqual(len(connection.cursor_instance.queries), 6)
+        self.assertEqual(len(connection.cursor_instance.queries), 7)
 
     def test_blocks_when_paper_order_recovery_is_unresolved(self) -> None:
         connection = FakeConnection(
@@ -237,7 +237,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     _envelope()
                 )
 
-        self.assertEqual(len(connection.cursor_instance.queries), 3)
+        self.assertEqual(len(connection.cursor_instance.queries), 5)
 
     def test_hard_caps_strategy_allocation_at_ten_percent(self) -> None:
         connection = FakeConnection(
@@ -277,7 +277,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     _envelope()
                 )
 
-        self.assertEqual(len(connection.cursor_instance.queries), 3)
+        self.assertEqual(len(connection.cursor_instance.queries), 5)
 
     def test_blocks_when_live_portfolio_allocation_exceeds_hard_cap(self) -> None:
         connection = FakeConnection(
@@ -967,6 +967,8 @@ class FakeCursor:
 
     def fetchone(self) -> tuple[object, ...] | None:
         query = self.queries[-1][0] if self.queries else ""
+        if "from platform_accounts" in query:
+            return ("inactive",)
         if "jsonb_agg" in query:
             if self.rows and isinstance(self.rows[0][0], list):
                 return self.rows.pop(0)
@@ -976,4 +978,8 @@ class FakeCursor:
         row = self.rows.pop(0) if self.rows else None
         if row and isinstance(row[0], dict) and "holdings" in row[0]:
             self.latest_snapshot = row[0]
+            row[0].setdefault(
+                "broker_capabilities",
+                ["order_submit", "paper_trading"],
+            )
         return row

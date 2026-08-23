@@ -12,6 +12,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 from stakes_execution_policy import (
     ExecutionPolicyContext,
+    ExecutionPolicyDecision,
     evaluate_execution_policy,
 )
 
@@ -35,6 +36,15 @@ REQUIRED_RELEASE_GATE_CHECK_IDS = frozenset(
 
 class StrategyExecutionBlockedError(RuntimeError):
     """Raised when a queued execution no longer meets safety controls."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        policy_decision: ExecutionPolicyDecision | None = None,
+    ) -> None:
+        self.policy_decision = policy_decision
+        super().__init__(message)
 
 
 class StrategyExecutionGuard(Protocol):
@@ -126,43 +136,46 @@ class PostgresStrategyExecutionGuard:
                     strategy_version_id,
                     policy_version,
                 )
-                risk_context = _ensure_current_risk_limits(
+                kill_switch = _read_kill_switch_state(
                     cursor,
                     envelope.platform_account_id,
-                    strategy_id,
-                    connected_financial_account_id,
-                    policy,
-                    deployment_config,
                 )
-                risk_snapshot = risk_context["snapshot"]
-                if not isinstance(risk_snapshot, Mapping):
-                    raise StrategyExecutionBlockedError(
-                        "PORTFOLIO_RISK_CONTEXT_INVALID"
+                risk_failure_code: str | None = None
+                try:
+                    risk_context = _ensure_current_risk_limits(
+                        cursor,
+                        envelope.platform_account_id,
+                        strategy_id,
+                        connected_financial_account_id,
+                        policy,
+                        deployment_config,
                     )
-                available_capabilities = risk_snapshot.get("broker_capabilities")
-                if not isinstance(available_capabilities, list):
-                    available_capabilities = None
+                    risk_snapshot = risk_context.get("snapshot")
+                except StrategyExecutionBlockedError as error:
+                    risk_failure_code = str(error)
+                    risk_snapshot = _latest_risk_snapshot(
+                        cursor,
+                        envelope,
+                        connected_financial_account_id,
+                    )
+                if not isinstance(risk_snapshot, Mapping):
+                    risk_snapshot = {}
+                available_capabilities = _capabilities(
+                    risk_snapshot.get("broker_capabilities")
+                )
                 execution_mode = envelope.payload.get("mode")
                 policy_decision = evaluate_execution_policy(
                     ExecutionPolicyContext(
                         action="scheduled_execution",
                         platform_account_id=envelope.platform_account_id,
-                        # RedisQueueConsumer verifies the authoritative kill switch
-                        # immediately before this guard runs.
-                        kill_switch="inactive",
+                        kill_switch=kill_switch,
                         lifecycle=(
                             policy.get("lifecycle", "approved")
                             if isinstance(policy, Mapping)
                             else "approved"
                         ),
-                        available_capabilities=(
-                            tuple(available_capabilities)
-                            if available_capabilities is not None
-                            else None
-                        ),
-                        # Provider capability enforcement happens again in the
-                        # execution engine with the persisted portfolio snapshot.
-                        required_capabilities=(),
+                        available_capabilities=available_capabilities,
+                        required_capabilities=("order_submit", "paper_trading"),
                         freshness_status=risk_snapshot.get("freshness_status"),
                         reconciliation_status=risk_snapshot.get(
                             "reconciliation_status"
@@ -175,15 +188,70 @@ class PostgresStrategyExecutionGuard:
                             if isinstance(execution_mode, str)
                             else None
                         ),
-                        risk_allowed=True,
+                        risk_allowed=risk_failure_code is None,
+                        risk_reason_codes=(
+                            (risk_failure_code,)
+                            if risk_failure_code is not None
+                            else ()
+                        ),
                         require_execution_mode=True,
                         freshness_reason_code="PORTFOLIO_RISK_DATA_NOT_ELIGIBLE",
                     )
                 )
                 if not policy_decision.allowed:
                     raise StrategyExecutionBlockedError(
-                        policy_decision.reason_code
+                        risk_failure_code or policy_decision.reason_code,
+                        policy_decision=policy_decision,
                     )
+
+
+def _capabilities(value: object) -> tuple[str, ...] | None:
+    if not isinstance(value, list | tuple) or any(
+        not isinstance(capability, str) or not capability
+        for capability in value
+    ):
+        return None
+    return tuple(value)
+
+
+def _read_kill_switch_state(
+    cursor: _Cursor,
+    platform_account_id: str,
+) -> str | None:
+    cursor.execute(
+        """
+        select kill_switch
+        from platform_accounts
+        where id = %s
+        limit 1
+        """,
+        (platform_account_id,),
+    )
+    row = cursor.fetchone()
+    return row[0] if row is not None and isinstance(row[0], str) else None
+
+
+def _latest_risk_snapshot(
+    cursor: _Cursor,
+    envelope: WorkerJobEnvelope,
+    connected_financial_account_id: object,
+) -> Mapping[str, object] | None:
+    cursor.execute(
+        """
+        select snapshot_payload
+        from portfolio_snapshots
+        where platform_account_id = %s
+          and connected_financial_account_id = %s
+        order by sync_started_at desc nulls last, as_of desc, id
+        limit 1
+        """,
+        (
+            envelope.platform_account_id,
+            connected_financial_account_id,
+        ),
+    )
+    row = cursor.fetchone()
+    return row[0] if row is not None and isinstance(row[0], Mapping) else None
 
 
 def _load_current_strategy_policy(

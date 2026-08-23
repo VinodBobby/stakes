@@ -624,20 +624,11 @@ def _validate_manual_risk(
         connected_financial_account_id,
     )
     policy = get_risk_policy(platform_account_id)
-    if (
+    freshness_blocked = (
         snapshot.freshness_status != "fresh"
         or snapshot.reconciliation_status != "reconciled"
         or snapshot.sync_status != "succeeded"
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "PORTFOLIO_NOT_READY_FOR_MANUAL_ACTION",
-                "reason_codes": [
-                    "PORTFOLIO_STALE_OR_UNRECONCILED"
-                ],
-            },
-        )
+    )
     account_safety_warnings = [
         warning
         for warning in snapshot.warnings
@@ -648,15 +639,6 @@ def _validate_manual_risk(
             "ALPACA_ACCOUNT_BLOCKED",
         }
     ]
-    if account_safety_warnings:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "PAPER_ACCOUNT_NOT_READY_FOR_MANUAL_ACTION",
-                "reason_codes": account_safety_warnings,
-            },
-        )
-
     symbol = normalize_alpaca_symbol(request.symbol)
     validate_tradable_alpaca_asset(symbol)
     position_value = next(
@@ -687,14 +669,19 @@ def _validate_manual_risk(
         order.notional for order in symbol_pending_orders if order.side == "buy"
     )
     available_position = max(0, position_value - pending_sell_notional_for_symbol)
+    risk_reason_codes: list[str] = []
+    legacy_failure_code: str | None = None
+    legacy_reason_codes: list[str] | None = None
+    if freshness_blocked:
+        legacy_failure_code = "PORTFOLIO_NOT_READY_FOR_MANUAL_ACTION"
+        legacy_reason_codes = ["PORTFOLIO_STALE_OR_UNRECONCILED"]
+    elif account_safety_warnings:
+        legacy_failure_code = "PAPER_ACCOUNT_NOT_READY_FOR_MANUAL_ACTION"
+        legacy_reason_codes = account_safety_warnings
     if request.side == "sell" and request.notional > available_position:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "MANUAL_SELL_EXCEEDS_POSITION",
-                "reason_codes": ["NO_SHORTING", "POSITION_VALUE_INSUFFICIENT"],
-            },
-        )
+        legacy_failure_code = "MANUAL_SELL_EXCEEDS_POSITION"
+        legacy_reason_codes = ["NO_SHORTING", "POSITION_VALUE_INSUFFICIENT"]
+        risk_reason_codes.extend(legacy_reason_codes)
     if request.side == "buy":
         available_cash = snapshot.cash_balance - pending_buy_notional - (
             snapshot.total_equity * policy.cash_buffer_pct / 100
@@ -707,21 +694,13 @@ def _validate_manual_risk(
         )
         max_position = snapshot.total_equity * policy.max_single_position_pct / 100
         if request.notional > available_cash:
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "code": "MANUAL_BUY_EXCEEDS_CASH_BUFFER",
-                    "reason_codes": ["CASH_BUFFER_LIMIT"],
-                },
-            )
+            legacy_failure_code = "MANUAL_BUY_EXCEEDS_CASH_BUFFER"
+            legacy_reason_codes = ["CASH_BUFFER_LIMIT"]
+            risk_reason_codes.extend(legacy_reason_codes)
         if projected_position > max_position:
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "code": "MANUAL_BUY_EXCEEDS_POSITION_LIMIT",
-                    "reason_codes": ["MAX_SINGLE_POSITION_LIMIT"],
-                },
-            )
+            legacy_failure_code = "MANUAL_BUY_EXCEEDS_POSITION_LIMIT"
+            legacy_reason_codes = ["MAX_SINGLE_POSITION_LIMIT"]
+            risk_reason_codes.extend(legacy_reason_codes)
     policy_decision = evaluate_execution_policy(
         ExecutionPolicyContext(
             action="manual_order",
@@ -732,9 +711,10 @@ def _validate_manual_risk(
             freshness_status=snapshot.freshness_status,
             reconciliation_status=snapshot.reconciliation_status,
             sync_status=snapshot.sync_status,
-            permission_granted=True,
+            permission_granted=not account_safety_warnings,
             environment="paper",
-            risk_allowed=True,
+            risk_allowed=not risk_reason_codes,
+            risk_reason_codes=tuple(risk_reason_codes),
             audit_context={
                 "connected_financial_account_id": connected_financial_account_id,
                 "symbol": symbol,
@@ -743,12 +723,42 @@ def _validate_manual_risk(
         )
     )
     if not policy_decision.allowed:
+        try:
+            record_audit_event(
+                platform_account_id=platform_account_id,
+                action="paper_order.submitted",
+                object_type="paper_order",
+                object_id=f"manual-action-{request.idempotency_key}",
+                outcome="blocked",
+                reason_codes=list(policy_decision.reason_codes),
+                evidence_fingerprint=policy_decision.audit_evidence_fingerprint,
+                policy_version=policy_decision.policy_version,
+                policy_evaluated_inputs=policy_decision.evaluated_inputs,
+                policy_audit_evidence=policy_decision.audit_evidence,
+            )
+        except Exception:
+            pass
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
+            status_code=(
+                422
+                if legacy_failure_code
+                in {
+                    "MANUAL_SELL_EXCEEDS_POSITION",
+                    "MANUAL_BUY_EXCEEDS_CASH_BUFFER",
+                    "MANUAL_BUY_EXCEEDS_POSITION_LIMIT",
+                }
+                else status.HTTP_409_CONFLICT
+            ),
             detail={
-                "code": policy_decision.reason_code,
-                "reason_codes": list(policy_decision.reason_codes),
+                "code": legacy_failure_code or policy_decision.reason_code,
+                "reason_codes": (
+                    legacy_reason_codes or list(policy_decision.reason_codes)
+                ),
                 "policy_version": policy_decision.policy_version,
+                "evaluated_inputs": dict(policy_decision.evaluated_inputs),
+                "audit_evidence": [
+                    dict(item) for item in policy_decision.audit_evidence
+                ],
                 "audit_evidence_fingerprint": (
                     policy_decision.audit_evidence_fingerprint
                 ),

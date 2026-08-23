@@ -14,10 +14,49 @@ from app.jobs import (
     WorkerJobPayloadError,
     parse_worker_job,
     supported_queue_names,
+    worker_job_failure_details,
+)
+from app.strategy_execution_guard import StrategyExecutionBlockedError
+from stakes_execution_policy import (
+    ExecutionPolicyContext,
+    evaluate_execution_policy,
 )
 
 
 class JobContextTests(unittest.TestCase):
+    def test_policy_evidence_is_retained_on_guard_failures(self) -> None:
+        decision = evaluate_execution_policy(
+            ExecutionPolicyContext(
+                action="scheduled_execution",
+                platform_account_id="platform-account-id",
+                kill_switch="inactive",
+                lifecycle="approved",
+                available_capabilities=("order_submit", "paper_trading"),
+                required_capabilities=("order_submit", "paper_trading"),
+                freshness_status="stale",
+                reconciliation_status="reconciled",
+                sync_status="succeeded",
+                permission_granted=True,
+                environment="paper",
+                execution_mode="automatic",
+                risk_allowed=False,
+                risk_reason_codes=("PORTFOLIO_RISK_DATA_NOT_ELIGIBLE",),
+            )
+        )
+        details = worker_job_failure_details(
+            StrategyExecutionBlockedError(
+                "PORTFOLIO_RISK_DATA_NOT_ELIGIBLE",
+                policy_decision=decision,
+            ),
+            retry_scheduled=False,
+        )
+
+        self.assertEqual(
+            details["execution_policy"]["reason_code"],
+            "PORTFOLIO_STALE_OR_UNRECONCILED",
+        )
+        self.assertTrue(details["execution_policy"]["audit_evidence"])
+
     def test_supported_queue_names_are_stable(self) -> None:
         self.assertEqual(
             supported_queue_names(),

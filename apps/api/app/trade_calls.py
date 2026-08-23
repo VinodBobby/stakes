@@ -20,7 +20,11 @@ from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
 from app.decisions import SingleStockDecisionSignal, build_single_stock_decision
 from app.operations import get_risk_policy
-from app.order_previews import build_paper_order_preview
+from app.order_previews import (
+    build_paper_order_preview,
+    evaluate_order_preview_precondition_policy,
+    record_order_preview_policy_audit,
+)
 from app.portfolio import get_current_portfolio
 from app.schemas import (
     CreateTradeCallRequest,
@@ -584,6 +588,21 @@ def create_trade_call_paper_preview(
 ) -> PaperOrderPreviewResponse:
     trade_call = get_trade_call(platform_account_id, run_id, store=store)
     if not _paper_preview_allowed(trade_call):
+        decision = evaluate_order_preview_precondition_policy(
+            platform_account_id,
+            connected_financial_account_id=connected_financial_account_id,
+            reason_code="VERIFIED_ACTIONABLE_CALL_REQUIRED",
+        )
+        record_order_preview_policy_audit(
+            platform_account_id=platform_account_id,
+            object_id=f"{run_id}:order-preview-blocked",
+            decision=decision,
+            reason_codes=[
+                "VERIFIED_ACTIONABLE_CALL_REQUIRED",
+                *decision.reason_codes,
+            ],
+            store=audit_store,
+        )
         raise HTTPException(status_code=422, detail="VERIFIED_ACTIONABLE_CALL_REQUIRED")
 
     try:
@@ -592,6 +611,23 @@ def create_trade_call_paper_preview(
             f"strat-{trade_call.ticker.lower()}-cash",
         )
     except HTTPException as exc:
+        reason_code = (
+            exc.detail
+            if isinstance(exc.detail, str)
+            else str(exc.detail.get("code", "TRADE_CALL_STRATEGY_POLICY_REQUIRED"))
+        )
+        decision = evaluate_order_preview_precondition_policy(
+            platform_account_id,
+            connected_financial_account_id=connected_financial_account_id,
+            reason_code=reason_code,
+        )
+        record_order_preview_policy_audit(
+            platform_account_id=platform_account_id,
+            object_id=f"{run_id}:order-preview-blocked",
+            decision=decision,
+            reason_codes=[reason_code, *decision.reason_codes],
+            store=audit_store,
+        )
         if exc.status_code == 404:
             raise HTTPException(
                 status_code=422,
@@ -776,6 +812,14 @@ def _record_trade_call_preview_audit_event(
             f"TRADE_CALL_{trade_call.final_call}",
             *preview.rejection_reasons,
         ],
+        evidence_fingerprint=preview.policy_evidence_fingerprint,
+        policy_version=preview.policy_version,
+        policy_evaluated_inputs=preview.policy_evaluated_inputs,
+        policy_audit_evidence=(
+            tuple(preview.policy_audit_evidence)
+            if preview.policy_audit_evidence is not None
+            else None
+        ),
         occurred_at=preview.created_at,
         store=audit_store,
     )

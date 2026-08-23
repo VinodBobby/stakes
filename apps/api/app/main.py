@@ -15,7 +15,7 @@ from app.alpaca import (
     StaticAlpacaPortfolioGateway,
     default_alpaca_portfolio_gateway,
 )
-from app.audit_events import list_audit_events
+from app.audit_events import list_audit_events, record_audit_event
 from app.auth import require_authenticated_request
 from app.backtests import (
     get_backtest_equity_curve,
@@ -77,7 +77,11 @@ from app.operations import (
 from app.operations import (
     update_supported_strategy_symbols as persist_supported_strategy_symbols,
 )
-from app.order_previews import sample_paper_order_preview
+from app.order_previews import (
+    evaluate_order_preview_precondition_policy,
+    record_order_preview_policy_audit,
+    sample_paper_order_preview,
+)
 from app.paper_orders import (
     cancel_paper_order_recovery,
     confirm_paper_order_recovery,
@@ -1992,11 +1996,48 @@ def strategy_order_preview(
     strategy_id: str,
     connected_financial_account_id: str | None = Query(default=None),
 ) -> PaperOrderPreviewResponse:
-    return sample_paper_order_preview(
-        platform_account_id,
-        strategy_id,
-        connected_financial_account_id,
+    try:
+        preview = sample_paper_order_preview(
+            platform_account_id,
+            strategy_id,
+            connected_financial_account_id,
+        )
+    except HTTPException as error:
+        reason_code = (
+            error.detail
+            if isinstance(error.detail, str)
+            else str(error.detail.get("code", "ORDER_PREVIEW_BLOCKED"))
+        )
+        decision = evaluate_order_preview_precondition_policy(
+            platform_account_id,
+            connected_financial_account_id=connected_financial_account_id,
+            reason_code=reason_code,
+        )
+        record_order_preview_policy_audit(
+            platform_account_id=platform_account_id,
+            object_id=f"order-preview:{strategy_id}:blocked",
+            decision=decision,
+            reason_codes=[reason_code, *decision.reason_codes],
+        )
+        raise
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="order_preview.created",
+        object_type="order_preview",
+        object_id=preview.preview_id,
+        outcome="succeeded" if preview.status == "approved" else "blocked",
+        reason_codes=preview.rejection_reasons,
+        evidence_fingerprint=preview.policy_evidence_fingerprint,
+        policy_version=preview.policy_version,
+        policy_evaluated_inputs=preview.policy_evaluated_inputs,
+        policy_audit_evidence=(
+            tuple(preview.policy_audit_evidence)
+            if preview.policy_audit_evidence is not None
+            else None
+        ),
+        occurred_at=preview.created_at,
     )
+    return preview
 
 
 @app.post(

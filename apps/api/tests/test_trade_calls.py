@@ -284,6 +284,11 @@ class TradeCallTests(unittest.TestCase):
             preview_response.json()["detail"],
             "TRADE_CALL_STRATEGY_POLICY_REQUIRED",
         )
+        preview_audits = list_audit_events(
+            PLATFORM_ACCOUNT_ID,
+            action="order_preview.created",
+        )
+        self.assertTrue(preview_audits[-1].policy_audit_evidence)
 
     def test_trade_call_paper_preview_endpoint_rejects_non_actionable_call(
         self,
@@ -306,6 +311,11 @@ class TradeCallTests(unittest.TestCase):
             preview_response.json()["detail"],
             "VERIFIED_ACTIONABLE_CALL_REQUIRED",
         )
+        preview_audits = list_audit_events(
+            PLATFORM_ACCOUNT_ID,
+            action="order_preview.created",
+        )
+        self.assertTrue(preview_audits[-1].policy_audit_evidence)
 
     def test_memory_store_round_trips_trade_call(self) -> None:
         store = MemoryTradeCallStore()

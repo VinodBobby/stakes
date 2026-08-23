@@ -6,9 +6,11 @@ from typing import Literal
 from fastapi import HTTPException
 from stakes_execution_policy import (
     ExecutionPolicyContext,
+    ExecutionPolicyDecision,
     evaluate_execution_policy,
 )
 
+from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
 from app.decisions import build_single_stock_decision
 from app.identity import get_platform_account
@@ -36,6 +38,77 @@ MIN_PREVIEW_CONFIDENCE_SCORE = 40
 def _timestamp() -> str:
     return datetime(2026, 5, 13, 15, 30, tzinfo=UTC).isoformat().replace(
         "+00:00", "Z"
+    )
+
+
+def evaluate_order_preview_precondition_policy(
+    platform_account_id: str,
+    *,
+    connected_financial_account_id: str | None,
+    reason_code: str,
+) -> ExecutionPolicyDecision:
+    """Build fail-closed policy evidence when preview setup is rejected."""
+
+    try:
+        account = get_platform_account(platform_account_id)
+    except Exception:
+        account = None
+    try:
+        portfolio = get_current_portfolio(
+            platform_account_id,
+            connected_financial_account_id,
+        )
+    except Exception:
+        portfolio = None
+    return evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="order_preview",
+            platform_account_id=platform_account_id,
+            kill_switch=getattr(account, "kill_switch", None),
+            lifecycle=None,
+            available_capabilities=(
+                tuple(portfolio.broker_capabilities)
+                if portfolio is not None
+                else None
+            ),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status=getattr(portfolio, "freshness_status", None),
+            reconciliation_status=getattr(
+                portfolio,
+                "reconciliation_status",
+                None,
+            ),
+            sync_status=getattr(portfolio, "sync_status", None),
+            permission_granted=True,
+            environment=getattr(portfolio, "provider_environment", None),
+            risk_allowed=False,
+            risk_reason_codes=(reason_code,),
+            require_strategy_lifecycle=True,
+            audit_context={"precondition_reason": reason_code},
+        )
+    )
+
+
+def record_order_preview_policy_audit(
+    *,
+    platform_account_id: str,
+    object_id: str,
+    decision: ExecutionPolicyDecision,
+    reason_codes: list[str],
+    store: AuditEventRepository | None = None,
+) -> None:
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="order_preview.created",
+        object_type="order_preview",
+        object_id=object_id,
+        outcome="blocked",
+        reason_codes=reason_codes,
+        evidence_fingerprint=decision.audit_evidence_fingerprint,
+        policy_version=decision.policy_version,
+        policy_evaluated_inputs=decision.evaluated_inputs,
+        policy_audit_evidence=decision.audit_evidence,
+        store=store,
     )
 
 
@@ -540,6 +613,12 @@ def build_paper_order_preview(
         ),
         gates=gates,
         rejection_reasons=rejection_reasons,
+        policy_version=policy_decision.policy_version,
+        policy_evaluated_inputs=dict(policy_decision.evaluated_inputs),
+        policy_audit_evidence=[
+            dict(item) for item in policy_decision.audit_evidence
+        ],
+        policy_evidence_fingerprint=policy_decision.audit_evidence_fingerprint,
         submitted=False,
         created_at=_timestamp(),
     )
