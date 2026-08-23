@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 from fastapi import Header, HTTPException, Request, status
 
+from app.account_context import clear_current_account_context
 from app.config import settings
 
 PUBLIC_PATHS = {
@@ -41,6 +42,7 @@ async def require_authenticated_request(
     request: Request,
     authorization: str | None = Header(default=None),
 ) -> AsyncIterator[AuthContext | None]:
+    clear_current_account_context()
     if request.method == "OPTIONS" or request.url.path in PUBLIC_PATHS:
         yield None
         return
@@ -52,6 +54,7 @@ async def require_authenticated_request(
     try:
         yield auth_context
     finally:
+        clear_current_account_context()
         _current_auth_context.reset(context_token)
 
 

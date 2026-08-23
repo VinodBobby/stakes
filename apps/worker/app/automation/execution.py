@@ -915,6 +915,9 @@ def _envelope_with_request_key(
         request_key=request_key,
         payload=envelope.payload,
         attempts=envelope.attempts,
+        environment=envelope.environment,
+        connected_financial_account_id=envelope.connected_financial_account_id,
+        correlation_id=envelope.correlation_id,
     )
 
 

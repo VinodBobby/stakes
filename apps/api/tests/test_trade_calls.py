@@ -1,12 +1,15 @@
 import unittest
 from unittest.mock import patch
 
+from app.account_context import clear_current_account_context
 from app.audit_events import (
     MemoryAuditEventStore,
     list_audit_events,
     reset_audit_event_store,
 )
+from app.auth import AuthContext
 from app.config import settings
+from app.identity import resolve_account_context
 from app.main import app
 from app.schemas import CreateTradeCallRequest
 from app.trade_calls import (
@@ -19,6 +22,7 @@ from app.trade_calls import (
     get_trade_call,
     list_trade_calls,
 )
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 PLATFORM_ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
@@ -26,7 +30,23 @@ PLATFORM_ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
 
 class TradeCallTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.original_auth_mode = settings.auth_mode
+        settings.auth_mode = "local"
         reset_audit_event_store()
+        with patch(
+            "app.identity.get_current_auth_context",
+            return_value=AuthContext(
+                user_id="usr-admin",
+                email="admin@stakes.example.com",
+                role="authenticated",
+                claims={"sub": "usr-admin"},
+            ),
+        ):
+            self.account_context = resolve_account_context(PLATFORM_ACCOUNT_ID)
+
+    def tearDown(self) -> None:
+        clear_current_account_context()
+        settings.auth_mode = self.original_auth_mode
 
     def test_builds_verified_buy_call(self) -> None:
         result = build_trade_call(
@@ -160,6 +180,7 @@ class TradeCallTests(unittest.TestCase):
             queued = create_trade_call_submission(
                 PLATFORM_ACCOUNT_ID,
                 CreateTradeCallRequest(ticker="nvda", minimum_rr=2.5),
+                account_context=self.account_context,
                 queue_producer=producer,
             )
 
@@ -174,10 +195,13 @@ class TradeCallTests(unittest.TestCase):
         self.assertEqual(envelope["job_name"], "strategy_validation")
         self.assertEqual(envelope["schema_version"], 1)
         self.assertEqual(envelope["platform_account_id"], PLATFORM_ACCOUNT_ID)
-        self.assertEqual(envelope["requested_by_user_id"], "stakes-api")
+        self.assertEqual(envelope["requested_by_user_id"], "usr-admin")
         self.assertEqual(envelope["request_key"], queued.request_key)
         self.assertEqual(envelope["trace_id"], queued.trace_id)
-        self.assertEqual(envelope["correlation_id"], queued.trace_id)
+        self.assertEqual(
+            envelope["correlation_id"],
+            self.account_context.correlation_id,
+        )
         self.assertEqual(
             envelope["request_key"],
             f"{PLATFORM_ACCOUNT_ID}:{queued.run_id}:verified_trade_call",
@@ -197,6 +221,17 @@ class TradeCallTests(unittest.TestCase):
                 "require_human_approval": True,
             },
         )
+
+    def test_trade_call_submission_requires_account_context(self) -> None:
+        clear_current_account_context()
+        with (
+            patch.object(settings, "trade_call_create_mode", "queued"),
+            self.assertRaisesRegex(HTTPException, "ACCOUNT_CONTEXT_REQUIRED"),
+        ):
+            create_trade_call_submission(
+                PLATFORM_ACCOUNT_ID,
+                CreateTradeCallRequest(ticker="nvda"),
+            )
 
     def test_trade_call_api_create_can_return_queued_state(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})

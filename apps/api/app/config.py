@@ -9,6 +9,7 @@ class Settings:
     def __init__(self) -> None:
         self.app_name = os.getenv("APP_NAME", "stakes-api")
         self.app_version = os.getenv("APP_VERSION", "0.2.0")
+        self.environment = os.getenv("STAKES_ENVIRONMENT", "local").lower()
         self.database_url = os.getenv(
             "DATABASE_URL", "postgresql://stakes:stakes@localhost:5432/stakes"
         )

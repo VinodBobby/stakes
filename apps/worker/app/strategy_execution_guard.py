@@ -1049,6 +1049,8 @@ def _ensure_current_risk_limits(
         or snapshot.get("sync_status") != "succeeded"
     ):
         raise StrategyExecutionBlockedError("PORTFOLIO_RISK_DATA_NOT_ELIGIBLE")
+    if snapshot.get("provider_environment") != "paper":
+        raise StrategyExecutionBlockedError("PAPER_PROVIDER_ENVIRONMENT_REQUIRED")
     cursor.execute(
         """
         select coalesce(

@@ -81,6 +81,93 @@ class JobContextTests(unittest.TestCase):
         self.assertEqual(envelope.schema_version, 1)
         self.assertEqual(envelope.effective_correlation_id, "correlation-id")
 
+    def test_worker_envelope_exposes_validated_account_context(self) -> None:
+        envelope = parse_worker_job(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "id": "job-1",
+                    "job_name": "paper_execution",
+                    "platform_account_id": "platform-account-id",
+                    "requested_by_user_id": "user-id",
+                    "trace_id": "trace-id",
+                    "correlation_id": "correlation-id",
+                    "environment": "paper",
+                    "connected_financial_account_id": "cfa-paper-lab",
+                }
+            )
+        )
+
+        context = envelope.account_context
+        self.assertEqual(context.job_id, "job-1")
+        self.assertEqual(context.platform_account_id, "platform-account-id")
+        self.assertEqual(context.environment, "paper")
+        self.assertEqual(context.connected_financial_account_id, "cfa-paper-lab")
+        self.assertEqual(context.correlation_id, "correlation-id")
+        context.require_connected_financial_account("cfa-paper-lab")
+
+    def test_parse_worker_job_rejects_conflicting_context_identity(self) -> None:
+        with self.assertRaises(WorkerJobPayloadError) as error:
+            parse_worker_job(
+                json.dumps(
+                    {
+                        "id": "job-1",
+                        "job_name": "backtest",
+                        "platform_account_id": "account-one",
+                        "requested_by_user_id": "user-id",
+                        "trace_id": "trace-id",
+                        "context": {
+                            "platform_account_id": "account-two",
+                            "requested_by_user_id": "user-id",
+                            "trace_id": "trace-id",
+                        },
+                    }
+                )
+            )
+        self.assertIn("platform_account_id", str(error.exception))
+
+    def test_parse_worker_job_rejects_conflicting_payload_account_identity(
+        self,
+    ) -> None:
+        with self.assertRaises(WorkerJobPayloadError) as error:
+            parse_worker_job(
+                json.dumps(
+                    {
+                        "id": "job-1",
+                        "job_name": "backtest",
+                        "platform_account_id": "account-one",
+                        "requested_by_user_id": "user-id",
+                        "trace_id": "trace-id",
+                        "environment": "paper",
+                        "payload": {
+                            "platform_account_id": "account-two",
+                            "environment": "paper",
+                        },
+                    }
+                )
+            )
+        self.assertIn(
+            "payload platform_account_id conflicts",
+            str(error.exception),
+        )
+
+    def test_job_context_builds_account_context(self) -> None:
+        context = JobContext(
+            job_name="paper_execution",
+            platform_account_id="platform-account-id",
+            requested_by_user_id="user-id",
+            trace_id="trace-id",
+            environment="paper",
+            connected_financial_account_id="cfa-paper-lab",
+        )
+
+        worker_context = context.account_context("job-1")
+        self.assertEqual(worker_context.platform_account_id, "platform-account-id")
+        self.assertEqual(
+            worker_context.connected_financial_account_id,
+            "cfa-paper-lab",
+        )
+
     def test_parse_worker_job_rejects_invalid_schema_version(self) -> None:
         with self.assertRaises(WorkerJobPayloadError) as context:
             parse_worker_job(

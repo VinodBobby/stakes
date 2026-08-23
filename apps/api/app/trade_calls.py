@@ -12,8 +12,11 @@ import redis
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
+from app.account_context import (
+    AccountContext,
+    require_current_account_context,
+)
 from app.audit_events import AuditEventRepository, record_audit_event
-from app.auth import get_current_auth_context
 from app.config import settings
 from app.decisions import SingleStockDecisionSignal, build_single_stock_decision
 from app.operations import get_risk_policy
@@ -443,7 +446,11 @@ def create_trade_call_submission(
     store: TradeCallRepository | None = None,
     audit_store: AuditEventRepository | None = None,
     queue_producer: TradeCallQueueProducer | None = None,
+    account_context: AccountContext | None = None,
 ) -> TradeCallResponse | TradeCallQueuedResponse:
+    resolved_context = account_context or require_current_account_context()
+    resolved_context.require_platform_account(platform_account_id)
+    platform_account_id = resolved_context.platform_account_id
     if settings.trade_call_create_mode == "sync":
         return create_trade_call(
             platform_account_id,
@@ -456,6 +463,7 @@ def create_trade_call_submission(
             platform_account_id,
             request,
             queue_producer=queue_producer,
+            account_context=resolved_context,
         )
     raise RuntimeError("STAKES_TRADE_CALL_CREATE_MODE must be sync or queued")
 
@@ -479,6 +487,7 @@ def enqueue_trade_call(
     request: CreateTradeCallRequest,
     *,
     queue_producer: TradeCallQueueProducer | None = None,
+    account_context: AccountContext | None = None,
 ) -> TradeCallQueuedResponse:
     symbol = normalize_strategy_symbol(request.ticker)
     validate_asset(symbol, platform_account_id=platform_account_id)
@@ -490,8 +499,11 @@ def enqueue_trade_call(
     job_id = f"job-{run_id}"
     request_key = f"{platform_account_id}:{run_id}:verified_trade_call"
     trace_id = f"trace-{uuid.uuid4().hex}"
-    auth_context = get_current_auth_context()
-    requested_by_user_id = auth_context.user_id if auth_context else "stakes-api"
+    account_context = account_context or require_current_account_context()
+    account_context.require_platform_account(platform_account_id)
+    requested_by_user_id = account_context.actor.user_id
+    correlation_id = account_context.correlation_id
+    environment = account_context.environment
 
     envelope = {
         "schema_version": 1,
@@ -503,7 +515,15 @@ def enqueue_trade_call(
         "platform_account_id": platform_account_id,
         "requested_by_user_id": requested_by_user_id,
         "trace_id": trace_id,
-        "correlation_id": trace_id,
+        "correlation_id": correlation_id,
+        "environment": environment,
+        "context": {
+            "platform_account_id": platform_account_id,
+            "requested_by_user_id": requested_by_user_id,
+            "trace_id": trace_id,
+            "correlation_id": correlation_id,
+            "environment": environment,
+        },
         "request_key": request_key,
         "payload": {
             "kind": "verified_trade_call",

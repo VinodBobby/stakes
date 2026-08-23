@@ -10,6 +10,7 @@ import psycopg
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
+from app.account_context import AccountContext
 from app.alpaca import (
     AlpacaAccountActivityRecord,
     AlpacaCredentials,
@@ -1369,6 +1370,17 @@ def get_current_portfolio(
     raise HTTPException(status_code=404, detail="CONNECTED_ACCOUNT_NOT_FOUND")
 
 
+def get_current_portfolio_for_context(
+    context: AccountContext,
+) -> PortfolioSnapshotResponse:
+    """Read portfolio state only from the already-authorized account context."""
+
+    return get_current_portfolio(
+        context.platform_account_id,
+        context.connected_financial_account_id,
+    )
+
+
 def build_alpaca_portfolio_gateway(
     material: BrokerCredentialSecretMaterial,
 ) -> AlpacaPaperTradingGateway:
@@ -1402,17 +1414,22 @@ def list_connected_account_summaries(
 ) -> list[ConnectedAccountResponse]:
     active_store = store or default_portfolio_snapshot_store()
     accounts = active_store.list_connected_accounts(platform_account_id)
-    if accounts:
-        return accounts
-    snapshot = sample_current_portfolio(platform_account_id)
-    return [
-        _connected_account_from_snapshot(
+    if not accounts or (
+        settings.auth_mode == "local"
+        and not any(account.id == "cfa-paper-lab" for account in accounts)
+    ):
+        snapshot = sample_current_portfolio(platform_account_id)
+        sample_account = _connected_account_from_snapshot(
             snapshot,
             nickname="Lab Alpaca Paper",
             last_attempted_refresh_at=snapshot.as_of,
             sync_error=None,
         )
-    ]
+        if accounts:
+            accounts.append(sample_account)
+        else:
+            return [sample_account]
+    return accounts
 
 
 def sample_current_portfolio(

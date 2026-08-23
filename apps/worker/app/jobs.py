@@ -67,6 +67,10 @@ class JobDisabledError(RuntimeError):
         super().__init__(self.public_message)
 
 
+class WorkerAccountContextError(ValueError):
+    """A worker job carries an unsafe or conflicting tenant identity."""
+
+
 def worker_job_failure_details(
     error: Exception,
     *,
@@ -97,9 +101,49 @@ class JobContext:
     platform_account_id: str
     requested_by_user_id: str
     trace_id: str
+    environment: str = "worker"
+    connected_financial_account_id: str | None = None
+    correlation_id: str | None = None
 
     def queue_name(self) -> str:
         return f"stakes:{self.job_name}"
+
+    def account_context(self, job_id: str) -> "WorkerAccountContext":
+        return WorkerAccountContext(
+            job_id=job_id,
+            platform_account_id=self.platform_account_id,
+            requested_by_user_id=self.requested_by_user_id,
+            environment=self.environment,
+            connected_financial_account_id=self.connected_financial_account_id,
+            correlation_id=self.correlation_id or self.trace_id,
+        )
+
+
+@dataclass(frozen=True)
+class WorkerAccountContext:
+    """Validated account scope carried by a worker envelope."""
+
+    job_id: str
+    platform_account_id: str
+    requested_by_user_id: str
+    environment: str
+    connected_financial_account_id: str | None
+    correlation_id: str
+
+    def require_platform_account(self, platform_account_id: str) -> None:
+        if platform_account_id != self.platform_account_id:
+            raise WorkerAccountContextError(
+                "Worker account context does not match the requested account"
+            )
+
+    def require_connected_financial_account(
+        self,
+        connected_financial_account_id: str,
+    ) -> None:
+        if self.connected_financial_account_id != connected_financial_account_id:
+            raise WorkerAccountContextError(
+                "Worker connected account context does not match the requested account"
+            )
 
 
 @dataclass(frozen=True)
@@ -115,6 +159,8 @@ class WorkerJobEnvelope:
     attempts: int = 0
     schema_version: int = WORKER_JOB_SCHEMA_VERSION
     correlation_id: str | None = None
+    environment: str = "worker"
+    connected_financial_account_id: str | None = None
 
     @property
     def idempotency_key(self) -> str:
@@ -123,6 +169,17 @@ class WorkerJobEnvelope:
     @property
     def effective_correlation_id(self) -> str:
         return self.correlation_id or self.trace_id
+
+    @property
+    def account_context(self) -> WorkerAccountContext:
+        return WorkerAccountContext(
+            job_id=self.job_id,
+            platform_account_id=self.platform_account_id,
+            requested_by_user_id=self.requested_by_user_id,
+            environment=self.environment,
+            connected_financial_account_id=self.connected_financial_account_id,
+            correlation_id=self.effective_correlation_id,
+        )
 
 
 def supported_queue_names(prefix: str = "stakes") -> list[str]:
@@ -172,28 +229,54 @@ def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
             "Worker job payload request_key must be a string"
         )
 
+    platform_account_id = _validated_context_str(
+        data,
+        context,
+        "platform_account_id",
+    )
+    requested_by_user_id = _validated_context_str(
+        data,
+        context,
+        "requested_by_user_id",
+    )
+    trace_id = _validated_context_str(data, context, "trace_id")
+    correlation_id = _validated_optional_context_str(
+        data,
+        context,
+        "correlation_id",
+    )
+    environment = (
+        _validated_optional_context_str(data, context, "environment") or "worker"
+    )
+    connected_financial_account_id = _validated_optional_context_str(
+        data,
+        context,
+        "connected_financial_account_id",
+    )
+    _validate_payload_context(
+        payload,
+        platform_account_id=platform_account_id,
+        requested_by_user_id=requested_by_user_id,
+        trace_id=trace_id,
+        correlation_id=correlation_id,
+        environment=environment,
+        connected_financial_account_id=connected_financial_account_id,
+    )
+
     return WorkerJobEnvelope(
         job_id=_required_str(data, "job_id", fallback_key="id"),
         job_name=job_name,
         queue_name=queue_name or f"stakes:{job_name}",
-        platform_account_id=_required_context_str(
-            data,
-            context,
-            "platform_account_id",
-        ),
-        requested_by_user_id=_required_context_str(
-            data,
-            context,
-            "requested_by_user_id",
-        ),
-        trace_id=_required_context_str(data, context, "trace_id"),
+        platform_account_id=platform_account_id,
+        requested_by_user_id=requested_by_user_id,
+        trace_id=trace_id,
         request_key=_optional_str(request_key),
         payload=payload,
         attempts=_attempts(data),
         schema_version=_schema_version(data),
-        correlation_id=_optional_str(
-            data.get("correlation_id") or context.get("correlation_id")
-        ),
+        correlation_id=_optional_str(correlation_id),
+        environment=environment,
+        connected_financial_account_id=connected_financial_account_id,
     )
 
 
@@ -211,13 +294,34 @@ def build_worker_job_envelope_for_failure(
     context = data.get("context") if isinstance(data.get("context"), dict) else {}
     job_name = data.get("job_name") or data.get("type")
     job_id = data.get("job_id") or data.get("id")
-    platform_account_id = data.get("platform_account_id") or context.get(
-        "platform_account_id"
-    )
-    requested_by_user_id = data.get("requested_by_user_id") or context.get(
-        "requested_by_user_id"
-    )
-    trace_id = data.get("trace_id") or context.get("trace_id")
+    try:
+        platform_account_id = _validated_context_str(
+            data,
+            context,
+            "platform_account_id",
+        )
+        requested_by_user_id = _validated_context_str(
+            data,
+            context,
+            "requested_by_user_id",
+        )
+        trace_id = _validated_context_str(data, context, "trace_id")
+        correlation_id = _validated_optional_context_str(
+            data,
+            context,
+            "correlation_id",
+        )
+        environment = (
+            _validated_optional_context_str(data, context, "environment")
+            or "worker"
+        )
+        connected_financial_account_id = _validated_optional_context_str(
+            data,
+            context,
+            "connected_financial_account_id",
+        )
+    except WorkerJobPayloadError:
+        return None
     if not all(
         isinstance(value, str) and value
         for value in (
@@ -232,6 +336,19 @@ def build_worker_job_envelope_for_failure(
 
     declared_queue_name = data.get("queue_name")
     payload = data.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    try:
+        _validate_payload_context(
+            payload,
+            platform_account_id=platform_account_id,
+            requested_by_user_id=requested_by_user_id,
+            trace_id=trace_id,
+            correlation_id=correlation_id,
+            environment=environment,
+            connected_financial_account_id=connected_financial_account_id,
+        )
+    except WorkerJobPayloadError:
+        return None
     attempts = data.get("attempts", 0)
     return WorkerJobEnvelope(
         job_id=job_id,
@@ -250,7 +367,7 @@ def build_worker_job_envelope_for_failure(
             and data.get("request_key")
             else None
         ),
-        payload=payload if isinstance(payload, dict) else {},
+        payload=payload,
         attempts=(
             attempts
             if isinstance(attempts, int)
@@ -259,9 +376,9 @@ def build_worker_job_envelope_for_failure(
             else 0
         ),
         schema_version=_safe_schema_version(data),
-        correlation_id=_optional_str(
-            data.get("correlation_id") or context.get("correlation_id")
-        ),
+        correlation_id=_optional_str(correlation_id),
+        environment=environment,
+        connected_financial_account_id=connected_financial_account_id,
     )
 
 
@@ -308,15 +425,69 @@ def _required_str(
     return value
 
 
-def _required_context_str(
+def _validated_context_str(
     data: dict[str, Any],
     context: dict[str, Any],
     key: str,
 ) -> str:
-    value = data.get(key) or context.get(key)
+    value = _validated_optional_context_str(data, context, key)
     if not isinstance(value, str) or not value:
         raise WorkerJobPayloadError(f"Worker job payload is missing {key}")
     return value
+
+
+def _validated_optional_context_str(
+    data: dict[str, Any],
+    context: dict[str, Any],
+    key: str,
+) -> str | None:
+    top_level = data.get(key)
+    nested = context.get(key)
+    for value in (top_level, nested):
+        if value is not None and (not isinstance(value, str) or not value):
+            raise WorkerJobPayloadError(
+                f"Worker job payload {key} must be a non-empty string"
+            )
+    if top_level is not None and nested is not None and top_level != nested:
+        raise WorkerJobPayloadError(
+            f"Worker job payload {key} conflicts between envelope and context"
+        )
+    return top_level if top_level is not None else nested
+
+
+def _validate_payload_context(
+    payload: dict[str, Any],
+    *,
+    platform_account_id: str,
+    requested_by_user_id: str,
+    trace_id: str,
+    correlation_id: str | None,
+    environment: str,
+    connected_financial_account_id: str | None,
+) -> None:
+    expected_values = {
+        "account_id": platform_account_id,
+        "platform_account_id": platform_account_id,
+        "requested_by_user_id": requested_by_user_id,
+        "trace_id": trace_id,
+        "correlation_id": correlation_id,
+        "environment": environment,
+        "connected_financial_account_id": connected_financial_account_id,
+    }
+    for key, expected in expected_values.items():
+        if key not in payload:
+            continue
+        value = payload[key]
+        if value is None and expected is None:
+            continue
+        if not isinstance(value, str) or not value:
+            raise WorkerJobPayloadError(
+                f"Worker job payload {key} must match envelope context"
+            )
+        if value != expected:
+            raise WorkerJobPayloadError(
+                f"Worker job payload {key} conflicts with envelope context"
+            )
 
 
 def _mapping_field(data: dict[str, Any], key: str) -> dict[str, Any]:

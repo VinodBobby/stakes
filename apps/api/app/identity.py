@@ -2,8 +2,13 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import HTTPException
+from fastapi import HTTPException, status
 
+from app.account_context import (
+    AccountContext,
+    role_names_for_profile,
+    set_current_account_context,
+)
 from app.auth import get_current_auth_context
 from app.config import settings
 from app.schemas import (
@@ -141,6 +146,89 @@ def current_user_profile() -> UserProfileResponse:
         ],
         last_login_at="2026-05-13T12:05:00Z",
     )
+
+
+def resolve_account_context(
+    platform_account_id: str,
+    *,
+    connected_financial_account_id: str | None = None,
+    request_id: str = "account-context-unbound",
+    correlation_id: str | None = None,
+    job_id: str | None = None,
+) -> AccountContext:
+    """Resolve and bind one authorized platform-account scope."""
+
+    auth_context = get_current_auth_context()
+    if auth_context is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="AUTHENTICATION_REQUIRED",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    profile = current_user_profile()
+    if platform_account_id not in profile.accessible_platform_account_ids:
+        raise HTTPException(
+            status_code=403,
+            detail="PLATFORM_ACCOUNT_NOT_ALLOWED",
+        )
+
+    platform_account = next(
+        (
+            account
+            for account in list_platform_accounts()
+            if account.id == platform_account_id
+        ),
+        None,
+    )
+    if platform_account is None:
+        raise HTTPException(
+            status_code=404,
+            detail="PLATFORM_ACCOUNT_NOT_FOUND",
+        )
+
+    connected_account = None
+    if connected_financial_account_id is not None:
+        connected_account = next(
+            (
+                account
+                for account in list_connected_accounts(platform_account_id)
+                if account.id == connected_financial_account_id
+            ),
+            None,
+        )
+        if connected_account is None:
+            connected_account_belongs_to_other_scope = any(
+                account.id != platform_account_id
+                and any(
+                    connected.id == connected_financial_account_id
+                    for connected in list_connected_accounts(account.id)
+                )
+                for account in list_platform_accounts()
+            )
+            if connected_account_belongs_to_other_scope:
+                raise HTTPException(
+                    status_code=403,
+                    detail="CONNECTED_ACCOUNT_NOT_ALLOWED",
+                )
+            raise HTTPException(
+                status_code=404,
+                detail="CONNECTED_ACCOUNT_NOT_FOUND",
+            )
+
+    context = AccountContext(
+        actor=auth_context,
+        profile=profile,
+        platform_account=platform_account,
+        roles=role_names_for_profile(profile),
+        environment=settings.environment,
+        connected_financial_account=connected_account,
+        request_id=request_id,
+        correlation_id=correlation_id or request_id,
+        job_id=job_id,
+    )
+    set_current_account_context(context)
+    return context
 
 
 def _display_name_from_email(email: str) -> str:

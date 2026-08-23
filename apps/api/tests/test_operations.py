@@ -2,8 +2,11 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
+from app.account_context import AccountContext, role_names_for_profile
 from app.alpaca import StaticAlpacaAssetGateway, StaticAlpacaHistoricalBarsGateway
+from app.auth import AuthContext
 from app.backtests import run_single_stock_backtest
+from app.identity import current_user_profile, get_platform_account
 from app.main import app
 from app.operations import (
     MemoryOperationsStore,
@@ -26,6 +29,7 @@ from app.portfolio import sample_current_portfolio
 from app.schemas import (
     AccountSettingsUpdateRequest,
     AutomationCycleResponse,
+    ConnectedAccountResponse,
     CreateBacktestRequest,
     CreateDeploymentRequest,
     DeploymentCapsResponse,
@@ -38,6 +42,24 @@ from fastapi.testclient import TestClient
 
 class OperationsTests(unittest.TestCase):
     account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
+    def _account_context(self) -> AccountContext:
+        profile = current_user_profile()
+        return AccountContext(
+            actor=AuthContext(
+                user_id="usr-admin",
+                email="admin@stakes.example.com",
+                role="authenticated",
+                claims={"sub": "usr-admin"},
+            ),
+            profile=profile,
+            platform_account=get_platform_account(self.account_id),
+            roles=role_names_for_profile(profile),
+            environment="test",
+            connected_financial_account=None,
+            request_id="test-request",
+            correlation_id="test-correlation",
+        )
 
     def _cycle(
         self,
@@ -471,6 +493,7 @@ class OperationsTests(unittest.TestCase):
         created = create_automation_deployment(
             self.account_id,
             request,
+            account_context=self._account_context(),
             approved_by_user_id="usr-admin",
             store=store,
         )
@@ -515,18 +538,113 @@ class OperationsTests(unittest.TestCase):
     def test_live_running_deployment_requires_pilot_enrollment(self) -> None:
         reset_pilot_enrollment_store()
 
-        with self.assertRaisesRegex(HTTPException, "PILOT_ACTION_BLOCKED"):
-            create_automation_deployment(
-                self.account_id,
-                CreateDeploymentRequest(
-                    strategy_version_id="strat-aapl-cash-v1",
-                    strategy_name="AAPL vs Cash Momentum",
-                    connected_financial_account_id="cfa-live-1",
-                    environment="live",
-                    status="running",
-                ),
-                store=MemoryOperationsStore(),
-            )
+        connected_account = ConnectedAccountResponse(
+            id="cfa-live-1",
+            platform_account_id=self.account_id,
+            provider="Alpaca",
+            nickname="Live Alpaca",
+            kind="live_executable",
+            equity=100_000,
+            cash=100_000,
+            buying_power=100_000,
+            freshness="fresh",
+            reconciliation_status="reconciled",
+            sync_status="synced",
+            request_metadata=[],
+        )
+
+        with patch(
+            "app.operations.list_connected_account_summaries",
+            return_value=[connected_account],
+        ):
+            with self.assertRaisesRegex(HTTPException, "PILOT_ACTION_BLOCKED"):
+                create_automation_deployment(
+                    self.account_id,
+                    CreateDeploymentRequest(
+                        strategy_version_id="strat-aapl-cash-v1",
+                        strategy_name="AAPL vs Cash Momentum",
+                        connected_financial_account_id="cfa-live-1",
+                        environment="live",
+                        status="running",
+                    ),
+                    account_context=self._account_context(),
+                    store=MemoryOperationsStore(),
+                )
+
+    def test_deployment_rejects_connected_account_environment_mismatch(self) -> None:
+        connected_account = ConnectedAccountResponse(
+            id="cfa-live-read-only",
+            platform_account_id=self.account_id,
+            provider="Charles Schwab",
+            nickname="Schwab Read Only",
+            kind="live_read_only",
+            equity=100_000,
+            cash=100_000,
+            buying_power=100_000,
+            freshness="fresh",
+            reconciliation_status="reconciled",
+            sync_status="synced",
+            request_metadata=[],
+        )
+        store = MemoryOperationsStore()
+
+        with patch(
+            "app.operations.list_connected_account_summaries",
+            return_value=[connected_account],
+        ):
+            with self.assertRaisesRegex(
+                HTTPException,
+                "DEPLOYMENT_CONNECTED_ACCOUNT_ENVIRONMENT_MISMATCH",
+            ):
+                create_automation_deployment(
+                    self.account_id,
+                    CreateDeploymentRequest(
+                        strategy_version_id="strat-aapl-cash-v1",
+                        strategy_name="AAPL vs Cash Momentum",
+                        connected_financial_account_id=connected_account.id,
+                    ),
+                    account_context=self._account_context(),
+                    store=store,
+                )
+
+        self.assertEqual(store.list_deployments(self.account_id), [])
+
+    def test_live_running_implicit_paper_account_rejected_before_pilot(self) -> None:
+        paper_account = ConnectedAccountResponse(
+            id="cfa-paper-default",
+            platform_account_id=self.account_id,
+            provider="Alpaca",
+            nickname="Paper Alpaca",
+            kind="paper",
+            equity=100_000,
+            cash=100_000,
+            buying_power=100_000,
+            freshness="fresh",
+            reconciliation_status="reconciled",
+            sync_status="synced",
+            request_metadata=[],
+        )
+
+        with patch(
+            "app.operations.list_connected_account_summaries",
+            return_value=[paper_account],
+        ):
+            with self.assertRaisesRegex(
+                HTTPException,
+                "DEPLOYMENT_CONNECTED_ACCOUNT_ENVIRONMENT_MISMATCH",
+            ):
+                create_automation_deployment(
+                    self.account_id,
+                    CreateDeploymentRequest(
+                        strategy_version_id="strat-aapl-cash-v1",
+                        strategy_name="AAPL vs Cash Momentum",
+                        connected_account_name="Paper Alpaca",
+                        environment="live",
+                        status="running",
+                    ),
+                    account_context=self._account_context(),
+                    store=MemoryOperationsStore(),
+                )
 
     def test_settings_patch_persists_and_updates_risk_policy(self) -> None:
         store = MemoryOperationsStore()
@@ -697,6 +815,7 @@ class OperationsTests(unittest.TestCase):
                 strategy_version_id="strat-aapl-cash-v1",
                 strategy_name="AAPL vs Cash Momentum",
             ),
+            account_context=self._account_context(),
             store=MemoryOperationsStore(),
         )
         settings_response = get_account_settings(
