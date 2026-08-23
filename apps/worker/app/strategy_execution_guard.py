@@ -74,7 +74,20 @@ class PostgresStrategyExecutionGuard:
         except StrategyExecutionBlockedError as error:
             if error.policy_decision is not None:
                 raise
-            decision = _context_blocked_policy_decision(envelope, str(error))
+            decision = _context_blocked_policy_decision(
+                envelope,
+                str(error),
+                kill_switch=(
+                    envelope.payload.get("kill_switch")
+                    if isinstance(envelope.payload.get("kill_switch"), str)
+                    else None
+                ),
+                environment=(
+                    envelope.payload.get("environment")
+                    if isinstance(envelope.payload.get("environment"), str)
+                    else None
+                ),
+            )
             raise StrategyExecutionBlockedError(
                 decision.reason_code,
                 policy_decision=decision,

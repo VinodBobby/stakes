@@ -1,6 +1,7 @@
 import unittest
 from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.alpaca import (
@@ -478,6 +479,66 @@ class PaperOrderSubmitTests(unittest.TestCase):
         )
         self.assertEqual(audits[-1].outcome, "failed")
         self.assertIn("PAPER_ORDER_NOT_CANCELLABLE", audits[-1].reason_codes)
+
+    def test_recovery_cancel_rechecks_kill_switch_before_provider_cancel(self) -> None:
+        for kill_switch in ("armed", "unknown"):
+            with self.subTest(kill_switch=kill_switch):
+                preview = _approved_preview()
+                store = PaperOrderStore()
+                recovery_store = MemoryPaperOrderRecoveryStore()
+                gateway = StaticAlpacaPaperOrdersGateway()
+                order = submit_paper_order(
+                    platform_account_id=preview.platform_account_id,
+                    strategy_id=preview.strategy_id,
+                    request=_approval(preview.preview_id),
+                    actor_user_id="usr-admin",
+                    preview_builder=lambda *_a, _preview=preview, **_k: _preview,
+                    store=store,
+                    gateway=gateway,
+                )
+                recovery = create_paper_order_recovery(
+                    order,
+                    failure_reason="AUDIT_PERSISTENCE_FAILED",
+                    reason_codes=["AUDIT_PERSISTENCE_FAILED"],
+                    source_id="audit-recovery",
+                    source_timestamp=order.submitted_at,
+                    recovery_store=recovery_store,
+                )
+
+                with (
+                    patch(
+                        "app.paper_orders.get_platform_account",
+                        return_value=SimpleNamespace(kill_switch=kill_switch),
+                    ),
+                    self.assertRaises(HTTPException) as ctx,
+                ):
+                    cancel_paper_order_recovery(
+                        platform_account_id=preview.platform_account_id,
+                        recovery_id=recovery.recovery_id,
+                        request=PaperOrderActionRequest(
+                            reason="Cancel unresolved provider order",
+                            confirmed=True,
+                            idempotency_key=f"recovery-cancel-{kill_switch}",
+                        ),
+                        actor_user_id="usr-operator",
+                        store=store,
+                        recovery_store=recovery_store,
+                        gateway=gateway,
+                    )
+
+                self.assertEqual(ctx.exception.status_code, 423)
+                self.assertEqual(
+                    ctx.exception.detail["code"],
+                    (
+                        "KILL_SWITCH_ACTIVE"
+                        if kill_switch == "armed"
+                        else "KILL_SWITCH_STATE_INVALID"
+                    ),
+                )
+                self.assertEqual(
+                    gateway.submitted_orders[order.client_order_id].status,
+                    "accepted",
+                )
 
     def test_recovery_audit_failure_is_repaired_by_idempotent_replay(self) -> None:
         preview = _approved_preview()
@@ -1095,6 +1156,70 @@ class PaperOrderSubmitTests(unittest.TestCase):
 
         self.assertEqual(ctx.exception.status_code, 423)
         self.assertEqual(ctx.exception.detail["code"], "KILL_SWITCH_ACTIVE")
+        self.assertEqual(gateway.submitted_orders, {})
+
+    def test_approval_kill_switch_lookup_failure_is_policy_evidenced(self) -> None:
+        gateway = StaticAlpacaPaperOrdersGateway()
+
+        with (
+            patch(
+                "app.paper_orders.get_platform_account",
+                side_effect=HTTPException(
+                    status_code=404,
+                    detail="ACCOUNT_NOT_FOUND",
+                ),
+            ),
+            self.assertRaises(HTTPException) as ctx,
+        ):
+            submit_paper_order(
+                platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                strategy_id="strat-aapl-cash",
+                request=_approval("op-account-lookup-fails"),
+                actor_user_id="usr-admin",
+                preview_builder=lambda *_a, **_k: self.fail(
+                    "preview builder should not run"
+                ),
+                store=PaperOrderStore(),
+                gateway=gateway,
+            )
+
+        self.assertEqual(ctx.exception.status_code, 423)
+        self.assertEqual(ctx.exception.detail["code"], "KILL_SWITCH_STATE_INVALID")
+        self.assertEqual(
+            ctx.exception.detail["audit_evidence"][0]["check"],
+            "kill_switch",
+        )
+        self.assertEqual(gateway.submitted_orders, {})
+
+    def test_approval_kill_switch_audit_failure_is_policy_evidenced(self) -> None:
+        gateway = StaticAlpacaPaperOrdersGateway()
+
+        with (
+            patch(
+                "app.paper_orders.get_platform_account",
+                return_value=SimpleNamespace(kill_switch="armed"),
+            ),
+            self.assertRaises(HTTPException) as ctx,
+        ):
+            submit_paper_order(
+                platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                strategy_id="strat-aapl-cash",
+                request=_approval("op-audit-fails"),
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                audit_store=FailingAuditStore(),
+                gateway=gateway,
+            )
+
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertEqual(
+            ctx.exception.detail["code"],
+            "AUDIT_PERSISTENCE_FAILED",
+        )
+        self.assertIn(
+            "KILL_SWITCH_ACTIVE",
+            ctx.exception.detail["reason_codes"],
+        )
         self.assertEqual(gateway.submitted_orders, {})
 
     def test_submits_when_current_policy_preview_is_approved(self) -> None:

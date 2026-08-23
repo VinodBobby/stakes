@@ -73,6 +73,11 @@ class PostgresPaperExecutionEngine:
             decision = _context_blocked_policy_decision(
                 envelope,
                 reason_code,
+                kill_switch=(
+                    envelope.payload.get("kill_switch")
+                    if isinstance(envelope.payload.get("kill_switch"), str)
+                    else None
+                ),
                 environment=(
                     envelope.payload.get("environment")
                     if isinstance(envelope.payload.get("environment"), str)
@@ -964,19 +969,6 @@ def _upsert_paper_order(
         if policy_context is None
         else 0
     )
-    if kill_switch_reader is not None and (
-        kill_switch_context is not None or policy_context is not None
-    ):
-        refreshed_context, refreshed_decision = (
-            _revalidate_policy_before_side_effect(
-                envelope,
-                kill_switch_context or policy_context,
-                kill_switch_reader=kill_switch_reader,
-            )
-        )
-        evaluation.update(_attach_policy_evidence(evaluation, refreshed_decision))
-        if policy_context is not None:
-            policy_context = refreshed_context
     cursor.execute(
         "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
         (envelope.platform_account_id,),
@@ -1031,6 +1023,19 @@ def _upsert_paper_order(
             return None, "MAX_DAILY_NOTIONAL_EXCEEDED"
         if int(daily_orders) >= max_daily_orders:
             return None, "MAX_DAILY_ORDERS_EXCEEDED"
+    if kill_switch_reader is not None and (
+        kill_switch_context is not None or policy_context is not None
+    ):
+        refreshed_context, refreshed_decision = (
+            _revalidate_policy_before_side_effect(
+                envelope,
+                kill_switch_context or policy_context,
+                kill_switch_reader=kill_switch_reader,
+            )
+        )
+        evaluation.update(_attach_policy_evidence(evaluation, refreshed_decision))
+        if policy_context is not None:
+            policy_context = refreshed_context
     cursor.execute(
         """
         insert into paper_orders (

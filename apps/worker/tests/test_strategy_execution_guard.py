@@ -576,6 +576,8 @@ class StrategyExecutionGuardTests(unittest.TestCase):
         self.assertEqual(len(connection.cursor_instance.queries), 1)
 
     def test_context_blocks_include_shared_policy_evidence(self) -> None:
+        envelope = _envelope()
+        envelope.payload["kill_switch"] = "armed"
         connection = FakeConnection(
             [
                 (
@@ -593,7 +595,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
             return_value=connection,
         ):
             with self.assertRaises(StrategyExecutionBlockedError) as context:
-                _guard("postgres://test").ensure_allowed(_envelope())
+                _guard("postgres://test").ensure_allowed(envelope)
 
         error = context.exception
         self.assertIsNotNone(error.policy_decision)
@@ -611,6 +613,10 @@ class StrategyExecutionGuardTests(unittest.TestCase):
         self.assertEqual(
             error.policy_decision.audit_evidence[0]["check"],
             "preconditions",
+        )
+        self.assertEqual(
+            error.policy_decision.evaluated_inputs["kill_switch"],
+            "armed",
         )
 
     def test_live_pilot_is_validated_then_fails_closed(self) -> None:

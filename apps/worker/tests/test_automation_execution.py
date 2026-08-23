@@ -9,7 +9,6 @@ from app.automation.execution import (
     _coordinated_result_status,
     _ensure_kill_switch_inactive,
     _order_digest,
-    _revalidate_policy_before_side_effect,
     _upsert_paper_order,
     _upsert_paper_order_set,
     evaluate_paper_cycle,
@@ -40,10 +39,22 @@ class AutomationExecutionTests(unittest.TestCase):
 
     def test_worker_rechecks_kill_switch_before_paper_order_insert(self) -> None:
         class ArmingKillSwitchReader:
+            def __init__(self) -> None:
+                self.armed = False
+
             def read_state(self, _platform_account_id: str) -> str:
-                return "armed"
+                return "armed" if self.armed else "inactive"
+
+        reader = ArmingKillSwitchReader()
+
+        class LockArmingCursor(_CoordinatedCursor):
+            def execute(self, query: str, params: object = None) -> None:
+                if "pg_advisory_xact_lock" in query:
+                    reader.armed = True
+                super().execute(query, params)
 
         envelope = _envelope()
+        envelope.payload["automation_deployment_id"] = "deployment-1"
         policy_context = ExecutionPolicyContext(
             action="worker_execution",
             platform_account_id="account-1",
@@ -61,27 +72,32 @@ class AutomationExecutionTests(unittest.TestCase):
         )
         self.assertTrue(evaluate_execution_policy(policy_context).allowed)
 
-        with patch("app.automation.execution._upsert_paper_order") as insert:
-            with self.assertRaisesRegex(
-                StrategyExecutionBlockedError,
-                "KILL_SWITCH_ACTIVE",
-            ):
-                refreshed_context, _ = _revalidate_policy_before_side_effect(
-                    envelope,
-                    policy_context,
-                    kill_switch_reader=ArmingKillSwitchReader(),
-                )
-                _upsert_paper_order(
-                    object(),
-                    envelope,
-                    account_id="account-1",
-                    strategy_version_id="strategy-v1",
-                    evaluation={"action": {"notional": 100, "symbol": "AAPL"}},
-                    caps={},
-                    policy_context=refreshed_context,
-                )
+        cursor = LockArmingCursor()
+        with self.assertRaisesRegex(
+            StrategyExecutionBlockedError,
+            "KILL_SWITCH_ACTIVE",
+        ):
+            _upsert_paper_order(
+                cursor,
+                envelope,
+                account_id="account-1",
+                strategy_version_id="strategy-v1",
+                evaluation={"action": {"notional": 100, "symbol": "AAPL"}},
+                caps={
+                    "max_notional_per_order": 1_000,
+                    "max_daily_notional": 10_000,
+                    "max_daily_orders": 5,
+                },
+                policy_context=policy_context,
+                kill_switch_reader=reader,
+            )
 
-        insert.assert_not_called()
+        self.assertTrue(
+            any("pg_advisory_xact_lock" in query for query in cursor.queries)
+        )
+        self.assertFalse(
+            any("insert into paper_orders" in query for query in cursor.queries)
+        )
 
     def test_late_message_does_not_reopen_terminal_cycle(self) -> None:
         store = MemoryAutomationCycleStore()
@@ -477,6 +493,25 @@ class AutomationExecutionTests(unittest.TestCase):
                     "paper",
                 )
 
+    def test_payload_failure_preserves_known_kill_switch_evidence(self) -> None:
+        engine = PostgresPaperExecutionEngine("postgres://unused")
+        envelope = replace(
+            _envelope(),
+            payload={"environment": "paper", "kill_switch": "armed"},
+        )
+
+        with self.assertRaises(StrategyExecutionBlockedError) as context:
+            engine.execute(envelope)
+
+        details = worker_job_failure_details(
+            context.exception,
+            retry_scheduled=False,
+        )
+        self.assertEqual(
+            details["execution_policy"]["evaluated_inputs"]["kill_switch"],
+            "armed",
+        )
+
     def test_coordinated_orders_use_distinct_symbol_scoped_idempotency_keys(
         self,
     ) -> None:
@@ -643,10 +678,12 @@ class _CoordinatedCursor:
         self.existing_order_statuses = existing_order_statuses or {}
         self.last_query = ""
         self.last_params: object = None
+        self.queries: list[str] = []
 
     def execute(self, query: str, params: object = None) -> None:
         self.last_query = query
         self.last_params = params
+        self.queries.append(query)
 
     def fetchone(self) -> tuple[float, int] | tuple[int] | None:
         if "coalesce(sum(notional)" in self.last_query:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from threading import RLock, local
@@ -97,8 +97,14 @@ def _ensure_paper_order_kill_switch(
     platform_account_id: str,
     object_id: str,
     audit_store: AuditEventRepository | None,
+    audit_action: str = "paper_order.approved",
 ) -> str:
-    kill_switch = get_platform_account(platform_account_id).kill_switch
+    kill_switch_error: str | None = None
+    try:
+        kill_switch = get_platform_account(platform_account_id).kill_switch
+    except Exception as error:
+        kill_switch = "unknown"
+        kill_switch_error = str(error)
     decision = evaluate_execution_policy(
         ExecutionPolicyContext(
             action="manual_order",
@@ -110,6 +116,15 @@ def _ensure_paper_order_kill_switch(
             require_strategy_lifecycle=False,
             require_freshness=False,
             require_execution_mode=False,
+            audit_context={
+                "source": audit_action,
+                "object_id": object_id,
+                **(
+                    {"kill_switch_error": kill_switch_error}
+                    if kill_switch_error is not None
+                    else {}
+                ),
+            },
         )
     )
     if decision.allowed:
@@ -117,7 +132,7 @@ def _ensure_paper_order_kill_switch(
     try:
         record_audit_event(
             platform_account_id=platform_account_id,
-            action="paper_order.approved",
+            action=audit_action,
             object_type="paper_order",
             object_id=object_id,
             outcome="blocked",
@@ -128,8 +143,22 @@ def _ensure_paper_order_kill_switch(
             evidence_fingerprint=decision.audit_evidence_fingerprint,
             store=audit_store,
         )
-    except Exception:
-        pass
+    except Exception as error:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "AUDIT_PERSISTENCE_FAILED",
+                "policy_reason_code": decision.reason_code,
+                "reason_codes": [
+                    *decision.reason_codes,
+                    "AUDIT_PERSISTENCE_FAILED",
+                ],
+                "policy_version": decision.policy_version,
+                "evaluated_inputs": dict(decision.evaluated_inputs),
+                "audit_evidence": [dict(item) for item in decision.audit_evidence],
+                "audit_evidence_fingerprint": decision.audit_evidence_fingerprint,
+            },
+        ) from error
     raise HTTPException(
         status_code=(
             423
@@ -1805,6 +1834,12 @@ def cancel_paper_order_recovery(
             )
             metadata_items = [fetch_metadata]
             if provider_order.status not in {"cancelled", "rejected", "filled"}:
+                _ensure_paper_order_kill_switch(
+                    platform_account_id=platform_account_id,
+                    object_id=recovery.paper_order_id,
+                    audit_store=audit_store,
+                    audit_action="paper_order.recovery_cancelled",
+                )
                 provider_order, cancel_metadata = active_gateway.cancel_order(
                     order.client_order_id,
                     mode="paper",
@@ -1859,7 +1894,18 @@ def cancel_paper_order_recovery(
                 resolved_by=actor_user_id,
                 recovery_store=active_recovery_store,
             )
-        except Exception:
+        except Exception as error:
+            if (
+                isinstance(error, HTTPException)
+                and isinstance(error.detail, Mapping)
+                and error.detail.get("code")
+                in {
+                    "KILL_SWITCH_ACTIVE",
+                    "KILL_SWITCH_STATE_INVALID",
+                    "AUDIT_PERSISTENCE_FAILED",
+                }
+            ):
+                raise
             result = _complete_recovery_action(
                 recovery,
                 action="cancel",
