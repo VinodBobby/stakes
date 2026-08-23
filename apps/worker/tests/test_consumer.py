@@ -260,6 +260,44 @@ class RedisQueueConsumerTests(unittest.TestCase):
             cycle_store.cycles["unknown-cycle"]["result"]["error_code"],
             "JOB_UNKNOWN",
         )
+        dead_letter = json.loads(client.dead_letters[0][1])
+        self.assertNotIn("unknown_job", dead_letter["error"])
+
+    def test_unknown_job_cannot_fail_another_account_cycle(self) -> None:
+        payload = _job_payload(
+            "unknown_job",
+            request_key="cross-account-request-key",
+            payload={"automation_cycle_id": "other-account-cycle"},
+        )
+        store = MemoryWorkerJobStore()
+        cycle_store = MemoryAutomationCycleStore()
+        cycle_store.seed(
+            "other-account-cycle",
+            platform_account_id="other-platform-account-id",
+            status="queued",
+            attempt=0,
+        )
+        client = FakeRedisClient([("stakes:unknown_job", json.dumps(payload))])
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:unknown_job"],
+            handlers={},
+            poll_timeout_seconds=1,
+            job_store=store,
+            automation_cycle_store=cycle_store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(
+            cycle_store.cycles["other-account-cycle"]["status"],
+            "queued",
+        )
+        self.assertEqual(
+            store.records["cross-account-request-key"].status,
+            "failed",
+        )
 
     def test_unimplemented_strategy_validation_payload_fails_closed(self) -> None:
         store = MemoryWorkerJobStore()

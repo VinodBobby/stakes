@@ -98,7 +98,17 @@ class MemoryAutomationCycleStore:
         cycle_id = envelope.payload.get("automation_cycle_id")
         if not isinstance(cycle_id, str):
             return None
-        return self.cycles.get(cycle_id)
+        cycle = self.cycles.get(cycle_id)
+        if cycle is None:
+            return None
+        cycle_account_id = cycle.get("platform_account_id")
+        if (
+            isinstance(cycle_account_id, str)
+            and cycle_account_id
+            and cycle_account_id != envelope.platform_account_id
+        ):
+            return None
+        return cycle
 
 
 class PostgresAutomationCycleStore:
@@ -119,9 +129,14 @@ class PostgresAutomationCycleStore:
                         started_at = coalesce(started_at, now()),
                         updated_at = now()
                     where id = %s
+                      and platform_account_id = %s
                       and status in ('queued', 'running')
                     """,
-                    (envelope.attempts + 1, cycle_id),
+                    (
+                        envelope.attempts + 1,
+                        cycle_id,
+                        envelope.platform_account_id,
+                    ),
                 )
                 return cursor.rowcount == 1
 
@@ -155,6 +170,7 @@ class PostgresAutomationCycleStore:
                         completed_at = now(),
                         updated_at = now()
                     where id = %s
+                      and platform_account_id = %s
                       and status in ('queued', 'running')
                     """,
                     (
@@ -163,6 +179,7 @@ class PostgresAutomationCycleStore:
                         Jsonb(action) if isinstance(action, dict) else None,
                         Jsonb(persisted_result),
                         cycle_id,
+                        envelope.platform_account_id,
                     ),
                 )
 
@@ -195,6 +212,7 @@ class PostgresAutomationCycleStore:
                         completed_at = case when %s then now() else null end,
                         updated_at = now()
                     where id = %s
+                      and platform_account_id = %s
                       and status in ('queued', 'running')
                     """,
                     (
@@ -203,6 +221,7 @@ class PostgresAutomationCycleStore:
                         attempts,
                         final,
                         cycle_id,
+                        envelope.platform_account_id,
                     ),
                 )
 

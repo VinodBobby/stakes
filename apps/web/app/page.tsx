@@ -12289,10 +12289,11 @@ function PaperDeploymentsScreen({
                   <span>{cycleDetail(cycle.decision, "status")}</span>
                   <span>{cycleDetail(cycle.action, "status")}</span>
                   <span>
-                    {cycleDetail(cycle.result, "reason") ||
-                      cycleDetail(cycle.result, "error") ||
-                      cycleDetail(cycle.result, "error_type") ||
+                    {cycleDetail(cycle.result, "error_code") ||
+                      cycleDetail(cycle.result, "reason") ||
                       cycleDetail(cycle.result, "status") ||
+                      cycleDetail(cycle.result, "error_type") ||
+                      cycleDetail(cycle.result, "error") ||
                       "-"}
                   </span>
                 </div>

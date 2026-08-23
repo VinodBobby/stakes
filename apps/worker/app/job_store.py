@@ -17,6 +17,7 @@ class WorkerJobRecord:
     attempts: int
     job_id: str
     result: dict[str, Any] | None = None
+    platform_account_id: str = ""
 
 
 class WorkerJobStore(Protocol):
@@ -45,6 +46,12 @@ class MemoryWorkerJobStore:
 
     def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> bool:
         existing = self.records.get(envelope.idempotency_key)
+        if (
+            existing is not None
+            and existing.platform_account_id
+            and existing.platform_account_id != envelope.platform_account_id
+        ):
+            return False
         if existing is not None and existing.status in {"succeeded", "canceled"}:
             return False
 
@@ -54,6 +61,7 @@ class MemoryWorkerJobStore:
             status="running",
             attempts=attempts,
             job_id=envelope.job_id,
+            platform_account_id=envelope.platform_account_id,
         )
         return True
 
@@ -64,6 +72,11 @@ class MemoryWorkerJobStore:
         result: dict[str, Any] | None = None,
     ) -> None:
         record = self.records[envelope.idempotency_key]
+        if (
+            record.platform_account_id
+            and record.platform_account_id != envelope.platform_account_id
+        ):
+            return
         record.status = "succeeded"
         record.result = result
 
@@ -76,6 +89,11 @@ class MemoryWorkerJobStore:
         final: bool,
     ) -> None:
         record = self.records[envelope.idempotency_key]
+        if (
+            record.platform_account_id
+            and record.platform_account_id != envelope.platform_account_id
+        ):
+            return
         record.status = "failed" if final else "queued"
         record.attempts = attempts
         record.result = worker_job_failure_details(
@@ -116,6 +134,7 @@ class PostgresWorkerJobStore:
                         locked_at = now(),
                         updated_at = now()
                     where worker_jobs.status not in ('succeeded', 'canceled')
+                      and worker_jobs.platform_account_id = excluded.platform_account_id
                     returning status
                     """,
                     (
@@ -156,8 +175,13 @@ class PostgresWorkerJobStore:
                         completed_at = now(),
                         updated_at = now()
                     where request_key = %s
+                      and platform_account_id = %s
                     """,
-                    (Jsonb(persisted_result), envelope.idempotency_key),
+                    (
+                        Jsonb(persisted_result),
+                        envelope.idempotency_key,
+                        envelope.platform_account_id,
+                    ),
                 )
 
     def fail(
@@ -192,6 +216,7 @@ class PostgresWorkerJobStore:
                         completed_at = case when %s then now() else null end,
                         updated_at = now()
                     where request_key = %s
+                      and platform_account_id = %s
                     """,
                     (
                         status,
@@ -199,6 +224,7 @@ class PostgresWorkerJobStore:
                         attempts,
                         final,
                         envelope.idempotency_key,
+                        envelope.platform_account_id,
                     ),
                 )
 

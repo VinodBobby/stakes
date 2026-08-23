@@ -133,7 +133,7 @@ def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
         )
     if job_name not in SUPPORTED_JOB_NAMES:
         raise UnknownWorkerJobError(
-            f"Worker job payload names unsupported job {job_name}"
+            "Worker job payload names an unsupported job type"
         )
 
     queue_name = data.get("queue_name")
