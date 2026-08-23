@@ -243,9 +243,7 @@ class RedisQueueConsumer:
             return False
         if self.automation_cycle_store is None:
             return True
-        cycle_started = self.automation_cycle_store.start(envelope)
-        if cycle_started is False and self.job_store is None:
-            return False
+        self.automation_cycle_store.start(envelope)
         return True
 
     def run_forever(

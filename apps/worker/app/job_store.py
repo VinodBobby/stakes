@@ -75,7 +75,11 @@ class MemoryWorkerJobStore:
         result: dict[str, Any] | None = None,
     ) -> None:
         record = self.records[envelope.idempotency_key]
-        if not _same_platform_account(record.platform_account_id, envelope):
+        if (
+            not _same_platform_account(record.platform_account_id, envelope)
+            or record.status in {"succeeded", "failed", "canceled"}
+            or record.attempts != envelope.attempts + 1
+        ):
             return
         record.status = "succeeded"
         record.result = result
@@ -89,7 +93,11 @@ class MemoryWorkerJobStore:
         final: bool,
     ) -> None:
         record = self.records[envelope.idempotency_key]
-        if not _same_platform_account(record.platform_account_id, envelope):
+        if (
+            not _same_platform_account(record.platform_account_id, envelope)
+            or record.status in {"succeeded", "failed", "canceled"}
+            or record.attempts != envelope.attempts + 1
+        ):
             return
         record.status = "failed" if final else "queued"
         record.attempts = attempts
@@ -173,11 +181,14 @@ class PostgresWorkerJobStore:
                         updated_at = now()
                     where request_key = %s
                       and platform_account_id = %s
+                      and attempts = %s
+                      and status not in ('succeeded', 'failed', 'canceled')
                     """,
                     (
                         Jsonb(persisted_result),
                         envelope.idempotency_key,
                         envelope.platform_account_id,
+                        envelope.attempts + 1,
                     ),
                 )
 
@@ -214,6 +225,8 @@ class PostgresWorkerJobStore:
                         updated_at = now()
                     where request_key = %s
                       and platform_account_id = %s
+                      and attempts = %s
+                      and status not in ('succeeded', 'failed', 'canceled')
                     """,
                     (
                         status,
@@ -222,6 +235,7 @@ class PostgresWorkerJobStore:
                         final,
                         envelope.idempotency_key,
                         envelope.platform_account_id,
+                        envelope.attempts + 1,
                     ),
                 )
 

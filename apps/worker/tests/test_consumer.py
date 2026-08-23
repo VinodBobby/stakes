@@ -346,6 +346,38 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(handled, [])
         self.assertEqual(store.records["request-key"].platform_account_id, "")
 
+    def test_cycle_only_terminal_failure_is_dead_lettered(self) -> None:
+        payload = _job_payload(
+            "backtest",
+            payload={"automation_cycle_id": "terminal-cycle"},
+        )
+        payload["attempts"] = "invalid"
+        cycle_store = MemoryAutomationCycleStore()
+        cycle_store.seed(
+            "terminal-cycle",
+            platform_account_id="platform-account-id",
+            status="failed",
+        )
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps(payload))]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={},
+            poll_timeout_seconds=1,
+            automation_cycle_store=cycle_store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(len(client.dead_letters), 1)
+        self.assertEqual(
+            json.loads(client.dead_letters[0][1])["error_code"],
+            "JOB_MALFORMED",
+        )
+
     def test_unknown_job_cannot_fail_another_account_cycle(self) -> None:
         payload = _job_payload(
             "unknown_job",
@@ -379,6 +411,48 @@ class RedisQueueConsumerTests(unittest.TestCase):
         )
         self.assertEqual(
             store.records["cross-account-request-key"].status,
+            "failed",
+        )
+
+    def test_stale_worker_cannot_overwrite_terminal_job(self) -> None:
+        envelope = WorkerJobEnvelope(
+            job_id="job-terminal",
+            job_name="backtest",
+            queue_name="stakes:backtest",
+            platform_account_id="platform-account-id",
+            requested_by_user_id="user-id",
+            trace_id="trace-id",
+            request_key="terminal-request-key",
+            payload={},
+        )
+        store = MemoryWorkerJobStore()
+        self.assertTrue(store.start(envelope, "worker-1"))
+        store.succeed(envelope, result={"status": "completed"})
+
+        store.fail(
+            envelope,
+            RuntimeError("late failure"),
+            attempts=1,
+            final=True,
+        )
+
+        self.assertEqual(
+            store.records["terminal-request-key"].status,
+            "succeeded",
+        )
+
+        failed_store = MemoryWorkerJobStore()
+        self.assertTrue(failed_store.start(envelope, "worker-1"))
+        failed_store.fail(
+            envelope,
+            RuntimeError("terminal failure"),
+            attempts=1,
+            final=True,
+        )
+        failed_store.succeed(envelope, result={"status": "late-success"})
+
+        self.assertEqual(
+            failed_store.records["terminal-request-key"].status,
             "failed",
         )
 
