@@ -62,15 +62,21 @@ fi
 
 compose pull ${DEPLOY_SERVICES}
 if [[ "${deploy_worker}" == "true" && "${deploy_api}" != "true" ]]; then
-  # Worker releases can depend on new application schema constraints.
+  # Worker releases can depend on new application schema constraints. CI
+  # publishes this migration image for every server release.
   compose pull api
 fi
 compose up -d postgres redis
+compose stop worker
 run_with_env bash ./infra/scripts/backup-postgres.sh
 if [[ "${deploy_api}" == "true" || "${deploy_worker}" == "true" ]]; then
   compose run --rm --no-deps api alembic upgrade head
 fi
-compose up -d ${DEPLOY_SERVICES}
+services_to_start="${DEPLOY_SERVICES}"
+if [[ " ${services_to_start} " != *" worker "* ]]; then
+  services_to_start+=" worker"
+fi
+compose up -d ${services_to_start}
 if [[ "${deploy_api}" == "true" ]]; then
   API_BASE_URL="${API_BASE_URL:-http://localhost:8000}" bash ./infra/scripts/smoke-check.sh
 fi

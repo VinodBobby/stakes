@@ -309,6 +309,19 @@ class AutomationSchedulerTests(unittest.TestCase):
                         },
                     },
                 },
+                {
+                    "id": "unsupported-queue-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {
+                        key: value
+                        for key, value in tick.event_payload.items()
+                        if key != "job_payload"
+                    }
+                    | {"queue_name": "stakes:unknown"},
+                },
             ]
         )
         repository = FakePostgresRepository(connection)
@@ -316,9 +329,33 @@ class AutomationSchedulerTests(unittest.TestCase):
         ticks = repository.list_unpublished_ticks()
 
         self.assertEqual([item.event_id for item in ticks], [tick.event_id])
-        self.assertEqual(len(connection.cursor_instance.executed), 6)
+        self.assertEqual(len(connection.cursor_instance.executed), 7)
         for query, _params in connection.cursor_instance.executed[1:]:
             self.assertIn("quarantined", query)
+
+    def test_postgres_enqueue_failure_is_account_fenced(self) -> None:
+        tick = build_automation_tick(_deployment(), self.now)
+        connection = FakePostgresConnection([])
+        repository = FakePostgresRepository(connection)
+
+        repository.record_tick_enqueue_failed(tick, RuntimeError("redis down"))
+
+        query, params = connection.cursor_instance.executed[0]
+        self.assertIn("platform_account_id = %s", query)
+        self.assertEqual(params[-1], tick.platform_account_id)
+
+    def test_postgres_cycle_upsert_is_account_fenced(self) -> None:
+        tick = build_automation_tick(_deployment(), self.now)
+        connection = FakePostgresConnection([])
+        repository = FakePostgresRepository(connection)
+
+        repository.record_tick_enqueued(tick)
+
+        query, _params = connection.cursor_instance.executed[0]
+        self.assertIn(
+            "automation_cycles.platform_account_id = excluded.platform_account_id",
+            query,
+        )
 
 
 class FakeRedisPushClient:

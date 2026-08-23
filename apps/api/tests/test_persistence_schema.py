@@ -162,6 +162,20 @@ class PersistenceSchemaTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertIn(expected, migration)
 
+    def test_worker_jobs_scope_migration_keeps_cutover_contract_explicit(
+        self,
+    ) -> None:
+        migration = WORKER_JOB_SCOPE_MIGRATION.read_text()
+
+        self.assertLess(
+            migration.index('op.drop_constraint('),
+            migration.index('op.create_unique_constraint('),
+        )
+        self.assertIn(
+            '"worker_jobs_platform_account_request_key_key"',
+            migration,
+        )
+
     def test_backtest_reproducibility_migration_adds_required_metadata(
         self,
     ) -> None:

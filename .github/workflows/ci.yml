@@ -193,7 +193,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/build-push-action@v6
-        if: (matrix.app.name == 'api' && needs.changes.outputs.api == 'true') || (matrix.app.name == 'worker' && needs.changes.outputs.worker == 'true')
+        if: (matrix.app.name == 'api' && needs.changes.outputs.server == 'true') || (matrix.app.name == 'worker' && needs.changes.outputs.worker == 'true')
         with:
           context: .
           file: ${{ matrix.app.dockerfile }}
@@ -294,12 +294,22 @@ jobs:
           if "%POSTGRES_BACKUP_STAMP%"=="" exit /b 1
           set "POSTGRES_BACKUP_FILE=%POSTGRES_BACKUP_DIR%\stakes_%POSTGRES_BACKUP_STAMP%.dump"
           %COMPOSE% pull %DEPLOY_SERVICES% || exit /b 1
+          if "%DEPLOY_WORKER%"=="true" if not "%DEPLOY_API%"=="true" (
+            %COMPOSE% pull api || exit /b 1
+          )
           %COMPOSE% up -d postgres redis || exit /b 1
+          %COMPOSE% stop worker || exit /b 1
           %COMPOSE% exec -T postgres sh -c "pg_dump -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --format=custom --no-owner --no-privileges" > "%POSTGRES_BACKUP_FILE%" || exit /b 1
           if "%DEPLOY_API%"=="true" (
             %COMPOSE% run --rm --no-deps api alembic upgrade head || exit /b 1
+          ) else if "%DEPLOY_WORKER%"=="true" (
+            %COMPOSE% run --rm --no-deps api alembic upgrade head || exit /b 1
           )
-          %COMPOSE% up -d --force-recreate %DEPLOY_SERVICES% || exit /b 1
+          if "%DEPLOY_WORKER%"=="true" (
+            %COMPOSE% up -d --force-recreate %DEPLOY_SERVICES% || exit /b 1
+          ) else (
+            %COMPOSE% up -d --force-recreate api worker || exit /b 1
+          )
           docker builder prune -af
           docker image prune -af
           docker system df

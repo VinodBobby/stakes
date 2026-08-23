@@ -466,6 +466,7 @@ class PostgresAutomationDeploymentRepository:
                         result = %s,
                         updated_at = now()
                     where id = %s
+                      and platform_account_id = %s
                       and status in ('queued', 'running')
                     """,
                     (
@@ -476,6 +477,7 @@ class PostgresAutomationDeploymentRepository:
                             }
                         ),
                         tick.cycle_id,
+                        tick.platform_account_id,
                     ),
                 )
 
@@ -902,6 +904,7 @@ def _deployment_from_row(row: dict[str, object]) -> AutomationDeploymentRecord:
 
 def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
     event_payload = dict(row["payload"] or {})
+    queue_name = _automation_queue_name(event_payload.get("queue_name"))
     if "job_payload" in event_payload:
         stored_job_payload = event_payload["job_payload"]
         if not isinstance(stored_job_payload, dict):
@@ -932,7 +935,7 @@ def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
             "attempts": 0,
             "job_id": event_payload["job_id"],
             "job_name": "paper_execution",
-            "queue_name": stream_queue_name(str(event_payload["queue_name"])),
+            "queue_name": queue_name,
             "platform_account_id": row["platform_account_id"],
             "requested_by_user_id": row["supabase_user_id"] or "system",
             "trace_id": trace_id,
@@ -958,7 +961,7 @@ def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
     return AutomationTick(
         cycle_id=str(event_payload["automation_cycle_id"]),
         event_id=str(row["id"]),
-        queue_name=str(job_payload["queue_name"]),
+        queue_name=queue_name,
         job_payload=job_payload,
         event_payload=event_payload,
         platform_account_id=str(row["platform_account_id"]),
@@ -974,6 +977,17 @@ def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
         ),
         automation_deployment_id=str(row["automation_deployment_id"]),
     )
+
+
+def _automation_queue_name(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("Stored automation outbox queue is missing")
+    queue_name = stream_queue_name(value)
+    if queue_name != stream_queue_name("stakes:paper_execution"):
+        raise ValueError(
+            "Stored automation outbox queue must be paper_execution"
+        )
+    return queue_name
 
 
 def _validate_stored_job_identity(
@@ -1182,6 +1196,7 @@ def _insert_cycle(
             completed_at = excluded.completed_at,
             updated_at = now()
         where automation_cycles.status in ('queued', 'skipped')
+          and automation_cycles.platform_account_id = excluded.platform_account_id
         """,
         (
             tick.cycle_id,

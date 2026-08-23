@@ -35,6 +35,11 @@ consumer group can remain above the configured length target until delivery
 catches up. If the group does not exist yet, publication succeeds and trimming
 waits for a later worker acknowledgement.
 
+Worker-only releases publish and pull the API image as a migration image because
+the worker and API share the application schema. Deployment stops the worker
+before running Alembic, then starts it again after the migration. This prevents
+old workers from using the pre-migration request-key conflict contract.
+
 ## Recovery
 
 1. Check Redis stream pending entries for the affected queue and consumer group.
