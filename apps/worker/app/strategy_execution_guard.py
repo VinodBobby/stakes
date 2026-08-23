@@ -15,6 +15,18 @@ from app.jobs import WorkerJobEnvelope
 
 MAX_STRATEGY_ALLOCATION_PCT = 10.0
 MAX_STRATEGY_DRAWDOWN_PCT = 30.0
+REQUIRED_RELEASE_GATE_CHECK_IDS = frozenset(
+    {
+        "provider_capability",
+        "account_portfolio_truth",
+        "strategy_evidence",
+        "risk_limits",
+        "execution_controls",
+        "monitoring_incident_response",
+        "rollback_kill_switch",
+        "operator_ownership",
+    }
+)
 
 
 class StrategyExecutionBlockedError(RuntimeError):
@@ -179,6 +191,8 @@ def _ensure_pilot_enrollment_allowed(
                capital_limit_usd,
                max_strategy_allocation_pct,
                max_drawdown_pct,
+               account_limits,
+               release_gate_evidence,
                approval_fingerprint
         from pilot_enrollments
         where platform_account_id = %s
@@ -197,17 +211,36 @@ def _ensure_pilot_enrollment_allowed(
     enrollment_row = cursor.fetchone()
     if enrollment_row is None:
         raise StrategyExecutionBlockedError("PILOT_ENROLLMENT_REQUIRED")
-    (
-        enrollment_id,
-        enrollment_status,
-        account_ids,
-        strategy_ids,
-        expires_at,
-        capital_limit_usd,
-        max_strategy_allocation_pct,
-        max_drawdown_pct,
-        approval_fingerprint,
-    ) = enrollment_row
+    if len(enrollment_row) >= 11:
+        (
+            enrollment_id,
+            enrollment_status,
+            account_ids,
+            strategy_ids,
+            expires_at,
+            capital_limit_usd,
+            max_strategy_allocation_pct,
+            max_drawdown_pct,
+            account_limits,
+            release_gate_evidence,
+            approval_fingerprint,
+        ) = enrollment_row[:11]
+    elif len(enrollment_row) == 9:
+        (
+            enrollment_id,
+            enrollment_status,
+            account_ids,
+            strategy_ids,
+            expires_at,
+            capital_limit_usd,
+            max_strategy_allocation_pct,
+            max_drawdown_pct,
+            approval_fingerprint,
+        ) = enrollment_row
+        account_limits = None
+        release_gate_evidence = None
+    else:
+        raise StrategyExecutionBlockedError("PILOT_ENROLLMENT_RECORD_INVALID")
     if not _is_current_timestamp(expires_at):
         _persist_worker_expiry(
             database_url,
@@ -225,6 +258,35 @@ def _ensure_pilot_enrollment_allowed(
     if not isinstance(strategy_ids, list) or strategy_version_id not in strategy_ids:
         raise StrategyExecutionBlockedError("PILOT_STRATEGY_SCOPE_OUT_OF_RANGE")
 
+    account_limit = _account_limit_for(account_limits, connected_financial_account_id)
+    if not isinstance(account_limits, list) or account_limit is None:
+        raise StrategyExecutionBlockedError("PILOT_ACCOUNT_LIMIT_MISSING")
+    account_capital_limit = (
+        account_limit.get("max_capital_usd")
+        if account_limit is not None
+        else capital_limit_usd
+    )
+    account_allocation_limit = (
+        account_limit.get("max_strategy_allocation_pct")
+        if account_limit is not None
+        else max_strategy_allocation_pct
+    )
+    account_drawdown_limit = (
+        account_limit.get("max_drawdown_pct")
+        if account_limit is not None
+        else max_drawdown_pct
+    )
+
+    _validate_release_gate_evidence(
+        release_gate_evidence,
+        str(approval_fingerprint),
+        envelope.platform_account_id,
+        connected_financial_account_id,
+        strategy_version_id,
+    )
+
+    # RedisQueueConsumer already checks the Supabase-owned kill-switch store.
+    # Keep this Postgres guard focused on application-owned execution state.
     cursor.execute(
         """
         select account_payload,
@@ -321,16 +383,16 @@ def _ensure_pilot_enrollment_allowed(
             deployment_values.get("allocation"),
             snapshot.get("total_equity"),
         )
-    if _exceeds_limit(requested_capital, capital_limit_usd):
+    if _exceeds_limit(requested_capital, account_capital_limit):
         raise StrategyExecutionBlockedError("PILOT_CAPITAL_LIMIT_EXCEEDED")
     caps = payload.get("caps")
     if not isinstance(caps, Mapping):
         raise StrategyExecutionBlockedError("PILOT_EXECUTION_CAPS_REQUIRED")
     requested_order_notional = caps.get("max_notional_per_order")
-    if _exceeds_limit(requested_order_notional, capital_limit_usd):
+    if _exceeds_limit(requested_order_notional, account_capital_limit):
         raise StrategyExecutionBlockedError("PILOT_NOTIONAL_LIMIT_EXCEEDED")
     requested_daily_notional = caps.get("max_daily_notional")
-    if _exceeds_limit(requested_daily_notional, capital_limit_usd):
+    if _exceeds_limit(requested_daily_notional, account_capital_limit):
         raise StrategyExecutionBlockedError("PILOT_DAILY_NOTIONAL_LIMIT_EXCEEDED")
     total_equity = snapshot.get("total_equity")
     if (
@@ -341,7 +403,7 @@ def _ensure_pilot_enrollment_allowed(
     ):
         raise StrategyExecutionBlockedError("PILOT_CAPITAL_CONTEXT_INVALID")
     requested_allocation = float(requested_capital) / float(total_equity) * 100
-    if _exceeds_limit(requested_allocation, max_strategy_allocation_pct):
+    if _exceeds_limit(requested_allocation, account_allocation_limit):
         raise StrategyExecutionBlockedError("PILOT_ALLOCATION_LIMIT_EXCEEDED")
     if not isinstance(policy, Mapping):
         raise StrategyExecutionBlockedError("PILOT_STRATEGY_POLICY_REQUIRED")
@@ -357,7 +419,7 @@ def _ensure_pilot_enrollment_allowed(
     requested_drawdown = _live_strategy_drawdown_pct(holdings, strategy_symbols)
     if requested_drawdown is None or _exceeds_limit(
         requested_drawdown,
-        max_drawdown_pct,
+        account_drawdown_limit,
     ):
         raise StrategyExecutionBlockedError("PILOT_DRAWDOWN_LIMIT_EXCEEDED")
 
@@ -387,6 +449,95 @@ def _ensure_pilot_enrollment_allowed(
         approval,
         approval_row[1] if approval_row and len(approval_row) > 1 else None,
     )
+
+
+def _account_limit_for(
+    account_limits: object,
+    connected_financial_account_id: str,
+) -> Mapping[str, object] | None:
+    if not isinstance(account_limits, list):
+        return None
+    return next(
+        (
+            item
+            for item in account_limits
+            if isinstance(item, Mapping)
+            and item.get("connected_financial_account_id")
+            == connected_financial_account_id
+        ),
+        None,
+    )
+
+
+def _validate_release_gate_evidence(
+    evidence: object,
+    approval_fingerprint: str,
+    platform_account_id: str,
+    connected_financial_account_id: str,
+    strategy_version_id: str,
+) -> None:
+    if not isinstance(evidence, Mapping):
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+    if evidence.get("platform_account_id") != platform_account_id:
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+    if evidence.get("status") != "ready":
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_GATES_BLOCKED")
+    scope = evidence.get("scope")
+    checks = evidence.get("checks")
+    if not isinstance(scope, Mapping) or not isinstance(checks, list):
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+    check_ids = [
+        check.get("id")
+        for check in checks
+        if isinstance(check, Mapping)
+    ]
+    if (
+        len(check_ids) != len(checks)
+        or not all(isinstance(check_id, str) for check_id in check_ids)
+        or len(set(check_ids)) != len(check_ids)
+        or set(check_ids) != REQUIRED_RELEASE_GATE_CHECK_IDS
+    ):
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+    account_ids = scope.get("account_ids")
+    strategy_ids = scope.get("strategy_ids")
+    if not isinstance(account_ids, list) or not isinstance(strategy_ids, list):
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+    if connected_financial_account_id not in account_ids:
+        raise StrategyExecutionBlockedError("PILOT_ACCOUNT_SCOPE_OUT_OF_RANGE")
+    if strategy_version_id not in strategy_ids:
+        raise StrategyExecutionBlockedError("PILOT_STRATEGY_SCOPE_OUT_OF_RANGE")
+    if any(
+        not isinstance(check, Mapping) or check.get("decision") != "pass"
+        for check in checks
+    ):
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_GATES_BLOCKED")
+    execution_check = next(
+        check for check in checks if check.get("id") == "execution_controls"
+    )
+    execution_evidence = execution_check.get("evidence")
+    if not isinstance(execution_evidence, list) or not any(
+        isinstance(item, str) and item.startswith("Reconciliation: reconciled")
+        for item in execution_evidence
+    ):
+        raise StrategyExecutionBlockedError("PILOT_RECONCILIATION_BLOCKED")
+    fingerprint = hashlib.sha256(
+        json.dumps(
+            {"scope": scope, "checks": checks},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    if fingerprint != approval_fingerprint:
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+    approval = evidence.get("approval")
+    if (
+        not isinstance(approval, Mapping)
+        or approval.get("status") != "approved"
+        or not isinstance(approval.get("approved_at"), str)
+        or not isinstance(approval.get("audit_event_id"), str)
+        or approval.get("evidence_fingerprint") != approval_fingerprint
+    ):
+        raise StrategyExecutionBlockedError("PILOT_APPROVAL_REQUIRED")
 
 
 def _deployment_allocation_usd(value: object, total_equity: object) -> float | None:
@@ -447,6 +598,18 @@ def _persist_worker_expiry(
             )
             transition_row = cursor.fetchone()
             if transition_row is None:
+                cursor.execute(
+                    """
+                    select status
+                    from pilot_enrollments
+                    where platform_account_id = %s and id = %s
+                    for update
+                    """,
+                    (platform_account_id, enrollment_id),
+                )
+                enrollment_state = cursor.fetchone()
+                if enrollment_state is None or enrollment_state[0] != "active":
+                    return
                 occurred_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
                 audit_event_id = "aud-" + hashlib.sha256(
                     "|".join(
@@ -552,6 +715,7 @@ def _persist_worker_expiry(
                     where platform_account_id = %s
                       and id = %s
                       and status = 'active'
+                    returning id
                     """,
                     (
                         json.dumps(["PILOT_ENROLLMENT_EXPIRED"]),
@@ -562,6 +726,8 @@ def _persist_worker_expiry(
                         enrollment_id,
                     ),
                 )
+                if cursor.fetchone() is None:
+                    return
 
     stored_payload = transition_row[0]
     audit_recorded = bool(transition_row[1])

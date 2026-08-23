@@ -17,11 +17,25 @@ from app.identity import get_platform_account, list_connected_accounts
 from app.portfolio import default_portfolio_snapshot_store
 from app.release_gates import _readiness_fingerprint, get_release_gate_readiness
 from app.schemas import (
+    PilotEnrollmentAccountLimitResponse,
     PilotEnrollmentActivateRequest,
     PilotEnrollmentDeactivateRequest,
     PilotEnrollmentRenewRequest,
     PilotEnrollmentResponse,
     ReleaseGateReadinessResponse,
+)
+
+REQUIRED_RELEASE_GATE_CHECK_IDS = frozenset(
+    {
+        "provider_capability",
+        "account_portfolio_truth",
+        "strategy_evidence",
+        "risk_limits",
+        "execution_controls",
+        "monitoring_incident_response",
+        "rollback_kill_switch",
+        "operator_ownership",
+    }
 )
 
 
@@ -275,7 +289,9 @@ class PostgresPilotEnrollmentStore:
                       capital_limit_usd,
                       max_strategy_allocation_pct,
                       max_drawdown_pct,
+                      account_limits,
                       approval_fingerprint,
+                      release_gate_evidence,
                       activated_by,
                       status,
                       blocker_reason_codes,
@@ -296,7 +312,9 @@ class PostgresPilotEnrollmentStore:
                       %(capital_limit_usd)s,
                       %(max_strategy_allocation_pct)s,
                       %(max_drawdown_pct)s,
+                      %(account_limits)s,
                       %(approval_fingerprint)s,
+                      %(release_gate_evidence)s,
                       %(activated_by)s,
                       %(status)s,
                       %(blocker_reason_codes)s,
@@ -326,7 +344,9 @@ class PostgresPilotEnrollmentStore:
                         capital_limit_usd = %(capital_limit_usd)s,
                         max_strategy_allocation_pct = %(max_strategy_allocation_pct)s,
                         max_drawdown_pct = %(max_drawdown_pct)s,
+                        account_limits = %(account_limits)s,
                         approval_fingerprint = %(approval_fingerprint)s,
+                        release_gate_evidence = %(release_gate_evidence)s,
                         activated_by = %(activated_by)s,
                         status = %(status)s,
                         blocker_reason_codes = %(blocker_reason_codes)s,
@@ -394,7 +414,9 @@ class PostgresPilotEnrollmentStore:
                           capital_limit_usd,
                           max_strategy_allocation_pct,
                           max_drawdown_pct,
+                          account_limits,
                           approval_fingerprint,
+                          release_gate_evidence,
                           activated_by,
                           status,
                           blocker_reason_codes,
@@ -415,7 +437,9 @@ class PostgresPilotEnrollmentStore:
                           %(capital_limit_usd)s,
                           %(max_strategy_allocation_pct)s,
                           %(max_drawdown_pct)s,
+                          %(account_limits)s,
                           %(approval_fingerprint)s,
+                          %(release_gate_evidence)s,
                           %(activated_by)s,
                           %(status)s,
                           %(blocker_reason_codes)s,
@@ -503,7 +527,9 @@ class PostgresPilotEnrollmentStore:
                             max_strategy_allocation_pct =
                                 %(max_strategy_allocation_pct)s,
                             max_drawdown_pct = %(max_drawdown_pct)s,
+                            account_limits = %(account_limits)s,
                             approval_fingerprint = %(approval_fingerprint)s,
+                            release_gate_evidence = %(release_gate_evidence)s,
                             activated_by = %(activated_by)s,
                             status = %(status)s,
                             blocker_reason_codes = %(blocker_reason_codes)s,
@@ -645,7 +671,15 @@ def _row(enrollment: PilotEnrollmentResponse) -> dict[str, object]:
         "capital_limit_usd": enrollment.capital_limit_usd,
         "max_strategy_allocation_pct": enrollment.max_strategy_allocation_pct,
         "max_drawdown_pct": enrollment.max_drawdown_pct,
+        "account_limits": Jsonb(
+            [item.model_dump(mode="json") for item in enrollment.account_limits]
+        ),
         "approval_fingerprint": enrollment.approval_fingerprint,
+        "release_gate_evidence": Jsonb(
+            enrollment.release_gate_evidence.model_dump(mode="json")
+            if enrollment.release_gate_evidence is not None
+            else None
+        ),
         "activated_by": enrollment.activated_by,
         "status": enrollment.status,
         "blocker_reason_codes": Jsonb(enrollment.blocker_reason_codes),
@@ -774,7 +808,7 @@ def _complete_transition(
 def _validate_activation(
     request: PilotEnrollmentActivateRequest,
     readiness: ReleaseGateReadinessResponse,
-) -> str:
+) -> tuple[str, list[PilotEnrollmentAccountLimitResponse]]:
     if readiness.status != "ready" or any(
         check.decision != "pass" for check in readiness.checks
     ):
@@ -872,7 +906,16 @@ def _validate_activation(
                 "PILOT_EXPIRY_EXCEEDS_APPROVED_DURATION"
             ]),
         )
-    return approval.evidence_fingerprint
+    account_limits = [
+        PilotEnrollmentAccountLimitResponse(
+            connected_financial_account_id=item.connected_financial_account_id,
+            max_capital_usd=min(request.capital_limit_usd, item.max_capital_usd),
+            max_strategy_allocation_pct=request.max_strategy_allocation_pct,
+            max_drawdown_pct=request.max_drawdown_pct,
+        )
+        for item in selected_capital_limits
+    ]
+    return approval.evidence_fingerprint, account_limits
 
 
 def ensure_pilot_action_allowed(
@@ -951,6 +994,30 @@ def ensure_pilot_action_allowed(
             ),
         )
 
+    account_limit = next(
+        (
+            item
+            for item in enrollment.account_limits
+            if item.connected_financial_account_id == connected_financial_account_id
+        ),
+        None,
+    )
+    account_capital_limit = (
+        account_limit.max_capital_usd
+        if account_limit is not None
+        else enrollment.capital_limit_usd
+    )
+    account_allocation_limit = (
+        account_limit.max_strategy_allocation_pct
+        if account_limit is not None
+        else enrollment.max_strategy_allocation_pct
+    )
+    account_drawdown_limit = (
+        account_limit.max_drawdown_pct
+        if account_limit is not None
+        else enrollment.max_drawdown_pct
+    )
+
     portfolio_snapshot = default_portfolio_snapshot_store().get_snapshot(
         platform_account_id,
         connected_financial_account_id,
@@ -997,6 +1064,12 @@ def ensure_pilot_action_allowed(
         reason_codes.append("KILL_SWITCH_ARMED")
     if controls.reconciliation.status != "reconciled":
         reason_codes.append("PILOT_RECONCILIATION_BLOCKED")
+    if not controls.live_execution_enabled:
+        reason_codes.append("LIVE_EXECUTION_DISABLED")
+    if controls.selected_environment != "live":
+        reason_codes.append("LIVE_ENVIRONMENT_NOT_SELECTED")
+    if account_limit is None:
+        reason_codes.append("PILOT_ACCOUNT_LIMIT_MISSING")
 
     readiness = get_release_gate_readiness(platform_account_id)
     current_fingerprint = _readiness_fingerprint(readiness.scope, readiness.checks)
@@ -1014,31 +1087,40 @@ def ensure_pilot_action_allowed(
         or enrollment.approval_fingerprint != current_fingerprint
     ):
         reason_codes.append("PILOT_RELEASE_EVIDENCE_STALE")
+    reason_codes.extend(
+        _persisted_release_gate_reason_codes(
+            enrollment.release_gate_evidence,
+            readiness,
+            expected_fingerprint=current_fingerprint,
+            connected_financial_account_id=connected_financial_account_id,
+            strategy_version_id=strategy_version_id,
+        )
+    )
     if connected_financial_account_id not in readiness.scope.account_ids:
         reason_codes.append("PILOT_ACCOUNT_SCOPE_OUT_OF_RANGE")
     if strategy_version_id not in readiness.scope.strategy_ids:
         reason_codes.append("PILOT_STRATEGY_SCOPE_OUT_OF_RANGE")
 
-    if _pilot_limit_exceeded(capital_limit_usd, enrollment.capital_limit_usd):
+    if _pilot_limit_exceeded(capital_limit_usd, account_capital_limit):
         reason_codes.append("PILOT_CAPITAL_LIMIT_EXCEEDED")
     order_limit = (
         order_notional_limit_usd
         if order_notional_limit_usd is not None
         else notional_limit_usd
     )
-    if _pilot_limit_exceeded(order_limit, enrollment.capital_limit_usd):
+    if _pilot_limit_exceeded(order_limit, account_capital_limit):
         reason_codes.append("PILOT_NOTIONAL_LIMIT_EXCEEDED")
     if _pilot_limit_exceeded(
         daily_notional_limit_usd,
-        enrollment.capital_limit_usd,
+        account_capital_limit,
     ):
         reason_codes.append("PILOT_DAILY_NOTIONAL_LIMIT_EXCEEDED")
     if _pilot_limit_exceeded(
         strategy_allocation_pct,
-        enrollment.max_strategy_allocation_pct,
+        account_allocation_limit,
     ):
         reason_codes.append("PILOT_ALLOCATION_LIMIT_EXCEEDED")
-    if _pilot_limit_exceeded(drawdown_pct, enrollment.max_drawdown_pct):
+    if _pilot_limit_exceeded(drawdown_pct, account_drawdown_limit):
         reason_codes.append("PILOT_DRAWDOWN_LIMIT_EXCEEDED")
 
     if reason_codes:
@@ -1047,6 +1129,62 @@ def ensure_pilot_action_allowed(
             detail=_blocked_detail("PILOT_ACTION_BLOCKED", reason_codes),
         )
     return enrollment
+
+
+def _persisted_release_gate_reason_codes(
+    evidence: ReleaseGateReadinessResponse | None,
+    current_readiness: ReleaseGateReadinessResponse,
+    *,
+    expected_fingerprint: str,
+    connected_financial_account_id: str,
+    strategy_version_id: str,
+) -> list[str]:
+    """Validate the durable evidence envelope against the current gate report."""
+    if evidence is None:
+        return ["PILOT_RELEASE_EVIDENCE_STALE"]
+    if evidence.platform_account_id != current_readiness.platform_account_id:
+        return ["PILOT_RELEASE_EVIDENCE_STALE"]
+    if (
+        evidence.scope != current_readiness.scope
+        or evidence.checks != current_readiness.checks
+    ):
+        return ["PILOT_RELEASE_EVIDENCE_STALE"]
+    if evidence.status != "ready":
+        return ["PILOT_RELEASE_GATES_BLOCKED"]
+
+    check_ids = [check.id for check in evidence.checks]
+    if (
+        len(set(check_ids)) != len(check_ids)
+        or set(check_ids) != REQUIRED_RELEASE_GATE_CHECK_IDS
+    ):
+        return ["PILOT_RELEASE_EVIDENCE_STALE"]
+    if any(check.decision != "pass" for check in evidence.checks):
+        return ["PILOT_RELEASE_GATES_BLOCKED"]
+    execution_check = next(
+        check for check in evidence.checks if check.id == "execution_controls"
+    )
+    if not any(
+        item.startswith("Reconciliation: reconciled")
+        for item in execution_check.evidence
+    ):
+        return ["PILOT_RECONCILIATION_BLOCKED"]
+    if (
+        _readiness_fingerprint(evidence.scope, evidence.checks)
+        != expected_fingerprint
+    ):
+        return ["PILOT_RELEASE_EVIDENCE_STALE"]
+
+    persisted_approval = evidence.approval
+    if (
+        persisted_approval.status != "approved"
+        or not persisted_approval.approved_at
+        or not persisted_approval.audit_event_id
+        or persisted_approval.evidence_fingerprint != expected_fingerprint
+        or connected_financial_account_id not in evidence.scope.account_ids
+        or strategy_version_id not in evidence.scope.strategy_ids
+    ):
+        return ["PILOT_APPROVAL_REQUIRED"]
+    return []
 
 
 def _pilot_limit_exceeded(value: float | None, limit: float) -> bool:
@@ -1104,7 +1242,7 @@ def activate_pilot_enrollment(
         )
 
     readiness = get_release_gate_readiness(platform_account_id)
-    approval_fingerprint = _validate_activation(request, readiness)
+    approval_fingerprint, account_limits = _validate_activation(request, readiness)
     now = _now()
     enrollment = PilotEnrollmentResponse(
         id=_enrollment_id(platform_account_id, request.idempotency_key),
@@ -1118,7 +1256,9 @@ def activate_pilot_enrollment(
         capital_limit_usd=request.capital_limit_usd,
         max_strategy_allocation_pct=request.max_strategy_allocation_pct,
         max_drawdown_pct=request.max_drawdown_pct,
+        account_limits=account_limits,
         approval_fingerprint=approval_fingerprint,
+        release_gate_evidence=readiness,
         activated_by=actor_user_id,
         status="active",
         idempotency_key=request.idempotency_key,
@@ -1370,7 +1510,7 @@ def renew_pilot_enrollment(
         )
 
     readiness = get_release_gate_readiness(platform_account_id)
-    approval_fingerprint = _validate_activation(
+    approval_fingerprint, account_limits = _validate_activation(
         PilotEnrollmentActivateRequest(
             confirmed=True,
             connected_financial_account_ids=(
@@ -1393,7 +1533,9 @@ def renew_pilot_enrollment(
             "capital_limit_usd": request.capital_limit_usd,
             "max_strategy_allocation_pct": request.max_strategy_allocation_pct,
             "max_drawdown_pct": request.max_drawdown_pct,
+            "account_limits": account_limits,
             "approval_fingerprint": approval_fingerprint,
+            "release_gate_evidence": readiness,
             "status": "active",
             "blocker_reason_codes": [],
             "last_transition": "renewed",

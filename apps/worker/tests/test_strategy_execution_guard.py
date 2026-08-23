@@ -1,3 +1,5 @@
+import hashlib
+import json
 import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
@@ -10,6 +12,80 @@ from app.strategy_execution_guard import (
     _expiry_idempotency_key,
     _persist_worker_expiry,
 )
+
+_LIVE_SCOPE = {
+    "account_ids": ["cfa-live-1"],
+    "strategy_ids": ["strat-aapl-cash-v1"],
+}
+_LIVE_CHECKS: list[dict[str, object]] = [
+    {
+        "id": check_id,
+        "label": check_id,
+        "owner": "fixture",
+        "required_for": ["pilot", "production"],
+        "decision": "pass",
+        "message": "Fixture check passed.",
+        "evidence": (
+            ["Reconciliation: reconciled ()."]
+            if check_id == "execution_controls"
+            else []
+        ),
+        "reason_codes": [],
+    }
+    for check_id in (
+        "provider_capability",
+        "account_portfolio_truth",
+        "strategy_evidence",
+        "risk_limits",
+        "execution_controls",
+        "monitoring_incident_response",
+        "rollback_kill_switch",
+        "operator_ownership",
+    )
+]
+_LIVE_RELEASE_FINGERPRINT = hashlib.sha256(
+    json.dumps(
+        {"scope": _LIVE_SCOPE, "checks": _LIVE_CHECKS},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+).hexdigest()
+
+
+def _live_enrollment_row() -> tuple[object, ...]:
+    return (
+        "enrollment-live-1",
+        "active",
+        ["cfa-live-1"],
+        ["strat-aapl-cash-v1"],
+        datetime.now(UTC) + timedelta(hours=1),
+        5_000,
+        8,
+        20,
+        [
+            {
+                "connected_financial_account_id": "cfa-live-1",
+                "max_capital_usd": 5_000,
+                "max_strategy_allocation_pct": 8,
+                "max_drawdown_pct": 20,
+            }
+        ],
+        {
+            "platform_account_id": "platform-account-id",
+            "generated_at": datetime.now(UTC).isoformat(),
+            "status": "ready",
+            "scope": _LIVE_SCOPE,
+            "checks": _LIVE_CHECKS,
+            "approval": {
+                "status": "approved",
+                "approved_at": datetime.now(UTC).isoformat(),
+                "audit_event_id": "audit-release-1",
+                "evidence_fingerprint": _LIVE_RELEASE_FINGERPRINT,
+            },
+            "warnings": [],
+        },
+        _LIVE_RELEASE_FINGERPRINT,
+    )
 
 
 class StrategyExecutionGuardTests(unittest.TestCase):
@@ -463,17 +539,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     "strat-aapl-cash-v1",
                     {"position_size_by_symbol": {"AAPL": 8}},
                 ),
-                (
-                    "enrollment-live-1",
-                    "active",
-                    ["cfa-live-1"],
-                    ["strat-aapl-cash-v1"],
-                    datetime.now(UTC) + timedelta(hours=1),
-                    5_000,
-                    8,
-                    20,
-                    "release-fingerprint",
-                ),
+                _live_enrollment_row(),
                 (
                     {
                         "kind": "live_executable",
@@ -505,7 +571,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 (
                     {
                         "outcome": "succeeded",
-                        "evidence_fingerprint": "release-fingerprint",
+                        "evidence_fingerprint": _LIVE_RELEASE_FINGERPRINT,
                         "occurred_at": (
                             datetime.now(UTC) - timedelta(hours=1)
                         ).isoformat(),
@@ -575,17 +641,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     "strat-aapl-cash-v1",
                     {"position_size_by_symbol": {"AAPL": 8}},
                 ),
-                (
-                    "enrollment-live-1",
-                    "active",
-                    ["cfa-live-1"],
-                    ["strat-aapl-cash-v1"],
-                    datetime.now(UTC) + timedelta(hours=1),
-                    5_000,
-                    8,
-                    20,
-                    "release-fingerprint",
-                ),
+                _live_enrollment_row(),
                 (
                     {
                         "kind": "live_executable",
@@ -645,17 +701,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     "strat-aapl-cash-v1",
                     {"position_size_by_symbol": {"AAPL": 8}},
                 ),
-                (
-                    "enrollment-live-1",
-                    "active",
-                    ["cfa-live-1"],
-                    ["strat-aapl-cash-v1"],
-                    datetime.now(UTC) + timedelta(hours=1),
-                    5_000,
-                    8,
-                    20,
-                    "release-fingerprint",
-                ),
+                _live_enrollment_row(),
                 (
                     {
                         "kind": "live_executable",
@@ -729,7 +775,14 @@ class StrategyExecutionGuardTests(unittest.TestCase):
         )
 
     def test_worker_expiry_persists_transition_before_audit(self) -> None:
-        connection = FakeConnection([None, ({"audit_event_id": "aud-expiry-1"}, False)])
+        connection = FakeConnection(
+            [
+                None,
+                ("active",),
+                ({"audit_event_id": "aud-expiry-1"}, False),
+                ("enrollment-live-1",),
+            ]
+        )
 
         with patch(
             "app.strategy_execution_guard.psycopg.connect",
@@ -755,7 +808,9 @@ class StrategyExecutionGuardTests(unittest.TestCase):
     def test_worker_expiry_replays_pending_audit(self) -> None:
         transition = {"audit_event_id": "aud-expiry-replay-1"}
         expires_at = datetime.now(UTC) - timedelta(seconds=1)
-        first_connection = FakeConnection([None, (transition, False)])
+        first_connection = FakeConnection(
+            [None, ("active",), (transition, False), ("enrollment-live-1",)]
+        )
         with patch(
             "app.strategy_execution_guard.psycopg.connect",
             side_effect=[first_connection, RuntimeError("audit unavailable")],
