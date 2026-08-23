@@ -13,7 +13,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from app.jobs import stream_queue_name
+from app.jobs import parse_worker_job, stream_queue_name
 
 
 @dataclass(frozen=True)
@@ -904,6 +904,17 @@ def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
     event_payload = dict(row["payload"] or {})
     stored_job_payload = event_payload.get("job_payload")
     if isinstance(stored_job_payload, dict):
+        parsed_job = parse_worker_job(
+            json.dumps(stored_job_payload, sort_keys=True)
+        )
+        if parsed_job.platform_account_id != str(row["platform_account_id"]):
+            raise ValueError(
+                "Stored automation job account does not match its outbox row"
+            )
+        if parsed_job.job_name != "paper_execution":
+            raise ValueError(
+                "Stored automation outbox job must be paper_execution"
+            )
         job_payload = stored_job_payload
     else:
         trace_id = str(event_payload.get("trace_id") or row["id"])

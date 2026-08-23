@@ -185,7 +185,7 @@ class RedisQueueConsumer:
     _MIGRATE_LEGACY_SCRIPT = (
         "local staged = redis.call('LINDEX', KEYS[2], 0) "
         "if not staged then "
-        "staged = redis.call('RPOPLPUSH', KEYS[1], KEYS[2]) "
+        "staged = redis.call('LMOVE', KEYS[1], KEYS[2], 'LEFT', 'RIGHT') "
         "end "
         "if not staged then return 0 end "
         "redis.call('XADD', KEYS[3], '*', 'payload', staged) "
@@ -729,7 +729,10 @@ class RedisQueueConsumer:
         return None
 
     def _lock_key(self, envelope: WorkerJobEnvelope) -> str:
-        return f"stakes:lock:{envelope.idempotency_key}"
+        return (
+            f"stakes:lock:{envelope.platform_account_id}:"
+            f"{envelope.idempotency_key}"
+        )
 
     def _raw_payload_lock_key(
         self,

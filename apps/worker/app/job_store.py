@@ -158,7 +158,7 @@ class PostgresWorkerJobStore:
                       locked_at
                     )
                     values (%s, %s, %s, %s, %s, %s, %s, 'running', %s, 1, %s, now())
-                    on conflict (request_key) do update
+                    on conflict (platform_account_id, request_key) do update
                     set status = 'running',
                         payload = excluded.payload,
                         attempts = worker_jobs.attempts + 1,

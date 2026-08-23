@@ -68,6 +68,34 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(client.items, [])
         self.assertEqual(client.acknowledged_ids, ["1-0"])
 
+    def test_legacy_list_cutover_preserves_fifo_order(self) -> None:
+        first = _job_payload("backtest")
+        first["id"] = "job-first"
+        second = _job_payload("backtest")
+        second["id"] = "job-second"
+        handled: list[str] = []
+        client = FakeRedisClient(
+            [
+                ("stakes:backtest", json.dumps(first)),
+                ("stakes:backtest", json.dumps(second)),
+            ]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:backtest"],
+            legacy_queues=["stakes:backtest"],
+            handlers={
+                "backtest": lambda envelope: handled.append(envelope.job_id)
+            },
+            poll_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(handled, ["job-first", "job-second"])
+
     def test_legacy_list_is_reclaimed_after_handler_crash(self) -> None:
         payload = json.dumps(_job_payload("backtest"))
         client = FakeRedisClient([("stakes:backtest", payload)])
@@ -1380,7 +1408,9 @@ class RedisQueueConsumerTests(unittest.TestCase):
                     ),
                 )
             ],
-            blocked_locks={"stakes:lock:request-key"},
+            blocked_locks={
+                "stakes:lock:platform-account-id:request-key"
+            },
         )
         consumer = RedisQueueConsumer(
             client=client,
@@ -1755,7 +1785,7 @@ class FakeRedisClient:
         return self.locks.get(name)
 
     def eval(self, script: str, _numkeys: int, *keys_and_args: str) -> int:
-        if "RPOPLPUSH" in script:
+        if "LMOVE" in script:
             legacy_queue, staging_queue, stream_queue = keys_and_args[:3]
             staged = self.legacy_staging.setdefault(staging_queue, [])
             if not staged:

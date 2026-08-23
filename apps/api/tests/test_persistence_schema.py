@@ -18,6 +18,10 @@ WORKER_JOB_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202605270700_add_worker_job_request_keys.py"
 )
+WORKER_JOB_SCOPE_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202608230001_scope_worker_job_request_keys.py"
+)
 BACKTEST_REPRODUCIBILITY_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/"
@@ -143,6 +147,17 @@ class PersistenceSchemaTests(unittest.TestCase):
             '"request_key"',
             "worker_jobs_request_key_key",
             "worker_jobs_request_key_idx",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+    def test_worker_jobs_request_key_is_account_scoped(self) -> None:
+        migration = WORKER_JOB_SCOPE_MIGRATION.read_text()
+
+        for expected in (
+            "worker_jobs_platform_account_request_key_key",
+            '["platform_account_id", "request_key"]',
+            "drop_constraint",
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, migration)
