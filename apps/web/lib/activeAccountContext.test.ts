@@ -1,0 +1,24 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  isResolvedActiveAccountContext,
+  resolveActiveAccountId,
+  shouldApplyActiveAccountSwitchResponse,
+} from "./activeAccountContext.ts";
+
+test("active account resolution uses the API effective account only", () => {
+  assert.equal(resolveActiveAccountId("account-2"), "account-2");
+  assert.equal(resolveActiveAccountId(null), null);
+});
+
+test("unresolved and unavailable contexts are not mutation-ready", () => {
+  assert.equal(isResolvedActiveAccountContext("account-1", null, true), false);
+  assert.equal(isResolvedActiveAccountContext(null, null, false), false);
+  assert.equal(isResolvedActiveAccountContext("account-1", "account-1", false), true);
+});
+
+test("only the latest overlapping switch response may update context", () => {
+  assert.equal(shouldApplyActiveAccountSwitchResponse(1, 2), false);
+  assert.equal(shouldApplyActiveAccountSwitchResponse(2, 2), true);
+});

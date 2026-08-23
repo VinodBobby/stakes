@@ -170,26 +170,30 @@ class SupabaseProfileTests(unittest.TestCase):
             def __exit__(self, *args: object) -> None:
                 return None
 
-            def patch(
+            def post(
                 self,
                 path: str,
                 *,
-                params: dict[str, str],
                 json: dict[str, str],
                 headers: dict[str, str],
             ) -> httpx.Response:
                 calls.append(
                     {
                         "path": path,
-                        "params": params,
+                        "params": {},
                         "json": json,
                         "headers": headers,
                     }
                 )
                 return httpx.Response(
-                    204,
+                    200,
+                    json=[
+                        {
+                            "active_platform_account_id": PLATFORM_ACCOUNTS[1].id,
+                        }
+                    ],
                     request=httpx.Request(
-                        "PATCH",
+                        "POST",
                         "https://project-ref.supabase.co",
                     ),
                 )
@@ -203,18 +207,58 @@ class SupabaseProfileTests(unittest.TestCase):
                 PLATFORM_ACCOUNTS[1].id,
             )
 
-        self.assertEqual(calls[0]["path"], "/rest/v1/app_user_profiles")
-        self.assertEqual(
-            calls[0]["params"],
-            {
-                "supabase_user_id":
-                "eq.00000000-0000-0000-0000-000000000001"
-            },
-        )
+        self.assertEqual(calls[0]["path"], "/rest/v1/rpc/set_active_platform_account")
+        self.assertEqual(calls[0]["params"], {})
         self.assertEqual(
             calls[0]["json"],
-            {"active_platform_account_id": PLATFORM_ACCOUNTS[1].id},
+            {
+                "p_supabase_user_id":
+                "00000000-0000-0000-0000-000000000001",
+                "p_platform_account_id": PLATFORM_ACCOUNTS[1].id,
+            },
         )
+        self.assertEqual(calls[0]["headers"], {"Prefer": "return=representation"})
+
+    def test_atomic_active_account_switch_surfaces_transaction_failure(self) -> None:
+        class ProfileClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "ProfileClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                *,
+                json: dict[str, str],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    500,
+                    json={"message": "audit insert failed"},
+                    request=httpx.Request(
+                        "POST",
+                        "https://project-ref.supabase.co",
+                    ),
+                )
+
+        with (
+            patch("app.supabase_profiles.httpx.Client", ProfileClientStub),
+            self.assertRaises(HTTPException) as error,
+        ):
+            persist_active_platform_account(
+                auth_context(
+                    "00000000-0000-0000-0000-000000000001",
+                    "analyst@example.com",
+                ),
+                PLATFORM_ACCOUNTS[1].id,
+            )
+
+        self.assertEqual(error.exception.status_code, 503)
 
     def test_lists_account_users_from_memberships(self) -> None:
         class ProfileClientStub:

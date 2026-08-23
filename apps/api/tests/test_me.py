@@ -200,6 +200,50 @@ class MeTests(unittest.TestCase):
 
         self.assertIsNone(response.active_platform_account_id)
 
+    def test_regular_profile_does_not_use_assigned_account_as_effective_context(
+        self,
+    ) -> None:
+        profile = UserProfileResponse(
+            user_id="usr-analyst",
+            email="analyst@stakes.example.com",
+            display_name="Strategy Analyst",
+            profile_type="regular_user",
+            status="active",
+            assigned_platform_account_id=ACCOUNT_ONE_ID,
+            accessible_platform_account_ids=[ACCOUNT_ONE_ID],
+            allowed_actions=[],
+            restricted_actions=[],
+            last_login_at="2026-05-13T12:05:00Z",
+            active_platform_account_id=None,
+        )
+        with (
+            patch("app.identity.current_user_profile", return_value=profile),
+            patch(
+                "app.identity.list_platform_accounts",
+                return_value=[PLATFORM_ACCOUNTS[0]],
+            ),
+        ):
+            response = current_me()
+
+        self.assertIsNone(response.active_platform_account_id)
+
+    def test_failed_audit_does_not_leave_local_preference_persisted(self) -> None:
+        with patch(
+            "app.identity.record_audit_event",
+            side_effect=RuntimeError("audit store unavailable"),
+        ):
+            response = TestClient(
+                app,
+                raise_server_exceptions=False,
+                headers={"Authorization": "Bearer local-test-token"},
+            ).post(
+                "/me/active-account",
+                json={"platform_account_id": ACCOUNT_TWO_ID},
+            )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertIsNone(current_me().active_platform_account_id)
+
     def test_route_account_id_remains_authoritative_when_active_selection_differs(
         self,
     ) -> None:

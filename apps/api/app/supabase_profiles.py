@@ -34,15 +34,17 @@ def persist_active_platform_account(
     auth_context: AuthContext,
     platform_account_id: str,
 ) -> None:
-    """Persist a user preference after identity and account validation."""
+    """Persist and audit a context switch in one Supabase transaction."""
 
     _require_profile_store()
     with _client() as client:
-        response = client.patch(
-            "/rest/v1/app_user_profiles",
-            params={"supabase_user_id": f"eq.{auth_context.user_id}"},
-            json={"active_platform_account_id": platform_account_id},
-            headers={"Prefer": "return=minimal"},
+        response = client.post(
+            "/rest/v1/rpc/set_active_platform_account",
+            json={
+                "p_supabase_user_id": auth_context.user_id,
+                "p_platform_account_id": platform_account_id,
+            },
+            headers={"Prefer": "return=representation"},
         )
     _raise_profile_store_error(response)
 
@@ -372,4 +374,16 @@ def _require_profile_store() -> None:
 def _raise_profile_store_error(response: httpx.Response) -> None:
     if response.is_success:
         return
+    try:
+        payload = response.json()
+        detail = payload.get("message") if isinstance(payload, dict) else None
+    except (AttributeError, TypeError, ValueError):
+        detail = None
+    status_code = {
+        "PLATFORM_ACCOUNT_NOT_ALLOWED": 403,
+        "PLATFORM_ACCOUNT_NOT_FOUND": 404,
+        "PLATFORM_ACCOUNT_UNAVAILABLE": 409,
+    }.get(detail, 503)
+    if status_code != 503:
+        raise HTTPException(status_code=status_code, detail=detail)
     raise HTTPException(status_code=503, detail="SUPABASE_PROFILE_STORE_UNAVAILABLE")

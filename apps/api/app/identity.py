@@ -305,18 +305,29 @@ def set_active_platform_account(platform_account_id: str) -> MeResponse:
     if settings.auth_mode == "supabase":
         persist_active_platform_account(auth_context, platform_account_id)
     else:
+        previous_account_id = _LOCAL_ACTIVE_ACCOUNT_PREFERENCES.get(
+            auth_context.user_id
+        )
         _LOCAL_ACTIVE_ACCOUNT_PREFERENCES[auth_context.user_id] = platform_account_id
-
-    record_audit_event(
-        platform_account_id=platform_account_id,
-        actor_type="user",
-        actor_id=auth_context.user_id,
-        action="account.context_switched",
-        object_type="platform_account",
-        object_id=platform_account_id,
-        reason_codes=["ACTIVE_PLATFORM_ACCOUNT_SELECTED"],
-        occurred_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
-    )
+        try:
+            record_audit_event(
+                platform_account_id=platform_account_id,
+                actor_type="user",
+                actor_id=auth_context.user_id,
+                action="account.context_switched",
+                object_type="platform_account",
+                object_id=platform_account_id,
+                reason_codes=["ACTIVE_PLATFORM_ACCOUNT_SELECTED"],
+                occurred_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            )
+        except Exception:
+            if previous_account_id is None:
+                _LOCAL_ACTIVE_ACCOUNT_PREFERENCES.pop(auth_context.user_id, None)
+            else:
+                _LOCAL_ACTIVE_ACCOUNT_PREFERENCES[
+                    auth_context.user_id
+                ] = previous_account_id
+            raise
     return current_me()
 
 
@@ -378,8 +389,6 @@ def _effective_active_platform_account_id(
     accounts: list[PlatformAccountResponse],
 ) -> str | None:
     account_id = profile.active_platform_account_id
-    if account_id is None and profile.profile_type == "regular_user":
-        account_id = profile.assigned_platform_account_id
     if account_id is None or account_id not in profile.accessible_platform_account_ids:
         return None
     account = next((account for account in accounts if account.id == account_id), None)
