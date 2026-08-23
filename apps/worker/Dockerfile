@@ -22,6 +22,7 @@ RUN python -m pip install --no-cache-dir -r requirements.txt \
         "${LEAN_WORKSPACE_ROOT}/results"
 
 COPY apps/worker/app ./app
+COPY packages/execution-policy/stakes_execution_policy ./stakes_execution_policy
 
 ENTRYPOINT []
 CMD ["python", "-m", "app.main"]

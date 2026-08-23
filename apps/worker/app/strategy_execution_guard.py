@@ -10,6 +10,10 @@ from typing import Protocol
 
 import psycopg
 from psycopg.types.json import Jsonb
+from stakes_execution_policy import (
+    ExecutionPolicyContext,
+    evaluate_execution_policy,
+)
 
 from app.jobs import WorkerJobEnvelope
 
@@ -130,6 +134,38 @@ class PostgresStrategyExecutionGuard:
                     policy,
                     deployment_config,
                 )
+                policy_decision = evaluate_execution_policy(
+                    ExecutionPolicyContext(
+                        action="scheduled_execution",
+                        platform_account_id=envelope.platform_account_id,
+                        # RedisQueueConsumer verifies the authoritative kill switch
+                        # immediately before this guard runs.
+                        kill_switch="inactive",
+                        lifecycle=(
+                            policy.get("lifecycle", "approved")
+                            if isinstance(policy, Mapping)
+                            else "approved"
+                        ),
+                        freshness_status="fresh",
+                        reconciliation_status="reconciled",
+                        sync_status="succeeded",
+                        permission_granted=True,
+                        environment=environment,
+                        execution_mode=(
+                            envelope.payload.get(
+                                "execution_mode",
+                                envelope.payload.get("mode", "automatic"),
+                            )
+                        ),
+                        risk_allowed=True,
+                        require_execution_mode=False,
+                        freshness_reason_code="PORTFOLIO_RISK_DATA_NOT_ELIGIBLE",
+                    )
+                )
+                if not policy_decision.allowed:
+                    raise StrategyExecutionBlockedError(
+                        policy_decision.reason_code
+                    )
 
 
 def _load_current_strategy_policy(

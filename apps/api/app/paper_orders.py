@@ -10,6 +10,10 @@ from typing import Protocol
 import psycopg
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
+from stakes_execution_policy import (
+    ExecutionPolicyContext,
+    evaluate_execution_policy,
+)
 
 from app.alpaca import (
     AlpacaPaperTradingGateway,
@@ -18,6 +22,7 @@ from app.alpaca import (
 )
 from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
+from app.identity import get_platform_account
 from app.kill_switch import require_kill_switch_inactive
 from app.order_previews import sample_paper_order_preview
 from app.schemas import (
@@ -889,7 +894,7 @@ def _submit_paper_order_unlocked(
             detail={"code": "PREVIEW_STALE_OR_MISMATCHED"},
         )
 
-    ensure_strategy_can_execute(
+    strategy_policy = ensure_strategy_can_execute(
         platform_account_id,
         strategy_id,
         policy_version=preview.strategy_policy_version,
@@ -901,6 +906,57 @@ def _submit_paper_order_unlocked(
             detail={
                 "code": "PREVIEW_NOT_APPROVED",
                 "rejection_reasons": preview.rejection_reasons,
+            },
+        )
+
+    gate_by_name = {gate.gate: gate for gate in preview.gates}
+    risk_gate = gate_by_name.get("risk")
+    portfolio_gate = gate_by_name.get("portfolio")
+    policy_decision = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="manual_order",
+            platform_account_id=platform_account_id,
+            # require_kill_switch_inactive above is the authoritative check for
+            # this API submission path.
+            kill_switch="inactive",
+            lifecycle=strategy_policy.lifecycle,
+            freshness_status=(
+                "fresh"
+                if portfolio_gate and portfolio_gate.status == "passed"
+                else "stale"
+            ),
+            reconciliation_status=(
+                "reconciled"
+                if portfolio_gate and portfolio_gate.status == "passed"
+                else "unreconciled"
+            ),
+            sync_status=(
+                "succeeded"
+                if portfolio_gate and portfolio_gate.status == "passed"
+                else "failed"
+            ),
+            permission_granted=True,
+            environment="paper",
+            risk_allowed=bool(risk_gate and risk_gate.status == "passed"),
+            risk_reason_codes=(
+                tuple(risk_gate.reason_codes) if risk_gate is not None else ()
+            ),
+            audit_context={
+                "strategy_id": strategy_id,
+                "preview_id": preview.preview_id,
+            },
+        )
+    )
+    if not policy_decision.allowed:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": policy_decision.reason_code,
+                "reason_codes": list(policy_decision.reason_codes),
+                "policy_version": policy_decision.policy_version,
+                "audit_evidence_fingerprint": (
+                    policy_decision.audit_evidence_fingerprint
+                ),
             },
         )
 
@@ -944,6 +1000,7 @@ def _submit_paper_order_unlocked(
             "RISK_LIMIT_OVERRIDDEN" if risk_was_overridden else "RISK_CHECK_PASSED",
             *risk_reason_codes,
         ],
+        evidence_fingerprint=policy_decision.audit_evidence_fingerprint,
         occurred_at=approved_at,
         store=audit_store,
     )
@@ -1060,6 +1117,29 @@ def reconcile_paper_order(
     if order is None or order.platform_account_id != platform_account_id:
         raise HTTPException(status_code=404, detail="PAPER_ORDER_NOT_FOUND")
 
+    reconciliation_policy = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="reconciliation",
+            platform_account_id=platform_account_id,
+            kill_switch=get_platform_account(platform_account_id).kill_switch,
+            permission_granted=True,
+            environment="paper",
+            risk_allowed=True,
+            require_kill_switch_inactive=False,
+            require_freshness=False,
+            audit_context={"paper_order_id": paper_order_id},
+        )
+    )
+    if not reconciliation_policy.allowed:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": reconciliation_policy.reason_code,
+                "reason_codes": list(reconciliation_policy.reason_codes),
+                "policy_version": reconciliation_policy.policy_version,
+            },
+        )
+
     recovery = active_recovery_store.get_for_paper_order(
         platform_account_id,
         paper_order_id,
@@ -1112,6 +1192,7 @@ def reconcile_paper_order(
             "PAPER_ORDER_RECONCILED",
             f"PAPER_ORDER_STATUS_{updated.status.upper()}",
         ],
+        evidence_fingerprint=reconciliation_policy.audit_evidence_fingerprint,
         occurred_at=updated.reconciled_at,
         store=audit_store,
     )

@@ -9,6 +9,10 @@ from typing import Any, Protocol
 
 import psycopg
 from psycopg.types.json import Jsonb
+from stakes_execution_policy import (
+    ExecutionPolicyContext,
+    evaluate_execution_policy,
+)
 
 from app.jobs import WorkerJobEnvelope
 from app.kill_switch import KillSwitchActiveError, KillSwitchUnavailableError
@@ -482,6 +486,33 @@ def _load_cycle_context(
         raise RuntimeError("PORTFOLIO_RISK_CONTEXT_REQUIRED")
     snapshot = dict(snapshot_row[0])
     snapshot["as_of"] = snapshot_row[1].isoformat() if snapshot_row[1] else None
+    policy_decision = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="worker_execution",
+            platform_account_id=envelope.platform_account_id,
+            # The transaction-local check above is the worker's authoritative
+            # application-store kill-switch check for this execution.
+            kill_switch="inactive",
+            lifecycle=policy.get("lifecycle", "approved"),
+            freshness_status=snapshot.get("freshness_status"),
+            reconciliation_status=snapshot.get("reconciliation_status"),
+            sync_status=snapshot.get("sync_status"),
+            permission_granted=True,
+            environment=deployment_environment,
+            execution_mode=deployment_mode,
+            risk_allowed=True,
+            require_freshness=deployment_mode == "automatic",
+            require_execution_mode=False,
+            freshness_reason_code="PORTFOLIO_RISK_DATA_NOT_ELIGIBLE",
+            environment_reason_code="PAPER_EXECUTION_REQUIRED",
+            audit_context={
+                "automation_deployment_id": deployment_id,
+                "strategy_version_id": strategy_version_id,
+            },
+        )
+    )
+    if not policy_decision.allowed:
+        raise StrategyExecutionBlockedError(policy_decision.reason_code)
     return (
         account_id,
         deployment_environment,

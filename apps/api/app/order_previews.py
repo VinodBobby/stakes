@@ -4,9 +4,14 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import HTTPException
+from stakes_execution_policy import (
+    ExecutionPolicyContext,
+    evaluate_execution_policy,
+)
 
 from app.config import settings
 from app.decisions import build_single_stock_decision
+from app.identity import get_platform_account
 from app.kill_switch import kill_switch_reason_codes
 from app.portfolio import get_current_portfolio, list_portfolio_snapshots
 from app.risk import evaluate_strategy_limits, live_strategy_drawdown_pct
@@ -384,12 +389,66 @@ def build_paper_order_preview(
     ):
         account_reason_codes.append("ALPACA_PAPER_ACCOUNT_REQUIRED")
 
+    policy_decision = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="order_preview",
+            platform_account_id=platform_account_id,
+            kill_switch=get_platform_account(platform_account_id).kill_switch,
+            lifecycle=policy.lifecycle if policy is not None else None,
+            freshness_status=portfolio.freshness_status,
+            reconciliation_status=portfolio.reconciliation_status,
+            sync_status=portfolio.sync_status,
+            permission_granted=True,
+            environment=portfolio.provider_environment,
+            risk_allowed=all(
+                reason_code == "RISK_OVERRIDE_ACTIVE"
+                for reason_code in risk_reason_codes
+            ),
+            risk_reason_codes=tuple(risk_reason_codes),
+            require_strategy_lifecycle=policy is not None,
+            freshness_reason_code="PORTFOLIO_STATE_NOT_ELIGIBLE",
+            environment_reason_code="ALPACA_PAPER_ACCOUNT_REQUIRED",
+            audit_context={
+                "strategy_id": strategy.strategy_id,
+                "connected_financial_account_id": connected_financial_account_id,
+            },
+        )
+    )
+
+    decision_reason_codes = (
+        []
+        if decision.order_intent_allowed and decision.risk_check_status == "passed"
+        else ["DECISION_ORDER_INTENT_NOT_ALLOWED", *decision.risk_reason_codes]
+    )
+    for evidence in policy_decision.audit_evidence:
+        if evidence.get("status") != "blocked":
+            continue
+        check = evidence.get("check")
+        codes = [
+            code
+            for code in evidence.get("reason_codes", [])
+            if isinstance(code, str)
+        ]
+        if check == "freshness":
+            # The portfolio gate owns freshness and reconciliation failures.
+            continue
+        elif check in {"kill_switch", "environment", "permission", "capability"}:
+            account_reason_codes.extend(
+                code for code in codes if code not in account_reason_codes
+            )
+        elif check == "risk_limits":
+            risk_reason_codes.extend(
+                code for code in codes if code not in risk_reason_codes
+            )
+        elif check == "lifecycle":
+            decision_reason_codes.extend(
+                code for code in codes if code not in decision_reason_codes
+            )
+
     gates = [
         _gate(
             "decision",
-            []
-            if decision.order_intent_allowed and decision.risk_check_status == "passed"
-            else ["DECISION_ORDER_INTENT_NOT_ALLOWED", *decision.risk_reason_codes],
+            decision_reason_codes,
         ),
         _gate(
             "confidence",
@@ -399,7 +458,19 @@ def build_paper_order_preview(
         ),
         _gate(
             "portfolio",
-            [] if portfolio_is_eligible else ["PORTFOLIO_STATE_NOT_ELIGIBLE"],
+            []
+            if portfolio_is_eligible and policy_decision.failed_check != "freshness"
+            else [
+                "PORTFOLIO_STATE_NOT_ELIGIBLE",
+                *(
+                    code
+                    for evidence in policy_decision.audit_evidence
+                    if evidence.get("check") == "freshness"
+                    and evidence.get("status") == "blocked"
+                    for code in evidence.get("reason_codes", [])
+                    if isinstance(code, str)
+                ),
+            ],
         ),
         _gate(
             "account",

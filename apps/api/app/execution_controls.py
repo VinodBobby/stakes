@@ -8,6 +8,11 @@ from math import isclose
 from typing import Literal
 
 from fastapi import HTTPException, status
+from stakes_execution_policy import (
+    ExecutionPolicyContext,
+    ExecutionPolicyDecision,
+    evaluate_execution_policy,
+)
 
 from app.alpaca import (
     AlpacaPaperTradingGateway,
@@ -311,6 +316,21 @@ def _reconciliation_for_account(
     recoveries = list_paper_order_recoveries(platform_account_id)
     reconciliation_orders: list[ExecutionReconciliationOrderResponse] = []
     reason_codes: list[str] = []
+    reconciliation_policy = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="reconciliation",
+            platform_account_id=platform_account_id,
+            kill_switch=get_platform_account(platform_account_id).kill_switch,
+            permission_granted=True,
+            environment="paper",
+            risk_allowed=True,
+            require_kill_switch_inactive=False,
+            require_freshness=False,
+            audit_context={"order_count": len(orders)},
+        )
+    )
+    if not reconciliation_policy.allowed:
+        reason_codes.extend(reconciliation_policy.reason_codes)
     if any(recovery.status == "open" for recovery in recoveries):
         reason_codes.append("PAPER_ORDER_RECOVERY_UNRESOLVED")
     snapshots = {}
@@ -594,8 +614,11 @@ def _validate_manual_risk(
     connected_financial_account_id: str,
     store: PaperOrderRepository,
     exclude_paper_order_id: str | None = None,
-) -> str:
-    _paper_connected_account(platform_account_id, connected_financial_account_id)
+) -> tuple[str, ExecutionPolicyDecision]:
+    connected_account = _paper_connected_account(
+        platform_account_id,
+        connected_financial_account_id,
+    )
     snapshot = get_current_portfolio(
         platform_account_id,
         connected_financial_account_id,
@@ -699,7 +722,39 @@ def _validate_manual_risk(
                     "reason_codes": ["MAX_SINGLE_POSITION_LIMIT"],
                 },
             )
-    return symbol
+    policy_decision = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="manual_order",
+            platform_account_id=platform_account_id,
+            kill_switch=get_platform_account(platform_account_id).kill_switch,
+            available_capabilities=tuple(connected_account.capabilities),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status=snapshot.freshness_status,
+            reconciliation_status=snapshot.reconciliation_status,
+            sync_status=snapshot.sync_status,
+            permission_granted=True,
+            environment="paper",
+            risk_allowed=True,
+            audit_context={
+                "connected_financial_account_id": connected_financial_account_id,
+                "symbol": symbol,
+                "side": request.side,
+            },
+        )
+    )
+    if not policy_decision.allowed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": policy_decision.reason_code,
+                "reason_codes": list(policy_decision.reason_codes),
+                "policy_version": policy_decision.policy_version,
+                "audit_evidence_fingerprint": (
+                    policy_decision.audit_evidence_fingerprint
+                ),
+            },
+        )
+    return symbol, policy_decision
 
 
 def create_manual_paper_order(
@@ -737,7 +792,7 @@ def create_manual_paper_order(
         if existing is not None:
             return existing
 
-        symbol = _validate_manual_risk(
+        symbol, policy_decision = _validate_manual_risk(
             request,
             platform_account_id,
             connected_financial_account_id=request.connected_financial_account_id,
@@ -798,6 +853,7 @@ def create_manual_paper_order(
                 object_id=order.paper_order_id,
                 reason_codes=["MANUAL_OVERRIDE_CONFIRMED", "PAPER_MODE"],
                 reason=request.reason,
+                evidence_fingerprint=policy_decision.audit_evidence_fingerprint,
                 occurred_at=submitted_at,
             )
         except Exception:
@@ -1043,7 +1099,7 @@ def replace_paper_order(
                 confirmed=True,
                 idempotency_key=request.idempotency_key,
             )
-            symbol = _validate_manual_risk(
+            symbol, _ = _validate_manual_risk(
                 manual_request,
                 platform_account_id,
                 connected_financial_account_id=order.connected_financial_account_id,
@@ -1124,7 +1180,7 @@ def replace_paper_order(
                 confirmed=True,
                 idempotency_key=action_record.idempotency_key,
             )
-            _validate_manual_risk(
+            _, _ = _validate_manual_risk(
                 manual_request,
                 platform_account_id,
                 connected_financial_account_id=order.connected_financial_account_id,
