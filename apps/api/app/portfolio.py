@@ -21,6 +21,7 @@ from app.alpaca import (
     load_alpaca_settings,
 )
 from app.config import settings
+from app.demo import DEMO_DATA_LABEL, DEMO_DATA_NOT_AVAILABLE, is_demo_mode_enabled
 from app.schemas import (
     ConnectedAccountResponse,
     PortfolioHoldingResponse,
@@ -952,6 +953,8 @@ def refresh_alpaca_portfolio(
     }
     sync_errors: list[str] = []
     warnings: list[str] = []
+    if isinstance(adapter, StaticAlpacaPortfolioGateway):
+        warnings.append(f"{DEMO_DATA_LABEL.upper().replace(' ', '_')}")
     account = None
     account_metadata = None
     try:
@@ -1359,10 +1362,7 @@ def get_current_portfolio(
     )
     if snapshot is not None:
         return snapshot
-    if (
-        settings.auth_mode == "local"
-        and connected_financial_account_id == "cfa-paper-lab"
-    ):
+    if is_demo_mode_enabled() and connected_financial_account_id == "cfa-paper-lab":
         return sample_current_portfolio(
             platform_account_id,
             connected_financial_account_id,
@@ -1402,9 +1402,9 @@ def list_portfolio_snapshots(
 ) -> list[PortfolioSnapshotResponse]:
     active_store = store or default_portfolio_snapshot_store()
     snapshots = active_store.list_snapshots(platform_account_id)
-    return snapshots or (
-        [sample_current_portfolio(platform_account_id)] if include_sample else []
-    )
+    if snapshots or not include_sample or not is_demo_mode_enabled():
+        return snapshots
+    return [sample_current_portfolio(platform_account_id)]
 
 
 def list_connected_account_summaries(
@@ -1414,9 +1414,9 @@ def list_connected_account_summaries(
 ) -> list[ConnectedAccountResponse]:
     active_store = store or default_portfolio_snapshot_store()
     accounts = active_store.list_connected_accounts(platform_account_id)
-    if not accounts or (
-        settings.auth_mode == "local"
-        and not any(account.id == "cfa-paper-lab" for account in accounts)
+    if is_demo_mode_enabled() and (
+        not accounts
+        or not any(account.id == "cfa-paper-lab" for account in accounts)
     ):
         snapshot = sample_current_portfolio(platform_account_id)
         sample_account = _connected_account_from_snapshot(
@@ -1436,6 +1436,8 @@ def sample_current_portfolio(
     platform_account_id: str,
     connected_financial_account_id: str = "cfa-paper-lab",
 ) -> PortfolioSnapshotResponse:
+    if not is_demo_mode_enabled():
+        raise HTTPException(status_code=503, detail=DEMO_DATA_NOT_AVAILABLE)
     return refresh_alpaca_portfolio(
         platform_account_id,
         connected_financial_account_id,

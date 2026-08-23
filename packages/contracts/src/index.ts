@@ -724,7 +724,7 @@ export const PredictionMarketSearchResponseSchema = z.object({
   provider: PredictionMarketVenueProviderSchema,
   query: z.string(),
   status: PredictionMarketStatusSchema.nullable(),
-  source: z.literal("static_sample"),
+  source: z.enum(["static_sample", "unavailable"]),
   rawPayloadStored: z.literal(false),
   generatedAt: z.string().datetime(),
   markets: z.array(PredictionMarketSearchResultSchema),
@@ -1590,7 +1590,7 @@ export type PredictionMarketStrategyIdea = z.infer<
 export const PredictionMarketStrategyIdeasResponseSchema = z.object({
   platformAccountId: z.string().min(1),
   provider: PredictionMarketVenueProviderSchema,
-  source: z.literal("static_strategy_sample"),
+  source: z.enum(["static_strategy_sample", "unavailable"]),
   generatedAt: z.string().datetime(),
   strategies: z.array(PredictionMarketStrategyIdeaSchema),
 });

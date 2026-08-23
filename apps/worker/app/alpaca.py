@@ -108,7 +108,11 @@ def load_alpaca_settings() -> AlpacaSettings:
 
 
 def _static_data_enabled() -> bool:
-    return os.getenv("STAKES_AUTH_MODE", "").lower() in {"local", "test"}
+    return (
+        os.getenv("STAKES_DEMO_MODE", "").lower() in {"1", "true", "yes", "on"}
+        and os.getenv("STAKES_ENVIRONMENT", "").lower() in {"local", "test"}
+        and os.getenv("STAKES_AUTH_MODE", "").lower() in {"local", "test"}
+    )
 
 
 def _provider_error_code(message: str) -> ValueError:

@@ -15,6 +15,7 @@ from app.alpaca import (
     validate_alpaca_account_credentials,
 )
 from app.config import settings
+from app.demo import is_demo_mode_enabled
 from app.robinhood_crypto import discover_robinhood_crypto_accounts
 from app.schemas import (
     AlpacaRequestMetadataResponse,
@@ -61,7 +62,7 @@ _local_broker_credential_store_lock = RLock()
 
 
 def _local_store_enabled() -> bool:
-    return settings.auth_mode == "local"
+    return settings.auth_mode == "local" and is_demo_mode_enabled()
 
 
 def _local_rows(

@@ -9,6 +9,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from app.config import settings
+from app.demo import is_demo_mode_enabled
 from app.schemas import (
     AlpacaRequestMetadataResponse,
     AuditEventResponse,
@@ -432,7 +433,12 @@ def list_audit_events(
     store: AuditEventRepository | None = None,
 ) -> list[AuditEventResponse]:
     events = _active_store(store).list_for_account(platform_account_id)
-    if not events and store is None and settings.audit_event_store == "memory":
+    if (
+        not events
+        and store is None
+        and settings.audit_event_store == "memory"
+        and is_demo_mode_enabled()
+    ):
         events = sample_audit_events(platform_account_id)
     if action is not None:
         events = [event for event in events if event.action == action]

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -10,6 +9,7 @@ from fastapi import HTTPException
 from app.alpaca import load_alpaca_settings
 from app.audit_events import record_audit_event
 from app.config import settings
+from app.demo import is_process_demo_mode_enabled
 from app.schemas import (
     BrokerCredentialResolutionRequest,
     BrokerCredentialResolutionResponse,
@@ -378,7 +378,7 @@ def _display_label(environment: str) -> str:
 
 
 def _env_paper_fallback_available() -> bool:
-    if os.getenv("ALPACA_USE_STATIC_DATA", "").lower() in {"1", "true", "yes"}:
+    if is_process_demo_mode_enabled():
         return False
     return load_alpaca_settings().paper.is_configured()
 

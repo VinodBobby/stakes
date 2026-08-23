@@ -490,7 +490,7 @@ class PredictionMarketSearchResponse(BaseModel):
     provider: Literal["polymarket"]
     query: str
     status: PredictionMarketStatus | None
-    source: Literal["static_sample"]
+    source: Literal["static_sample", "unavailable"]
     raw_payload_stored: Literal[False]
     generated_at: str
     markets: list[PredictionMarketSearchResultResponse]
@@ -1046,7 +1046,7 @@ class PredictionMarketStrategyIdeaResponse(BaseModel):
 class PredictionMarketStrategyIdeasResponse(BaseModel):
     platform_account_id: str
     provider: Literal["polymarket"]
-    source: Literal["static_strategy_sample"]
+    source: Literal["static_strategy_sample", "unavailable"]
     generated_at: str
     strategies: list[PredictionMarketStrategyIdeaResponse]
 

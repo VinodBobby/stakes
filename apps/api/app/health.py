@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import socket
 from dataclasses import dataclass
 from typing import Literal
@@ -10,6 +9,7 @@ import psycopg
 
 from app.alpaca import load_alpaca_settings
 from app.config import settings
+from app.demo import is_process_demo_mode_enabled
 from app.schemas import ComponentHealthResponse, ReadinessResponse
 
 ComponentStatus = Literal["ok", "warn", "fail"]
@@ -24,7 +24,7 @@ class ComponentCheck:
 
 
 def _is_static_alpaca_enabled() -> bool:
-    return os.getenv("ALPACA_USE_STATIC_DATA", "").lower() in {"1", "true", "yes"}
+    return is_process_demo_mode_enabled()
 
 
 def _tcp_check(host: str, port: int, *, timeout_seconds: float = 2) -> None:
@@ -104,7 +104,7 @@ def check_alpaca_paper_config() -> ComponentCheck:
             name="alpaca_paper",
             status="warn",
             message=(
-                "Using static Alpaca data because ALPACA_USE_STATIC_DATA is enabled."
+                "Using local demo Alpaca data because explicit demo mode is enabled."
             ),
             details={"missing_env": missing, "mode": "static"},
         )

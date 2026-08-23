@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 
 from fastapi import HTTPException
 
+from app.demo import is_process_demo_mode_enabled
 from app.schemas import (
     AlpacaRequestMetadataResponse,
     AssetValidationResponse,
@@ -1921,13 +1922,11 @@ def normalize_alpaca_symbol(symbol: str) -> str:
 
 
 def _use_live_paper_gateway() -> bool:
-    if is_static_alpaca_data_enabled():
-        return False
-    return _configured_paper_credentials() is not None
+    return not is_static_alpaca_data_enabled()
 
 
 def is_static_alpaca_data_enabled() -> bool:
-    return os.getenv("STAKES_AUTH_MODE", "").lower() in {"local", "test"}
+    return is_process_demo_mode_enabled()
 
 
 def default_alpaca_asset_gateway() -> (

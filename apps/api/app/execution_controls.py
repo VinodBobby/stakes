@@ -23,7 +23,7 @@ from app.alpaca import (
     validate_tradable_alpaca_asset,
 )
 from app.audit_events import record_audit_event
-from app.config import settings
+from app.demo import is_demo_mode_enabled
 from app.identity import (
     current_user_profile,
     get_platform_account,
@@ -475,7 +475,7 @@ def _refresh_reconciliation_snapshot(
         or existing.sync_status != "succeeded"
     ):
         return existing
-    if settings.auth_mode == "local":
+    if is_demo_mode_enabled():
         return refresh_alpaca_portfolio(
             platform_account_id,
             connected_account_id,

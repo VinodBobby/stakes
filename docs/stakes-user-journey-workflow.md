@@ -217,7 +217,7 @@ docker compose -f infra/docker-compose.yml ps
 bash infra/scripts/smoke-check.sh
 ```
 
-`/health/ready` checks Postgres, Redis, and Alpaca paper configuration. Static Alpaca data can be used for local demos with `STAKES_AUTH_MODE=local` and `ALPACA_USE_STATIC_DATA=true`.
+`/health/ready` checks Postgres, Redis, and Alpaca paper configuration. Static Alpaca data can be used only for local demos with `STAKES_AUTH_MODE=local`, `STAKES_ENVIRONMENT=local`, and `STAKES_DEMO_MODE=true`.
 
 ### Step 1 - Authenticate
 
@@ -574,7 +574,7 @@ sequenceDiagram
 - [ ] Postgres and Redis started with Docker Compose.
 - [ ] Alembic migrations applied.
 - [ ] `STAKES_AUTH_MODE=local` and matching local token configured.
-- [ ] `ALPACA_USE_STATIC_DATA=true` enabled in local mode if no Alpaca keys are available.
+- [ ] `STAKES_ENVIRONMENT=local` and `STAKES_DEMO_MODE=true` enabled if no Alpaca keys are available.
 - [ ] API readiness returns `ok` or expected `degraded` static-data status.
 - [ ] Web points to `http://localhost:8000`.
 
