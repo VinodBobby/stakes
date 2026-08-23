@@ -293,6 +293,96 @@ class PerformanceAttributionTests(unittest.TestCase):
             source.source_id for source in result.source_data
         })
 
+    def test_cumulative_provider_fills_preserve_historical_fifo_lots(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=90,
+            cash_flows=0,
+            fees=0,
+            positions=[PortfolioPosition("AAPL", 1, 60, 50)],
+        ).model_copy(
+            update={
+                "transaction_evidence_status": "complete",
+                "transaction_evidence": [
+                    ProviderTransactionEvidenceResponse(
+                        source_id="fill-provider-buy-historical",
+                        evidence_type="fill",
+                        provider_activity_type="FILL",
+                        connected_financial_account_id="cfa-paper-lab",
+                        source_timestamp="2026-08-18T14:01:00Z",
+                        symbol="AAPL",
+                        side="buy",
+                        quantity=2,
+                        unit_price=50,
+                        amount=100,
+                        order_id="provider-buy-historical",
+                    ),
+                    ProviderTransactionEvidenceResponse(
+                        source_id="fill-provider-sell-current",
+                        evidence_type="fill",
+                        provider_activity_type="FILL",
+                        connected_financial_account_id="cfa-paper-lab",
+                        source_timestamp="2026-08-20T14:01:00Z",
+                        symbol="AAPL",
+                        side="sell",
+                        quantity=1,
+                        unit_price=70,
+                        amount=70,
+                        order_id="provider-sell-current",
+                    ),
+                ],
+            }
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "buy-historical").model_copy(
+                update={
+                    "provider_order_id": "provider-buy-historical",
+                    "notional": 110,
+                    "submitted_at": "2026-08-18T14:00:00Z",
+                    "reconciled_at": "2026-08-18T14:01:00Z",
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=2,
+                        average_fill_price=55,
+                        filled_at="2026-08-18T14:01:00Z",
+                    ),
+                }
+            )
+        )
+        orders.upsert(
+            _order("cfa-paper-lab", "sell-current").model_copy(
+                update={
+                    "provider_order_id": "provider-sell-current",
+                    "side": "sell",
+                    "notional": 70,
+                    "submitted_at": "2026-08-20T14:00:00Z",
+                    "reconciled_at": "2026-08-20T14:01:00Z",
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=1,
+                        average_fill_price=70,
+                        filled_at="2026-08-20T14:01:00Z",
+                    ),
+                }
+            )
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertEqual(result.realized_pnl, 20)
+
     def test_marks_provider_only_fill_unavailable_without_local_ownership(self) -> None:
         snapshots = MemoryPortfolioSnapshotStore()
         current = _snapshot(

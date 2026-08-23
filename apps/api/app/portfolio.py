@@ -800,6 +800,15 @@ def _transaction_evidence_response(
     )
 
 
+def _merge_transaction_evidence(
+    previous: list[ProviderTransactionEvidenceResponse],
+    current: list[ProviderTransactionEvidenceResponse],
+) -> list[ProviderTransactionEvidenceResponse]:
+    by_source_id = {entry.source_id: entry for entry in previous}
+    by_source_id.update({entry.source_id: entry for entry in current})
+    return sorted(by_source_id.values(), key=lambda entry: entry.source_timestamp)
+
+
 def _positions_from_snapshot(
     snapshot: PortfolioSnapshotResponse,
 ) -> list[PortfolioPosition]:
@@ -979,10 +988,7 @@ def refresh_alpaca_portfolio(
         if previous is not None
         else None
     )
-    activity_after = (
-        transaction_evidence_watermark
-        or (previous.as_of if previous is not None else None)
-    )
+    activity_after = transaction_evidence_watermark
     fetch_activities = getattr(adapter, "fetch_activities", None)
     if fetch_activities is None:
         transaction_evidence_limitations.append("ALPACA_ACTIVITIES_NOT_SUPPORTED")
@@ -994,7 +1000,7 @@ def refresh_alpaca_portfolio(
                 until=as_of.isoformat().replace("+00:00", "Z"),
             )
             metadata_by_request_id[activities_metadata.request_id] = activities_metadata
-            transaction_evidence = [
+            current_transaction_evidence = [
                 _transaction_evidence_response(
                     activity,
                     connected_financial_account_id=connected_financial_account_id,
@@ -1003,20 +1009,21 @@ def refresh_alpaca_portfolio(
                 )
                 for activity in activities
             ]
+            transaction_evidence = _merge_transaction_evidence(
+                previous.transaction_evidence if previous is not None else [],
+                current_transaction_evidence,
+            )
             transaction_evidence_limitations = sorted(
                 {
                     limitation
                     for activity in transaction_evidence
                     for limitation in activity.limitations
                 }
-            )
-            transaction_evidence_limitations.extend(
-                f"PROVIDER_TRANSACTION_EVIDENCE_{activity.data_status.upper()}"
-                for activity in transaction_evidence
-                if activity.data_status != "fresh"
-            )
-            transaction_evidence_limitations = sorted(
-                set(transaction_evidence_limitations)
+                | set(
+                    f"PROVIDER_TRANSACTION_EVIDENCE_{activity.data_status.upper()}"
+                    for activity in transaction_evidence
+                    if activity.data_status != "fresh"
+                )
             )
             transaction_evidence_status = (
                 "partial"
@@ -1026,9 +1033,10 @@ def refresh_alpaca_portfolio(
                 )
                 else "complete"
             )
-            transaction_evidence_watermark = as_of.isoformat().replace(
-                "+00:00", "Z"
-            )
+            if not transaction_evidence_limitations:
+                transaction_evidence_watermark = as_of.isoformat().replace(
+                    "+00:00", "Z"
+                )
         except Exception as error:
             transaction_evidence_limitations.append(
                 _sync_error_code("activities", error)

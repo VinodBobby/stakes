@@ -189,6 +189,9 @@ def _evaluation_timestamp(order) -> str:
 def _scoped_transaction_evidence(
     snapshot: PortfolioSnapshotResponse,
     account_id: str,
+    *,
+    period: tuple[str | None, str | None] | None = None,
+    before_period_end: str | None = None,
 ) -> tuple[list[ProviderTransactionEvidenceResponse], list[str]]:
     evidence = [
         item
@@ -200,6 +203,23 @@ def _scoped_transaction_evidence(
         if len(evidence) != len(snapshot.transaction_evidence)
         else []
     )
+    if before_period_end is not None:
+        evidence = [
+            item
+            for item in evidence
+            if _parse_timestamp(item.source_timestamp)
+            <= _parse_timestamp(before_period_end)
+        ]
+    elif period is not None and all(value is not None for value in period):
+        evidence = [
+            item
+            for item in evidence
+            if _within_period(
+                item.source_timestamp,
+                period_start=period[0],
+                period_end=period[1],
+            )
+        ]
     return evidence, limitations
 
 
@@ -231,6 +251,7 @@ def _provider_fill_orders(
     snapshot: PortfolioSnapshotResponse,
     account_id: str,
     account_orders,
+    period_end: str | None,
 ) -> tuple[
     list[_LedgerOrder],
     set[str],
@@ -238,7 +259,11 @@ def _provider_fill_orders(
     dict[tuple[str, str], set[str]],
     dict[str, set[str]],
 ]:
-    evidence, scoping_limitations = _scoped_transaction_evidence(snapshot, account_id)
+    evidence, scoping_limitations = _scoped_transaction_evidence(
+        snapshot,
+        account_id,
+        before_period_end=period_end,
+    )
     fill_entries = [entry for entry in evidence if entry.evidence_type == "fill"]
     if not fill_entries:
         return [], set(), {}, {}, {}
@@ -368,7 +393,10 @@ def _build_component_ledger(
                 symbol_limitations,
                 strategy_limitations,
             ) = _provider_fill_orders(
-                latest_by_account[account_id][0], account_id, account_orders
+                latest_by_account[account_id][0],
+                account_id,
+                account_orders,
+                periods_by_account.get(account_id, (None, None))[1],
             )
             for limitation in account_limitations.get(account_id, set()):
                 provider_fill_limitations_by_account[account_id].add(limitation)
@@ -501,13 +529,16 @@ def _snapshot_component(
     legacy_value: float | None,
     *,
     account_id: str | None = None,
+    period: tuple[str | None, str | None] | None = None,
 ) -> tuple[float | None, list[str]]:
     scoping_limitations: list[str] = []
     if account_id is None:
         scoped_evidence = snapshot.transaction_evidence
     else:
         scoped_evidence, scoping_limitations = _scoped_transaction_evidence(
-            snapshot, account_id
+            snapshot,
+            account_id,
+            period=period,
         )
     evidence = [item for item in scoped_evidence if item.evidence_type == evidence_type]
     if scoping_limitations:
@@ -794,25 +825,30 @@ def _account_rows(
         period_start, period_end = periods_by_account[account_id]
         account_limitations: list[str] = []
         account_evidence, evidence_scope_limitations = _scoped_transaction_evidence(
-            snapshot, account_id
+            snapshot,
+            account_id,
+            period=(period_start, period_end),
         )
         account_cash_flows, cash_flow_limitations = _snapshot_component(
             snapshot,
             "cash_flow",
             snapshot.performance.cash_flows,
             account_id=account_id,
+            period=(period_start, period_end),
         )
         account_fees, fee_limitations = _snapshot_component(
             snapshot,
             "fee",
             snapshot.performance.fees,
             account_id=account_id,
+            period=(period_start, period_end),
         )
         account_other_adjustments, other_adjustment_limitations = _snapshot_component(
             snapshot,
             "other_adjustment",
             snapshot.performance.other_adjustments,
             account_id=account_id,
+            period=(period_start, period_end),
         )
         account_limitations.extend(cash_flow_limitations)
         account_limitations.extend(fee_limitations)
@@ -1376,7 +1412,9 @@ def _strategy_rows(
                 continue
             snapshot = latest_by_account[account_id][0]
             scoped_evidence, scope_limitations = _scoped_transaction_evidence(
-                snapshot, account_id
+                snapshot,
+                account_id,
+                period=periods_by_account.get(account_id),
             )
             strategy_evidence.extend(scoped_evidence)
             strategy_limitations.extend(scope_limitations)
@@ -1502,6 +1540,7 @@ def _strategy_rows(
                     "cash_flow",
                     snapshot.performance.cash_flows,
                     account_id=account_id,
+                    period=periods_by_account.get(account_id),
                 )[0]
                 for account_id, snapshot in (
                     (account_id, latest_by_account[account_id][0])
