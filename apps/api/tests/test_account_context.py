@@ -141,6 +141,8 @@ class AccountContextTests(unittest.TestCase):
                     "strategy_version_id": "strat-aapl-cash-v1",
                     "strategy_name": "AAPL vs Cash Momentum",
                     "connected_financial_account_id": other_connected_account.id,
+                    "environment": "live",
+                    "status": "running",
                 },
             )
 

@@ -45,6 +45,7 @@ from app.schemas import (
     AutomationCyclePageResponse,
     AutomationCycleResponse,
     ConnectedAccountPositionResponse,
+    ConnectedAccountResponse,
     CreateDeploymentRequest,
     CreateRiskOverrideRequest,
     DeploymentCapsResponse,
@@ -1037,6 +1038,27 @@ def _deployment_row(deployment: DeploymentResponse) -> dict[str, object]:
     }
 
 
+def _ensure_deployment_account_environment(
+    connected_account: ConnectedAccountResponse,
+    deployment_environment: str,
+) -> None:
+    expected_kind = {
+        "paper": "paper",
+        "live": "live_executable",
+    }[deployment_environment]
+    if connected_account.kind != expected_kind:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "DEPLOYMENT_CONNECTED_ACCOUNT_ENVIRONMENT_MISMATCH",
+                "message": (
+                    f"A {deployment_environment} deployment requires a "
+                    f"{expected_kind} connected account."
+                ),
+            },
+        )
+
+
 def create_automation_deployment(
     platform_account_id: str,
     request: CreateDeploymentRequest,
@@ -1049,11 +1071,66 @@ def create_automation_deployment(
     platform_account_id = account_context.platform_account_id
     approved_by_user_id = account_context.actor.user_id
     connected_financial_account_id = request.connected_financial_account_id
-    if (
-        connected_financial_account_id is None
-        and account_context.connected_financial_account_id is not None
+    connected_account: ConnectedAccountResponse | None = None
+    connected_accounts: list[ConnectedAccountResponse] = []
+    connected_account_environment_validated = False
+    if connected_financial_account_id is not None:
+        connected_financial_account_id = _validate_connected_account_id(
+            account_context,
+            connected_financial_account_id,
+        )
+    elif account_context.connected_financial_account_id is not None:
+        connected_account = account_context.require_connected_financial_account(
+            account_context.connected_financial_account_id,
+        )
+        connected_financial_account_id = connected_account.id
+    if connected_financial_account_id is None:
+        connected_accounts = list_connected_account_summaries(platform_account_id)
+        expected_kind = (
+            "paper" if request.environment == "paper" else "live_executable"
+        )
+        connected_account = next(
+            (
+                account
+                for account in connected_accounts
+                if account.nickname == request.connected_account_name
+            ),
+            next(
+                (
+                    account
+                    for account in connected_accounts
+                    if account.kind == expected_kind
+                ),
+                connected_accounts[0] if connected_accounts else None,
+            ),
+        )
+        connected_financial_account_id = (
+            connected_account.id if connected_account is not None else None
+        )
+    elif connected_account is None:
+        connected_accounts = list_connected_account_summaries(platform_account_id)
+        connected_account = next(
+            (
+                account
+                for account in connected_accounts
+                if account.id == connected_financial_account_id
+            ),
+            None,
+        )
+    if connected_financial_account_id is not None and connected_account is None:
+        raise HTTPException(
+            status_code=403,
+            detail="CONNECTED_ACCOUNT_NOT_ALLOWED",
+        )
+    if connected_account is not None and (
+        request.connected_financial_account_id is not None
+        or account_context.connected_financial_account_id is not None
     ):
-        connected_financial_account_id = account_context.connected_financial_account_id
+        _ensure_deployment_account_environment(
+            connected_account,
+            request.environment,
+        )
+        connected_account_environment_validated = True
     strategy_policy_version = request.strategy_policy_version
     running_portfolio = None
     if request.environment == "live" and request.status == "running":
@@ -1063,21 +1140,6 @@ def create_automation_deployment(
             platform_account_id,
             connected_financial_account_id=connected_financial_account_id or "",
             strategy_version_id=request.strategy_version_id,
-        )
-    if request.connected_financial_account_id is not None:
-        connected_financial_account_id = _validate_connected_account_id(
-            account_context,
-            request.connected_financial_account_id,
-        )
-    if connected_financial_account_id is None:
-        connected_accounts = list_connected_account_summaries(platform_account_id)
-        connected_financial_account_id = next(
-            (
-                account.id
-                for account in connected_accounts
-                if account.nickname == request.connected_account_name
-            ),
-            connected_accounts[0].id if connected_accounts else None,
         )
     if request.status == "running":
         strategy_id = strategy_id_from_version_id(request.strategy_version_id)
@@ -1174,6 +1236,11 @@ def create_automation_deployment(
                 detail="DEPLOYMENT_ALLOCATION_EXCEEDS_ACCOUNT_ALLOCATION_LIMIT",
             )
         strategy_policy_version = policy.policy_version
+    if connected_account is not None and not connected_account_environment_validated:
+        _ensure_deployment_account_environment(
+            connected_account,
+            request.environment,
+        )
     account = get_platform_account(platform_account_id)
     deployment = DeploymentResponse(
         id=_deployment_id(

@@ -117,6 +117,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                         "freshness_status": "fresh",
                         "reconciliation_status": "reconciled",
                         "sync_status": "succeeded",
+                        "provider_environment": "paper",
                         "total_equity": 100_000,
                         "holdings": [
                             {
@@ -170,6 +171,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                         "freshness_status": "fresh",
                         "reconciliation_status": "reconciled",
                         "sync_status": "succeeded",
+                        "provider_environment": "paper",
                         "total_equity": 100_000,
                         "holdings": [
                             {
@@ -305,6 +307,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                         "freshness_status": "fresh",
                         "reconciliation_status": "reconciled",
                         "sync_status": "succeeded",
+                        "provider_environment": "paper",
                         "total_equity": 100_000,
                         "holdings": [
                             {
@@ -332,12 +335,59 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     _envelope()
                 )
 
+    def test_blocks_paper_deployment_with_non_paper_snapshot(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "paper",
+                    "active",
+                    "cfa-paper-lab",
+                    {"strategy_drawdown_pct": 0},
+                ),
+                (
+                    1,
+                    "approved",
+                    "strat-aapl-cash-v1",
+                    {"position_size_by_symbol": {"AAPL": 8}},
+                ),
+                (
+                    {
+                        "cash_buffer_pct": 5,
+                        "max_single_position_pct": 10,
+                        "max_strategy_allocation_pct": 25,
+                    },
+                ),
+                (
+                    {
+                        "freshness_status": "fresh",
+                        "reconciliation_status": "reconciled",
+                        "sync_status": "succeeded",
+                        "provider_environment": "live_read_only",
+                    },
+                ),
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "PAPER_PROVIDER_ENVIRONMENT_REQUIRED",
+            ):
+                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                    _envelope()
+                )
+
     def test_blocks_when_aggregate_portfolio_allocation_exceeds_hard_cap(self) -> None:
         selected_snapshot = {
             "connected_financial_account_id": "cfa-paper-lab",
             "freshness_status": "fresh",
             "reconciliation_status": "reconciled",
             "sync_status": "succeeded",
+            "provider_environment": "paper",
             "total_equity": 100_000,
             "holdings": [
                 {
@@ -353,6 +403,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
             "freshness_status": "fresh",
             "reconciliation_status": "reconciled",
             "sync_status": "succeeded",
+            "provider_environment": "paper",
             "total_equity": 100_000,
             "holdings": [
                 {
@@ -431,6 +482,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                         "freshness_status": "fresh",
                         "reconciliation_status": "reconciled",
                         "sync_status": "succeeded",
+                        "provider_environment": "paper",
                         "total_equity": 100_000,
                         "holdings": [
                             {
