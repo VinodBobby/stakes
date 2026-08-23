@@ -17,6 +17,7 @@ from app.jobs import (
     JobName,
     JobNotImplementedError,
     WorkerJobEnvelope,
+    build_worker_job_envelope_for_failure,
     parse_worker_job,
     worker_job_failure_details,
     worker_job_retry_payload,
@@ -194,12 +195,22 @@ class RedisQueueConsumer:
                 attempt,
             )
         except Exception as error:
+            failure_envelope = envelope
+            if failure_envelope is None:
+                failure_envelope = build_worker_job_envelope_for_failure(
+                    raw_payload,
+                    queue_name,
+                )
+                if failure_envelope is not None and not self._start_failure(
+                    failure_envelope
+                ):
+                    failure_envelope = None
             try:
                 self._retry_or_dead_letter(
                     queue_name,
                     raw_payload,
                     error,
-                    envelope=envelope,
+                    envelope=failure_envelope,
                 )
             except Exception:
                 self.logger.exception(
@@ -211,6 +222,17 @@ class RedisQueueConsumer:
         finally:
             if lock_acquired and lock_key is not None:
                 self.client.delete(lock_key)
+        return True
+
+    def _start_failure(self, envelope: WorkerJobEnvelope) -> bool:
+        if self.job_store is not None and not self.job_store.start(
+            envelope,
+            self.worker_id,
+        ):
+            return False
+        if self.automation_cycle_store is None:
+            return True
+        self.automation_cycle_store.start(envelope)
         return True
 
     def run_forever(

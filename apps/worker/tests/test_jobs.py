@@ -108,6 +108,26 @@ class JobContextTests(unittest.TestCase):
             )
         self.assertEqual(context.exception.error_code, "JOB_MALFORMED")
 
+    def test_parse_worker_job_rejects_invalid_field_types_as_malformed(self) -> None:
+        for key, value in (
+            ("context", []),
+            ("payload", []),
+            ("queue_name", 42),
+            ("request_key", 42),
+        ):
+            with self.subTest(key=key):
+                payload = {
+                    "id": "job-1",
+                    "job_name": "backtest",
+                    "platform_account_id": "platform-account-id",
+                    "requested_by_user_id": "user-id",
+                    "trace_id": "trace-id",
+                    key: value,
+                }
+                with self.assertRaises(WorkerJobPayloadError) as context:
+                    parse_worker_job(json.dumps(payload))
+                self.assertEqual(context.exception.error_code, "JOB_MALFORMED")
+
     def test_parse_worker_job_rejects_invalid_utf8_as_malformed(self) -> None:
         with self.assertRaises(WorkerJobPayloadError) as context:
             parse_worker_job(b"\xff")

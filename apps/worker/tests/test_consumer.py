@@ -200,6 +200,67 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(dead_letter["error_code"], "JOB_MALFORMED")
         self.assertIn("�", dead_letter["raw_payload"])
 
+    def test_invalid_typed_payload_is_persisted_and_not_dispatched(self) -> None:
+        handled: list[str] = []
+        payload = _job_payload("backtest")
+        payload["payload"] = []
+        store = MemoryWorkerJobStore()
+        client = FakeRedisClient([("stakes:backtest", json.dumps(payload))])
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": lambda envelope: handled.append(envelope.job_id)},
+            poll_timeout_seconds=1,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(handled, [])
+        self.assertEqual(store.records["job-backtest"].status, "failed")
+        self.assertEqual(
+            store.records["job-backtest"].result["error_code"],
+            "JOB_MALFORMED",
+        )
+        self.assertEqual(
+            json.loads(client.dead_letters[0][1])["error_code"],
+            "JOB_MALFORMED",
+        )
+
+    def test_unknown_job_failure_is_persisted_with_cycle_correlation(self) -> None:
+        payload = _job_payload(
+            "unknown_job",
+            request_key="unknown-request-key",
+            payload={"automation_cycle_id": "unknown-cycle"},
+        )
+        store = MemoryWorkerJobStore()
+        cycle_store = MemoryAutomationCycleStore()
+        cycle_store.seed("unknown-cycle", status="queued", attempt=0)
+        client = FakeRedisClient([("stakes:unknown_job", json.dumps(payload))])
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:unknown_job"],
+            handlers={},
+            poll_timeout_seconds=1,
+            job_store=store,
+            automation_cycle_store=cycle_store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(store.records["unknown-request-key"].status, "failed")
+        self.assertEqual(
+            store.records["unknown-request-key"].result["error_code"],
+            "JOB_UNKNOWN",
+        )
+        self.assertEqual(cycle_store.cycles["unknown-cycle"]["status"], "failed")
+        self.assertEqual(
+            cycle_store.cycles["unknown-cycle"]["result"]["error_code"],
+            "JOB_UNKNOWN",
+        )
+
     def test_unimplemented_strategy_validation_payload_fails_closed(self) -> None:
         store = MemoryWorkerJobStore()
         client = FakeRedisClient(

@@ -1,6 +1,6 @@
 import json
 from dataclasses import dataclass
-from typing import Any, Literal, get_args
+from typing import Any, Literal, cast, get_args
 
 JobName = Literal[
     "account_sync",
@@ -123,8 +123,8 @@ def supported_queue_names(prefix: str = "stakes") -> list[str]:
 
 def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
     data = parse_worker_job_payload(raw_payload)
-    context = data.get("context") if isinstance(data.get("context"), dict) else {}
-    payload = data.get("payload") if isinstance(data.get("payload"), dict) else {}
+    context = _mapping_field(data, "context")
+    payload = _mapping_field(data, "payload")
     job_name = data.get("job_name") or data.get("type")
 
     if not isinstance(job_name, str) or not job_name:
@@ -136,10 +136,21 @@ def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
             f"Worker job payload names unsupported job {job_name}"
         )
 
+    queue_name = data.get("queue_name")
+    if queue_name is not None and not isinstance(queue_name, str):
+        raise WorkerJobPayloadError(
+            "Worker job payload queue_name must be a string"
+        )
+    request_key = data.get("request_key")
+    if request_key is not None and not isinstance(request_key, str):
+        raise WorkerJobPayloadError(
+            "Worker job payload request_key must be a string"
+        )
+
     return WorkerJobEnvelope(
         job_id=_required_str(data, "job_id", fallback_key="id"),
         job_name=job_name,
-        queue_name=str(data.get("queue_name") or f"stakes:{job_name}"),
+        queue_name=queue_name or f"stakes:{job_name}",
         platform_account_id=_required_context_str(
             data,
             context,
@@ -151,9 +162,73 @@ def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
             "requested_by_user_id",
         ),
         trace_id=_required_context_str(data, context, "trace_id"),
-        request_key=_optional_str(data.get("request_key")),
+        request_key=_optional_str(request_key),
         payload=payload,
         attempts=_attempts(data),
+    )
+
+
+def build_worker_job_envelope_for_failure(
+    raw_payload: bytes | str,
+    queue_name: str,
+) -> WorkerJobEnvelope | None:
+    """Extract only safe correlation fields for terminal failure persistence."""
+
+    try:
+        data = parse_worker_job_payload(raw_payload)
+    except WorkerJobPayloadError:
+        return None
+
+    context = data.get("context") if isinstance(data.get("context"), dict) else {}
+    job_name = data.get("job_name") or data.get("type")
+    job_id = data.get("job_id") or data.get("id")
+    platform_account_id = data.get("platform_account_id") or context.get(
+        "platform_account_id"
+    )
+    requested_by_user_id = data.get("requested_by_user_id") or context.get(
+        "requested_by_user_id"
+    )
+    trace_id = data.get("trace_id") or context.get("trace_id")
+    if not all(
+        isinstance(value, str) and value
+        for value in (
+            job_name,
+            job_id,
+            platform_account_id,
+            requested_by_user_id,
+            trace_id,
+        )
+    ):
+        return None
+
+    declared_queue_name = data.get("queue_name")
+    payload = data.get("payload")
+    attempts = data.get("attempts", 0)
+    return WorkerJobEnvelope(
+        job_id=job_id,
+        job_name=cast(JobName, job_name),
+        queue_name=(
+            declared_queue_name
+            if isinstance(declared_queue_name, str) and declared_queue_name
+            else queue_name
+        ),
+        platform_account_id=platform_account_id,
+        requested_by_user_id=requested_by_user_id,
+        trace_id=trace_id,
+        request_key=(
+            data.get("request_key")
+            if isinstance(data.get("request_key"), str)
+            and data.get("request_key")
+            else None
+        ),
+        payload=payload if isinstance(payload, dict) else {},
+        attempts=(
+            attempts
+            if isinstance(attempts, int)
+            and not isinstance(attempts, bool)
+            and attempts >= 0
+            else 0
+        ),
     )
 
 
@@ -211,10 +286,21 @@ def _required_context_str(
     return value
 
 
+def _mapping_field(data: dict[str, Any], key: str) -> dict[str, Any]:
+    if key not in data:
+        return {}
+    value = data[key]
+    if not isinstance(value, dict):
+        raise WorkerJobPayloadError(
+            f"Worker job payload {key} must be a JSON object"
+        )
+    return value
+
+
 def _attempts(data: dict[str, Any]) -> int:
-    value = data.get("attempts", 0)
-    if value is None:
-        value = 0
+    if "attempts" not in data:
+        return 0
+    value = data["attempts"]
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise WorkerJobPayloadError(
             "Worker job payload attempts must be a non-negative integer"
