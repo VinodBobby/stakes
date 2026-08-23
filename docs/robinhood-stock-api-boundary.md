@@ -14,14 +14,15 @@ Robinhood documents two relevant official surfaces:
   crypto. Its documented paths and symbols are crypto-only.
 - The [Robinhood Trading MCP](https://robinhood.com/us/en/support/articles/agentic-trading-overview/)
   is an official agent product. It can read account information, balances,
-  positions, and order history, and it can place investment orders through a
-  dedicated Agentic account.
+  positions, quotes, and order history, and it can review, place, and cancel
+  equity orders through a dedicated Agentic account.
 
 The MCP is not a general Robinhood brokerage API that Stakes can own as a
 server-side provider adapter. It does not document the account-scoped API
-contracts, paper environment, order lifecycle, fills, cancellation, and
-reconciliation behavior required by the first stock workflow. Stakes must not
-use private or reverse-engineered Robinhood endpoints to fill those gaps.
+contracts, paper environment, complete order lifecycle, fills, execution
+events, and reconciliation behavior required by the first stock workflow.
+Stakes must not use private or reverse-engineered Robinhood endpoints to fill
+those gaps.
 
 The provider decision is therefore:
 
@@ -46,9 +47,9 @@ but does not meet the required broker-adapter contract.
 | Account discovery | Partial | The MCP can read all Robinhood accounts and account numbers, but it can place trades only in the Agentic account. The Crypto API discovers crypto accounts. | Read access through an agent product is not an account-scoped stock adapter. The dedicated Agentic-account restriction is incompatible with the first lane. |
 | Balances | Partial | The MCP documentation lists balances as readable. The Crypto API documents crypto account data. | No documented stock API response contract, freshness metadata, or server-side sync path is available for Stakes. |
 | Positions | Partial | The MCP documentation lists positions as readable. The Crypto API documents crypto holdings. | No documented stock position endpoint or normalized account snapshot contract is available for a Stakes adapter. |
-| Quotes and market data | Unsupported for the Stakes adapter | The Crypto API documents crypto quotes. The MCP overview gives examples of agent market-data analysis but does not publish a stock quote API contract. | Do not treat app or agent responses as a stable stock market-data integration. |
+| Quotes and market data | Partial — MCP only | The Trading MCP documents equity quotes and other stock market-data tools. The Crypto API separately documents crypto quotes. | The MCP has no stable, Stakes-owned stock market-data contract. Do not treat agent responses as a provider adapter. |
 | Order submission | Partial — Agentic only | The MCP can place investment orders, but only in the Robinhood Agentic account. The documented API order endpoints are crypto endpoints. | No general stock order endpoint or paper stock route is documented. Do not submit stock orders from Stakes. |
-| Order status and fills | Insufficient evidence | The MCP provides read access to order history. The Crypto API documents crypto order executions. | No public stock order-status, fill, or execution-event contract is available for status tracking and reconciliation. |
+| Order status and fills | Partial — status history only | The Trading MCP documents equity order-status history and cancellation. It does not document a dedicated stock fills, executions, or execution-event contract. The Crypto API documents crypto order executions. | Status history is not enough for lifecycle, fill, idempotency, or reconciliation behavior. Do not build a stock adapter from it. |
 | Restrictions and capabilities | Explicit boundary | Robinhood says trading APIs require written authorization and points users to the Crypto Trading API. The MCP is limited to the Agentic account. | Written authorization, account scope, action scope, environment, and operational limits are not defined for a Stakes stock adapter. Treat the route as unsupported. |
 | Paper versus live separation | Unsupported | The reviewed official stock material does not document a paper stock environment. The Agentic account is a brokerage account. | No live-capable integration can proceed without a safe paper, mock, or dry-run boundary and explicit live gates. |
 
@@ -59,9 +60,10 @@ but does not meet the required broker-adapter contract.
 - Trading is restricted to a dedicated Agentic account. That does not support
   the first lane's connected-account selection and account-scoped portfolio
   model.
-- Public Robinhood material does not define stock fills, cancel or replace,
+- Public Robinhood material does not define stock fills, replace behavior,
   execution events, reconciliation, or rate-limit behavior for a Stakes-owned
-  integration.
+  integration. The Trading MCP's status-history and cancellation tools do not
+  supply that complete contract.
 - The documented Crypto Trading API must not be generalized to stocks. Crypto
   account numbers, holdings, symbols, order types, and eligibility rules are a
   different provider boundary.
@@ -87,6 +89,9 @@ Reviewed on 2026-08-22:
 - [Robinhood Agentic Trading overview](https://robinhood.com/us/en/support/articles/agentic-trading-overview/)
   — documents the official MCP surface, its account access, Agentic-account
   restriction, and investment-order behavior.
+- [Robinhood Trading with your agent](https://robinhood.com/us/en/support/articles/trading-with-your-agent/)
+  — documents the MCP's equity account, quote, order review, order-status, and
+  cancellation tools, plus the supported order capabilities.
 - [Robinhood Crypto gateway](../apps/api/app/robinhood_crypto.py) — shows that
   the current Stakes implementation signs and calls Robinhood Crypto routes,
   not stock routes.

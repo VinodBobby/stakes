@@ -104,10 +104,10 @@ strategy execution flow yet.
 ## Robinhood stock boundary
 
 Robinhood is not a supported stock provider for the first Stakes trading desk.
-The official Robinhood Crypto Trading API is crypto-only. Robinhood also
-documents a Trading MCP for a dedicated Agentic account, but that product is not
-a general, Stakes-owned stock broker API and does not provide the required
-paper, order-lifecycle, and reconciliation contract.
+The official Robinhood Crypto Trading API is crypto-only. Robinhood also documents
+a Trading MCP for a dedicated Agentic account, but that product is not a general,
+Stakes-owned stock broker API and does not provide the required paper, complete
+order-lifecycle, and reconciliation contract.
 
 See [Robinhood stock API boundary](robinhood-stock-api-boundary.md) for the
 capability matrix, evidence, limitations, and re-entry requirements. Do not add
