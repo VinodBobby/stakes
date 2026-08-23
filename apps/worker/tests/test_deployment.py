@@ -296,7 +296,7 @@ class RedisRdbIntegrationTests(unittest.TestCase):
         if shutil.which("docker") is None:
             self.skipTest("docker is required for Redis integration tests")
         self.repo_root = Path(__file__).resolve().parents[3]
-        self.temp_dir = tempfile.TemporaryDirectory(dir="/private/tmp")
+        self.temp_dir = tempfile.TemporaryDirectory()
         self.temp_root = Path(self.temp_dir.name)
         self.compose_file = self.temp_root / "compose.yml"
         self.compose_file.write_text(

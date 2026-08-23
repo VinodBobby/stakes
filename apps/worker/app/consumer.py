@@ -182,9 +182,6 @@ class _LockLease:
 
 
 class RedisQueueConsumer:
-    _TAKEOVER_LOCK_SCRIPT = (
-        "redis.call('set', KEYS[1], ARGV[1], 'EX', ARGV[2]) return 1"
-    )
     _MIGRATE_LEGACY_SCRIPT = (
         "local staged = redis.call('LINDEX', KEYS[2], 0) "
         "if not staged then "
@@ -788,12 +785,11 @@ class RedisQueueConsumer:
     ) -> bool:
         if takeover:
             return bool(
-                self.client.eval(
-                    self._TAKEOVER_LOCK_SCRIPT,
-                    1,
+                self.client.set(
                     lock_key,
                     owner_token,
-                    str(self.lock_ttl_seconds),
+                    ex=self.lock_ttl_seconds,
+                    nx=True,
                 )
             )
         return bool(

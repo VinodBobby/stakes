@@ -966,6 +966,9 @@ class RedisQueueConsumerTests(unittest.TestCase):
         lock_key = "stakes:lock:platform-account-id:stale-lock-request"
         client.locks[lock_key] = "terminated-worker"
         client.expire_pending()
+        # The lock TTL is shorter than visibility, so the stale lock expires
+        # before the delivery becomes reclaimable.
+        client.locks.pop(lock_key)
 
         handled: list[WorkerJobEnvelope] = []
         second = RedisQueueConsumer(
@@ -980,6 +983,46 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertTrue(second.poll_once())
         self.assertEqual([job.job_id for job in handled], ["job-backtest"])
         self.assertEqual(client.pending, {})
+
+    def test_reclaimed_delivery_does_not_take_over_active_account_lock(self) -> None:
+        payload = _job_payload("backtest", request_key="active-lock-request")
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps(payload))],
+        )
+        first = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={
+                "backtest": lambda _envelope: (_ for _ in ()).throw(
+                    KeyboardInterrupt()
+                )
+            },
+            poll_timeout_seconds=1,
+            visibility_timeout_seconds=1,
+            logger=test_logger(),
+        )
+        with self.assertRaises(KeyboardInterrupt):
+            first.poll_once()
+        lock_key = "stakes:lock:platform-account-id:active-lock-request"
+        client.locks[lock_key] = "active-worker"
+        client.expire_pending()
+
+        handled: list[WorkerJobEnvelope] = []
+        second = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": handled.append},
+            poll_timeout_seconds=1,
+            visibility_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(second.poll_once())
+        self.assertEqual(handled, [])
+        self.assertEqual(client.pending, {
+            "1-0": ("stakes:backtest", json.dumps(payload)),
+        })
+        self.assertEqual(client.locks[lock_key], "active-worker")
 
     def test_crash_before_job_start_is_reclaimed(self) -> None:
         class CrashBeforeStartStore:
