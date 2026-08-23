@@ -293,10 +293,10 @@ jobs:
           for /f %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Date -Format yyyyMMddTHHmmss"') do set "POSTGRES_BACKUP_STAMP=%%i"
           if "%POSTGRES_BACKUP_STAMP%"=="" exit /b 1
           set "POSTGRES_BACKUP_FILE=%POSTGRES_BACKUP_DIR%\stakes_%POSTGRES_BACKUP_STAMP%.dump"
-          %COMPOSE% pull %DEPLOY_SERVICES% || exit /b 1
-          if "%DEPLOY_WORKER%"=="true" if not "%DEPLOY_API%"=="true" (
-            %COMPOSE% pull api || exit /b 1
-          )
+          rem Both services restart after the migration. Pull the complete
+          rem immutable image pair before stopping either service.
+          set "PULL_SERVICES=api worker"
+          %COMPOSE% pull %PULL_SERVICES% || exit /b 1
           %COMPOSE% up -d postgres redis || exit /b 1
           %COMPOSE% stop worker || exit /b 1
           %COMPOSE% exec -T postgres sh -c "pg_dump -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --format=custom --no-owner --no-privileges" > "%POSTGRES_BACKUP_FILE%" || exit /b 1

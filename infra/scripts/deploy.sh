@@ -60,12 +60,10 @@ if ! command -v doppler >/dev/null 2>&1; then
   echo "doppler CLI not found; falling back to current process environment" >&2
 fi
 
-compose pull ${DEPLOY_SERVICES}
-if [[ "${deploy_worker}" == "true" && "${deploy_api}" != "true" ]]; then
-  # Worker releases can depend on new application schema constraints. CI
-  # publishes this migration image for every server release.
-  compose pull api
-fi
+# Both services restart after the migration, so pull the complete immutable
+# image pair before stopping either service. CI publishes both images for every
+# server release, including API-only and worker-only changes.
+compose pull api worker
 compose up -d postgres redis
 compose stop worker
 run_with_env bash ./infra/scripts/backup-postgres.sh

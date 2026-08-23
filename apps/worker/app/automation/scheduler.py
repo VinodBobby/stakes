@@ -701,8 +701,14 @@ class AutomationScheduler:
                     "payload": json.dumps(tick.job_payload, sort_keys=True),
                 },
             )
-            self._trim_stream(queue_name)
-            return self.repository.record_tick_published(tick, claim_id)
+            published = self.repository.record_tick_published(tick, claim_id)
+            try:
+                self._trim_stream(queue_name)
+            except Exception:
+                # Retention is best effort. A trim failure must not replay a
+                # message that Redis already accepted.
+                pass
+            return published
         except Exception:
             self.repository.release_tick_publication(tick, claim_id)
             raise

@@ -176,6 +176,15 @@ class PersistenceSchemaTests(unittest.TestCase):
             migration,
         )
 
+    def test_worker_jobs_scope_migration_fails_closed_for_unsafe_downgrade(
+        self,
+    ) -> None:
+        migration = WORKER_JOB_SCOPE_MIGRATION.read_text()
+
+        self.assertIn("count(distinct platform_account_id)", migration)
+        self.assertIn("Cannot downgrade worker job request-key scope", migration)
+        self.assertIn("infra/scripts/rollback.sh", migration)
+
     def test_backtest_reproducibility_migration_adds_required_metadata(
         self,
     ) -> None:

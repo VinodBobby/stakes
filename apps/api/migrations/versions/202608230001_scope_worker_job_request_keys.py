@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import sqlalchemy as sa
 from alembic import op
 
 revision: str = "202608230001"
@@ -37,6 +38,25 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    duplicate_key = op.get_bind().execute(
+        sa.text(
+            """
+            select request_key
+            from worker_jobs
+            where request_key is not null
+            group by request_key
+            having count(distinct platform_account_id) > 1
+            limit 1
+            """
+        )
+    ).scalar()
+    if duplicate_key is not None:
+        raise RuntimeError(
+            "Cannot downgrade worker job request-key scope while cross-account "
+            "duplicates exist. Restore the pre-migration backup with "
+            "infra/scripts/rollback.sh before starting an older worker image."
+        )
+
     op.drop_index("worker_jobs_request_key_idx", table_name="worker_jobs")
     op.drop_constraint(
         "worker_jobs_platform_account_request_key_key",

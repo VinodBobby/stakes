@@ -35,10 +35,27 @@ consumer group can remain above the configured length target until delivery
 catches up. If the group does not exist yet, publication succeeds and trimming
 waits for a later worker acknowledgement.
 
-Worker-only releases publish and pull the API image as a migration image because
-the worker and API share the application schema. Deployment stops the worker
-before running Alembic, then starts it again after the migration. This prevents
-old workers from using the pre-migration request-key conflict contract.
+Every server release publishes and pulls both the API and worker images before
+either service stops. The worker and API share the application schema.
+Deployment stops the worker before running Alembic, then starts it again after
+the migration. This prevents an API-only or worker-only cutover from starting a
+service from an unpublished image.
+
+The `202608230001` request-key migration is not rolled back with `alembic
+downgrade` in production. A downgrade can only rebuild the global request-key
+constraint when no cross-account duplicate keys exist. The deployment keeps a
+backup immediately before every migration. To roll back to an older image:
+
+1. Identify the backup created immediately before the failed migration.
+2. Pull the known-good API and worker image pair before stopping services.
+3. Run `ROLLBACK_CONFIRM=ROLLBACK IMAGE_TAG=<old-sha>
+   IMAGE_PREFIX=<registry> infra/scripts/rollback.sh <backup.dump>`.
+4. The script stops API and worker, restores the pre-migration database, and
+   starts the old pair without running a migration.
+
+If the pre-migration backup is missing, do not start an older image against the
+account-scoped schema. Keep the current release running and resolve the
+backup or migration state first.
 
 ## Recovery
 

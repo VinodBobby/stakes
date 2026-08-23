@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 1 ]]; then
+  echo "Usage: ROLLBACK_CONFIRM=ROLLBACK IMAGE_TAG=<old-sha> IMAGE_PREFIX=<registry> $0 /path/to/pre-migration-backup.dump" >&2
+  exit 1
+fi
+
+if [[ -z "${IMAGE_TAG:-}" ]]; then
+  echo "IMAGE_TAG is required for the known-good image pair" >&2
+  exit 1
+fi
+
+if [[ -z "${IMAGE_PREFIX:-}" ]]; then
+  echo "IMAGE_PREFIX is required, for example ghcr.io/owner/repo" >&2
+  exit 1
+fi
+
+if [[ "${ROLLBACK_CONFIRM:-}" != "ROLLBACK" ]]; then
+  echo "Set ROLLBACK_CONFIRM=ROLLBACK to restore the database backup and roll back" >&2
+  exit 1
+fi
+
+backup_file="$1"
+if [[ ! -f "${backup_file}" ]]; then
+  echo "Backup file not found: ${backup_file}" >&2
+  exit 1
+fi
+
+export API_IMAGE="${IMAGE_PREFIX}/api:${IMAGE_TAG}"
+export WORKER_IMAGE="${IMAGE_PREFIX}/worker:${IMAGE_TAG}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-stakes}"
+export DOPPLER_PROJECT="${DOPPLER_PROJECT:-stakes}"
+export DOPPLER_CONFIG="${DOPPLER_CONFIG:-prd}"
+export POSTGRES_RESTORE_CONFIRM=RESTORE
+
+run_with_env() {
+  if command -v doppler >/dev/null 2>&1; then
+    doppler run --project "${DOPPLER_PROJECT}" --config "${DOPPLER_CONFIG}" -- "$@"
+  elif [[ "${REQUIRE_DOPPLER:-false}" == "true" ]]; then
+    echo "doppler CLI is required when REQUIRE_DOPPLER=true" >&2
+    exit 1
+  else
+    "$@"
+  fi
+}
+
+compose() {
+  run_with_env docker compose -f infra/docker-compose.yml "$@"
+}
+
+# Pull the old pair before stopping services. Restore the exact pre-migration
+# schema and data; do not run an Alembic downgrade against account-scoped rows.
+compose pull api worker
+compose stop api worker
+compose up -d postgres redis
+run_with_env bash ./infra/scripts/restore-postgres.sh "${backup_file}"
+compose up -d api worker
+
+if [[ -n "${API_BASE_URL:-}" ]]; then
+  API_BASE_URL="${API_BASE_URL}" bash ./infra/scripts/smoke-check.sh
+fi

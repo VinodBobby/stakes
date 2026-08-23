@@ -241,6 +241,15 @@ class AutomationSchedulerTests(unittest.TestCase):
         self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
         self.assertEqual(len(queue.items), 1)
 
+    def test_stream_trim_failure_does_not_replay_published_tick(self) -> None:
+        repository = MemoryAutomationDeploymentRepository([_deployment()])
+        queue = TrimFailingRedisPushClient()
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
+        self.assertEqual(len(queue.items), 1)
+
     def test_malformed_outbox_row_is_quarantined_without_blocking_valid_rows(
         self,
     ) -> None:
@@ -396,6 +405,23 @@ class FailingOnceRedisPushClient(FakeRedisPushClient):
 class NoGroupRedisPushClient(FakeRedisPushClient):
     def xinfo_groups(self, _name: str) -> list[dict[str, object]]:
         raise ResponseError("NOGROUP No such key 'stakes:stream:paper_execution'")
+
+
+class TrimFailingRedisPushClient(FakeRedisPushClient):
+    def xinfo_groups(self, _name: str) -> list[dict[str, object]]:
+        return [{"name": "stakes-workers", "last-delivered-id": "1-0"}]
+
+    def xpending(self, _name: str, _groupname: str) -> dict[str, str]:
+        return {"min": "1-0"}
+
+    def xtrim(
+        self,
+        _name: str,
+        maxlen: int | None = None,
+        approximate: bool = True,
+        minid: str | None = None,
+    ) -> int:
+        raise RuntimeError("trim unavailable")
 
 
 class FakePostgresCursor:
