@@ -153,19 +153,6 @@ class MemoryAutomationCycleStore:
             and cycle_account_id == envelope.platform_account_id
         )
 
-    @staticmethod
-    def _account_matches(
-        cycle: dict[str, object],
-        envelope: WorkerJobEnvelope,
-    ) -> bool:
-        cycle_account_id = cycle.get("platform_account_id")
-        return (
-            isinstance(cycle_account_id, str)
-            and bool(cycle_account_id)
-            and bool(envelope.platform_account_id)
-            and cycle_account_id == envelope.platform_account_id
-        )
-
 
 class PostgresAutomationCycleStore:
     def __init__(self, database_url: str) -> None:
