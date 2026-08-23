@@ -500,6 +500,40 @@ class ExecutionControlsTests(unittest.TestCase):
             context.exception.detail["reason_codes"],
         )
 
+    def test_kill_switch_block_returns_stable_error_when_audit_fails(self) -> None:
+        with (
+            patch(
+                "app.execution_controls.get_platform_account",
+                return_value=SimpleNamespace(kill_switch="armed"),
+            ),
+            patch(
+                "app.execution_controls.record_audit_event",
+                side_effect=RuntimeError("audit store unavailable"),
+            ),
+            self.assertRaises(HTTPException) as context,
+        ):
+            create_manual_paper_order(
+                ACCOUNT_ID,
+                _manual_request(idempotency_key="audit-kill-switch"),
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                gateway=StaticAlpacaPaperOrdersGateway(),
+            )
+
+        self.assertEqual(context.exception.status_code, 503)
+        self.assertEqual(
+            context.exception.detail["code"],
+            "AUDIT_PERSISTENCE_FAILED",
+        )
+        self.assertEqual(
+            context.exception.detail["policy_reason_code"],
+            "KILL_SWITCH_ACTIVE",
+        )
+        self.assertIn(
+            "KILL_SWITCH_ACTIVE",
+            context.exception.detail["reason_codes"],
+        )
+
     def test_manual_order_blocks_provider_account_safety_warning(self) -> None:
         snapshot = sample_current_portfolio(ACCOUNT_ID).model_copy(
             update={"warnings": ["ALPACA_TRADING_BLOCKED"]}

@@ -575,6 +575,44 @@ class StrategyExecutionGuardTests(unittest.TestCase):
 
         self.assertEqual(len(connection.cursor_instance.queries), 1)
 
+    def test_context_blocks_include_shared_policy_evidence(self) -> None:
+        connection = FakeConnection(
+            [
+                (
+                    "strat-aapl-cash-v1",
+                    "paper",
+                    "paused",
+                    "cfa-paper-lab",
+                    {"strategy_drawdown_pct": 0},
+                )
+            ]
+        )
+
+        with patch(
+            "app.strategy_execution_guard.psycopg.connect",
+            return_value=connection,
+        ):
+            with self.assertRaises(StrategyExecutionBlockedError) as context:
+                _guard("postgres://test").ensure_allowed(_envelope())
+
+        error = context.exception
+        self.assertIsNotNone(error.policy_decision)
+        assert error.policy_decision is not None
+        self.assertEqual(
+            error.policy_decision.reason_code,
+            "AUTOMATION_DEPLOYMENT_NOT_EXECUTABLE",
+        )
+        self.assertEqual(
+            error.policy_decision.evaluated_inputs["audit_context"][
+                "context_failure"
+            ],
+            "AUTOMATION_DEPLOYMENT_NOT_EXECUTABLE",
+        )
+        self.assertEqual(
+            error.policy_decision.audit_evidence[0]["check"],
+            "preconditions",
+        )
+
     def test_live_pilot_is_validated_then_fails_closed(self) -> None:
         connection = FakeConnection(
             [
