@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException
 
+from app.demo import is_demo_mode_enabled
 from app.schemas import (
     ConfidenceEvidenceResponse,
     StrategyConfidenceAssessmentResponse,
@@ -155,6 +156,8 @@ def sample_strategy_confidence_history(
     platform_account_id: str,
     strategy_id: str,
 ) -> list[StrategyConfidenceAssessmentResponse]:
+    if not is_demo_mode_enabled():
+        raise HTTPException(status_code=404, detail="STRATEGY_NOT_FOUND")
     sample_sources = {
         "strat-aapl-cash": ("strat-aapl-cash-v1", "AI_GENERATED"),
         "strat-aapl-msft-cash": ("strat-aapl-msft-cash-v1", "MANUAL"),

@@ -89,7 +89,7 @@ The intended flow is:
 4. The worker consumes account-scoped jobs such as `account_sync`, `data_ingestion`, `backtest`, `paper_execution`, and `reconciliation`, then calls Alpaca from the server side.
 5. Results, snapshots, job state, and audit records are persisted in Postgres.
 
-The API calls Alpaca paper trading endpoints for account, positions, asset validation, paper order submission, and order reconciliation when `ALPACA_PAPER_API_KEY` and `ALPACA_PAPER_API_SECRET` are configured. Configured backtests fetch historical bars from the Alpaca market-data endpoint with `ALPACA_MARKET_DATA_API_KEY` and `ALPACA_MARKET_DATA_API_SECRET`, then record normalized OHLCV provenance in immutable evidence. Static sample adapters are enabled only when `STAKES_AUTH_MODE=local` or `STAKES_AUTH_MODE=test`; a static-data flag cannot override shared or production auth mode. Live-money trading remains disabled.
+The API calls Alpaca paper trading endpoints for account, positions, asset validation, paper order submission, and order reconciliation when `ALPACA_PAPER_API_KEY` and `ALPACA_PAPER_API_SECRET` are configured. Configured backtests fetch historical bars from the Alpaca market-data endpoint with `ALPACA_MARKET_DATA_API_KEY` and `ALPACA_MARKET_DATA_API_SECRET`, then record normalized OHLCV provenance in immutable evidence. Static sample adapters require `STAKES_DEMO_MODE=true` with a local/test environment and local/test auth mode; shared and production runtimes cannot select fixtures. Live-money trading remains disabled.
 
 ### Production Broker Credential Setup
 

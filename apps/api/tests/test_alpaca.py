@@ -95,7 +95,11 @@ class AlpacaSettingsTests(unittest.TestCase):
     def test_historical_gateway_uses_static_data_only_in_local_mode(self) -> None:
         with patch.dict(
             os.environ,
-            {"STAKES_AUTH_MODE": "local"},
+            {
+                "STAKES_AUTH_MODE": "local",
+                "STAKES_ENVIRONMENT": "local",
+                "STAKES_DEMO_MODE": "true",
+            },
             clear=True,
         ):
             self.assertIsInstance(
@@ -116,6 +120,8 @@ class AlpacaSettingsTests(unittest.TestCase):
             os.environ,
             {
                 "STAKES_AUTH_MODE": "supabase",
+                "STAKES_ENVIRONMENT": "shared",
+                "STAKES_DEMO_MODE": "true",
                 "ALPACA_USE_STATIC_DATA": "true",
             },
             clear=True,

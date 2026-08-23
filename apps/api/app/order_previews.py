@@ -11,8 +11,8 @@ from stakes_execution_policy import (
 )
 
 from app.audit_events import AuditEventRepository, record_audit_event
-from app.config import settings
 from app.decisions import build_single_stock_decision
+from app.demo import is_demo_mode_enabled
 from app.identity import get_platform_account
 from app.kill_switch import kill_switch_reason_codes
 from app.portfolio import get_current_portfolio, list_portfolio_snapshots
@@ -340,7 +340,7 @@ def build_paper_order_preview(
         snapshot.connected_financial_account_id == connected_financial_account_id
         for snapshot in aggregate_snapshots
     ):
-        if settings.auth_mode == "local":
+        if is_demo_mode_enabled():
             aggregate_snapshots = [*aggregate_snapshots, portfolio]
         else:
             aggregate_snapshots = []

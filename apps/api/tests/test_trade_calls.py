@@ -110,6 +110,32 @@ class TradeCallTests(unittest.TestCase):
         self.assertFalse(result.prompt_actions[0].enabled)
         self.assertEqual(result.verification.failed_items[0].field, "market_data")
 
+    def test_non_demo_mode_rejects_static_market_data(self) -> None:
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "STAKES_AUTH_MODE": "supabase",
+                    "STAKES_ENVIRONMENT": "production",
+                    "STAKES_DEMO_MODE": "true",
+                },
+                clear=True,
+            ),
+            patch("app.trade_calls.validate_asset") as validate_asset,
+        ):
+            result = build_trade_call(
+                PLATFORM_ACCOUNT_ID,
+                CreateTradeCallRequest(ticker="NVDA"),
+            )
+
+        self.assertEqual(result.final_call, "DATA_REJECTED")
+        self.assertIn(
+            "MARKET_DATA_UNAVAILABLE_OUTSIDE_DEMO",
+            result.verification.blocked_reason_codes,
+        )
+        self.assertEqual(result.sources[0].source, "unavailable")
+        validate_asset.assert_not_called()
+
     def test_rejects_when_liquidity_threshold_fails(self) -> None:
         result = build_trade_call(
             PLATFORM_ACCOUNT_ID,

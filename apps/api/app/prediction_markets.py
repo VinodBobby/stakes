@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 
 from app.audit_events import record_audit_event
+from app.demo import is_demo_mode_enabled
 from app.schemas import (
     CreatePredictionMarketRealOrderPreviewRequest,
     CreatePredictionMarketRealOrderSubmitRequest,
@@ -281,7 +282,7 @@ def search_prediction_markets(
         provider="polymarket",
         query=normalized_query,
         status=status,
-        source="static_sample",
+        source="static_sample" if is_demo_mode_enabled() else "unavailable",
         raw_payload_stored=False,
         generated_at=SAMPLE_MARKET_SYNCED_AT,
         markets=markets[:bounded_limit],
@@ -907,9 +908,11 @@ def list_prediction_market_strategy_ideas(
     return PredictionMarketStrategyIdeasResponse(
         platform_account_id=platform_account_id,
         provider="polymarket",
-        source="static_strategy_sample",
+        source=(
+            "static_strategy_sample" if is_demo_mode_enabled() else "unavailable"
+        ),
         generated_at=SAMPLE_MARKET_SYNCED_AT,
-        strategies=strategies,
+        strategies=strategies if is_demo_mode_enabled() else [],
     )
 
 
@@ -926,8 +929,10 @@ def get_prediction_market_operations_readiness(
             reason_code="POLYMARKET_PUBLIC_DATA_URL_MISSING",
             configured_message="Public market data URL is configured.",
             missing_message=(
-                "Static sample market data remains active until the public "
+                "Local demo market data remains available until the public "
                 "market data URL is configured."
+                if is_demo_mode_enabled()
+                else "Public market data is unavailable until its URL is configured."
             ),
         ),
         _operations_env_check(
@@ -1697,7 +1702,7 @@ def _filter_markets(
     tag_key = tag.strip().lower() if tag else None
     close_after_key = close_after.strip() if close_after else None
     close_before_key = close_before.strip() if close_before else None
-    results = _SAMPLE_MARKETS
+    results = _SAMPLE_MARKETS if is_demo_mode_enabled() else []
     if status:
         results = [market for market in results if market.status == status]
     if category_key:
@@ -1745,6 +1750,8 @@ def _filter_markets(
 
 
 def _find_market(market_id: str) -> PredictionMarketSearchResultResponse | None:
+    if not is_demo_mode_enabled():
+        return None
     for market in _SAMPLE_MARKETS:
         if market.market_id == market_id:
             return market
@@ -1775,6 +1782,8 @@ def _find_outcome(
 def _sample_prediction_market_positions(
     platform_account_id: str,
 ) -> list[PredictionMarketPositionResponse]:
+    if not is_demo_mode_enabled():
+        return []
     open_market = _find_market("mkt-fed-cut-september-2026")
     resolved_market = _find_market("mkt-may-2026-cpi-above-3")
     if open_market is None or resolved_market is None:

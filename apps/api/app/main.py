@@ -30,6 +30,7 @@ from app.comparisons import compare_strategies
 from app.confidence import sample_strategy_confidence_history
 from app.config import settings
 from app.decisions import sample_strategy_decision
+from app.demo import is_demo_mode_enabled
 from app.evaluations import (
     create_evaluation_scorecard,
     get_evaluation_scorecard,
@@ -1280,7 +1281,7 @@ def _resolve_alpaca_paper_sync_context(
     StaticAlpacaPortfolioGateway | AlpacaPaperTradingGateway,
     str | None,
 ]:
-    if settings.auth_mode == "local":
+    if is_demo_mode_enabled():
         if connected_financial_account_id == "cfa-paper-lab":
             return default_alpaca_portfolio_gateway(), None
         raise HTTPException(status_code=404, detail="CONNECTED_ACCOUNT_NOT_FOUND")

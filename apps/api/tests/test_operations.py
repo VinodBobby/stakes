@@ -18,6 +18,8 @@ from app.operations import (
     get_risk_policy,
     get_supported_strategy_symbols,
     list_automation_cycles,
+    list_deployments,
+    list_jobs,
     list_provider_requests,
     list_risk_checks,
     update_account_settings,
@@ -263,6 +265,24 @@ class OperationsTests(unittest.TestCase):
         self.assertGreater(job["progress_pct"], 0)
         self.assertIn("Materialized strategy project", " ".join(job["log_lines"]))
         self.assertEqual(job["result_summary"]["latest_stage"], "parse_results")
+
+    def test_non_demo_operations_do_not_return_fixture_jobs_or_deployments(
+        self,
+    ) -> None:
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "STAKES_AUTH_MODE": "supabase",
+                    "STAKES_ENVIRONMENT": "production",
+                    "STAKES_DEMO_MODE": "true",
+                },
+                clear=True,
+            ),
+            patch("app.operations.get_platform_account"),
+        ):
+            self.assertEqual(list_jobs(self.account_id), [])
+            self.assertEqual(list_deployments(self.account_id), [])
 
     def test_jobs_include_polymarket_worker_failure_summary(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})

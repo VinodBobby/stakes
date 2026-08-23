@@ -46,13 +46,29 @@ class AlpacaSettingsTests(unittest.TestCase):
         )
 
     def test_default_historical_gateway_uses_provider_outside_local_mode(self) -> None:
-        with patch.dict(os.environ, {"STAKES_AUTH_MODE": "supabase"}, clear=True):
+        with patch.dict(
+            os.environ,
+            {
+                "STAKES_AUTH_MODE": "supabase",
+                "STAKES_ENVIRONMENT": "shared",
+                "STAKES_DEMO_MODE": "false",
+            },
+            clear=True,
+        ):
             self.assertIsInstance(
                 default_alpaca_historical_bars_gateway(),
                 AlpacaMarketDataHistoricalBarsGateway,
             )
 
-        with patch.dict(os.environ, {"STAKES_AUTH_MODE": "local"}, clear=True):
+        with patch.dict(
+            os.environ,
+            {
+                "STAKES_AUTH_MODE": "local",
+                "STAKES_ENVIRONMENT": "local",
+                "STAKES_DEMO_MODE": "true",
+            },
+            clear=True,
+        ):
             self.assertIsInstance(
                 default_alpaca_historical_bars_gateway(),
                 StaticAlpacaHistoricalBarsGateway,

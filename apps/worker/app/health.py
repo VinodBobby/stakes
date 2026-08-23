@@ -9,7 +9,11 @@ from app.config import settings
 
 
 def _static_alpaca_enabled() -> bool:
-    return os.getenv("ALPACA_USE_STATIC_DATA", "").lower() in {"1", "true", "yes"}
+    return (
+        os.getenv("STAKES_DEMO_MODE", "").lower() in {"1", "true", "yes", "on"}
+        and os.getenv("STAKES_ENVIRONMENT", "").lower() in {"local", "test"}
+        and os.getenv("STAKES_AUTH_MODE", "").lower() in {"local", "test"}
+    )
 
 
 def check_worker_readiness() -> tuple[bool, list[str]]:

@@ -208,7 +208,11 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(snapshot.reconciliation_status, "unreconciled")
         self.assertEqual(
             snapshot.warnings,
-            ["PORTFOLIO_TOTAL_UNRECONCILED", "PORTFOLIO_DATA_NOT_FRESH"],
+            [
+                "PORTFOLIO_TOTAL_UNRECONCILED",
+                "LOCAL_DEMO_DATA",
+                "PORTFOLIO_DATA_NOT_FRESH",
+            ],
         )
 
     def test_refresh_persists_orders_and_is_idempotent(self) -> None:

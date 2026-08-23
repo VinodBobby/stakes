@@ -19,6 +19,7 @@ from app.account_context import (
 from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
 from app.decisions import SingleStockDecisionSignal, build_single_stock_decision
+from app.demo import is_demo_mode_enabled
 from app.operations import get_risk_policy
 from app.order_previews import (
     build_paper_order_preview,
@@ -866,10 +867,25 @@ def build_trade_call(
     request: CreateTradeCallRequest,
 ) -> TradeCallResponse:
     symbol = normalize_strategy_symbol(request.ticker)
-    asset_validation = validate_asset(symbol, platform_account_id=platform_account_id)
-    risk_policy = get_risk_policy(platform_account_id)
     now = _timestamp()
     run_id = _trade_call_run_id(platform_account_id, symbol, now)
+    if not is_demo_mode_enabled():
+        return _data_rejected_response(
+            platform_account_id=platform_account_id,
+            symbol=symbol,
+            run_id=run_id,
+            now=now,
+            source=TradeCallSourceResponse(
+                field="market_data",
+                source="unavailable",
+                timestamp=now,
+                url_or_feed_id="ALPACA_MARKET_DATA_UNAVAILABLE",
+            ),
+            reason="MARKET_DATA_UNAVAILABLE_OUTSIDE_DEMO",
+        )
+
+    asset_validation = validate_asset(symbol, platform_account_id=platform_account_id)
+    risk_policy = get_risk_policy(platform_account_id)
     asset_source = TradeCallSourceResponse(
         field="asset_validation",
         source="ALPACA",
@@ -1001,7 +1017,7 @@ def _data_rejected_response(
 ) -> TradeCallResponse:
     failed_item = TradeCallVerificationItemResponse(
         field="market_data",
-        issue="No verified market-data fixture is configured for the POC ticker.",
+        issue="No verified market data is available for the requested ticker.",
     )
     return TradeCallResponse(
         run_id=run_id,

@@ -11,6 +11,7 @@ from app.account_context import (
 )
 from app.auth import get_current_auth_context
 from app.config import settings
+from app.demo import is_demo_mode_enabled
 from app.schemas import (
     ConnectedAccountResponse,
     MeResponse,
@@ -109,21 +110,28 @@ USER_PROFILES = [
 def current_user_profile() -> UserProfileResponse:
     auth_context = get_current_auth_context()
     if auth_context is None:
-        return USER_PROFILES[0]
+        if is_demo_mode_enabled():
+            return USER_PROFILES[0]
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="AUTHENTICATION_REQUIRED",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     if settings.auth_mode == "supabase":
         return resolve_or_create_profile(auth_context)
 
-    for profile in USER_PROFILES:
-        if (
-            profile.user_id == auth_context.user_id
-            or profile.email == auth_context.email
-        ):
-            return profile.model_copy(
-                update={
-                    "user_id": auth_context.user_id,
-                    "email": auth_context.email,
-                }
-            )
+    if is_demo_mode_enabled():
+        for profile in USER_PROFILES:
+            if (
+                profile.user_id == auth_context.user_id
+                or profile.email == auth_context.email
+            ):
+                return profile.model_copy(
+                    update={
+                        "user_id": auth_context.user_id,
+                        "email": auth_context.email,
+                    }
+                )
 
     return UserProfileResponse(
         user_id=auth_context.user_id,
@@ -315,6 +323,8 @@ def list_platform_account_users(platform_account_id: str) -> list[UserProfileRes
     get_platform_account(platform_account_id)
     if settings.auth_mode == "supabase" and get_current_auth_context() is not None:
         return list_account_membership_profiles(platform_account_id)
+    if not is_demo_mode_enabled():
+        return []
     return [
         profile
         for profile in USER_PROFILES

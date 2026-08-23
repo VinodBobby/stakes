@@ -47,6 +47,8 @@ services:
       DATABASE_MIGRATION_URL: ${DOCKER_DATABASE_MIGRATION_URL:-}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       STAKES_AUTH_MODE: ${STAKES_AUTH_MODE:-supabase}
+      STAKES_ENVIRONMENT: ${STAKES_ENVIRONMENT:-shared}
+      STAKES_DEMO_MODE: ${STAKES_DEMO_MODE:-false}
       STAKES_LOCAL_AUTH_TOKEN: ${STAKES_LOCAL_AUTH_TOKEN:-}
       STAKES_LOCAL_AUTH_USER_ID: ${STAKES_LOCAL_AUTH_USER_ID:-usr-admin}
       STAKES_LOCAL_AUTH_EMAIL: ${STAKES_LOCAL_AUTH_EMAIL:-admin@stakes.example.com}
@@ -63,7 +65,6 @@ services:
       ALPACA_REAL_API_SECRET: ${ALPACA_REAL_API_SECRET:-}
       ALPACA_REAL_API_URL: ${ALPACA_REAL_API_URL:-https://api.alpaca.markets}
       ALPACA_MARKET_DATA_API_URL: ${ALPACA_MARKET_DATA_API_URL:-https://data.alpaca.markets}
-      ALPACA_USE_STATIC_DATA: ${ALPACA_USE_STATIC_DATA:-}
       ALPACA_REQUEST_TIMEOUT_SECONDS: ${ALPACA_REQUEST_TIMEOUT_SECONDS:-10}
     depends_on:
       postgres:
@@ -101,6 +102,9 @@ services:
     environment:
       DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://stakes:stakes@postgres:5432/stakes}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      STAKES_AUTH_MODE: ${STAKES_AUTH_MODE:-supabase}
+      STAKES_ENVIRONMENT: ${STAKES_ENVIRONMENT:-shared}
+      STAKES_DEMO_MODE: ${STAKES_DEMO_MODE:-false}
       SUPABASE_URL: ${SUPABASE_URL:-}
       SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
       SUPABASE_TIMEOUT_SECONDS: ${SUPABASE_TIMEOUT_SECONDS:-5}
@@ -114,7 +118,6 @@ services:
       ALPACA_REAL_API_SECRET: ${ALPACA_REAL_API_SECRET:-}
       ALPACA_REAL_API_URL: ${ALPACA_REAL_API_URL:-https://api.alpaca.markets}
       ALPACA_MARKET_DATA_API_URL: ${ALPACA_MARKET_DATA_API_URL:-https://data.alpaca.markets}
-      ALPACA_USE_STATIC_DATA: ${ALPACA_USE_STATIC_DATA:-}
     volumes:
       - lean-workspace:/var/lib/stakes/lean
     depends_on:

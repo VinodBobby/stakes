@@ -22,6 +22,7 @@ from app.alpaca import (
 from app.audit_events import list_audit_events, record_audit_event
 from app.backtests import list_backtest_results
 from app.config import settings
+from app.demo import is_demo_mode_enabled
 from app.identity import get_platform_account
 from app.kill_switch import KILL_SWITCH_REASON_CODE
 from app.paper_orders import list_paper_orders
@@ -178,7 +179,7 @@ def _yes_no(value: str, fallback: bool) -> bool:
 
 
 def _fallback_supported_strategy_symbols() -> list[str]:
-    return sorted(SAMPLE_ALPACA_ASSETS)
+    return sorted(SAMPLE_ALPACA_ASSETS) if is_demo_mode_enabled() else []
 
 
 def _normalize_supported_strategy_symbols(symbols: list[str]) -> list[str]:
@@ -734,6 +735,8 @@ def _active_store(store: OperationsRepository | None) -> OperationsRepository:
 
 def list_jobs(platform_account_id: str) -> list[JobResponse]:
     get_platform_account(platform_account_id)
+    if not is_demo_mode_enabled():
+        return []
     return [
         JobResponse(
             id=f"job-sync-{platform_account_id[:8]}",
@@ -1280,7 +1283,9 @@ def list_deployments(
 ) -> list[DeploymentResponse]:
     account = get_platform_account(platform_account_id)
     persisted = _active_store(store).list_deployments(platform_account_id)
-    deployments = persisted or [_default_deployment(platform_account_id)]
+    deployments = persisted or (
+        [_default_deployment(platform_account_id)] if is_demo_mode_enabled() else []
+    )
     return [
         _deployment_for_kill_switch(
             deployment,
@@ -1529,7 +1534,7 @@ def list_risk_checks(
         )
     except HTTPException:
         portfolio = None
-    if not snapshots and portfolio is not None and settings.auth_mode == "local":
+    if not snapshots and portfolio is not None and is_demo_mode_enabled():
         snapshots = [portfolio]
 
     portfolio_reason_codes: list[str] = []
@@ -1858,103 +1863,104 @@ def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResp
             )
         )
 
-    polymarket_requested_at = _timestamp()
-    requests.extend(
-        [
-            ProviderRequestResponse(
-                id=f"polymarket-market-discovery-{platform_account_id[:8]}",
-                platform_account_id=platform_account_id,
-                provider="POLYMARKET",
-                provider_environment="live",
-                endpoint_family="prediction_market_data",
-                request_type="static_market_discovery",
-                symbols=["mkt-fed-cut-september-2026"],
-                timeframe=None,
-                feed=None,
-                adjustment=None,
-                request_hash=(
-                    f"hash-polymarket-market-discovery-{platform_account_id[:8]}"
+    if is_demo_mode_enabled():
+        polymarket_requested_at = _timestamp()
+        requests.extend(
+            [
+                ProviderRequestResponse(
+                    id=f"polymarket-market-discovery-{platform_account_id[:8]}",
+                    platform_account_id=platform_account_id,
+                    provider="POLYMARKET",
+                    provider_environment="live",
+                    endpoint_family="prediction_market_data",
+                    request_type="static_market_discovery",
+                    symbols=["mkt-fed-cut-september-2026"],
+                    timeframe=None,
+                    feed=None,
+                    adjustment=None,
+                    request_hash=(
+                        f"hash-polymarket-market-discovery-{platform_account_id[:8]}"
+                    ),
+                    response_hash=None,
+                    bar_count=None,
+                    missing_data_flags=[
+                        "PROVIDER_REQUEST_NOT_ATTEMPTED",
+                        "POLYMARKET_FAILURE_CATEGORY_STATIC_FALLBACK",
+                        "STATIC_SAMPLE_DATA",
+                    ],
+                    provider_request_id=(
+                        f"polymarket-market-discovery-{platform_account_id[:8]}"
+                    ),
+                    retrieved_at=polymarket_requested_at,
+                    expires_at=_expires_at(60),
+                    error=None,
+                    raw_payload_stored=False,
+                    source="static_fixture",
                 ),
-                response_hash=None,
-                bar_count=None,
-                missing_data_flags=[
-                    "PROVIDER_REQUEST_NOT_ATTEMPTED",
-                    "POLYMARKET_FAILURE_CATEGORY_STATIC_FALLBACK",
-                    "STATIC_SAMPLE_DATA",
-                ],
-                provider_request_id=(
-                    f"polymarket-market-discovery-{platform_account_id[:8]}"
+                ProviderRequestResponse(
+                    id=f"polymarket-orderbook-read-{platform_account_id[:8]}",
+                    platform_account_id=platform_account_id,
+                    provider="POLYMARKET",
+                    provider_environment="live",
+                    endpoint_family="prediction_market_orderbook",
+                    request_type="static_orderbook_snapshot",
+                    symbols=["mkt-fed-cut-september-2026"],
+                    timeframe=None,
+                    feed=None,
+                    adjustment=None,
+                    request_hash=(
+                        f"hash-polymarket-orderbook-read-{platform_account_id[:8]}"
+                    ),
+                    response_hash=None,
+                    bar_count=None,
+                    missing_data_flags=[
+                        "PROVIDER_REQUEST_NOT_ATTEMPTED",
+                        "POLYMARKET_FAILURE_CATEGORY_STATIC_FALLBACK",
+                        "STATIC_SAMPLE_DATA",
+                    ],
+                    provider_request_id=(
+                        f"polymarket-orderbook-read-{platform_account_id[:8]}"
+                    ),
+                    retrieved_at=polymarket_requested_at,
+                    expires_at=_expires_at(15),
+                    error=None,
+                    raw_payload_stored=False,
+                    source="static_fixture",
                 ),
-                retrieved_at=polymarket_requested_at,
-                expires_at=_expires_at(60),
-                error=None,
-                raw_payload_stored=False,
-                source="static_fixture",
-            ),
-            ProviderRequestResponse(
-                id=f"polymarket-orderbook-read-{platform_account_id[:8]}",
-                platform_account_id=platform_account_id,
-                provider="POLYMARKET",
-                provider_environment="live",
-                endpoint_family="prediction_market_orderbook",
-                request_type="static_orderbook_snapshot",
-                symbols=["mkt-fed-cut-september-2026"],
-                timeframe=None,
-                feed=None,
-                adjustment=None,
-                request_hash=(
-                    f"hash-polymarket-orderbook-read-{platform_account_id[:8]}"
+                ProviderRequestResponse(
+                    id=f"polymarket-real-preview-blocked-{platform_account_id[:8]}",
+                    platform_account_id=platform_account_id,
+                    provider="POLYMARKET",
+                    provider_environment="live",
+                    endpoint_family="prediction_market_real_execution",
+                    request_type="real_order_preview_gate",
+                    symbols=["mkt-fed-cut-september-2026"],
+                    timeframe=None,
+                    feed=None,
+                    adjustment=None,
+                    request_hash=(
+                        f"hash-polymarket-real-preview-blocked-"
+                        f"{platform_account_id[:8]}"
+                    ),
+                    response_hash=None,
+                    bar_count=None,
+                    missing_data_flags=[
+                        "PROVIDER_REQUEST_NOT_ATTEMPTED",
+                        "POLYMARKET_FAILURE_CATEGORY_EXECUTION_BLOCKED",
+                        "REAL_EXECUTION_DISABLED",
+                        "GEOBLOCK_NOT_CHECKED",
+                    ],
+                    provider_request_id=(
+                        f"polymarket-real-preview-blocked-{platform_account_id[:8]}"
+                    ),
+                    retrieved_at=polymarket_requested_at,
+                    expires_at=_expires_at(15),
+                    error="REAL_EXECUTION_DISABLED",
+                    raw_payload_stored=False,
+                    source="static_fixture",
                 ),
-                response_hash=None,
-                bar_count=None,
-                missing_data_flags=[
-                    "PROVIDER_REQUEST_NOT_ATTEMPTED",
-                    "POLYMARKET_FAILURE_CATEGORY_STATIC_FALLBACK",
-                    "STATIC_SAMPLE_DATA",
-                ],
-                provider_request_id=(
-                    f"polymarket-orderbook-read-{platform_account_id[:8]}"
-                ),
-                retrieved_at=polymarket_requested_at,
-                expires_at=_expires_at(15),
-                error=None,
-                raw_payload_stored=False,
-                source="static_fixture",
-            ),
-            ProviderRequestResponse(
-                id=f"polymarket-real-preview-blocked-{platform_account_id[:8]}",
-                platform_account_id=platform_account_id,
-                provider="POLYMARKET",
-                provider_environment="live",
-                endpoint_family="prediction_market_real_execution",
-                request_type="real_order_preview_gate",
-                symbols=["mkt-fed-cut-september-2026"],
-                timeframe=None,
-                feed=None,
-                adjustment=None,
-                request_hash=(
-                    f"hash-polymarket-real-preview-blocked-"
-                    f"{platform_account_id[:8]}"
-                ),
-                response_hash=None,
-                bar_count=None,
-                missing_data_flags=[
-                    "PROVIDER_REQUEST_NOT_ATTEMPTED",
-                    "POLYMARKET_FAILURE_CATEGORY_EXECUTION_BLOCKED",
-                    "REAL_EXECUTION_DISABLED",
-                    "GEOBLOCK_NOT_CHECKED",
-                ],
-                provider_request_id=(
-                    f"polymarket-real-preview-blocked-{platform_account_id[:8]}"
-                ),
-                retrieved_at=polymarket_requested_at,
-                expires_at=_expires_at(15),
-                error="REAL_EXECUTION_DISABLED",
-                raw_payload_stored=False,
-                source="static_fixture",
-            ),
-        ]
-    )
+            ]
+        )
 
     return requests
 

@@ -1,6 +1,7 @@
 import os
 
 from app.alpaca import AlpacaSettings, load_alpaca_settings
+from app.demo import is_explicit_demo_mode, parse_demo_mode
 
 DEFAULT_LEAN_WORKSPACE_ROOT = "/var/lib/stakes/lean"
 
@@ -15,41 +16,46 @@ class Settings:
         )
         self.redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
         self.auth_mode = os.getenv("STAKES_AUTH_MODE", "supabase").lower()
+        self.demo_mode = is_explicit_demo_mode(
+            environment=self.environment,
+            auth_mode=self.auth_mode,
+            demo_mode=parse_demo_mode(os.getenv("STAKES_DEMO_MODE")),
+        )
         self.paper_order_store = os.getenv(
             "STAKES_PAPER_ORDER_STORE",
-            "memory" if self.auth_mode == "local" else "postgres",
+            "memory" if self.demo_mode else "postgres",
         ).lower()
         self.operations_store = os.getenv(
             "STAKES_OPERATIONS_STORE",
-            "memory" if self.auth_mode == "local" else "postgres",
+            "memory" if self.demo_mode else "postgres",
         ).lower()
         self.audit_event_store = os.getenv(
             "STAKES_AUDIT_EVENT_STORE",
-            "memory" if self.auth_mode == "local" else "postgres",
+            "memory" if self.demo_mode else "postgres",
         ).lower()
         self.pilot_enrollment_store = os.getenv(
             "STAKES_PILOT_ENROLLMENT_STORE",
-            "memory" if self.auth_mode == "local" else "postgres",
+            "memory" if self.demo_mode else "postgres",
         ).lower()
         self.strategy_policy_store = os.getenv(
             "STAKES_STRATEGY_POLICY_STORE",
-            "memory" if self.auth_mode == "local" else "postgres",
+            "memory" if self.demo_mode else "postgres",
         ).lower()
         self.evaluation_scorecard_store = os.getenv(
             "STAKES_EVALUATION_SCORECARD_STORE",
-            "memory" if self.auth_mode == "local" else "postgres",
+            "memory" if self.demo_mode else "postgres",
         ).lower()
         self.backtest_store = os.getenv(
             "STAKES_BACKTEST_STORE",
-            "memory" if self.auth_mode == "local" else "postgres",
+            "memory" if self.demo_mode else "postgres",
         ).lower()
         self.trade_call_store = os.getenv(
             "STAKES_TRADE_CALL_STORE",
-            "memory" if self.auth_mode == "local" else "postgres",
+            "memory" if self.demo_mode else "postgres",
         ).lower()
         self.portfolio_store = os.getenv(
             "STAKES_PORTFOLIO_STORE",
-            "memory" if self.auth_mode == "local" else "postgres",
+            "memory" if self.demo_mode else "postgres",
         ).lower()
         self.trade_call_create_mode = os.getenv(
             "STAKES_TRADE_CALL_CREATE_MODE",
@@ -89,7 +95,7 @@ class Settings:
         )
         self.broker_oauth_state_secret = os.getenv(
             "STAKES_BROKER_OAUTH_STATE_SECRET",
-            self.local_auth_token if self.auth_mode == "local" else "",
+            self.local_auth_token if self.demo_mode else "",
         )
         self.schwab_oauth_authorize_url = os.getenv(
             "SCHWAB_OAUTH_AUTHORIZE_URL",

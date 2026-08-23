@@ -12,6 +12,7 @@ from app.alpaca import (
     validate_tradable_alpaca_asset,
 )
 from app.confidence import latest_strategy_confidence
+from app.demo import is_demo_mode_enabled
 from app.schemas import (
     AlpacaRequestMetadataResponse,
     AssetValidationResponse,
@@ -340,6 +341,8 @@ def build_strategy_version(
 def sample_strategy_versions(
     platform_account_id: str,
 ) -> list[StrategyVersionResponse]:
+    if not is_demo_mode_enabled():
+        return []
     asset_gateway = StaticAlpacaAssetGateway()
     return [
         build_single_stock_strategy_version(
