@@ -102,6 +102,7 @@ import {
   automationCycleHistoryStatus,
 } from "../lib/automationCycleHistory";
 import {
+  invalidateActiveAccountSwitches,
   isResolvedActiveAccountContext,
   resolveActiveAccountId,
   shouldApplyActiveAccountSwitchResponse,
@@ -3519,6 +3520,9 @@ export default function Home() {
   }
 
   async function loadAuthenticatedUser(token: string | null) {
+    activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
+      activeAccountSwitchRequestRef.current,
+    );
     setIsActiveAccountContextReady(false);
     const [me, nextProfile, nextAccounts] = await Promise.all([
       stakesApi.me(token),
@@ -3642,6 +3646,9 @@ export default function Home() {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "SIGNED_OUT") {
+        activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
+          activeAccountSwitchRequestRef.current,
+        );
         setIsLoggedIn(false);
         setSessionToken(null);
         setProfile(null);
@@ -4163,6 +4170,9 @@ export default function Home() {
   }
 
   async function handleSignOut() {
+    activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
+      activeAccountSwitchRequestRef.current,
+    );
     await getSupabaseClient()?.auth.signOut({ scope: "local" });
     setIsLoggedIn(false);
     setSessionToken(null);

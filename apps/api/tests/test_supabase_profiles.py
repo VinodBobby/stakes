@@ -7,6 +7,7 @@ from app.config import settings
 from app.identity import PLATFORM_ACCOUNTS
 from app.supabase_profiles import (
     list_accessible_platform_accounts,
+    list_account_context_audit_events,
     list_account_membership_profiles,
     persist_active_platform_account,
     resolve_or_create_profile,
@@ -259,6 +260,49 @@ class SupabaseProfileTests(unittest.TestCase):
             )
 
         self.assertEqual(error.exception.status_code, 503)
+
+    def test_lists_account_context_audits_in_canonical_shape(self) -> None:
+        class ProfileClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "ProfileClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                path: str,
+                params: dict[str, str],
+            ) -> httpx.Response:
+                self.params = params
+                if path == "/rest/v1/account_context_audit_events":
+                    return _response(
+                        path,
+                        [
+                            {
+                                "id": "audit-row-1",
+                                "supabase_user_id": (
+                                    "00000000-0000-0000-0000-000000000001"
+                                ),
+                                "platform_account_id": PLATFORM_ACCOUNTS[0].id,
+                                "event_type": "active_account_selected",
+                                "created_at": "2026-08-23T23:00:00Z",
+                            }
+                        ],
+                    )
+                return _response(path, [])
+
+        with patch("app.supabase_profiles.httpx.Client", ProfileClientStub):
+            events = list_account_context_audit_events(PLATFORM_ACCOUNTS[0].id)
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].action, "account.context_switched")
+        self.assertEqual(events[0].object_type, "platform_account")
+        self.assertEqual(events[0].actor_type, "user")
+        self.assertEqual(events[0].idempotency_key, "audit:account-context-audit-row-1")
 
     def test_lists_account_users_from_memberships(self) -> None:
         class ProfileClientStub:

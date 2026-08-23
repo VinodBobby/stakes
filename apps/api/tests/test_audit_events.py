@@ -8,7 +8,9 @@ from app.audit_events import (
     record_audit_event,
     reset_audit_event_store,
 )
-from app.main import app
+from app.config import settings
+from app.main import app, audit_events
+from app.schemas import AuditEventResponse
 from fastapi.testclient import TestClient
 
 
@@ -167,6 +169,43 @@ class AuditEventTests(unittest.TestCase):
         self.assertIn("GEOBLOCK_NOT_CHECKED", body[0]["reason_codes"])
         self.assertFalse(body[0]["request_metadata"])
         self.assertNotIn("secret", response.text.lower())
+
+    def test_supabase_account_context_audits_are_visible_in_canonical_history(
+        self,
+    ) -> None:
+        original_auth_mode = settings.auth_mode
+        try:
+            settings.auth_mode = "supabase"
+            event = AuditEventResponse(
+                audit_event_id="aud-account-context-row-1",
+                platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                actor_type="user",
+                actor_id="supabase-user-1",
+                action="account.context_switched",
+                object_type="platform_account",
+                object_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                outcome="succeeded",
+                reason_codes=["ACTIVE_PLATFORM_ACCOUNT_SELECTED"],
+                request_metadata=None,
+                idempotency_key="audit:account-context-row-1",
+                occurred_at="2026-08-23T23:00:00Z",
+            )
+            with patch(
+                "app.main.list_account_context_audit_events",
+                return_value=[event],
+            ):
+                events = audit_events(
+                    "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                    action="account.context_switched",
+                )
+        finally:
+            settings.auth_mode = original_auth_mode
+
+        self.assertEqual(
+            [audit.audit_event_id for audit in events],
+            [event.audit_event_id],
+        )
+        self.assertEqual(events[0].object_type, "platform_account")
 
     def test_endpoint_accepts_pilot_enrollment_object_type(self) -> None:
         record_audit_event(

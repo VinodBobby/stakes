@@ -42,6 +42,7 @@ set search_path = public
 as $$
 declare
   v_profile_id uuid;
+  v_platform_account_status text;
 begin
   select id
     into v_profile_id
@@ -53,30 +54,29 @@ begin
     raise exception 'PROFILE_NOT_FOUND';
   end if;
 
-  if not exists (
-    select 1
+  perform 1
     from public.account_memberships
     where supabase_user_id = p_supabase_user_id
       and platform_account_id = p_platform_account_id
       and status = 'active'
-  ) then
+    order by id
+    for update;
+
+  if not found then
     raise exception 'PLATFORM_ACCOUNT_NOT_ALLOWED';
   end if;
 
-  if not exists (
-    select 1
+  select status
+    into v_platform_account_status
     from public.platform_accounts
     where id = p_platform_account_id
-  ) then
+    for update;
+
+  if not found then
     raise exception 'PLATFORM_ACCOUNT_NOT_FOUND';
   end if;
 
-  if not exists (
-    select 1
-    from public.platform_accounts
-    where id = p_platform_account_id
-      and status = 'active'
-  ) then
+  if v_platform_account_status <> 'active' then
     raise exception 'PLATFORM_ACCOUNT_UNAVAILABLE';
   end if;
 

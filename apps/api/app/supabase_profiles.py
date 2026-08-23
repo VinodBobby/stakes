@@ -8,7 +8,11 @@ from fastapi import HTTPException
 
 from app.auth import AuthContext
 from app.config import settings
-from app.schemas import PlatformAccountResponse, UserProfileResponse
+from app.schemas import (
+    AuditEventResponse,
+    PlatformAccountResponse,
+    UserProfileResponse,
+)
 
 PROFILE_COLUMNS = (
     "supabase_user_id,email,display_name,profile_type,status,"
@@ -18,6 +22,9 @@ MEMBERSHIP_COLUMNS = "supabase_user_id,platform_account_id,role,status,created_a
 PLATFORM_ACCOUNT_COLUMNS = (
     "id,name,status,default_currency,created_at,allowed_asset_classes,"
     "feature_flags,risk_limits,kill_switch"
+)
+ACCOUNT_CONTEXT_AUDIT_COLUMNS = (
+    "id,supabase_user_id,platform_account_id,event_type,created_at"
 )
 
 
@@ -47,6 +54,42 @@ def persist_active_platform_account(
             headers={"Prefer": "return=representation"},
         )
     _raise_profile_store_error(response)
+
+
+def list_account_context_audit_events(
+    platform_account_id: str,
+) -> list[AuditEventResponse]:
+    """Read persisted account switches into the canonical audit shape."""
+
+    _require_profile_store()
+    with _client() as client:
+        response = client.get(
+            "/rest/v1/account_context_audit_events",
+            params={
+                "platform_account_id": f"eq.{platform_account_id}",
+                "event_type": "eq.active_account_selected",
+                "select": ACCOUNT_CONTEXT_AUDIT_COLUMNS,
+                "order": "created_at.asc,id.asc",
+            },
+        )
+    _raise_profile_store_error(response)
+    return [
+        AuditEventResponse(
+            audit_event_id=f"aud-account-context-{row['id']}",
+            platform_account_id=row["platform_account_id"],
+            actor_type="user",
+            actor_id=row["supabase_user_id"],
+            action="account.context_switched",
+            object_type="platform_account",
+            object_id=row["platform_account_id"],
+            outcome="succeeded",
+            reason_codes=["ACTIVE_PLATFORM_ACCOUNT_SELECTED"],
+            request_metadata=None,
+            idempotency_key=f"audit:account-context-{row['id']}",
+            occurred_at=row["created_at"],
+        )
+        for row in response.json()
+    ]
 
 
 def list_accessible_platform_accounts(

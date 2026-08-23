@@ -308,6 +308,7 @@ from app.supabase_fallback_policies import (
     resolve_broker_credential_source,
     update_broker_fallback_policy,
 )
+from app.supabase_profiles import list_account_context_audit_events
 from app.trade_calls import (
     create_trade_call_paper_preview,
     create_trade_call_submission,
@@ -2291,6 +2292,7 @@ def performance_attribution(
 def audit_events(
     platform_account_id: str,
     action: Literal[
+        "account.context_switched",
         "strategy.created",
         "strategy.validation_completed",
         "strategy.lifecycle_changed",
@@ -2332,6 +2334,7 @@ def audit_events(
     ]
     | None = None,
     object_type: Literal[
+        "platform_account",
         "strategy",
         "validation",
         "decision",
@@ -2358,9 +2361,17 @@ def audit_events(
     | None = None,
     outcome: Literal["succeeded", "blocked", "failed"] | None = None,
 ) -> list[AuditEventResponse]:
-    return list_audit_events(
+    events = list_audit_events(
         platform_account_id,
         action=action,
         object_type=object_type,
         outcome=outcome,
     )
+    if (
+        settings.auth_mode == "supabase"
+        and (action is None or action == "account.context_switched")
+        and (object_type is None or object_type == "platform_account")
+        and (outcome is None or outcome == "succeeded")
+    ):
+        events.extend(list_account_context_audit_events(platform_account_id))
+    return sorted(events, key=lambda event: (event.occurred_at, event.audit_event_id))

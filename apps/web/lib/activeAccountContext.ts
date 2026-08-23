@@ -22,3 +22,7 @@ export function shouldApplyActiveAccountSwitchResponse(
 ): boolean {
   return requestId === latestRequestId;
 }
+
+export function invalidateActiveAccountSwitches(currentRequestId: number): number {
+  return currentRequestId + 1;
+}
