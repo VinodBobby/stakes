@@ -172,10 +172,12 @@ class TradeCallTests(unittest.TestCase):
         self.assertEqual(queue_name, "stakes:strategy_validation")
         self.assertEqual(envelope["id"], queued.job_id)
         self.assertEqual(envelope["job_name"], "strategy_validation")
+        self.assertEqual(envelope["schema_version"], 1)
         self.assertEqual(envelope["platform_account_id"], PLATFORM_ACCOUNT_ID)
         self.assertEqual(envelope["requested_by_user_id"], "stakes-api")
         self.assertEqual(envelope["request_key"], queued.request_key)
         self.assertEqual(envelope["trace_id"], queued.trace_id)
+        self.assertEqual(envelope["correlation_id"], queued.trace_id)
         self.assertEqual(
             envelope["request_key"],
             f"{PLATFORM_ACCOUNT_ID}:{queued.run_id}:verified_trade_call",

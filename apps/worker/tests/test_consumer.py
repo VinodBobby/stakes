@@ -710,7 +710,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertFalse(consumer.poll_once())
 
     def test_poll_once_returns_false_when_redis_poll_times_out(self) -> None:
-        client = FakeRedisClient([], timeout_on_blpop=True)
+        client = FakeRedisClient([], timeout_on_stream_read=True)
         consumer = RedisQueueConsumer(
             client=client,
             queues=["stakes:backtest"],
@@ -720,6 +720,99 @@ class RedisQueueConsumerTests(unittest.TestCase):
         )
 
         self.assertFalse(consumer.poll_once())
+
+    def test_crash_before_ack_is_reclaimed_after_visibility_timeout(self) -> None:
+        payload = _job_payload("backtest", request_key="recoverable-request")
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps(payload))],
+        )
+        first = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": lambda _envelope: (_ for _ in ()).throw(
+                KeyboardInterrupt()
+            )},
+            poll_timeout_seconds=1,
+            visibility_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        with self.assertRaises(KeyboardInterrupt):
+            first.poll_once()
+
+        client.expire_pending()
+        handled: list[WorkerJobEnvelope] = []
+        second = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": handled.append},
+            poll_timeout_seconds=1,
+            visibility_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(second.poll_once())
+        self.assertEqual([job.job_id for job in handled], ["job-backtest"])
+        self.assertEqual(client.pending, {})
+
+    def test_crash_before_job_start_is_reclaimed(self) -> None:
+        class CrashBeforeStartStore:
+            def start(self, _envelope: WorkerJobEnvelope, _worker_id: str) -> bool:
+                raise KeyboardInterrupt()
+
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps(_job_payload("backtest")))],
+        )
+        first = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": lambda _envelope: None},
+            poll_timeout_seconds=1,
+            visibility_timeout_seconds=1,
+            job_store=CrashBeforeStartStore(),  # type: ignore[arg-type]
+            logger=test_logger(),
+        )
+
+        with self.assertRaises(KeyboardInterrupt):
+            first.poll_once()
+
+        client.expire_pending()
+        handled: list[WorkerJobEnvelope] = []
+        second = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": handled.append},
+            poll_timeout_seconds=1,
+            visibility_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(second.poll_once())
+        self.assertEqual(len(handled), 1)
+
+    def test_duplicate_delivery_is_acknowledged_after_idempotency_skip(self) -> None:
+        payload = _job_payload("backtest", request_key="duplicate-request")
+        store = MemoryWorkerJobStore()
+        client = FakeRedisClient(
+            [
+                ("stakes:backtest", json.dumps(payload)),
+                ("stakes:backtest", json.dumps(payload)),
+            ],
+        )
+        handled: list[WorkerJobEnvelope] = []
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": handled.append},
+            poll_timeout_seconds=1,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(len(handled), 1)
+        self.assertEqual(client.pending, {})
 
     def test_failed_job_is_written_to_dead_letter_queue(self) -> None:
         client = FakeRedisClient(
@@ -1365,32 +1458,103 @@ class FakeRedisClient:
         items: list[tuple[bytes | str, bytes | str]],
         *,
         blocked_locks: set[str] | None = None,
-        timeout_on_blpop: bool = False,
+        timeout_on_stream_read: bool = False,
     ) -> None:
         self.items = list(items)
         self.dead_letters: list[tuple[str, str]] = []
         self.locks: dict[str, str] = {}
         self.blocked_locks = blocked_locks or set()
         self.deleted_locks: list[str] = []
-        self.timeout_on_blpop = timeout_on_blpop
+        self.timeout_on_stream_read = timeout_on_stream_read
+        self.pending: dict[str, tuple[str, bytes | str]] = {}
+        self.expired_pending_ids: set[str] = set()
+        self.acknowledged_ids: list[str] = []
+        self.next_message_id = 0
 
-    def blpop(
+    def xgroup_create(
         self,
-        keys: list[str],
-        timeout: float = 0,
-    ) -> tuple[bytes | str, bytes | str] | None:
-        if self.timeout_on_blpop:
-            raise RedisTimeoutError("Timeout reading from socket")
-        if not self.items:
-            return None
-        return self.items.pop(0)
+        _name: str,
+        _groupname: str,
+        id: str = "$",
+        mkstream: bool = False,
+    ) -> bool:
+        return True
 
-    def rpush(self, name: str, value: str) -> int:
-        if name != "stakes:dead_letter":
-            self.items.append((name, value))
-            return len(self.items)
-        self.dead_letters.append((name, value))
-        return len(self.dead_letters)
+    def xreadgroup(
+        self,
+        _groupname: str,
+        _consumername: str,
+        streams: dict[str, str],
+        count: int | None = None,
+        block: int | None = None,
+    ) -> list[tuple[str, list[tuple[str, dict[str, bytes | str]]]]]:
+        if self.timeout_on_stream_read:
+            raise RedisTimeoutError("Timeout reading from socket")
+        for queue_name in streams:
+            for index, (item_queue, raw_payload) in enumerate(self.items):
+                if _decode(item_queue) != queue_name:
+                    continue
+                self.items.pop(index)
+                message_id = self._next_message_id()
+                self.pending[message_id] = (queue_name, raw_payload)
+                return [
+                    (
+                        queue_name,
+                        [(message_id, {"payload": raw_payload})],
+                    )
+                ]
+        return []
+
+    def xautoclaim(
+        self,
+        name: str,
+        _groupname: str,
+        _consumername: str,
+        min_idle_time: int,
+        start_id: str = "0-0",
+        count: int | None = None,
+    ) -> tuple[str, list[tuple[str, dict[str, bytes | str]]], list[str]]:
+        for message_id in list(self.expired_pending_ids):
+            queue_name, raw_payload = self.pending.get(message_id, ("", ""))
+            if queue_name != name:
+                continue
+            self.expired_pending_ids.remove(message_id)
+            return (
+                message_id,
+                [(message_id, {"payload": raw_payload})],
+                [],
+            )
+        return ("0-0", [], [])
+
+    def xack(self, _name: str, _groupname: str, *ids: str) -> int:
+        acknowledged = 0
+        for message_id in ids:
+            self.acknowledged_ids.append(message_id)
+            if self.pending.pop(message_id, None) is not None:
+                acknowledged += 1
+        return acknowledged
+
+    def xadd(
+        self,
+        name: str,
+        fields: dict[str, str],
+        id: str = "*",
+        maxlen: int | None = None,
+        approximate: bool = True,
+    ) -> str:
+        message_id = self._next_message_id()
+        if name == "stakes:dead_letter":
+            self.dead_letters.append((name, fields["payload"]))
+        else:
+            self.items.append((name, fields["payload"]))
+        return message_id
+
+    def expire_pending(self) -> None:
+        self.expired_pending_ids.update(self.pending)
+
+    def _next_message_id(self) -> str:
+        self.next_message_id += 1
+        return f"{self.next_message_id}-0"
 
     def set(
         self,
@@ -1414,3 +1578,7 @@ class FakeRedisClient:
                 deleted += 1
                 del self.locks[name]
         return deleted
+
+
+def _decode(value: bytes | str) -> str:
+    return value.decode() if isinstance(value, bytes) else value

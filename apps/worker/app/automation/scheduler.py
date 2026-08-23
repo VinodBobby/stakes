@@ -77,7 +77,14 @@ class AutomationDeploymentRepository(Protocol):
     ) -> tuple[bool, str]: ...
 
 class RedisPushClient(Protocol):
-    def rpush(self, name: str, value: str) -> object: ...
+    def xadd(
+        self,
+        name: str,
+        fields: dict[str, str],
+        id: str = "*",
+        maxlen: int | None = None,
+        approximate: bool = True,
+    ) -> str: ...
 
 
 class MemoryAutomationDeploymentRepository:
@@ -532,9 +539,9 @@ class AutomationScheduler:
 
             self.repository.record_tick_enqueued(tick)
             try:
-                self.queue_client.rpush(
+                self.queue_client.xadd(
                     tick.queue_name,
-                    json.dumps(tick.job_payload, sort_keys=True),
+                    {"payload": json.dumps(tick.job_payload, sort_keys=True)},
                 )
                 self.repository.record_tick_published(tick)
             except Exception as error:
@@ -601,12 +608,14 @@ def build_automation_tick(
     if policy_version is not None:
         payload["strategy_policy_version"] = policy_version
     job_payload = {
+        "schema_version": 1,
         "job_id": job_id,
         "job_name": "paper_execution",
         "queue_name": queue_name,
         "platform_account_id": deployment.platform_account_id,
         "requested_by_user_id": requested_by_user_id,
         "trace_id": trace_id,
+        "correlation_id": trace_id,
         "request_key": request_key,
         "payload": payload,
     }

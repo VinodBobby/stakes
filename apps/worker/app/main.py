@@ -50,6 +50,8 @@ def main() -> None:
         worker_id=settings.worker_id,
         max_attempts=settings.worker_max_attempts,
         lock_ttl_seconds=settings.worker_lock_ttl_seconds,
+        visibility_timeout_seconds=settings.worker_visibility_timeout_seconds,
+        consumer_group=settings.worker_consumer_group,
         job_store=PostgresWorkerJobStore(settings.database_url),
         automation_cycle_store=PostgresAutomationCycleStore(settings.database_url),
         kill_switch_guard=(

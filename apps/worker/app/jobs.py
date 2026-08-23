@@ -16,6 +16,7 @@ JobName = Literal[
 ]
 
 SUPPORTED_JOB_NAMES = frozenset(get_args(JobName))
+WORKER_JOB_SCHEMA_VERSION = 1
 
 
 class WorkerJobPayloadError(ValueError):
@@ -111,10 +112,16 @@ class WorkerJobEnvelope:
     request_key: str | None
     payload: dict[str, Any]
     attempts: int = 0
+    schema_version: int = WORKER_JOB_SCHEMA_VERSION
+    correlation_id: str | None = None
 
     @property
     def idempotency_key(self) -> str:
         return self.request_key or self.job_id
+
+    @property
+    def effective_correlation_id(self) -> str:
+        return self.correlation_id or self.trace_id
 
 
 def supported_queue_names(prefix: str = "stakes") -> list[str]:
@@ -165,6 +172,10 @@ def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
         request_key=_optional_str(request_key),
         payload=payload,
         attempts=_attempts(data),
+        schema_version=_schema_version(data),
+        correlation_id=_optional_str(
+            data.get("correlation_id") or context.get("correlation_id")
+        ),
     )
 
 
@@ -228,6 +239,10 @@ def build_worker_job_envelope_for_failure(
             and not isinstance(attempts, bool)
             and attempts >= 0
             else 0
+        ),
+        schema_version=_safe_schema_version(data),
+        correlation_id=_optional_str(
+            data.get("correlation_id") or context.get("correlation_id")
         ),
     )
 
@@ -306,6 +321,22 @@ def _attempts(data: dict[str, Any]) -> int:
             "Worker job payload attempts must be a non-negative integer"
         )
     return value
+
+
+def _schema_version(data: dict[str, Any]) -> int:
+    value = data.get("schema_version", WORKER_JOB_SCHEMA_VERSION)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise WorkerJobPayloadError(
+            "Worker job payload schema_version must be a positive integer"
+        )
+    return value
+
+
+def _safe_schema_version(data: dict[str, Any]) -> int:
+    try:
+        return _schema_version(data)
+    except WorkerJobPayloadError:
+        return WORKER_JOB_SCHEMA_VERSION
 
 
 def _optional_str(value: object) -> str | None:

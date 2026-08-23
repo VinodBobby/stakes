@@ -27,8 +27,10 @@ class AutomationSchedulerTests(unittest.TestCase):
         payload = json.loads(raw_payload)
         self.assertEqual(queue_name, "stakes:paper_execution")
         self.assertEqual(payload["job_name"], "paper_execution")
+        self.assertEqual(payload["schema_version"], 1)
         self.assertEqual(payload["platform_account_id"], "platform-account-id")
         self.assertEqual(payload["requested_by_user_id"], "usr-admin")
+        self.assertEqual(payload["correlation_id"], payload["trace_id"])
         self.assertTrue(payload["payload"]["automation_cycle_id"].startswith("cycle-"))
         self.assertEqual(
             payload["request_key"],
@@ -209,8 +211,15 @@ class FakeRedisPushClient:
     def __init__(self) -> None:
         self.items: list[tuple[str, str]] = []
 
-    def rpush(self, name: str, value: str) -> int:
-        self.items.append((name, value))
+    def xadd(
+        self,
+        name: str,
+        fields: dict[str, str],
+        id: str = "*",
+        maxlen: int | None = None,
+        approximate: bool = True,
+    ) -> str:
+        self.items.append((name, fields["payload"]))
         return len(self.items)
 
 
@@ -219,16 +228,30 @@ class FailingOnceRedisPushClient(FakeRedisPushClient):
         super().__init__()
         self.failed = False
 
-    def rpush(self, name: str, value: str) -> int:
+    def xadd(
+        self,
+        name: str,
+        fields: dict[str, str],
+        id: str = "*",
+        maxlen: int | None = None,
+        approximate: bool = True,
+    ) -> str:
         if not self.failed:
             self.failed = True
             raise RuntimeError("redis unavailable")
-        return super().rpush(name, value)
+        return super().xadd(name, fields, id, maxlen, approximate)
 
 
 class AcceptedThenFailRedisPushClient(FakeRedisPushClient):
-    def rpush(self, name: str, value: str) -> int:
-        super().rpush(name, value)
+    def xadd(
+        self,
+        name: str,
+        fields: dict[str, str],
+        id: str = "*",
+        maxlen: int | None = None,
+        approximate: bool = True,
+    ) -> str:
+        super().xadd(name, fields, id, maxlen, approximate)
         raise RuntimeError("redis acknowledgement unavailable")
 
 

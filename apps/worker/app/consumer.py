@@ -5,10 +5,11 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+from redis.exceptions import ResponseError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from app.automation.cycles import (
@@ -42,13 +43,57 @@ JobHandler = Callable[[WorkerJobEnvelope], dict[str, Any] | None]
 
 
 class RedisQueueClient(Protocol):
-    def blpop(
+    def xgroup_create(
         self,
-        keys: Sequence[str],
-        timeout: float = 0,
-    ) -> tuple[bytes | str, bytes | str] | None: ...
+        name: str,
+        groupname: str,
+        id: str = "$",
+        mkstream: bool = False,
+    ) -> object: ...
 
-    def rpush(self, name: str, value: str) -> object: ...
+    def xreadgroup(
+        self,
+        groupname: str,
+        consumername: str,
+        streams: Mapping[str, str],
+        count: int | None = None,
+        block: int | None = None,
+    ) -> list[
+        tuple[
+            bytes | str,
+            list[
+                tuple[
+                    bytes | str,
+                    Mapping[bytes | str, bytes | str],
+                ]
+            ],
+        ]
+    ]: ...
+
+    def xautoclaim(
+        self,
+        name: str,
+        groupname: str,
+        consumername: str,
+        min_idle_time: int,
+        start_id: str = "0-0",
+        count: int | None = None,
+    ) -> tuple[
+        str,
+        list[tuple[bytes | str, Mapping[bytes | str, bytes | str]]],
+        list[str],
+    ]: ...
+
+    def xack(self, name: str, groupname: str, *ids: str) -> int: ...
+
+    def xadd(
+        self,
+        name: str,
+        fields: Mapping[str, str],
+        id: str = "*",
+        maxlen: int | None = None,
+        approximate: bool = True,
+    ) -> str: ...
 
     def set(
         self,
@@ -72,6 +117,8 @@ class RedisQueueConsumer:
         worker_id: str = "stakes-worker",
         max_attempts: int = 3,
         lock_ttl_seconds: int = 300,
+        visibility_timeout_seconds: float = 300,
+        consumer_group: str = "stakes-workers",
         job_store: WorkerJobStore | None = None,
         automation_cycle_store: AutomationCycleStore | None = None,
         kill_switch_guard: KillSwitchGuard | None = None,
@@ -89,6 +136,8 @@ class RedisQueueConsumer:
         self.worker_id = worker_id
         self.max_attempts = max_attempts
         self.lock_ttl_seconds = lock_ttl_seconds
+        self.visibility_timeout_seconds = visibility_timeout_seconds
+        self.consumer_group = consumer_group
         self.job_store = job_store
         self.automation_cycle_store = automation_cycle_store
         self.kill_switch_guard = kill_switch_guard
@@ -96,13 +145,15 @@ class RedisQueueConsumer:
         self.disabled_job_names = frozenset(disabled_job_names)
         self.dead_letter_queue = dead_letter_queue
         self.logger = logger or logging.getLogger(__name__)
+        self._consumer_groups_ready = False
 
     def poll_once(self) -> bool:
+        self._ensure_consumer_groups()
         try:
-            item = self.client.blpop(self.queues, timeout=self.poll_timeout_seconds)
+            item = self._claim_expired() or self._read_new()
         except RedisTimeoutError:
             self.logger.warning(
-                "redis queue poll timed out queues=%s poll_timeout_seconds=%s",
+                "redis stream poll timed out queues=%s poll_timeout_seconds=%s",
                 ",".join(self.queues),
                 self.poll_timeout_seconds,
             )
@@ -110,12 +161,12 @@ class RedisQueueConsumer:
         if item is None:
             return False
 
-        queue_name = _decode(item[0])
-        raw_payload = item[1]
+        queue_name, message_id, raw_payload = item
         envelope: WorkerJobEnvelope | None = None
         lock_key: str | None = None
         lock_acquired = False
         release_lock = True
+        acknowledge = False
         worker_attempt_id = uuid.uuid4().hex
         cycle_claim_attempt: int | None = None
         try:
@@ -148,6 +199,7 @@ class RedisQueueConsumer:
                     envelope.trace_id,
                     envelope.idempotency_key,
                 )
+                acknowledge = True
                 return True
 
             if self.automation_cycle_store is not None:
@@ -171,6 +223,7 @@ class RedisQueueConsumer:
                                 "reason": "AUTOMATION_CYCLE_TERMINAL",
                             },
                         )
+                    acknowledge = True
                     return True
                 if cycle_started == "missing":
                     raise AutomationCycleCorrelationError()
@@ -218,6 +271,7 @@ class RedisQueueConsumer:
                 envelope.trace_id,
                 attempt,
             )
+            acknowledge = True
         except Exception as error:
             failure_envelope = envelope
             if failure_envelope is None:
@@ -236,6 +290,7 @@ class RedisQueueConsumer:
                         worker_attempt_id,
                     )
                     if not failure_started:
+                        acknowledge = True
                         return True
                 else:
                     lock_key = self._raw_payload_lock_key(queue_name, raw_payload)
@@ -243,7 +298,7 @@ class RedisQueueConsumer:
                         return True
                     lock_acquired = True
             try:
-                release_lock = self._retry_or_dead_letter(
+                acknowledge, release_lock = self._retry_or_dead_letter(
                     queue_name,
                     raw_payload,
                     error,
@@ -259,6 +314,8 @@ class RedisQueueConsumer:
                 )
                 raise
         finally:
+            if acknowledge:
+                self.client.xack(queue_name, self.consumer_group, message_id)
             if lock_acquired and lock_key is not None and release_lock:
                 self.client.delete(lock_key)
         return True
@@ -303,7 +360,7 @@ class RedisQueueConsumer:
         queue_name: str,
         raw_payload: bytes | str,
         error: Exception,
-    ) -> None:
+    ) -> bool:
         payload = {
             "queue_name": queue_name,
             "raw_payload": _decode(raw_payload),
@@ -313,9 +370,12 @@ class RedisQueueConsumer:
             worker_job_failure_details(error, retry_scheduled=False)
         )
         try:
-            self.client.rpush(
+            self.client.xadd(
                 self.dead_letter_queue,
-                json.dumps(payload, sort_keys=True),
+                {
+                    "queue_name": queue_name,
+                    "payload": json.dumps(payload, sort_keys=True),
+                },
             )
             self.logger.info(
                 "worker dead letter written queue=%s dead_letter_queue=%s "
@@ -324,8 +384,10 @@ class RedisQueueConsumer:
                 self.dead_letter_queue,
                 error.__class__.__name__,
             )
+            return True
         except Exception:
             self.logger.exception("failed to write worker dead letter")
+            return False
 
     def _retry_or_dead_letter(
         self,
@@ -336,7 +398,7 @@ class RedisQueueConsumer:
         envelope: WorkerJobEnvelope | None = None,
         worker_id: str,
         cycle_claim_attempt: int | None,
-    ) -> bool:
+    ) -> tuple[bool, bool]:
         if envelope is None:
             try:
                 envelope = parse_worker_job(raw_payload)
@@ -346,8 +408,7 @@ class RedisQueueConsumer:
                     queue_name,
                     error.__class__.__name__,
                 )
-                self._dead_letter(queue_name, raw_payload, error)
-                return False
+                return self._dead_letter(queue_name, raw_payload, error), False
 
         attempts = envelope.attempts + 1
         final = (
@@ -389,11 +450,10 @@ class RedisQueueConsumer:
                 self.max_attempts,
                 error.__class__.__name__,
             )
-            self._dead_letter(queue_name, raw_payload, error)
-            return False
+            return self._dead_letter(queue_name, raw_payload, error), False
 
         retry_payload = worker_job_retry_payload(raw_payload, attempts)
-        self.client.rpush(queue_name, retry_payload)
+        self.client.xadd(queue_name, {"payload": retry_payload})
         self.logger.exception(
             "worker job retry scheduled job_id=%s job_name=%s queue=%s "
             "trace_id=%s attempt=%s next_attempt=%s max_attempts=%s error_type=%s",
@@ -406,7 +466,63 @@ class RedisQueueConsumer:
             self.max_attempts,
             error.__class__.__name__,
         )
-        return True
+        return True, True
+
+    def _ensure_consumer_groups(self) -> None:
+        if self._consumer_groups_ready:
+            return
+        for queue_name in self.queues:
+            try:
+                self.client.xgroup_create(
+                    queue_name,
+                    self.consumer_group,
+                    id="0-0",
+                    mkstream=True,
+                )
+            except ResponseError as error:
+                if "BUSYGROUP" not in str(error):
+                    raise
+        self._consumer_groups_ready = True
+
+    def _claim_expired(self) -> tuple[str, str, bytes | str] | None:
+        min_idle_time = max(1, int(self.visibility_timeout_seconds * 1000))
+        for queue_name in self.queues:
+            _next_id, messages, _deleted_ids = self.client.xautoclaim(
+                queue_name,
+                self.consumer_group,
+                self.worker_id,
+                min_idle_time,
+                start_id="0-0",
+                count=1,
+            )
+            if messages:
+                message_id, fields = messages[0]
+                return (
+                    _decode(queue_name),
+                    _decode(message_id),
+                    _stream_payload(fields),
+                )
+        return None
+
+    def _read_new(self) -> tuple[str, str, bytes | str] | None:
+        response = self.client.xreadgroup(
+            self.consumer_group,
+            self.worker_id,
+            {queue_name: ">" for queue_name in self.queues},
+            count=1,
+            block=max(1, int(self.poll_timeout_seconds * 1000)),
+        )
+        if not response:
+            return None
+        queue_name, messages = response[0]
+        if not messages:
+            return None
+        message_id, fields = messages[0]
+        return (
+            _decode(queue_name),
+            _decode(message_id),
+            _stream_payload(fields),
+        )
 
     def _lock_key(self, envelope: WorkerJobEnvelope) -> str:
         return f"stakes:lock:{envelope.idempotency_key}"
@@ -505,3 +621,12 @@ def _decode(value: bytes | str) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return value
+
+
+def _stream_payload(
+    fields: Mapping[bytes | str, bytes | str],
+) -> bytes | str:
+    for key, value in fields.items():
+        if _decode(key) == "payload":
+            return value
+    return ""

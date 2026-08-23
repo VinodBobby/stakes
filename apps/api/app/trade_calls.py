@@ -307,7 +307,10 @@ class RedisTradeCallQueueProducer:
 
     def enqueue(self, queue_name: str, envelope: dict[str, Any]) -> None:
         client = redis.Redis.from_url(self.redis_url, decode_responses=True)
-        client.rpush(queue_name, json.dumps(envelope, sort_keys=True))
+        client.xadd(
+            queue_name,
+            {"payload": json.dumps(envelope, sort_keys=True)},
+        )
 
 
 _memory_trade_call_store = MemoryTradeCallStore()
@@ -404,6 +407,7 @@ def enqueue_trade_call(
     requested_by_user_id = auth_context.user_id if auth_context else "stakes-api"
 
     envelope = {
+        "schema_version": 1,
         "id": job_id,
         "job_id": job_id,
         "job_name": "strategy_validation",
@@ -411,6 +415,7 @@ def enqueue_trade_call(
         "platform_account_id": platform_account_id,
         "requested_by_user_id": requested_by_user_id,
         "trace_id": trace_id,
+        "correlation_id": trace_id,
         "request_key": request_key,
         "payload": {
             "kind": "verified_trade_call",

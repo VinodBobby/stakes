@@ -29,6 +29,13 @@ class Settings:
             os.getenv("WORKER_IDLE_SLEEP_SECONDS", "1")
         )
         self.worker_lock_ttl_seconds = int(os.getenv("WORKER_LOCK_TTL_SECONDS", "300"))
+        self.worker_visibility_timeout_seconds = float(
+            os.getenv("WORKER_VISIBILITY_TIMEOUT_SECONDS", "300")
+        )
+        self.worker_consumer_group = os.getenv(
+            "WORKER_CONSUMER_GROUP",
+            "stakes-workers",
+        )
         self.worker_max_attempts = int(os.getenv("WORKER_MAX_ATTEMPTS", "3"))
         self.worker_automation_scheduler_interval_seconds = float(
             os.getenv("WORKER_AUTOMATION_SCHEDULER_INTERVAL_SECONDS", "30")
