@@ -1,6 +1,6 @@
 # Robinhood stock API boundary
 
-Updated: 2026-08-18
+Updated: 2026-08-22
 
 ## Decision
 
@@ -75,7 +75,7 @@ but does not meet the required broker-adapter contract.
 
 ## Evidence reviewed
 
-Reviewed on 2026-08-18:
+Reviewed on 2026-08-22:
 
 - [Robinhood Crypto Trading API documentation](https://docs.robinhood.com/crypto/trading/)
   — documents crypto accounts, holdings, quotes, orders, and authentication.
