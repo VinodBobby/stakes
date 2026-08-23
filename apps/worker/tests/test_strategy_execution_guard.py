@@ -906,6 +906,7 @@ def _envelope() -> WorkerJobEnvelope:
             "automation_deployment_id": "dep-1",
             "strategy_version_id": "strat-aapl-cash-v1",
             "strategy_policy_version": 1,
+            "mode": "automatic",
         },
     )
 

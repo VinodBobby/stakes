@@ -11,6 +11,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 from stakes_execution_policy import (
     ExecutionPolicyContext,
+    ExecutionPolicyDecision,
     evaluate_execution_policy,
 )
 
@@ -53,6 +54,7 @@ class PostgresPaperExecutionEngine:
                     persisted_caps,
                     policy,
                     snapshot,
+                    policy_decision,
                 ) = (
                     _load_cycle_context(
                         cursor,
@@ -62,30 +64,38 @@ class PostgresPaperExecutionEngine:
                         policy_version,
                     )
                 )
+                if not policy_decision.allowed:
+                    return _policy_blocked_evaluation(policy_decision)
                 if deployment_environment != "paper":
                     raise RuntimeError("PAPER_EXECUTION_REQUIRED")
                 if deployment_mode != "automatic":
-                    return {
-                        "decision": {
-                            "status": "blocked",
-                            "action": "REBALANCE",
-                            "reason_codes": ["AUTOMATION_DEPLOYMENT_SUPERVISED"],
+                    return _attach_policy_evidence(
+                        {
+                            "decision": {
+                                "status": "blocked",
+                                "action": "REBALANCE",
+                                "reason_codes": [
+                                    "AUTOMATION_DEPLOYMENT_SUPERVISED"
+                                ],
+                            },
+                            "action": {
+                                "status": "skipped",
+                                "type": "paper_order",
+                                "reason": "AUTOMATION_DEPLOYMENT_SUPERVISED",
+                            },
+                            "result": {
+                                "status": "skipped",
+                                "simulated": True,
+                            },
                         },
-                        "action": {
-                            "status": "skipped",
-                            "type": "paper_order",
-                            "reason": "AUTOMATION_DEPLOYMENT_SUPERVISED",
-                        },
-                        "result": {
-                            "status": "skipped",
-                            "simulated": True,
-                        },
-                    }
+                        policy_decision,
+                    )
                 evaluation = evaluate_paper_cycle(
                     envelope,
                     policy=policy,
                     snapshot=snapshot,
                 )
+                evaluation = _attach_policy_evidence(evaluation, policy_decision)
                 if evaluation["action"]["status"] != "eligible":
                     return evaluation
 
@@ -156,6 +166,50 @@ class PostgresPaperExecutionEngine:
 
     def _connect(self) -> psycopg.Connection:
         return psycopg.connect(self.database_url, connect_timeout=2)
+
+
+def _attach_policy_evidence(
+    evaluation: dict[str, Any],
+    policy_decision: ExecutionPolicyDecision,
+) -> dict[str, Any]:
+    evidence = policy_decision.as_dict()
+    decision = evaluation.get("decision")
+    result = evaluation.get("result")
+    return {
+        **evaluation,
+        "decision": {
+            **(decision if isinstance(decision, Mapping) else {}),
+            "execution_policy": evidence,
+        },
+        "result": {
+            **(result if isinstance(result, Mapping) else {}),
+            "execution_policy": evidence,
+        },
+    }
+
+
+def _policy_blocked_evaluation(
+    policy_decision: ExecutionPolicyDecision,
+) -> dict[str, Any]:
+    return _attach_policy_evidence(
+        {
+            "decision": {
+                "status": "blocked",
+                "action": "REBALANCE",
+                "reason_codes": list(policy_decision.reason_codes),
+            },
+            "action": {
+                "status": "skipped",
+                "type": "paper_execution",
+                "reason": policy_decision.reason_code,
+            },
+            "result": {
+                "status": "skipped",
+                "simulated": True,
+            },
+        },
+        policy_decision,
+    )
 
 
 def evaluate_paper_cycle(
@@ -371,9 +425,10 @@ def _load_cycle_context(
     Mapping[str, Any],
     Mapping[str, Any],
     Mapping[str, Any],
+    ExecutionPolicyDecision,
 ]:
     strategy_id = _strategy_id_from_version_id(strategy_version_id)
-    _ensure_kill_switch_inactive(cursor, envelope.platform_account_id)
+    kill_switch = _read_kill_switch_state(cursor, envelope.platform_account_id)
     cursor.execute(
         "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
         (
@@ -445,6 +500,8 @@ def _load_cycle_context(
     ):
         raise RuntimeError("STRATEGY_POLICY_CONTEXT_NOT_EXECUTABLE")
     policy = policy_row[3]
+    risk_allowed = True
+    risk_reason_codes: tuple[str, ...] = ()
     if deployment_mode == "automatic":
         cursor.execute(
             """
@@ -460,16 +517,22 @@ def _load_cycle_context(
         )
         risk_policy_row = cursor.fetchone()
         if risk_policy_row is None or not isinstance(risk_policy_row[0], Mapping):
-            raise StrategyExecutionBlockedError("RISK_POLICY_CONTEXT_REQUIRED")
-        _ensure_current_risk_limits(
-            cursor,
-            envelope.platform_account_id,
-            strategy_id,
-            account_id,
-            policy,
-            deployment_config,
-            risk_policy=risk_policy_row[0],
-        )
+            risk_allowed = False
+            risk_reason_codes = ("RISK_POLICY_CONTEXT_REQUIRED",)
+        else:
+            try:
+                _ensure_current_risk_limits(
+                    cursor,
+                    envelope.platform_account_id,
+                    strategy_id,
+                    account_id,
+                    policy,
+                    deployment_config,
+                    risk_policy=risk_policy_row[0],
+                )
+            except StrategyExecutionBlockedError as error:
+                risk_allowed = False
+                risk_reason_codes = (str(error),)
     cursor.execute(
         """
         select snapshot_payload, as_of
@@ -486,23 +549,27 @@ def _load_cycle_context(
         raise RuntimeError("PORTFOLIO_RISK_CONTEXT_REQUIRED")
     snapshot = dict(snapshot_row[0])
     snapshot["as_of"] = snapshot_row[1].isoformat() if snapshot_row[1] else None
+    policy_lifecycle = policy_row[1]
     policy_decision = evaluate_execution_policy(
         ExecutionPolicyContext(
             action="worker_execution",
             platform_account_id=envelope.platform_account_id,
-            # The transaction-local check above is the worker's authoritative
-            # application-store kill-switch check for this execution.
-            kill_switch="inactive",
-            lifecycle=policy.get("lifecycle", "approved"),
+            kill_switch=kill_switch,
+            lifecycle=policy_lifecycle,
+            available_capabilities=_capabilities(
+                snapshot.get("broker_capabilities")
+            ),
+            required_capabilities=("order_submit", "paper_trading"),
             freshness_status=snapshot.get("freshness_status"),
             reconciliation_status=snapshot.get("reconciliation_status"),
             sync_status=snapshot.get("sync_status"),
-            permission_granted=True,
+            permission_granted=(deployment_status == "active"),
             environment=deployment_environment,
             execution_mode=deployment_mode,
-            risk_allowed=True,
-            require_freshness=deployment_mode == "automatic",
-            require_execution_mode=False,
+            risk_allowed=risk_allowed,
+            risk_reason_codes=risk_reason_codes,
+            require_freshness=True,
+            require_execution_mode=True,
             freshness_reason_code="PORTFOLIO_RISK_DATA_NOT_ELIGIBLE",
             environment_reason_code="PAPER_EXECUTION_REQUIRED",
             audit_context={
@@ -511,8 +578,6 @@ def _load_cycle_context(
             },
         )
     )
-    if not policy_decision.allowed:
-        raise StrategyExecutionBlockedError(policy_decision.reason_code)
     return (
         account_id,
         deployment_environment,
@@ -520,10 +585,20 @@ def _load_cycle_context(
         persisted_caps,
         policy,
         snapshot,
+        policy_decision,
     )
 
 
-def _ensure_kill_switch_inactive(cursor: Any, platform_account_id: str) -> None:
+def _capabilities(value: object) -> tuple[str, ...] | None:
+    if not isinstance(value, list | tuple) or any(
+        not isinstance(capability, str) or not capability
+        for capability in value
+    ):
+        return None
+    return tuple(value)
+
+
+def _read_kill_switch_state(cursor: Any, platform_account_id: str) -> str | None:
     cursor.execute(
         "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
         (platform_account_id,),
@@ -538,8 +613,17 @@ def _ensure_kill_switch_inactive(cursor: Any, platform_account_id: str) -> None:
         (platform_account_id,),
     )
     account_row = cursor.fetchone()
-    if account_row is None or account_row[0] != "inactive":
-        if account_row is not None and account_row[0] == "armed":
+    return (
+        account_row[0]
+        if account_row is not None and isinstance(account_row[0], str)
+        else None
+    )
+
+
+def _ensure_kill_switch_inactive(cursor: Any, platform_account_id: str) -> None:
+    kill_switch = _read_kill_switch_state(cursor, platform_account_id)
+    if kill_switch != "inactive":
+        if kill_switch == "armed":
             raise KillSwitchActiveError(platform_account_id)
         raise KillSwitchUnavailableError("KILL_SWITCH_UNAVAILABLE")
 

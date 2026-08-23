@@ -854,6 +854,9 @@ def create_manual_paper_order(
                 reason_codes=["MANUAL_OVERRIDE_CONFIRMED", "PAPER_MODE"],
                 reason=request.reason,
                 evidence_fingerprint=policy_decision.audit_evidence_fingerprint,
+                policy_version=policy_decision.policy_version,
+                policy_evaluated_inputs=policy_decision.evaluated_inputs,
+                policy_audit_evidence=policy_decision.audit_evidence,
                 occurred_at=submitted_at,
             )
         except Exception:

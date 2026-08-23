@@ -9,6 +9,7 @@ from app.alpaca import (
 )
 from app.audit_events import list_audit_events, reset_audit_event_store
 from app.decisions import build_single_stock_decision
+from app.identity import get_platform_account
 from app.main import app
 from app.operations import _paper_order_rows
 from app.order_previews import build_paper_order_preview
@@ -52,6 +53,7 @@ def _approved_preview(
         total_equity=200000,
         cash_balance=190000,
         positions=[PortfolioPosition("AAPL", 20, 10000, 500)],
+        broker_capabilities=["order_submit", "paper_trading"],
         as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
     )
     decision = build_single_stock_decision(
@@ -249,6 +251,9 @@ class PaperOrderSubmitTests(unittest.TestCase):
         )
         self.assertEqual(approval_events[0].actor_id, "usr-admin")
         self.assertIn("RISK_CHECK_PASSED", approval_events[0].reason_codes)
+        self.assertEqual(approval_events[0].policy_version, 1)
+        self.assertIsNotNone(approval_events[0].policy_evaluated_inputs)
+        self.assertIsNotNone(approval_events[0].policy_audit_evidence)
 
     def test_audit_failure_prevents_local_order_persistence(self) -> None:
         preview = _approved_preview()
@@ -1020,7 +1025,10 @@ class PaperOrderSubmitTests(unittest.TestCase):
             store=store,
             gateway=StaticAlpacaPaperOrdersGateway(),
         )
-        with patch("app.paper_orders.require_kill_switch_inactive"):
+        with patch(
+            "app.paper_orders.get_platform_account",
+            return_value=get_platform_account(account_a),
+        ):
             second = submit_paper_order(
                 platform_account_id=account_b,
                 strategy_id=preview_b.strategy_id,

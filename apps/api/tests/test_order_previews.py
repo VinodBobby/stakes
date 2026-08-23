@@ -28,6 +28,7 @@ class OrderPreviewTests(unittest.TestCase):
             total_equity=100_000,
             cash_balance=92_000,
             positions=[PortfolioPosition("AAPL", 100, 8_000, 80)],
+            broker_capabilities=["order_submit", "paper_trading"],
             as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
         )
         other_portfolio = build_portfolio_snapshot(
@@ -37,6 +38,7 @@ class OrderPreviewTests(unittest.TestCase):
             total_equity=100_000,
             cash_balance=85_000,
             positions=[PortfolioPosition("AAPL", 150, 15_000, 100)],
+            broker_capabilities=["order_submit", "paper_trading"],
             as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
         )
         decision = build_single_stock_decision(
@@ -81,6 +83,7 @@ class OrderPreviewTests(unittest.TestCase):
             total_equity=100_000,
             cash_balance=85_000,
             positions=[PortfolioPosition("AAPL", 100, 15_000, 100)],
+            broker_capabilities=["order_submit", "paper_trading"],
             as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
         )
         decision = build_single_stock_decision(
@@ -135,6 +138,7 @@ class OrderPreviewTests(unittest.TestCase):
             total_equity=200000,
             cash_balance=190000,
             positions=[PortfolioPosition("AAPL", 20, 10000, 500)],
+            broker_capabilities=["order_submit", "paper_trading"],
             as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
         )
         decision = build_single_stock_decision(
@@ -202,6 +206,7 @@ class OrderPreviewTests(unittest.TestCase):
             total_equity=200000,
             cash_balance=150000,
             positions=[PortfolioPosition("SPY", 100, 50000, data_status="stale")],
+            broker_capabilities=["order_submit", "paper_trading"],
             as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
         )
         decision = build_single_stock_decision(

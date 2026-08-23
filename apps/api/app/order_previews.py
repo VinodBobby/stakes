@@ -395,6 +395,8 @@ def build_paper_order_preview(
             platform_account_id=platform_account_id,
             kill_switch=get_platform_account(platform_account_id).kill_switch,
             lifecycle=policy.lifecycle if policy is not None else None,
+            available_capabilities=tuple(portfolio.broker_capabilities),
+            required_capabilities=("order_submit", "paper_trading"),
             freshness_status=portfolio.freshness_status,
             reconciliation_status=portfolio.reconciliation_status,
             sync_status=portfolio.sync_status,

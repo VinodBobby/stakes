@@ -7,6 +7,24 @@ from stakes_execution_policy import (
 
 
 class WorkerExecutionPolicyTests(unittest.TestCase):
+    def test_policy_blocks_unknown_kill_switch_state(self) -> None:
+        decision = evaluate_execution_policy(
+            ExecutionPolicyContext(
+                action="manual_order",
+                platform_account_id="account-1",
+                kill_switch="paused",
+                freshness_status="fresh",
+                reconciliation_status="reconciled",
+                sync_status="succeeded",
+                permission_granted=True,
+                environment="paper",
+                risk_allowed=True,
+            )
+        )
+
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.reason_code, "KILL_SWITCH_STATE_INVALID")
+
     def test_worker_policy_requires_lifecycle_and_execution_mode(self) -> None:
         decision = evaluate_execution_policy(
             ExecutionPolicyContext(
@@ -47,4 +65,3 @@ class WorkerExecutionPolicyTests(unittest.TestCase):
             if item["check"] == "kill_switch"
         )
         self.assertEqual(evidence["status"], "skipped")
-

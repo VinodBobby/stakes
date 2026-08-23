@@ -126,7 +126,7 @@ class PostgresStrategyExecutionGuard:
                     strategy_version_id,
                     policy_version,
                 )
-                _ensure_current_risk_limits(
+                risk_context = _ensure_current_risk_limits(
                     cursor,
                     envelope.platform_account_id,
                     strategy_id,
@@ -134,6 +134,15 @@ class PostgresStrategyExecutionGuard:
                     policy,
                     deployment_config,
                 )
+                risk_snapshot = risk_context["snapshot"]
+                if not isinstance(risk_snapshot, Mapping):
+                    raise StrategyExecutionBlockedError(
+                        "PORTFOLIO_RISK_CONTEXT_INVALID"
+                    )
+                available_capabilities = risk_snapshot.get("broker_capabilities")
+                if not isinstance(available_capabilities, list):
+                    available_capabilities = None
+                execution_mode = envelope.payload.get("mode")
                 policy_decision = evaluate_execution_policy(
                     ExecutionPolicyContext(
                         action="scheduled_execution",
@@ -146,19 +155,28 @@ class PostgresStrategyExecutionGuard:
                             if isinstance(policy, Mapping)
                             else "approved"
                         ),
-                        freshness_status="fresh",
-                        reconciliation_status="reconciled",
-                        sync_status="succeeded",
-                        permission_granted=True,
+                        available_capabilities=(
+                            tuple(available_capabilities)
+                            if available_capabilities is not None
+                            else None
+                        ),
+                        # Provider capability enforcement happens again in the
+                        # execution engine with the persisted portfolio snapshot.
+                        required_capabilities=(),
+                        freshness_status=risk_snapshot.get("freshness_status"),
+                        reconciliation_status=risk_snapshot.get(
+                            "reconciliation_status"
+                        ),
+                        sync_status=risk_snapshot.get("sync_status"),
+                        permission_granted=(deployment_status == "active"),
                         environment=environment,
                         execution_mode=(
-                            envelope.payload.get(
-                                "execution_mode",
-                                envelope.payload.get("mode", "automatic"),
-                            )
+                            execution_mode
+                            if isinstance(execution_mode, str)
+                            else None
                         ),
                         risk_allowed=True,
-                        require_execution_mode=False,
+                        require_execution_mode=True,
                         freshness_reason_code="PORTFOLIO_RISK_DATA_NOT_ELIGIBLE",
                     )
                 )
@@ -197,7 +215,9 @@ def _load_current_strategy_policy(
         raise StrategyExecutionBlockedError("STRATEGY_LIFECYCLE_NOT_EXECUTABLE")
     if execution_version_id != strategy_version_id:
         raise StrategyExecutionBlockedError("STRATEGY_EXECUTION_VERSION_STALE")
-    return policy
+    if not isinstance(policy, Mapping):
+        raise StrategyExecutionBlockedError("STRATEGY_POLICY_CONTEXT_INVALID")
+    return {**policy, "lifecycle": lifecycle}
 
 
 def _ensure_pilot_enrollment_allowed(
@@ -980,7 +1000,7 @@ def _ensure_current_risk_limits(
     deployment_config: object,
     *,
     risk_policy: Mapping[str, object] | None = None,
-) -> None:
+) -> dict[str, object]:
     if (
         not isinstance(connected_financial_account_id, str)
         or not connected_financial_account_id
@@ -1292,6 +1312,7 @@ def _ensure_current_risk_limits(
         and not global_drawdown_override
     ):
         raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
+    return {"snapshot": snapshot}
 
 
 def _live_strategy_drawdown_pct(

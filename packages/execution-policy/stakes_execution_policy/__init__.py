@@ -196,12 +196,18 @@ def evaluate_execution_policy(
     failures: list[tuple[str, str]] = []
     evidence: list[Mapping[str, Any]] = []
 
+    kill_switch_blocked = require_kill_switch and context.kill_switch != "inactive"
+    kill_switch_reason_code = (
+        "KILL_SWITCH_ACTIVE"
+        if context.kill_switch == "armed"
+        else "KILL_SWITCH_STATE_INVALID"
+    )
     _evaluate_check(
         evidence,
         failures,
         "kill_switch",
-        require_kill_switch and context.kill_switch == "armed",
-        "KILL_SWITCH_ACTIVE",
+        kill_switch_blocked,
+        kill_switch_reason_code,
         skipped=not require_kill_switch,
     )
     _evaluate_check(
