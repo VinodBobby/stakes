@@ -6,11 +6,13 @@ from app.automation.execution import (
     _coordinated_result_status,
     _ensure_kill_switch_inactive,
     _order_digest,
+    _upsert_paper_order,
     _upsert_paper_order_set,
     evaluate_paper_cycle,
 )
 from app.jobs import WorkerJobEnvelope
 from app.kill_switch import KillSwitchActiveError
+from stakes_execution_policy import ExecutionPolicyContext
 
 
 def _envelope() -> WorkerJobEnvelope:
@@ -256,6 +258,68 @@ class AutomationExecutionTests(unittest.TestCase):
         self.assertIsNone(orders)
         self.assertEqual(reason, "MAX_DAILY_NOTIONAL_EXCEEDED")
         submit_order.assert_not_called()
+
+    def test_single_order_caps_are_attached_to_policy_evidence(self) -> None:
+        cursor = _CoordinatedCursor(daily_notional=0, daily_orders=0)
+        envelope = _envelope()
+        envelope.payload.update(
+            {
+                "automation_deployment_id": "deployment-1",
+                "strategy_version_id": "strategy-v1",
+            }
+        )
+        evaluation = {
+            "decision": {"reason_codes": ["TARGET_ALLOCATION_DRIFT"]},
+            "action": {
+                "symbol": "AAPL",
+                "side": "buy",
+                "notional": 2_000,
+            },
+            "result": {"status": "pending"},
+        }
+        policy_context = ExecutionPolicyContext(
+            action="worker_execution",
+            platform_account_id="account-1",
+            kill_switch="inactive",
+            lifecycle="active",
+            available_capabilities=("order_submit", "paper_trading"),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status="fresh",
+            reconciliation_status="reconciled",
+            sync_status="succeeded",
+            permission_granted=True,
+            environment="paper",
+            execution_mode="automatic",
+            risk_allowed=True,
+        )
+
+        order, reason = _upsert_paper_order(
+            cursor,
+            envelope,
+            account_id="account-1",
+            strategy_version_id="strategy-v1",
+            evaluation=evaluation,
+            caps={
+                "max_notional_per_order": 1_000,
+                "max_daily_notional": 10_000,
+                "max_daily_orders": 5,
+            },
+            policy_context=policy_context,
+        )
+
+        self.assertIsNone(order)
+        self.assertEqual(reason, "MAX_NOTIONAL_PER_ORDER_EXCEEDED")
+        policy_evidence = evaluation["decision"]["execution_policy"]
+        self.assertEqual(
+            policy_evidence["reason_code"],
+            "MAX_NOTIONAL_PER_ORDER_EXCEEDED",
+        )
+        self.assertEqual(
+            policy_evidence["evaluated_inputs"]["deployment_caps"][
+                "order_notional"
+            ],
+            2_000.0,
+        )
 
     def test_coordinated_orders_use_distinct_symbol_scoped_idempotency_keys(
         self,

@@ -98,17 +98,10 @@ def _enforce_manual_kill_switch(
     )
     if decision.allowed:
         return
-    record_audit_event(
+    _record_manual_policy_audit(
         platform_account_id=platform_account_id,
-        action="paper_order.submitted",
-        object_type="paper_order",
         object_id=f"manual-action-{idempotency_key}",
-        outcome="blocked",
-        reason_codes=list(decision.reason_codes),
-        evidence_fingerprint=decision.audit_evidence_fingerprint,
-        policy_version=decision.policy_version,
-        policy_evaluated_inputs=decision.evaluated_inputs,
-        policy_audit_evidence=decision.audit_evidence,
+        decision=decision,
     )
     raise HTTPException(
         status_code=(
@@ -126,6 +119,45 @@ def _enforce_manual_kill_switch(
             "audit_evidence_fingerprint": decision.audit_evidence_fingerprint,
         },
     )
+
+
+def _record_manual_policy_audit(
+    *,
+    platform_account_id: str,
+    object_id: str,
+    decision: ExecutionPolicyDecision,
+) -> None:
+    try:
+        record_audit_event(
+            platform_account_id=platform_account_id,
+            action="paper_order.submitted",
+            object_type="paper_order",
+            object_id=object_id,
+            outcome="blocked",
+            reason_codes=list(decision.reason_codes),
+            evidence_fingerprint=decision.audit_evidence_fingerprint,
+            policy_version=decision.policy_version,
+            policy_evaluated_inputs=decision.evaluated_inputs,
+            policy_audit_evidence=decision.audit_evidence,
+        )
+    except Exception as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "AUDIT_PERSISTENCE_FAILED",
+                "policy_reason_code": decision.reason_code,
+                "reason_codes": [
+                    *decision.reason_codes,
+                    "AUDIT_PERSISTENCE_FAILED",
+                ],
+                "policy_version": decision.policy_version,
+                "evaluated_inputs": dict(decision.evaluated_inputs),
+                "audit_evidence": [
+                    dict(item) for item in decision.audit_evidence
+                ],
+                "audit_evidence_fingerprint": decision.audit_evidence_fingerprint,
+            },
+        ) from error
 
 
 def _gates() -> list[OrderPreviewGateResponse]:
@@ -772,17 +804,10 @@ def _validate_manual_risk(
         )
     )
     if not policy_decision.allowed:
-        record_audit_event(
+        _record_manual_policy_audit(
             platform_account_id=platform_account_id,
-            action="paper_order.submitted",
-            object_type="paper_order",
             object_id=f"manual-action-{request.idempotency_key}",
-            outcome="blocked",
-            reason_codes=list(policy_decision.reason_codes),
-            evidence_fingerprint=policy_decision.audit_evidence_fingerprint,
-            policy_version=policy_decision.policy_version,
-            policy_evaluated_inputs=policy_decision.evaluated_inputs,
-            policy_audit_evidence=policy_decision.audit_evidence,
+            decision=policy_decision,
         )
         raise HTTPException(
             status_code=(

@@ -4,6 +4,7 @@ import hashlib
 import math
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -32,6 +33,20 @@ class PaperExecutionEngine(Protocol):
     def execute(self, envelope: WorkerJobEnvelope) -> dict[str, Any]: ...
 
 
+_EXECUTION_CONTEXT_FAILURES = frozenset(
+    {
+        "PAPER_EXECUTION_REQUIRED",
+        "STRATEGY_POLICY_CONTEXT_REQUIRED",
+        "AUTOMATION_DEPLOYMENT_AUTHORIZATION_REQUIRED",
+        "AUTOMATION_DEPLOYMENT_STRATEGY_MISMATCH",
+        "AUTOMATION_DEPLOYMENT_NOT_EXECUTABLE",
+        "STRATEGY_POLICY_CONTEXT_NOT_EXECUTABLE",
+        "DEPLOYMENT_CAPS_REQUIRED",
+        "PORTFOLIO_RISK_CONTEXT_REQUIRED",
+    }
+)
+
+
 class PostgresPaperExecutionEngine:
     """Evaluate and submit only deterministic paper-simulator orders."""
 
@@ -45,15 +60,42 @@ class PostgresPaperExecutionEngine:
         self.kill_switch_reader = kill_switch_reader
 
     def execute(self, envelope: WorkerJobEnvelope) -> dict[str, Any]:
+        try:
+            return self._execute(envelope)
+        except StrategyExecutionBlockedError:
+            raise
+        except RuntimeError as error:
+            reason_code = str(error)
+            if reason_code not in _EXECUTION_CONTEXT_FAILURES:
+                raise
+            decision = _context_blocked_policy_decision(envelope, reason_code)
+            raise StrategyExecutionBlockedError(
+                decision.reason_code,
+                policy_decision=decision,
+            ) from error
+
+    def _execute(self, envelope: WorkerJobEnvelope) -> dict[str, Any]:
         payload = envelope.payload
         if payload.get("environment") != "paper":
-            raise RuntimeError("PAPER_EXECUTION_REQUIRED")
+            raise StrategyExecutionBlockedError(
+                "PAPER_EXECUTION_REQUIRED",
+                policy_decision=_context_blocked_policy_decision(
+                    envelope,
+                    "PAPER_EXECUTION_REQUIRED",
+                ),
+            )
 
         deployment_id = _required_str(payload, "automation_deployment_id")
         strategy_version_id = _required_str(payload, "strategy_version_id")
         policy_version = payload.get("strategy_policy_version")
         if not isinstance(policy_version, int) or isinstance(policy_version, bool):
-            raise RuntimeError("STRATEGY_POLICY_CONTEXT_REQUIRED")
+            raise StrategyExecutionBlockedError(
+                "STRATEGY_POLICY_CONTEXT_REQUIRED",
+                policy_decision=_context_blocked_policy_decision(
+                    envelope,
+                    "STRATEGY_POLICY_CONTEXT_REQUIRED",
+                ),
+            )
 
         with self._connect() as connection:
             with connection.cursor() as cursor:
@@ -65,6 +107,7 @@ class PostgresPaperExecutionEngine:
                     persisted_caps,
                     policy,
                     snapshot,
+                    policy_context,
                     policy_decision,
                 ) = (
                     _load_cycle_context(
@@ -79,7 +122,13 @@ class PostgresPaperExecutionEngine:
                 if not policy_decision.allowed:
                     return _policy_blocked_evaluation(policy_decision)
                 if deployment_environment != "paper":
-                    raise RuntimeError("PAPER_EXECUTION_REQUIRED")
+                    raise StrategyExecutionBlockedError(
+                        "PAPER_EXECUTION_REQUIRED",
+                        policy_decision=_policy_precondition_decision(
+                            policy_context,
+                            "PAPER_EXECUTION_REQUIRED",
+                        ),
+                    )
                 if deployment_mode != "automatic":
                     return _attach_policy_evidence(
                         {
@@ -102,11 +151,20 @@ class PostgresPaperExecutionEngine:
                         },
                         policy_decision,
                     )
-                evaluation = evaluate_paper_cycle(
-                    envelope,
-                    policy=policy,
-                    snapshot=snapshot,
-                )
+                try:
+                    evaluation = evaluate_paper_cycle(
+                        envelope,
+                        policy=policy,
+                        snapshot=snapshot,
+                    )
+                except RuntimeError as error:
+                    raise StrategyExecutionBlockedError(
+                        str(error),
+                        policy_decision=_policy_precondition_decision(
+                            policy_context,
+                            str(error),
+                        ),
+                    ) from error
                 evaluation = _attach_policy_evidence(evaluation, policy_decision)
                 if evaluation["action"]["status"] != "eligible":
                     return evaluation
@@ -121,6 +179,7 @@ class PostgresPaperExecutionEngine:
                         strategy_version_id=strategy_version_id,
                         evaluation=evaluation,
                         caps=persisted_caps,
+                        policy_context=policy_context,
                     )
                     if block_reason is not None:
                         return _blocked_evaluation(
@@ -158,9 +217,13 @@ class PostgresPaperExecutionEngine:
                     strategy_version_id=strategy_version_id,
                     evaluation=evaluation,
                     caps=persisted_caps,
+                    policy_context=policy_context,
                 )
                 if block_reason is not None:
-                    return _blocked_evaluation(evaluation, block_reason)
+                    return _blocked_evaluation(
+                        evaluation,
+                        block_reason,
+                    )
                 if order is None:
                     raise RuntimeError("PAPER_ORDER_PERSISTENCE_FAILED")
                 evaluation["action"] = {
@@ -178,6 +241,36 @@ class PostgresPaperExecutionEngine:
 
     def _connect(self) -> psycopg.Connection:
         return psycopg.connect(self.database_url, connect_timeout=2)
+
+
+def _context_blocked_policy_decision(
+    envelope: WorkerJobEnvelope,
+    reason_code: str,
+) -> ExecutionPolicyDecision:
+    """Attach shared fail-closed evidence to engine context failures."""
+
+    return evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="worker_execution",
+            platform_account_id=envelope.platform_account_id,
+            kill_switch="unknown",
+            lifecycle="approved",
+            available_capabilities=("order_submit", "paper_trading"),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status="fresh",
+            reconciliation_status="reconciled",
+            sync_status="succeeded",
+            permission_granted=True,
+            environment="paper",
+            execution_mode="automatic",
+            risk_allowed=True,
+            precondition_reason_codes=(reason_code,),
+            audit_context={
+                "source": "paper_execution_engine",
+                "context_failure": reason_code,
+            },
+        )
+    )
 
 
 def _attach_policy_evidence(
@@ -198,6 +291,48 @@ def _attach_policy_evidence(
             "execution_policy": evidence,
         },
     }
+
+
+def _policy_precondition_decision(
+    policy_context: ExecutionPolicyContext,
+    reason_code: str,
+) -> ExecutionPolicyDecision:
+    return evaluate_execution_policy(
+        replace(
+            policy_context,
+            precondition_reason_codes=(reason_code,),
+        )
+    )
+
+
+def _evaluate_deployment_caps(
+    policy_context: ExecutionPolicyContext,
+    *,
+    caps: Mapping[str, Any],
+    order_notional: float,
+    daily_notional: float,
+    daily_order_count: int,
+    order_count: int,
+) -> ExecutionPolicyDecision:
+    return evaluate_execution_policy(
+        replace(
+            policy_context,
+            require_deployment_caps=True,
+            cap_order_notional=order_notional,
+            cap_max_order_notional=_optional_positive_number(
+                caps.get("max_notional_per_order")
+            ),
+            cap_daily_notional=daily_notional,
+            cap_max_daily_notional=_optional_positive_number(
+                caps.get("max_daily_notional")
+            ),
+            cap_daily_order_count=daily_order_count,
+            cap_max_daily_order_count=_optional_positive_integer(
+                caps.get("max_daily_orders")
+            ),
+            cap_order_count=order_count,
+        )
+    )
 
 
 def _policy_blocked_evaluation(
@@ -439,6 +574,7 @@ def _load_cycle_context(
     Mapping[str, Any],
     Mapping[str, Any],
     Mapping[str, Any],
+    ExecutionPolicyContext,
     ExecutionPolicyDecision,
 ]:
     strategy_id = _strategy_id_from_version_id(strategy_version_id)
@@ -479,7 +615,14 @@ def _load_cycle_context(
         or not isinstance(deployment_row[5], Mapping)
         or not isinstance(deployment_row[6], Mapping)
     ):
-        raise RuntimeError("AUTOMATION_DEPLOYMENT_AUTHORIZATION_REQUIRED")
+        reason_code = "AUTOMATION_DEPLOYMENT_AUTHORIZATION_REQUIRED"
+        raise StrategyExecutionBlockedError(
+            reason_code,
+            policy_decision=_context_blocked_policy_decision(
+                envelope,
+                reason_code,
+            ),
+        )
     (
         deployed_version_id,
         account_id,
@@ -490,11 +633,32 @@ def _load_cycle_context(
         deployment_config,
     ) = deployment_row
     if deployed_version_id != strategy_version_id:
-        raise RuntimeError("AUTOMATION_DEPLOYMENT_STRATEGY_MISMATCH")
+        reason_code = "AUTOMATION_DEPLOYMENT_STRATEGY_MISMATCH"
+        raise StrategyExecutionBlockedError(
+            reason_code,
+            policy_decision=_context_blocked_policy_decision(
+                envelope,
+                reason_code,
+            ),
+        )
     if deployment_environment != "paper":
-        raise RuntimeError("PAPER_EXECUTION_REQUIRED")
+        reason_code = "PAPER_EXECUTION_REQUIRED"
+        raise StrategyExecutionBlockedError(
+            reason_code,
+            policy_decision=_context_blocked_policy_decision(
+                envelope,
+                reason_code,
+            ),
+        )
     if deployment_status != "active":
-        raise RuntimeError("AUTOMATION_DEPLOYMENT_NOT_EXECUTABLE")
+        reason_code = "AUTOMATION_DEPLOYMENT_NOT_EXECUTABLE"
+        raise StrategyExecutionBlockedError(
+            reason_code,
+            policy_decision=_context_blocked_policy_decision(
+                envelope,
+                reason_code,
+            ),
+        )
     cursor.execute(
         """
         select policy_version, lifecycle_status,
@@ -519,7 +683,14 @@ def _load_cycle_context(
         or policy_row[2] != strategy_version_id
         or not isinstance(policy_row[3], Mapping)
     ):
-        raise RuntimeError("STRATEGY_POLICY_CONTEXT_NOT_EXECUTABLE")
+        reason_code = "STRATEGY_POLICY_CONTEXT_NOT_EXECUTABLE"
+        raise StrategyExecutionBlockedError(
+            reason_code,
+            policy_decision=_context_blocked_policy_decision(
+                envelope,
+                reason_code,
+            ),
+        )
     policy = policy_row[3]
     risk_allowed = True
     risk_reason_codes: tuple[str, ...] = ()
@@ -567,43 +738,47 @@ def _load_cycle_context(
     )
     snapshot_row = cursor.fetchone()
     if snapshot_row is None or not isinstance(snapshot_row[0], Mapping):
-        raise RuntimeError("PORTFOLIO_RISK_CONTEXT_REQUIRED")
+        reason_code = "PORTFOLIO_RISK_CONTEXT_REQUIRED"
+        raise StrategyExecutionBlockedError(
+            reason_code,
+            policy_decision=_context_blocked_policy_decision(
+                envelope,
+                reason_code,
+            ),
+        )
     snapshot = dict(snapshot_row[0])
     snapshot["as_of"] = snapshot_row[1].isoformat() if snapshot_row[1] else None
     policy_lifecycle = policy_row[1]
-    policy_decision = evaluate_execution_policy(
-        ExecutionPolicyContext(
-            action="worker_execution",
-            platform_account_id=envelope.platform_account_id,
-            kill_switch=kill_switch,
-            lifecycle=policy_lifecycle,
-            available_capabilities=_capabilities(
-                snapshot.get("broker_capabilities")
+    policy_context = ExecutionPolicyContext(
+        action="worker_execution",
+        platform_account_id=envelope.platform_account_id,
+        kill_switch=kill_switch,
+        lifecycle=policy_lifecycle,
+        available_capabilities=_capabilities(snapshot.get("broker_capabilities")),
+        required_capabilities=("order_submit", "paper_trading"),
+        freshness_status=snapshot.get("freshness_status"),
+        reconciliation_status=snapshot.get("reconciliation_status"),
+        sync_status=snapshot.get("sync_status"),
+        permission_granted=(deployment_status == "active"),
+        environment=deployment_environment,
+        execution_mode=deployment_mode,
+        risk_allowed=risk_allowed,
+        risk_reason_codes=risk_reason_codes,
+        require_freshness=True,
+        require_execution_mode=True,
+        freshness_reason_code="PORTFOLIO_RISK_DATA_NOT_ELIGIBLE",
+        environment_reason_code="PAPER_EXECUTION_REQUIRED",
+        audit_context={
+            "automation_deployment_id": deployment_id,
+            "strategy_version_id": strategy_version_id,
+            **(
+                {"kill_switch_error": kill_switch_error}
+                if kill_switch_error is not None
+                else {}
             ),
-            required_capabilities=("order_submit", "paper_trading"),
-            freshness_status=snapshot.get("freshness_status"),
-            reconciliation_status=snapshot.get("reconciliation_status"),
-            sync_status=snapshot.get("sync_status"),
-            permission_granted=(deployment_status == "active"),
-            environment=deployment_environment,
-            execution_mode=deployment_mode,
-            risk_allowed=risk_allowed,
-            risk_reason_codes=risk_reason_codes,
-            require_freshness=True,
-            require_execution_mode=True,
-            freshness_reason_code="PORTFOLIO_RISK_DATA_NOT_ELIGIBLE",
-            environment_reason_code="PAPER_EXECUTION_REQUIRED",
-            audit_context={
-                "automation_deployment_id": deployment_id,
-                "strategy_version_id": strategy_version_id,
-                **(
-                    {"kill_switch_error": kill_switch_error}
-                    if kill_switch_error is not None
-                    else {}
-                ),
-            },
-        )
+        },
     )
+    policy_decision = evaluate_execution_policy(policy_context)
     return (
         account_id,
         deployment_environment,
@@ -611,6 +786,7 @@ def _load_cycle_context(
         persisted_caps,
         policy,
         snapshot,
+        policy_context,
         policy_decision,
     )
 
@@ -650,6 +826,7 @@ def _upsert_paper_order(
     strategy_version_id: str,
     evaluation: dict[str, Any],
     caps: Mapping[str, Any],
+    policy_context: ExecutionPolicyContext | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     action = evaluation["action"]
     digest = hashlib.sha256(envelope.idempotency_key.encode()).hexdigest()[:16]
@@ -659,8 +836,16 @@ def _upsert_paper_order(
         "client_order_id": f"co-{digest}",
         "automation_deployment_id": envelope.payload["automation_deployment_id"],
     }
-    max_daily = _positive_number(caps.get("max_daily_notional"))
-    max_daily_orders = _positive_integer(caps.get("max_daily_orders"))
+    max_daily = (
+        _positive_number(caps.get("max_daily_notional"))
+        if policy_context is None
+        else 0.0
+    )
+    max_daily_orders = (
+        _positive_integer(caps.get("max_daily_orders"))
+        if policy_context is None
+        else 0
+    )
     cursor.execute(
         "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
         (envelope.platform_account_id,),
@@ -680,8 +865,12 @@ def _upsert_paper_order(
         if isinstance(existing_order[0], str):
             order["status"] = existing_order[0]
         return order, None
-    max_order = _positive_number(caps.get("max_notional_per_order"))
-    if float(action["notional"]) > max_order:
+    max_order = (
+        _positive_number(caps.get("max_notional_per_order"))
+        if policy_context is None
+        else 0.0
+    )
+    if policy_context is None and float(action["notional"]) > max_order:
         return None, "MAX_NOTIONAL_PER_ORDER_EXCEEDED"
     cursor.execute(
         """
@@ -694,10 +883,23 @@ def _upsert_paper_order(
         (envelope.platform_account_id,),
     )
     daily_notional, daily_orders = cursor.fetchone()
-    if float(daily_notional) + float(action["notional"]) > max_daily:
-        return None, "MAX_DAILY_NOTIONAL_EXCEEDED"
-    if int(daily_orders) >= max_daily_orders:
-        return None, "MAX_DAILY_ORDERS_EXCEEDED"
+    if policy_context is not None:
+        policy_decision = _evaluate_deployment_caps(
+            policy_context,
+            caps=caps,
+            order_notional=float(action["notional"]),
+            daily_notional=float(daily_notional),
+            daily_order_count=int(daily_orders),
+            order_count=1,
+        )
+        evaluation.update(_attach_policy_evidence(evaluation, policy_decision))
+        if not policy_decision.allowed:
+            return None, policy_decision.reason_code
+    else:
+        if float(daily_notional) + float(action["notional"]) > max_daily:
+            return None, "MAX_DAILY_NOTIONAL_EXCEEDED"
+        if int(daily_orders) >= max_daily_orders:
+            return None, "MAX_DAILY_ORDERS_EXCEEDED"
     cursor.execute(
         """
         insert into paper_orders (
@@ -791,6 +993,7 @@ def _upsert_paper_order_set(
     strategy_version_id: str,
     evaluation: dict[str, Any],
     caps: Mapping[str, Any],
+    policy_context: ExecutionPolicyContext | None = None,
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
     actions = evaluation.get("action", {}).get("orders")
     if not isinstance(actions, list) or not actions:
@@ -836,13 +1039,26 @@ def _upsert_paper_order_set(
         if record["client_order_id"] not in existing_client_order_ids
     ]
     if new_records:
-        max_order = _positive_number(caps.get("max_notional_per_order"))
-        for record in new_records:
-            if float(record["notional"]) > max_order:
-                return None, "MAX_NOTIONAL_PER_ORDER_EXCEEDED"
+        max_order = (
+            _positive_number(caps.get("max_notional_per_order"))
+            if policy_context is None
+            else 0.0
+        )
+        if policy_context is None:
+            for record in new_records:
+                if float(record["notional"]) > max_order:
+                    return None, "MAX_NOTIONAL_PER_ORDER_EXCEEDED"
 
-        max_daily = _positive_number(caps.get("max_daily_notional"))
-        max_daily_orders = _positive_integer(caps.get("max_daily_orders"))
+        max_daily = (
+            _positive_number(caps.get("max_daily_notional"))
+            if policy_context is None
+            else 0.0
+        )
+        max_daily_orders = (
+            _positive_integer(caps.get("max_daily_orders"))
+            if policy_context is None
+            else 0
+        )
         cursor.execute(
             """
             select coalesce(sum(notional), 0), count(*)
@@ -855,10 +1071,27 @@ def _upsert_paper_order_set(
         )
         daily_notional, daily_orders = cursor.fetchone()
         new_notional = sum(float(record["notional"]) for record in new_records)
-        if float(daily_notional) + new_notional > max_daily:
-            return None, "MAX_DAILY_NOTIONAL_EXCEEDED"
-        if int(daily_orders) + len(new_records) > max_daily_orders:
-            return None, "MAX_DAILY_ORDERS_EXCEEDED"
+        if policy_context is not None:
+            policy_decision = _evaluate_deployment_caps(
+                policy_context,
+                caps=caps,
+                order_notional=max(
+                    float(record["notional"]) for record in new_records
+                ),
+                daily_notional=float(daily_notional),
+                daily_order_count=int(daily_orders),
+                order_count=len(new_records),
+            )
+            evaluation.update(
+                _attach_policy_evidence(evaluation, policy_decision)
+            )
+            if not policy_decision.allowed:
+                return None, policy_decision.reason_code
+        else:
+            if float(daily_notional) + new_notional > max_daily:
+                return None, "MAX_DAILY_NOTIONAL_EXCEEDED"
+            if int(daily_orders) + len(new_records) > max_daily_orders:
+                return None, "MAX_DAILY_ORDERS_EXCEEDED"
 
     orders: list[dict[str, Any]] = []
     for index, record in enumerate(order_records, start=1):
@@ -885,6 +1118,7 @@ def _upsert_paper_order_set(
                 strategy_version_id=strategy_version_id,
                 evaluation=order_evaluation,
                 caps=caps,
+                policy_context=None,
             )
         except Exception as error:
             cursor.execute(f"rollback to savepoint {savepoint}")
@@ -1067,7 +1301,7 @@ def _blocked_evaluation(
         for order in action.get("orders", [])
         if isinstance(order, Mapping)
     ]
-    return {
+    blocked_evaluation = {
         **evaluation,
         "decision": {
             **evaluation["decision"],
@@ -1086,6 +1320,7 @@ def _blocked_evaluation(
             "order_outcomes": order_outcomes,
         },
     }
+    return blocked_evaluation
 
 
 def _ensure_fresh_snapshot(snapshot: Mapping[str, Any]) -> None:
@@ -1117,9 +1352,24 @@ def _positive_number(value: object, *, allow_zero: bool = False) -> float:
     return number
 
 
+def _optional_positive_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return number
+
+
 def _positive_integer(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise RuntimeError("NUMERIC_EXECUTION_INPUT_INVALID")
+    return value
+
+
+def _optional_positive_integer(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
     return value
 
 

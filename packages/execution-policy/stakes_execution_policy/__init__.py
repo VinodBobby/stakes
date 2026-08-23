@@ -50,6 +50,15 @@ class ExecutionPolicyContext:
     require_execution_mode: bool | None = None
     freshness_reason_code: str = "PORTFOLIO_STALE_OR_UNRECONCILED"
     environment_reason_code: str = "LIVE_EXECUTION_DISABLED"
+    precondition_reason_codes: tuple[str, ...] = ()
+    require_deployment_caps: bool = False
+    cap_order_notional: float | None = None
+    cap_max_order_notional: float | None = None
+    cap_daily_notional: float | None = None
+    cap_max_daily_notional: float | None = None
+    cap_daily_order_count: int | None = None
+    cap_max_daily_order_count: int | None = None
+    cap_order_count: int | None = None
     audit_context: Mapping[str, Any] | None = None
 
 
@@ -136,11 +145,23 @@ def evaluate_execution_policy(
         "risk_allowed": context.risk_allowed,
         "risk_reason_codes": list(context.risk_reason_codes),
         "expected_environment": context.expected_environment,
+        "precondition_reason_codes": list(context.precondition_reason_codes),
+        "deployment_caps": {
+            "order_notional": context.cap_order_notional,
+            "max_order_notional": context.cap_max_order_notional,
+            "daily_notional": context.cap_daily_notional,
+            "max_daily_notional": context.cap_max_daily_notional,
+            "daily_order_count": context.cap_daily_order_count,
+            "max_daily_order_count": context.cap_max_daily_order_count,
+            "order_count": context.cap_order_count,
+            "required": context.require_deployment_caps,
+        },
         "requirements": {
             "kill_switch_inactive": require_kill_switch,
             "strategy_lifecycle": require_lifecycle,
             "freshness": require_freshness,
             "execution_mode": require_execution_mode,
+            "deployment_caps": context.require_deployment_caps,
         },
     }
     if context.audit_context:
@@ -163,6 +184,18 @@ def evaluate_execution_policy(
         required_inputs.append("risk_allowed")
     if context.required_capabilities:
         required_inputs.append("available_capabilities")
+    if context.require_deployment_caps:
+        required_inputs.extend(
+            [
+                "cap_order_notional",
+                "cap_max_order_notional",
+                "cap_daily_notional",
+                "cap_max_daily_notional",
+                "cap_daily_order_count",
+                "cap_max_daily_order_count",
+                "cap_order_count",
+            ]
+        )
 
     missing_inputs = [
         name
@@ -191,6 +224,23 @@ def evaluate_execution_policy(
             evaluated_inputs=evaluated_inputs,
             audit_evidence=evidence,
             failed_check="required_inputs",
+        )
+
+    if context.precondition_reason_codes:
+        reason_codes = tuple(dict.fromkeys(context.precondition_reason_codes))
+        evidence = (
+            {
+                "check": "preconditions",
+                "status": "blocked",
+                "reason_codes": list(reason_codes),
+            },
+        )
+        return _decision(
+            allowed=False,
+            reason_codes=reason_codes,
+            evaluated_inputs=evaluated_inputs,
+            audit_evidence=evidence,
+            failed_check="preconditions",
         )
 
     failures: list[tuple[str, str]] = []
@@ -276,6 +326,44 @@ def evaluate_execution_policy(
         "risk_limits",
         risk_failure,
         risk_code,
+    )
+    cap_blocked = False
+    cap_reason_code = "DEPLOYMENT_CAPS_ALLOWED"
+    cap_details: dict[str, Any] = {}
+    if context.require_deployment_caps:
+        order_notional = context.cap_order_notional or 0.0
+        max_order_notional = context.cap_max_order_notional or 0.0
+        daily_notional = context.cap_daily_notional or 0.0
+        max_daily_notional = context.cap_max_daily_notional or 0.0
+        daily_order_count = context.cap_daily_order_count or 0
+        max_daily_order_count = context.cap_max_daily_order_count or 0
+        order_count = context.cap_order_count or 0
+        cap_details = {
+            "order_notional": order_notional,
+            "max_order_notional": max_order_notional,
+            "daily_notional": daily_notional,
+            "max_daily_notional": max_daily_notional,
+            "daily_order_count": daily_order_count,
+            "max_daily_order_count": max_daily_order_count,
+            "order_count": order_count,
+        }
+        if order_notional > max_order_notional:
+            cap_blocked = True
+            cap_reason_code = "MAX_NOTIONAL_PER_ORDER_EXCEEDED"
+        elif daily_notional + order_notional > max_daily_notional:
+            cap_blocked = True
+            cap_reason_code = "MAX_DAILY_NOTIONAL_EXCEEDED"
+        elif daily_order_count + order_count > max_daily_order_count:
+            cap_blocked = True
+            cap_reason_code = "MAX_DAILY_ORDERS_EXCEEDED"
+    _evaluate_check(
+        evidence,
+        failures,
+        "deployment_caps",
+        cap_blocked,
+        cap_reason_code,
+        details=cap_details,
+        skipped=not context.require_deployment_caps,
     )
 
     reason_codes = tuple(dict.fromkeys(code for _check, code in failures))

@@ -470,6 +470,36 @@ class ExecutionControlsTests(unittest.TestCase):
             "MAX_SINGLE_POSITION_LIMIT",
         )
 
+    def test_manual_policy_block_returns_stable_error_when_audit_fails(self) -> None:
+        with (
+            patch(
+                "app.execution_controls.record_audit_event",
+                side_effect=RuntimeError("audit store unavailable"),
+            ),
+            self.assertRaises(HTTPException) as context,
+        ):
+            create_manual_paper_order(
+                ACCOUNT_ID,
+                _manual_request(symbol="SPY", idempotency_key="audit-down"),
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                gateway=StaticAlpacaPaperOrdersGateway(),
+            )
+
+        self.assertEqual(context.exception.status_code, 503)
+        self.assertEqual(
+            context.exception.detail["code"],
+            "AUDIT_PERSISTENCE_FAILED",
+        )
+        self.assertEqual(
+            context.exception.detail["policy_reason_code"],
+            "MAX_SINGLE_POSITION_LIMIT",
+        )
+        self.assertIn(
+            "MAX_SINGLE_POSITION_LIMIT",
+            context.exception.detail["reason_codes"],
+        )
+
     def test_manual_order_blocks_provider_account_safety_warning(self) -> None:
         snapshot = sample_current_portfolio(ACCOUNT_ID).model_copy(
             update={"warnings": ["ALPACA_TRADING_BLOCKED"]}

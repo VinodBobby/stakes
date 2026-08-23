@@ -74,3 +74,72 @@ class ExecutionPolicyTests(unittest.TestCase):
         self.assertTrue(api_decision.allowed)
         self.assertEqual(api_decision.as_dict(), worker_decision.as_dict())
 
+    def test_deployment_caps_are_part_of_the_policy_decision(self) -> None:
+        decision = evaluate_execution_policy(
+            ExecutionPolicyContext(
+                action="worker_execution",
+                platform_account_id="account-1",
+                kill_switch="inactive",
+                lifecycle="active",
+                available_capabilities=("order_submit", "paper_trading"),
+                required_capabilities=("order_submit", "paper_trading"),
+                freshness_status="fresh",
+                reconciliation_status="reconciled",
+                sync_status="succeeded",
+                permission_granted=True,
+                environment="paper",
+                execution_mode="automatic",
+                risk_allowed=True,
+                require_deployment_caps=True,
+                cap_order_notional=2_000,
+                cap_max_order_notional=1_000,
+                cap_daily_notional=2_000,
+                cap_max_daily_notional=10_000,
+                cap_daily_order_count=1,
+                cap_max_daily_order_count=5,
+                cap_order_count=1,
+            )
+        )
+
+        self.assertFalse(decision.allowed)
+        self.assertEqual(
+            decision.reason_code,
+            "MAX_NOTIONAL_PER_ORDER_EXCEEDED",
+        )
+        self.assertEqual(
+            decision.evaluated_inputs["deployment_caps"]["order_notional"],
+            2_000,
+        )
+        self.assertEqual(
+            decision.audit_evidence[-1]["check"],
+            "deployment_caps",
+        )
+
+    def test_precondition_blocks_keep_the_original_reason_and_evidence(self) -> None:
+        decision = evaluate_execution_policy(
+            ExecutionPolicyContext(
+                action="worker_execution",
+                platform_account_id="account-1",
+                kill_switch="unknown",
+                lifecycle="approved",
+                available_capabilities=("order_submit", "paper_trading"),
+                required_capabilities=("order_submit", "paper_trading"),
+                freshness_status="fresh",
+                reconciliation_status="reconciled",
+                sync_status="succeeded",
+                permission_granted=True,
+                environment="paper",
+                execution_mode="automatic",
+                risk_allowed=True,
+                precondition_reason_codes=(
+                    "PORTFOLIO_RISK_CONTEXT_REQUIRED",
+                ),
+            )
+        )
+
+        self.assertFalse(decision.allowed)
+        self.assertEqual(
+            decision.reason_code,
+            "PORTFOLIO_RISK_CONTEXT_REQUIRED",
+        )
+        self.assertEqual(decision.audit_evidence[0]["check"], "preconditions")

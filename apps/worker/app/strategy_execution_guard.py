@@ -69,6 +69,18 @@ class PostgresStrategyExecutionGuard:
         self.kill_switch_reader = kill_switch_reader
 
     def ensure_allowed(self, envelope: WorkerJobEnvelope) -> None:
+        try:
+            self._ensure_allowed(envelope)
+        except StrategyExecutionBlockedError as error:
+            if error.policy_decision is not None:
+                raise
+            decision = _context_blocked_policy_decision(envelope, str(error))
+            raise StrategyExecutionBlockedError(
+                decision.reason_code,
+                policy_decision=decision,
+            ) from error
+
+    def _ensure_allowed(self, envelope: WorkerJobEnvelope) -> None:
         if envelope.job_name != "paper_execution":
             return
 
@@ -234,6 +246,36 @@ class PostgresStrategyExecutionGuard:
                         policy_decision.reason_code,
                         policy_decision=policy_decision,
                     )
+
+
+def _context_blocked_policy_decision(
+    envelope: WorkerJobEnvelope,
+    reason_code: str,
+) -> ExecutionPolicyDecision:
+    """Attach shared fail-closed evidence to pre-policy context failures."""
+
+    return evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="scheduled_execution",
+            platform_account_id=envelope.platform_account_id,
+            kill_switch="unknown",
+            lifecycle="approved",
+            available_capabilities=("order_submit", "paper_trading"),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status="fresh",
+            reconciliation_status="reconciled",
+            sync_status="succeeded",
+            permission_granted=True,
+            environment="paper",
+            execution_mode="automatic",
+            risk_allowed=True,
+            precondition_reason_codes=(reason_code,),
+            audit_context={
+                "source": "strategy_execution_guard",
+                "context_failure": reason_code,
+            },
+        )
+    )
 
 
 def _capabilities(value: object) -> tuple[str, ...] | None:
