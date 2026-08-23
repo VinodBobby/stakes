@@ -378,6 +378,58 @@ class RedisQueueConsumerTests(unittest.TestCase):
             "JOB_MALFORMED",
         )
 
+    def test_missing_cycle_correlation_fails_closed(self) -> None:
+        handled: list[str] = []
+        payload = _job_payload(
+            "backtest",
+            payload={"automation_cycle_id": "missing-cycle"},
+        )
+        store = MemoryWorkerJobStore()
+        cycle_store = MemoryAutomationCycleStore()
+        client = FakeRedisClient([("stakes:backtest", json.dumps(payload))])
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={
+                "backtest": lambda envelope: handled.append(envelope.job_id)
+            },
+            poll_timeout_seconds=1,
+            job_store=store,
+            automation_cycle_store=cycle_store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(handled, [])
+        self.assertEqual(store.records["job-backtest"].status, "failed")
+        self.assertEqual(
+            store.records["job-backtest"].result["error_code"],
+            "AUTOMATION_CYCLE_CORRELATION",
+        )
+        self.assertEqual(len(client.dead_letters), 1)
+
+    def test_job_without_cycle_correlation_remains_supported(self) -> None:
+        handled: list[str] = []
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps(_job_payload("backtest")))]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={
+                "backtest": lambda envelope: handled.append(envelope.job_id)
+            },
+            poll_timeout_seconds=1,
+            automation_cycle_store=MemoryAutomationCycleStore(),
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(handled, ["job-backtest"])
+        self.assertEqual(client.dead_letters, [])
+
     def test_unknown_job_cannot_fail_another_account_cycle(self) -> None:
         payload = _job_payload(
             "unknown_job",

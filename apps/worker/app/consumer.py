@@ -11,7 +11,10 @@ from typing import Any, Protocol
 
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
-from app.automation.cycles import AutomationCycleStore
+from app.automation.cycles import (
+    AutomationCycleCorrelationError,
+    AutomationCycleStore,
+)
 from app.automation.execution import PaperExecutionEngine
 from app.job_store import WorkerJobStore
 from app.jobs import (
@@ -114,6 +117,7 @@ class RedisQueueConsumer:
         lock_acquired = False
         release_lock = True
         worker_attempt_id = uuid.uuid4().hex
+        cycle_claim_attempt: int | None = None
         try:
             envelope = parse_worker_job(raw_payload)
             attempt = envelope.attempts + 1
@@ -148,7 +152,7 @@ class RedisQueueConsumer:
 
             if self.automation_cycle_store is not None:
                 cycle_started = self.automation_cycle_store.start(envelope)
-                if cycle_started is False:
+                if cycle_started == "terminal":
                     self.logger.info(
                         "worker job skipped terminal_automation_cycle "
                         "job_id=%s job_name=%s queue=%s trace_id=%s request_key=%s",
@@ -168,6 +172,10 @@ class RedisQueueConsumer:
                             },
                         )
                     return True
+                if cycle_started == "missing":
+                    raise AutomationCycleCorrelationError()
+                if isinstance(cycle_started, int):
+                    cycle_claim_attempt = cycle_started
 
             handler = self.handlers.get(envelope.job_name)
             if handler is None:
@@ -186,8 +194,15 @@ class RedisQueueConsumer:
             self._enforce_kill_switch(envelope)
             self._enforce_strategy_execution(envelope)
             result = handler(envelope)
-            if self.automation_cycle_store is not None:
-                self.automation_cycle_store.complete(envelope, result)
+            if (
+                self.automation_cycle_store is not None
+                and cycle_claim_attempt is not None
+            ):
+                self.automation_cycle_store.complete(
+                    envelope,
+                    result,
+                    claim_attempt=cycle_claim_attempt,
+                )
             if self.job_store is not None:
                 self.job_store.succeed(
                     envelope,
@@ -216,10 +231,11 @@ class RedisQueueConsumer:
                         if not self._acquire_lock(lock_key):
                             return True
                         lock_acquired = True
-                    if not self._start_failure(
+                    failure_started, cycle_claim_attempt = self._start_failure(
                         failure_envelope,
                         worker_attempt_id,
-                    ):
+                    )
+                    if not failure_started:
                         return True
                 else:
                     lock_key = self._raw_payload_lock_key(queue_name, raw_payload)
@@ -233,6 +249,7 @@ class RedisQueueConsumer:
                     error,
                     envelope=failure_envelope,
                     worker_id=worker_attempt_id,
+                    cycle_claim_attempt=cycle_claim_attempt,
                 )
             except Exception:
                 self.logger.exception(
@@ -250,16 +267,21 @@ class RedisQueueConsumer:
         self,
         envelope: WorkerJobEnvelope,
         worker_id: str,
-    ) -> bool:
+    ) -> tuple[bool, int | None]:
         if self.job_store is not None and not self.job_store.start(
             envelope,
             worker_id,
         ):
-            return False
+            return False, None
         if self.automation_cycle_store is None:
-            return True
-        self.automation_cycle_store.start(envelope)
-        return True
+            return True, None
+        cycle_started = self.automation_cycle_store.start(envelope)
+        if isinstance(cycle_started, int) and not isinstance(
+            cycle_started,
+            bool,
+        ):
+            return True, cycle_started
+        return True, None
 
     def run_forever(
         self,
@@ -313,6 +335,7 @@ class RedisQueueConsumer:
         *,
         envelope: WorkerJobEnvelope | None = None,
         worker_id: str,
+        cycle_claim_attempt: int | None,
     ) -> bool:
         if envelope is None:
             try:
@@ -342,10 +365,14 @@ class RedisQueueConsumer:
                 attempts=attempts,
                 final=final,
             )
-        if self.automation_cycle_store is not None:
+        if (
+            self.automation_cycle_store is not None
+            and cycle_claim_attempt is not None
+        ):
             self.automation_cycle_store.fail(
                 envelope,
                 error,
+                claim_attempt=cycle_claim_attempt,
                 attempts=attempts,
                 final=final,
             )

@@ -57,7 +57,7 @@ class AutomationExecutionTests(unittest.TestCase):
         envelope = _envelope()
         envelope.payload["automation_cycle_id"] = "cycle-1"
 
-        store.start(envelope)
+        self.assertEqual(store.start(envelope), "terminal")
 
         self.assertEqual(store.cycles["cycle-1"]["status"], "failed")
 
@@ -72,8 +72,18 @@ class AutomationExecutionTests(unittest.TestCase):
         envelope = _envelope()
         envelope.payload["automation_cycle_id"] = "cycle-1"
 
-        store.complete(envelope, {"status": "completed"})
-        store.fail(envelope, RuntimeError("late failure"), attempts=4, final=True)
+        store.complete(
+            envelope,
+            {"status": "completed"},
+            claim_attempt=1,
+        )
+        store.fail(
+            envelope,
+            RuntimeError("late failure"),
+            claim_attempt=1,
+            attempts=4,
+            final=True,
+        )
 
         self.assertEqual(store.cycles["cycle-1"]["status"], "skipped")
         self.assertEqual(store.cycles["cycle-1"]["result"], {"status": "skipped"})
@@ -84,8 +94,35 @@ class AutomationExecutionTests(unittest.TestCase):
         envelope = _envelope()
         envelope.payload["automation_cycle_id"] = "cycle-1"
 
-        self.assertIsNone(store.start(envelope))
+        self.assertEqual(store.start(envelope), "missing")
         self.assertEqual(store.cycles["cycle-1"]["status"], "queued")
+
+    def test_stale_cycle_claim_cannot_complete_current_attempt(self) -> None:
+        store = MemoryAutomationCycleStore()
+        store.seed("cycle-1", platform_account_id="account-1", status="queued")
+        envelope = _envelope()
+        envelope.payload["automation_cycle_id"] = "cycle-1"
+
+        first_claim = store.start(envelope)
+        second_claim = store.start(envelope)
+
+        self.assertEqual(first_claim, 1)
+        self.assertEqual(second_claim, 2)
+        store.complete(
+            envelope,
+            {"status": "completed"},
+            claim_attempt=first_claim,
+        )
+        self.assertEqual(store.cycles["cycle-1"]["status"], "running")
+
+        store.fail(
+            envelope,
+            RuntimeError("current attempt failed"),
+            claim_attempt=second_claim,
+            attempts=1,
+            final=True,
+        )
+        self.assertEqual(store.cycles["cycle-1"]["status"], "failed")
 
     def test_evaluates_fresh_account_data_into_paper_buy_action(self) -> None:
         result = evaluate_paper_cycle(
