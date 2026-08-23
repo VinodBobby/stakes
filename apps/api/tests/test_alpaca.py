@@ -339,6 +339,12 @@ class AlpacaSettingsTests(unittest.TestCase):
                     "date": "2026-08-20",
                     "net_amount": "250.00",
                 },
+                {
+                    "activity_type": "MEM",
+                    "id": "mem-001",
+                    "date": "2026-08-20",
+                    "net_amount": "-35.50",
+                },
             ]
 
         with patch.dict(
@@ -382,6 +388,8 @@ class AlpacaSettingsTests(unittest.TestCase):
             activities[3].provider_created_at,
             "2026-08-20T12:00:00Z",
         )
+        self.assertEqual(activities[4].evidence_type, "cash_flow")
+        self.assertEqual(activities[4].amount, -35.5)
 
     def test_live_gateway_paginates_account_activity_pages(self) -> None:
         requests = []

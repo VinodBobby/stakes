@@ -645,6 +645,7 @@ def _provider_transaction_sources(
                 entry.evaluated_period_start or period[0],
                 entry.evaluated_period_end or period[1],
             ),
+            limitations=list(entry.limitations),
         )
         for entry in scoped_evidence
     ]
@@ -702,6 +703,7 @@ def _source(
     recorded_at: str,
     data_status: str,
     period: tuple[str | None, str | None],
+    limitations: list[str] | None = None,
 ) -> PerformanceSourceResponse:
     return PerformanceSourceResponse(
         source_id=source_id,
@@ -711,6 +713,7 @@ def _source(
         data_status=data_status,  # type: ignore[arg-type]
         evaluated_period_start=period[0],
         evaluated_period_end=period[1],
+        limitations=limitations or [],
     )
 
 

@@ -682,6 +682,15 @@ class PerformanceAttributionTests(unittest.TestCase):
             "PROVIDER_TRANSACTION_EVIDENCE_INCOMPLETE",
             result.account_attributions[0].limitations,
         )
+        provider_source = next(
+            source
+            for source in result.source_data
+            if source.source_id == "fee-incomplete"
+        )
+        self.assertIn(
+            "ALPACA_ACTIVITY_AMOUNT_MISSING",
+            provider_source.limitations,
+        )
 
     def test_keeps_account_and_strategy_attribution_scoped(self) -> None:
         snapshots = MemoryPortfolioSnapshotStore()

@@ -491,7 +491,15 @@ def _activity_from_payload(payload: dict[str, Any]) -> AlpacaAccountActivityReco
         ] = "fill"
     elif normalized_type in {"FEE", "CFEE", "DIVFEE", "PTC"}:
         evidence_type = "fee"
-    elif normalized_type in {"TRANS", "ACATC", "ACATS", "CSD", "CSW", "JNLC"}:
+    elif normalized_type in {
+        "TRANS",
+        "ACATC",
+        "ACATS",
+        "CSD",
+        "CSW",
+        "JNLC",
+        "MEM",
+    }:
         evidence_type = "cash_flow"
     else:
         evidence_type = "other_adjustment"
