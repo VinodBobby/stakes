@@ -427,11 +427,16 @@ class RedisQueueConsumerTests(unittest.TestCase):
         )
         store = MemoryWorkerJobStore()
         self.assertTrue(store.start(envelope, "worker-1"))
-        store.succeed(envelope, result={"status": "completed"})
+        store.succeed(
+            envelope,
+            worker_id="worker-1",
+            result={"status": "completed"},
+        )
 
         store.fail(
             envelope,
             RuntimeError("late failure"),
+            worker_id="worker-1",
             attempts=1,
             final=True,
         )
@@ -446,15 +451,47 @@ class RedisQueueConsumerTests(unittest.TestCase):
         failed_store.fail(
             envelope,
             RuntimeError("terminal failure"),
+            worker_id="worker-1",
             attempts=1,
             final=True,
         )
-        failed_store.succeed(envelope, result={"status": "late-success"})
+        failed_store.succeed(
+            envelope,
+            worker_id="worker-1",
+            result={"status": "late-success"},
+        )
 
         self.assertEqual(
             failed_store.records["terminal-request-key"].status,
             "failed",
         )
+
+    def test_stale_worker_attempt_cannot_update_new_lock(self) -> None:
+        envelope = WorkerJobEnvelope(
+            job_id="job-fenced",
+            job_name="backtest",
+            queue_name="stakes:backtest",
+            platform_account_id="platform-account-id",
+            requested_by_user_id="user-id",
+            trace_id="trace-id",
+            request_key="fenced-request-key",
+            payload={},
+        )
+        store = MemoryWorkerJobStore()
+        self.assertTrue(store.start(envelope, "worker-1"))
+        self.assertTrue(store.start(envelope, "worker-2"))
+
+        store.succeed(envelope, worker_id="worker-1", result={"winner": "one"})
+        self.assertEqual(store.records["fenced-request-key"].status, "running")
+
+        store.fail(
+            envelope,
+            RuntimeError("current worker failed"),
+            worker_id="worker-2",
+            attempts=2,
+            final=True,
+        )
+        self.assertEqual(store.records["fenced-request-key"].status, "failed")
 
     def test_duplicate_unknown_job_is_dead_lettered_once(self) -> None:
         payload = _job_payload(

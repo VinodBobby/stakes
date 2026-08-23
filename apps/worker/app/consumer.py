@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import time
+import uuid
 from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -112,6 +113,7 @@ class RedisQueueConsumer:
         lock_key: str | None = None
         lock_acquired = False
         release_lock = True
+        worker_attempt_id = uuid.uuid4().hex
         try:
             envelope = parse_worker_job(raw_payload)
             attempt = envelope.attempts + 1
@@ -131,7 +133,7 @@ class RedisQueueConsumer:
 
             if self.job_store is not None and not self.job_store.start(
                 envelope,
-                self.worker_id,
+                worker_attempt_id,
             ):
                 self.logger.info(
                     "worker job skipped already_completed job_id=%s job_name=%s "
@@ -159,6 +161,7 @@ class RedisQueueConsumer:
                     if self.job_store is not None:
                         self.job_store.succeed(
                             envelope,
+                            worker_id=worker_attempt_id,
                             result={
                                 "status": "skipped",
                                 "reason": "AUTOMATION_CYCLE_TERMINAL",
@@ -186,7 +189,11 @@ class RedisQueueConsumer:
             if self.automation_cycle_store is not None:
                 self.automation_cycle_store.complete(envelope, result)
             if self.job_store is not None:
-                self.job_store.succeed(envelope, result=result)
+                self.job_store.succeed(
+                    envelope,
+                    worker_id=worker_attempt_id,
+                    result=result,
+                )
             self.logger.info(
                 "worker job succeeded job_id=%s job_name=%s queue=%s "
                 "trace_id=%s attempt=%s",
@@ -209,7 +216,10 @@ class RedisQueueConsumer:
                         if not self._acquire_lock(lock_key):
                             return True
                         lock_acquired = True
-                    if not self._start_failure(failure_envelope):
+                    if not self._start_failure(
+                        failure_envelope,
+                        worker_attempt_id,
+                    ):
                         return True
                 else:
                     lock_key = self._raw_payload_lock_key(queue_name, raw_payload)
@@ -222,6 +232,7 @@ class RedisQueueConsumer:
                     raw_payload,
                     error,
                     envelope=failure_envelope,
+                    worker_id=worker_attempt_id,
                 )
             except Exception:
                 self.logger.exception(
@@ -235,10 +246,14 @@ class RedisQueueConsumer:
                 self.client.delete(lock_key)
         return True
 
-    def _start_failure(self, envelope: WorkerJobEnvelope) -> bool:
+    def _start_failure(
+        self,
+        envelope: WorkerJobEnvelope,
+        worker_id: str,
+    ) -> bool:
         if self.job_store is not None and not self.job_store.start(
             envelope,
-            self.worker_id,
+            worker_id,
         ):
             return False
         if self.automation_cycle_store is None:
@@ -297,6 +312,7 @@ class RedisQueueConsumer:
         error: Exception,
         *,
         envelope: WorkerJobEnvelope | None = None,
+        worker_id: str,
     ) -> bool:
         if envelope is None:
             try:
@@ -319,7 +335,13 @@ class RedisQueueConsumer:
             or attempts >= self.max_attempts
         )
         if self.job_store is not None:
-            self.job_store.fail(envelope, error, attempts=attempts, final=final)
+            self.job_store.fail(
+                envelope,
+                error,
+                worker_id=worker_id,
+                attempts=attempts,
+                final=final,
+            )
         if self.automation_cycle_store is not None:
             self.automation_cycle_store.fail(
                 envelope,
