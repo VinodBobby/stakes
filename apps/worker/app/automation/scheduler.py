@@ -884,12 +884,13 @@ def _quarantine_event_row(
     cursor.execute(  # type: ignore[attr-defined]
         """
         update automation_events
-        set payload = coalesce(payload, '{}'::jsonb) || jsonb_build_object(
+        set payload = jsonb_build_object(
           'quarantined', true,
           'quarantine_reason', jsonb_build_object(
             'error_type', %s,
             'error', %s
-          )
+          ),
+          'original_payload', payload
         )
         where id = %s
           and event_type = 'automation_tick_enqueued'
@@ -915,7 +916,10 @@ def _deployment_from_row(row: dict[str, object]) -> AutomationDeploymentRecord:
 
 
 def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
-    event_payload = dict(row["payload"] or {})
+    stored_event_payload = row["payload"]
+    if not isinstance(stored_event_payload, dict):
+        raise ValueError("Stored automation outbox payload must be an object")
+    event_payload = dict(stored_event_payload)
     queue_name = _automation_queue_name(event_payload.get("queue_name"))
     if "job_payload" in event_payload:
         stored_job_payload = event_payload["job_payload"]
@@ -923,25 +927,15 @@ def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
             raise ValueError(
                 "Stored automation outbox job_payload must be an object"
             )
-        parsed_job = parse_worker_job(
-            json.dumps(stored_job_payload, sort_keys=True)
-        )
-        if parsed_job.platform_account_id != str(row["platform_account_id"]):
-            raise ValueError(
-                "Stored automation job account does not match its outbox row"
-            )
-        if parsed_job.job_name != "paper_execution":
-            raise ValueError(
-                "Stored automation outbox job must be paper_execution"
-            )
-        _validate_stored_job_identity(
-            event_payload,
-            row,
-            parsed_job,
-        )
         job_payload = stored_job_payload
     else:
         trace_id = str(event_payload.get("trace_id") or row["id"])
+        correlation_id = str(event_payload.get("correlation_id") or trace_id)
+        event_payload = {
+            **event_payload,
+            "trace_id": trace_id,
+            "correlation_id": correlation_id,
+        }
         job_payload = {
             "schema_version": 1,
             "attempts": 0,
@@ -951,7 +945,7 @@ def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
             "platform_account_id": row["platform_account_id"],
             "requested_by_user_id": row["supabase_user_id"] or "system",
             "trace_id": trace_id,
-            "correlation_id": str(event_payload.get("correlation_id") or trace_id),
+            "correlation_id": correlation_id,
             "request_key": event_payload["request_key"],
             "payload": {
                 key: value
@@ -970,6 +964,14 @@ def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
                 }
             },
         }
+    parsed_job = parse_worker_job(json.dumps(job_payload, sort_keys=True))
+    if parsed_job.platform_account_id != str(row["platform_account_id"]):
+        raise ValueError(
+            "Stored automation job account does not match its outbox row"
+        )
+    if parsed_job.job_name != "paper_execution":
+        raise ValueError("Stored automation outbox job must be paper_execution")
+    _validate_stored_job_identity(event_payload, row, parsed_job)
     return AutomationTick(
         cycle_id=str(event_payload["automation_cycle_id"]),
         event_id=str(row["id"]),

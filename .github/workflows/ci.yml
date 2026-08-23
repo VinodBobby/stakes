@@ -292,7 +292,7 @@ jobs:
           if "%REDIS_BACKUP_DIR%"=="" set "REDIS_BACKUP_DIR=C:\stakes\backups\redis"
           if not exist "%POSTGRES_BACKUP_DIR%" mkdir "%POSTGRES_BACKUP_DIR%"
           if not exist "%REDIS_BACKUP_DIR%" mkdir "%REDIS_BACKUP_DIR%"
-          for /f %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Date -Format yyyyMMddTHHmmss"') do set "POSTGRES_BACKUP_STAMP=%%i"
+          for /f %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Date -Format yyyyMMddTHHmmssZ"') do set "POSTGRES_BACKUP_STAMP=%%i"
           if "%POSTGRES_BACKUP_STAMP%"=="" exit /b 1
           set "POSTGRES_BACKUP_FILE=%POSTGRES_BACKUP_DIR%\stakes_%POSTGRES_BACKUP_STAMP%.dump"
           set "REDIS_BACKUP_FILE=%REDIS_BACKUP_DIR%\stakes_%POSTGRES_BACKUP_STAMP%.rdb"

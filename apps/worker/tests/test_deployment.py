@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import tempfile
@@ -122,8 +123,27 @@ class DeploymentScriptTests(unittest.TestCase):
             log_path = temp_root / "docker.log"
             backup_path = temp_root / "pre-migration.dump"
             redis_backup_path = temp_root / "stakes_20260823T131139Z.rdb"
+            restored_redis_path = temp_root / "restored-redis.rdb"
+            redis_snapshot = {
+                "streams": {
+                    "stakes:stream:paper_execution": {
+                        "entries": [{"id": "1-0", "event_id": "evt-1"}],
+                        "pel": [{"id": "1-0", "consumer": "worker-1"}],
+                    }
+                },
+                "legacy_lists": {
+                    "stakes:backtest": ["legacy-job-1"],
+                },
+                "processing_lists": {
+                    "stakes:backtest:processing": ["processing-job-1"],
+                },
+            }
+            redis_snapshot_bytes = json.dumps(
+                redis_snapshot,
+                sort_keys=True,
+            ).encode()
             backup_path.write_text("fixture")
-            redis_backup_path.write_text("fixture")
+            redis_backup_path.write_bytes(redis_snapshot_bytes)
 
             (bin_dir / "doppler").write_text(
                 "#!/usr/bin/env bash\n"
@@ -134,6 +154,8 @@ class DeploymentScriptTests(unittest.TestCase):
             (bin_dir / "docker").write_text(
                 "#!/usr/bin/env bash\n"
                 "printf 'docker %s\\n' \"$*\" >> \"$DEPLOY_LOG\"\n"
+                "if [[ \"$*\" == *\"cp /backup/\"*\" /data/dump.rdb\"* ]]; then "
+                "cp \"$REDIS_BACKUP_SOURCE\" \"$REDIS_RESTORED_PATH\"; fi\n"
             )
             for executable in bin_dir.iterdir():
                 executable.chmod(0o755)
@@ -151,6 +173,8 @@ class DeploymentScriptTests(unittest.TestCase):
                     "ROLLBACK_CONFIRM": "ROLLBACK",
                     "POSTGRES_DB": "stakes",
                     "POSTGRES_USER": "stakes",
+                    "REDIS_BACKUP_SOURCE": str(redis_backup_path),
+                    "REDIS_RESTORED_PATH": str(restored_redis_path),
                 }
             )
 
@@ -203,6 +227,14 @@ class DeploymentScriptTests(unittest.TestCase):
             self.assertLess(redis_wait_index, restore_index)
             self.assertLess(restore_index, start_index)
             self.assertFalse(any("alembic" in command for command in commands))
+            self.assertEqual(
+                restored_redis_path.read_bytes(),
+                redis_snapshot_bytes,
+            )
+            self.assertEqual(
+                json.loads(restored_redis_path.read_text()),
+                redis_snapshot,
+            )
 
 
 if __name__ == "__main__":

@@ -338,6 +338,35 @@ class AutomationSchedulerTests(unittest.TestCase):
                     }
                     | {"queue_name": "stakes:unknown"},
                 },
+                {
+                    "id": "top-level-pairs-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": list(tick.event_payload.items()),
+                },
+                {
+                    "id": "top-level-string-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": "not-an-object",
+                },
+                {
+                    "id": "legacy-invalid-request-key",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {
+                        key: value
+                        for key, value in tick.event_payload.items()
+                        if key != "job_payload"
+                    }
+                    | {"request_key": 42},
+                },
             ]
         )
         repository = FakePostgresRepository(connection)
@@ -345,7 +374,7 @@ class AutomationSchedulerTests(unittest.TestCase):
         ticks = repository.list_unpublished_ticks()
 
         self.assertEqual([item.event_id for item in ticks], [tick.event_id])
-        self.assertEqual(len(connection.cursor_instance.executed), 7)
+        self.assertEqual(len(connection.cursor_instance.executed), 10)
         for query, _params in connection.cursor_instance.executed[1:]:
             self.assertIn("quarantined", query)
 
