@@ -1,6 +1,6 @@
 import json
 from dataclasses import dataclass
-from typing import Any, Literal, get_args
+from typing import Any, Literal, cast, get_args
 
 JobName = Literal[
     "account_sync",
@@ -16,6 +16,77 @@ JobName = Literal[
 ]
 
 SUPPORTED_JOB_NAMES = frozenset(get_args(JobName))
+
+
+class WorkerJobPayloadError(ValueError):
+    """A job envelope cannot be safely dispatched."""
+
+    error_code = "JOB_MALFORMED"
+    failure_category = "malformed"
+    retryable = False
+
+    def __init__(self, message: str) -> None:
+        self.public_message = message
+        super().__init__(message)
+
+
+class UnknownWorkerJobError(WorkerJobPayloadError):
+    """The envelope names a job type outside the worker contract."""
+
+    error_code = "JOB_UNKNOWN"
+    failure_category = "unknown"
+
+
+class JobNotImplementedError(RuntimeError):
+    """The worker contract names a job without an implemented handler."""
+
+    error_code = "JOB_NOT_IMPLEMENTED"
+    failure_category = "unsupported"
+    retryable = False
+
+    def __init__(self, job_name: str, *, detail: str | None = None) -> None:
+        message = detail or f"No handler is implemented for {job_name}"
+        self.job_name = job_name
+        self.public_message = f"{self.error_code}: {message}"
+        super().__init__(self.public_message)
+
+
+class JobDisabledError(RuntimeError):
+    """The worker knows a job but its required execution capability is disabled."""
+
+    error_code = "JOB_DISABLED"
+    failure_category = "disabled"
+    retryable = False
+
+    def __init__(self, job_name: str, *, detail: str | None = None) -> None:
+        message = detail or f"Execution for {job_name} is disabled"
+        self.job_name = job_name
+        self.public_message = f"{self.error_code}: {message}"
+        super().__init__(self.public_message)
+
+
+def worker_job_failure_details(
+    error: Exception,
+    *,
+    retry_scheduled: bool,
+) -> dict[str, Any]:
+    """Return stable, UI-safe failure metadata for job stores and dead letters."""
+
+    return {
+        "error_code": str(
+            getattr(error, "error_code", error.__class__.__name__)
+        ),
+        "failure_category": str(
+            getattr(
+                error,
+                "failure_category",
+                "retryable" if retry_scheduled else "terminal",
+            )
+        ),
+        "error_type": error.__class__.__name__,
+        "error": str(getattr(error, "public_message", error)),
+        "retry_scheduled": retry_scheduled,
+    }
 
 
 @dataclass(frozen=True)
@@ -52,17 +123,34 @@ def supported_queue_names(prefix: str = "stakes") -> list[str]:
 
 def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
     data = parse_worker_job_payload(raw_payload)
-    context = data.get("context") if isinstance(data.get("context"), dict) else {}
-    payload = data.get("payload") if isinstance(data.get("payload"), dict) else {}
+    context = _mapping_field(data, "context")
+    payload = _mapping_field(data, "payload")
     job_name = data.get("job_name") or data.get("type")
 
+    if not isinstance(job_name, str) or not job_name:
+        raise WorkerJobPayloadError(
+            "Worker job payload is missing job_name"
+        )
     if job_name not in SUPPORTED_JOB_NAMES:
-        raise ValueError("Worker job payload has an unsupported job_name")
+        raise UnknownWorkerJobError(
+            "Worker job payload names an unsupported job type"
+        )
+
+    queue_name = data.get("queue_name")
+    if queue_name is not None and not isinstance(queue_name, str):
+        raise WorkerJobPayloadError(
+            "Worker job payload queue_name must be a string"
+        )
+    request_key = data.get("request_key")
+    if request_key is not None and not isinstance(request_key, str):
+        raise WorkerJobPayloadError(
+            "Worker job payload request_key must be a string"
+        )
 
     return WorkerJobEnvelope(
         job_id=_required_str(data, "job_id", fallback_key="id"),
         job_name=job_name,
-        queue_name=str(data.get("queue_name") or f"stakes:{job_name}"),
+        queue_name=queue_name or f"stakes:{job_name}",
         platform_account_id=_required_context_str(
             data,
             context,
@@ -74,23 +162,96 @@ def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
             "requested_by_user_id",
         ),
         trace_id=_required_context_str(data, context, "trace_id"),
-        request_key=_optional_str(data.get("request_key")),
+        request_key=_optional_str(request_key),
         payload=payload,
-        attempts=int(data.get("attempts") or 0),
+        attempts=_attempts(data),
+    )
+
+
+def build_worker_job_envelope_for_failure(
+    raw_payload: bytes | str,
+    queue_name: str,
+) -> WorkerJobEnvelope | None:
+    """Extract only safe correlation fields for terminal failure persistence."""
+
+    try:
+        data = parse_worker_job_payload(raw_payload)
+    except WorkerJobPayloadError:
+        return None
+
+    context = data.get("context") if isinstance(data.get("context"), dict) else {}
+    job_name = data.get("job_name") or data.get("type")
+    job_id = data.get("job_id") or data.get("id")
+    platform_account_id = data.get("platform_account_id") or context.get(
+        "platform_account_id"
+    )
+    requested_by_user_id = data.get("requested_by_user_id") or context.get(
+        "requested_by_user_id"
+    )
+    trace_id = data.get("trace_id") or context.get("trace_id")
+    if not all(
+        isinstance(value, str) and value
+        for value in (
+            job_name,
+            job_id,
+            platform_account_id,
+            requested_by_user_id,
+            trace_id,
+        )
+    ):
+        return None
+
+    declared_queue_name = data.get("queue_name")
+    payload = data.get("payload")
+    attempts = data.get("attempts", 0)
+    return WorkerJobEnvelope(
+        job_id=job_id,
+        job_name=cast(JobName, job_name),
+        queue_name=(
+            declared_queue_name
+            if isinstance(declared_queue_name, str) and declared_queue_name
+            else queue_name
+        ),
+        platform_account_id=platform_account_id,
+        requested_by_user_id=requested_by_user_id,
+        trace_id=trace_id,
+        request_key=(
+            data.get("request_key")
+            if isinstance(data.get("request_key"), str)
+            and data.get("request_key")
+            else None
+        ),
+        payload=payload if isinstance(payload, dict) else {},
+        attempts=(
+            attempts
+            if isinstance(attempts, int)
+            and not isinstance(attempts, bool)
+            and attempts >= 0
+            else 0
+        ),
     )
 
 
 def parse_worker_job_payload(raw_payload: bytes | str) -> dict[str, Any]:
     if isinstance(raw_payload, bytes):
-        raw_payload = raw_payload.decode("utf-8")
+        try:
+            raw_payload = raw_payload.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise WorkerJobPayloadError(
+                "Worker job payload must be valid UTF-8"
+            ) from error
 
     try:
         data = json.loads(raw_payload)
-    except json.JSONDecodeError as error:
-        raise ValueError("Worker job payload must be valid JSON") from error
+    except (json.JSONDecodeError, TypeError) as error:
+        raise WorkerJobPayloadError(
+            "Worker job payload must be valid JSON"
+        ) from error
 
     if not isinstance(data, dict):
-        raise ValueError("Worker job payload must be a JSON object")
+        raise WorkerJobPayloadError(
+            "Worker job payload must be a JSON object"
+        )
     return data
 
 
@@ -110,7 +271,7 @@ def _required_str(
     if value is None and fallback_key is not None:
         value = data.get(fallback_key)
     if not isinstance(value, str) or not value:
-        raise ValueError(f"Worker job payload is missing {key}")
+        raise WorkerJobPayloadError(f"Worker job payload is missing {key}")
     return value
 
 
@@ -121,7 +282,29 @@ def _required_context_str(
 ) -> str:
     value = data.get(key) or context.get(key)
     if not isinstance(value, str) or not value:
-        raise ValueError(f"Worker job payload is missing {key}")
+        raise WorkerJobPayloadError(f"Worker job payload is missing {key}")
+    return value
+
+
+def _mapping_field(data: dict[str, Any], key: str) -> dict[str, Any]:
+    if key not in data:
+        return {}
+    value = data[key]
+    if not isinstance(value, dict):
+        raise WorkerJobPayloadError(
+            f"Worker job payload {key} must be a JSON object"
+        )
+    return value
+
+
+def _attempts(data: dict[str, Any]) -> int:
+    if "attempts" not in data:
+        return 0
+    value = data["attempts"]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise WorkerJobPayloadError(
+            "Worker job payload attempts must be a non-negative integer"
+        )
     return value
 
 

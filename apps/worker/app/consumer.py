@@ -1,21 +1,30 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+import uuid
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
-from app.automation.cycles import AutomationCycleStore
+from app.automation.cycles import (
+    AutomationCycleCorrelationError,
+    AutomationCycleStore,
+)
 from app.automation.execution import PaperExecutionEngine
 from app.job_store import WorkerJobStore
 from app.jobs import (
+    JobDisabledError,
     JobName,
+    JobNotImplementedError,
     WorkerJobEnvelope,
+    build_worker_job_envelope_for_failure,
     parse_worker_job,
+    worker_job_failure_details,
     worker_job_retry_payload,
 )
 from app.kill_switch import KillSwitchActiveError, KillSwitchGuard
@@ -67,6 +76,7 @@ class RedisQueueConsumer:
         automation_cycle_store: AutomationCycleStore | None = None,
         kill_switch_guard: KillSwitchGuard | None = None,
         strategy_execution_guard: StrategyExecutionGuard | None = None,
+        disabled_job_names: Collection[JobName] = (),
         dead_letter_queue: str = "stakes:dead_letter",
         logger: logging.Logger | None = None,
     ) -> None:
@@ -83,6 +93,7 @@ class RedisQueueConsumer:
         self.automation_cycle_store = automation_cycle_store
         self.kill_switch_guard = kill_switch_guard
         self.strategy_execution_guard = strategy_execution_guard
+        self.disabled_job_names = frozenset(disabled_job_names)
         self.dead_letter_queue = dead_letter_queue
         self.logger = logger or logging.getLogger(__name__)
 
@@ -104,6 +115,9 @@ class RedisQueueConsumer:
         envelope: WorkerJobEnvelope | None = None
         lock_key: str | None = None
         lock_acquired = False
+        release_lock = True
+        worker_attempt_id = uuid.uuid4().hex
+        cycle_claim_attempt: int | None = None
         try:
             envelope = parse_worker_job(raw_payload)
             attempt = envelope.attempts + 1
@@ -123,7 +137,7 @@ class RedisQueueConsumer:
 
             if self.job_store is not None and not self.job_store.start(
                 envelope,
-                self.worker_id,
+                worker_attempt_id,
             ):
                 self.logger.info(
                     "worker job skipped already_completed job_id=%s job_name=%s "
@@ -138,7 +152,7 @@ class RedisQueueConsumer:
 
             if self.automation_cycle_store is not None:
                 cycle_started = self.automation_cycle_store.start(envelope)
-                if cycle_started is False:
+                if cycle_started == "terminal":
                     self.logger.info(
                         "worker job skipped terminal_automation_cycle "
                         "job_id=%s job_name=%s queue=%s trace_id=%s request_key=%s",
@@ -151,16 +165,23 @@ class RedisQueueConsumer:
                     if self.job_store is not None:
                         self.job_store.succeed(
                             envelope,
+                            worker_id=worker_attempt_id,
                             result={
                                 "status": "skipped",
                                 "reason": "AUTOMATION_CYCLE_TERMINAL",
                             },
                         )
                     return True
+                if cycle_started == "missing":
+                    raise AutomationCycleCorrelationError()
+                if isinstance(cycle_started, int):
+                    cycle_claim_attempt = cycle_started
 
             handler = self.handlers.get(envelope.job_name)
             if handler is None:
-                raise ValueError(f"No handler registered for {envelope.job_name}")
+                raise JobNotImplementedError(envelope.job_name)
+            if envelope.job_name in self.disabled_job_names:
+                raise JobDisabledError(envelope.job_name)
             self.logger.info(
                 "worker job started job_id=%s job_name=%s queue=%s "
                 "trace_id=%s attempt=%s",
@@ -173,10 +194,21 @@ class RedisQueueConsumer:
             self._enforce_kill_switch(envelope)
             self._enforce_strategy_execution(envelope)
             result = handler(envelope)
-            if self.automation_cycle_store is not None:
-                self.automation_cycle_store.complete(envelope, result)
+            if (
+                self.automation_cycle_store is not None
+                and cycle_claim_attempt is not None
+            ):
+                self.automation_cycle_store.complete(
+                    envelope,
+                    result,
+                    claim_attempt=cycle_claim_attempt,
+                )
             if self.job_store is not None:
-                self.job_store.succeed(envelope, result=result)
+                self.job_store.succeed(
+                    envelope,
+                    worker_id=worker_attempt_id,
+                    result=result,
+                )
             self.logger.info(
                 "worker job succeeded job_id=%s job_name=%s queue=%s "
                 "trace_id=%s attempt=%s",
@@ -187,12 +219,37 @@ class RedisQueueConsumer:
                 attempt,
             )
         except Exception as error:
+            failure_envelope = envelope
+            if failure_envelope is None:
+                failure_envelope = build_worker_job_envelope_for_failure(
+                    raw_payload,
+                    queue_name,
+                )
+                if failure_envelope is not None:
+                    if not lock_acquired:
+                        lock_key = self._lock_key(failure_envelope)
+                        if not self._acquire_lock(lock_key):
+                            return True
+                        lock_acquired = True
+                    failure_started, cycle_claim_attempt = self._start_failure(
+                        failure_envelope,
+                        worker_attempt_id,
+                    )
+                    if not failure_started:
+                        return True
+                else:
+                    lock_key = self._raw_payload_lock_key(queue_name, raw_payload)
+                    if not self._acquire_lock(lock_key):
+                        return True
+                    lock_acquired = True
             try:
-                self._retry_or_dead_letter(
+                release_lock = self._retry_or_dead_letter(
                     queue_name,
                     raw_payload,
                     error,
-                    envelope=envelope,
+                    envelope=failure_envelope,
+                    worker_id=worker_attempt_id,
+                    cycle_claim_attempt=cycle_claim_attempt,
                 )
             except Exception:
                 self.logger.exception(
@@ -202,9 +259,29 @@ class RedisQueueConsumer:
                 )
                 raise
         finally:
-            if lock_acquired and lock_key is not None:
+            if lock_acquired and lock_key is not None and release_lock:
                 self.client.delete(lock_key)
         return True
+
+    def _start_failure(
+        self,
+        envelope: WorkerJobEnvelope,
+        worker_id: str,
+    ) -> tuple[bool, int | None]:
+        if self.job_store is not None and not self.job_store.start(
+            envelope,
+            worker_id,
+        ):
+            return False, None
+        if self.automation_cycle_store is None:
+            return True, None
+        cycle_started = self.automation_cycle_store.start(envelope)
+        if isinstance(cycle_started, int) and not isinstance(
+            cycle_started,
+            bool,
+        ):
+            return True, cycle_started
+        return True, None
 
     def run_forever(
         self,
@@ -229,11 +306,12 @@ class RedisQueueConsumer:
     ) -> None:
         payload = {
             "queue_name": queue_name,
-            "error_type": error.__class__.__name__,
-            "error": str(error),
             "raw_payload": _decode(raw_payload),
             "failed_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         }
+        payload.update(
+            worker_job_failure_details(error, retry_scheduled=False)
+        )
         try:
             self.client.rpush(
                 self.dead_letter_queue,
@@ -256,7 +334,9 @@ class RedisQueueConsumer:
         error: Exception,
         *,
         envelope: WorkerJobEnvelope | None = None,
-    ) -> None:
+        worker_id: str,
+        cycle_claim_attempt: int | None,
+    ) -> bool:
         if envelope is None:
             try:
                 envelope = parse_worker_job(raw_payload)
@@ -267,21 +347,32 @@ class RedisQueueConsumer:
                     error.__class__.__name__,
                 )
                 self._dead_letter(queue_name, raw_payload, error)
-                return
+                return False
 
         attempts = envelope.attempts + 1
         final = (
             isinstance(error, KillSwitchActiveError)
             or isinstance(error, StrategyExecutionBlockedError)
             or isinstance(error, VerifiedTradeCallPayloadError)
+            or getattr(error, "retryable", True) is False
             or attempts >= self.max_attempts
         )
         if self.job_store is not None:
-            self.job_store.fail(envelope, error, attempts=attempts, final=final)
-        if self.automation_cycle_store is not None:
+            self.job_store.fail(
+                envelope,
+                error,
+                worker_id=worker_id,
+                attempts=attempts,
+                final=final,
+            )
+        if (
+            self.automation_cycle_store is not None
+            and cycle_claim_attempt is not None
+        ):
             self.automation_cycle_store.fail(
                 envelope,
                 error,
+                claim_attempt=cycle_claim_attempt,
                 attempts=attempts,
                 final=final,
             )
@@ -299,7 +390,7 @@ class RedisQueueConsumer:
                 error.__class__.__name__,
             )
             self._dead_letter(queue_name, raw_payload, error)
-            return
+            return False
 
         retry_payload = worker_job_retry_payload(raw_payload, attempts)
         self.client.rpush(queue_name, retry_payload)
@@ -315,9 +406,25 @@ class RedisQueueConsumer:
             self.max_attempts,
             error.__class__.__name__,
         )
+        return True
 
     def _lock_key(self, envelope: WorkerJobEnvelope) -> str:
         return f"stakes:lock:{envelope.idempotency_key}"
+
+    def _raw_payload_lock_key(
+        self,
+        queue_name: str,
+        raw_payload: bytes | str,
+    ) -> str:
+        payload_bytes = (
+            raw_payload
+            if isinstance(raw_payload, bytes)
+            else raw_payload.encode("utf-8")
+        )
+        digest = hashlib.sha256(
+            queue_name.encode("utf-8") + b"\0" + payload_bytes
+        ).hexdigest()
+        return f"stakes:lock:malformed:{digest}"
 
     def _acquire_lock(self, lock_key: str) -> bool:
         return bool(
@@ -346,21 +453,19 @@ def default_job_handlers(
     logger: logging.Logger,
     *,
     paper_execution_engine: PaperExecutionEngine | None = None,
+    disabled_job_names: set[JobName] | None = None,
 ) -> dict[JobName, JobHandler]:
-    def handle(envelope: WorkerJobEnvelope) -> dict[str, Any] | None:
-        logger.info(
-            "accepted worker job job_id=%s job_name=%s trace_id=%s",
-            envelope.job_id,
-            envelope.job_name,
-            envelope.trace_id,
-        )
-        return None
-
     def handle_strategy_validation(
         envelope: WorkerJobEnvelope,
     ) -> dict[str, Any] | None:
         if not is_verified_trade_call_job(envelope):
-            return handle(envelope)
+            raise JobNotImplementedError(
+                envelope.job_name,
+                detail=(
+                    "Only verified_trade_call strategy validation is "
+                    "implemented"
+                ),
+            )
 
         result = build_verified_trade_call_job_result(envelope)
         logger.info(
@@ -371,23 +476,32 @@ def default_job_handlers(
         )
         return result
 
-    return {
-        "account_sync": handle,
-        "ai_generation": handle,
-        "backtest": handle,
-        "connector_sandbox": handle,
-        "data_ingestion": handle,
-        "notification": handle,
-        "optimization": handle,
+    def handle_disabled_paper_execution(
+        envelope: WorkerJobEnvelope,
+    ) -> dict[str, Any] | None:
+        raise JobDisabledError(
+            envelope.job_name,
+            detail="Paper execution engine is not configured",
+        )
+
+    handlers: dict[JobName, JobHandler] = {
         "paper_execution": (
             paper_execution_engine.execute
             if paper_execution_engine is not None
-            else handle
+            else handle_disabled_paper_execution
         ),
-        "reconciliation": handle,
         "strategy_validation": handle_strategy_validation,
     }
+    if paper_execution_engine is None and disabled_job_names is not None:
+        disabled_job_names.add("paper_execution")
+    logger.info(
+        "worker job handlers configured implemented=%s",
+        ",".join(sorted(handlers)),
+    )
+    return handlers
 
 
 def _decode(value: bytes | str) -> str:
-    return value.decode("utf-8") if isinstance(value, bytes) else value
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value

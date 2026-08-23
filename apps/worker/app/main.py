@@ -14,7 +14,7 @@ from app.config import settings
 from app.consumer import RedisQueueConsumer, default_job_handlers
 from app.health import check_worker_readiness
 from app.job_store import PostgresWorkerJobStore
-from app.jobs import supported_queue_names
+from app.jobs import JobName, supported_queue_names
 from app.kill_switch import SupabaseKillSwitchGuard, UnavailableKillSwitchGuard
 from app.strategy_execution_guard import PostgresStrategyExecutionGuard
 
@@ -35,6 +35,7 @@ def main() -> None:
         socket_connect_timeout=2,
         socket_timeout=_redis_socket_timeout_seconds(),
     )
+    disabled_job_names: set[JobName] = set()
     consumer = RedisQueueConsumer(
         client=client,
         queues=supported_queue_names(),
@@ -43,6 +44,7 @@ def main() -> None:
             paper_execution_engine=PostgresPaperExecutionEngine(
                 settings.database_url,
             ),
+            disabled_job_names=disabled_job_names,
         ),
         poll_timeout_seconds=settings.worker_poll_timeout_seconds,
         worker_id=settings.worker_id,
@@ -62,6 +64,7 @@ def main() -> None:
         strategy_execution_guard=PostgresStrategyExecutionGuard(
             settings.database_url,
         ),
+        disabled_job_names=disabled_job_names,
         logger=logger,
     )
     scheduler = AutomationScheduler(

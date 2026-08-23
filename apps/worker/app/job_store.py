@@ -7,7 +7,7 @@ from typing import Any, Protocol
 import psycopg
 from psycopg.types.json import Jsonb
 
-from app.jobs import WorkerJobEnvelope
+from app.jobs import WorkerJobEnvelope, worker_job_failure_details
 
 
 @dataclass
@@ -17,6 +17,8 @@ class WorkerJobRecord:
     attempts: int
     job_id: str
     result: dict[str, Any] | None = None
+    platform_account_id: str = ""
+    locked_by: str = ""
 
 
 class WorkerJobStore(Protocol):
@@ -26,6 +28,7 @@ class WorkerJobStore(Protocol):
         self,
         envelope: WorkerJobEnvelope,
         *,
+        worker_id: str,
         result: dict[str, Any] | None = None,
     ) -> None: ...
 
@@ -34,6 +37,7 @@ class WorkerJobStore(Protocol):
         envelope: WorkerJobEnvelope,
         error: Exception,
         *,
+        worker_id: str,
         attempts: int,
         final: bool,
     ) -> None: ...
@@ -45,7 +49,16 @@ class MemoryWorkerJobStore:
 
     def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> bool:
         existing = self.records.get(envelope.idempotency_key)
-        if existing is not None and existing.status in {"succeeded", "canceled"}:
+        if (
+            existing is not None
+            and not _same_platform_account(existing.platform_account_id, envelope)
+        ):
+            return False
+        if existing is not None and existing.status in {
+            "succeeded",
+            "failed",
+            "canceled",
+        }:
             return False
 
         attempts = existing.attempts + 1 if existing is not None else 1
@@ -54,6 +67,8 @@ class MemoryWorkerJobStore:
             status="running",
             attempts=attempts,
             job_id=envelope.job_id,
+            platform_account_id=envelope.platform_account_id,
+            locked_by=worker_id,
         )
         return True
 
@@ -61,23 +76,43 @@ class MemoryWorkerJobStore:
         self,
         envelope: WorkerJobEnvelope,
         *,
+        worker_id: str,
         result: dict[str, Any] | None = None,
     ) -> None:
         record = self.records[envelope.idempotency_key]
+        if (
+            not _same_platform_account(record.platform_account_id, envelope)
+            or record.status in {"succeeded", "failed", "canceled"}
+            or record.locked_by != worker_id
+        ):
+            return
         record.status = "succeeded"
         record.result = result
+        record.locked_by = ""
 
     def fail(
         self,
         envelope: WorkerJobEnvelope,
         error: Exception,
         *,
+        worker_id: str,
         attempts: int,
         final: bool,
     ) -> None:
         record = self.records[envelope.idempotency_key]
+        if (
+            not _same_platform_account(record.platform_account_id, envelope)
+            or record.status in {"succeeded", "failed", "canceled"}
+            or record.locked_by != worker_id
+        ):
+            return
         record.status = "failed" if final else "queued"
-        record.attempts = attempts
+        record.attempts = max(record.attempts, attempts)
+        record.result = worker_job_failure_details(
+            error,
+            retry_scheduled=not final,
+        )
+        record.locked_by = ""
 
 
 class PostgresWorkerJobStore:
@@ -111,7 +146,8 @@ class PostgresWorkerJobStore:
                         locked_by = excluded.locked_by,
                         locked_at = now(),
                         updated_at = now()
-                    where worker_jobs.status not in ('succeeded', 'canceled')
+                    where worker_jobs.status not in ('succeeded', 'failed', 'canceled')
+                      and worker_jobs.platform_account_id = excluded.platform_account_id
                     returning status
                     """,
                     (
@@ -132,6 +168,7 @@ class PostgresWorkerJobStore:
         self,
         envelope: WorkerJobEnvelope,
         *,
+        worker_id: str,
         result: dict[str, Any] | None = None,
     ) -> None:
         persisted_result = {
@@ -152,8 +189,16 @@ class PostgresWorkerJobStore:
                         completed_at = now(),
                         updated_at = now()
                     where request_key = %s
+                      and platform_account_id = %s
+                      and status not in ('succeeded', 'failed', 'canceled')
+                      and locked_by = %s
                     """,
-                    (Jsonb(persisted_result), envelope.idempotency_key),
+                    (
+                        Jsonb(persisted_result),
+                        envelope.idempotency_key,
+                        envelope.platform_account_id,
+                        worker_id,
+                    ),
                 )
 
     def fail(
@@ -161,15 +206,20 @@ class PostgresWorkerJobStore:
         envelope: WorkerJobEnvelope,
         error: Exception,
         *,
+        worker_id: str,
         attempts: int,
         final: bool,
     ) -> None:
         result = {
             "job_id": envelope.job_id,
-            "error_type": error.__class__.__name__,
-            "error": str(error),
             "failed_at": _timestamp(),
         }
+        result.update(
+            worker_job_failure_details(
+                error,
+                retry_scheduled=not final,
+            )
+        )
         status = "failed" if final else "queued"
         with self._connect() as connection:
             with connection.cursor() as cursor:
@@ -178,12 +228,15 @@ class PostgresWorkerJobStore:
                     update worker_jobs
                     set status = %s,
                         result = %s,
-                        attempts = %s,
+                        attempts = greatest(attempts, %s),
                         locked_by = null,
                         locked_at = null,
                         completed_at = case when %s then now() else null end,
                         updated_at = now()
                     where request_key = %s
+                      and platform_account_id = %s
+                      and status not in ('succeeded', 'failed', 'canceled')
+                      and locked_by = %s
                     """,
                     (
                         status,
@@ -191,6 +244,8 @@ class PostgresWorkerJobStore:
                         attempts,
                         final,
                         envelope.idempotency_key,
+                        envelope.platform_account_id,
+                        worker_id,
                     ),
                 )
 
@@ -200,3 +255,12 @@ class PostgresWorkerJobStore:
 
 def _timestamp() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _same_platform_account(
+    stored_platform_account_id: str,
+    envelope: WorkerJobEnvelope,
+) -> bool:
+    return bool(stored_platform_account_id) and bool(
+        envelope.platform_account_id
+    ) and stored_platform_account_id == envelope.platform_account_id
