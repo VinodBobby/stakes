@@ -2,6 +2,7 @@ import unittest
 from datetime import UTC, datetime
 from unittest.mock import patch
 
+from app.audit_events import list_audit_events
 from app.decisions import build_single_stock_decision
 from app.main import app
 from app.order_previews import build_paper_order_preview
@@ -28,6 +29,7 @@ class OrderPreviewTests(unittest.TestCase):
             total_equity=100_000,
             cash_balance=92_000,
             positions=[PortfolioPosition("AAPL", 100, 8_000, 80)],
+            broker_capabilities=["order_submit", "paper_trading"],
             as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
         )
         other_portfolio = build_portfolio_snapshot(
@@ -37,6 +39,7 @@ class OrderPreviewTests(unittest.TestCase):
             total_equity=100_000,
             cash_balance=85_000,
             positions=[PortfolioPosition("AAPL", 150, 15_000, 100)],
+            broker_capabilities=["order_submit", "paper_trading"],
             as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
         )
         decision = build_single_stock_decision(
@@ -81,6 +84,7 @@ class OrderPreviewTests(unittest.TestCase):
             total_equity=100_000,
             cash_balance=85_000,
             positions=[PortfolioPosition("AAPL", 100, 15_000, 100)],
+            broker_capabilities=["order_submit", "paper_trading"],
             as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
         )
         decision = build_single_stock_decision(
@@ -135,6 +139,7 @@ class OrderPreviewTests(unittest.TestCase):
             total_equity=200000,
             cash_balance=190000,
             positions=[PortfolioPosition("AAPL", 20, 10000, 500)],
+            broker_capabilities=["order_submit", "paper_trading"],
             as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
         )
         decision = build_single_stock_decision(
@@ -164,16 +169,27 @@ class OrderPreviewTests(unittest.TestCase):
     def test_endpoint_caps_sample_preview_to_account_risk_limits(
         self,
     ) -> None:
+        platform_account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.post(
-            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies/strat-aapl-cash/order-preview"
+            f"/accounts/{platform_account_id}/strategies/strat-aapl-cash/order-preview"
         )
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertEqual(body["status"], "approved")
         self.assertEqual(body["side"], "buy")
+        self.assertEqual(body["policy_version"], 1)
+        self.assertTrue(body["policy_evaluated_inputs"])
+        self.assertTrue(body["policy_audit_evidence"])
+        self.assertTrue(body["policy_evidence_fingerprint"])
+        preview_audits = list_audit_events(
+            platform_account_id,
+            action="order_preview.created",
+        )
+        self.assertTrue(preview_audits)
+        self.assertTrue(preview_audits[-1].policy_audit_evidence)
         self.assertEqual(body["projected_allocation"]["target_allocation_pct"], 10)
         self.assertFalse(body["submitted"])
 
@@ -202,6 +218,7 @@ class OrderPreviewTests(unittest.TestCase):
             total_equity=200000,
             cash_balance=150000,
             positions=[PortfolioPosition("SPY", 100, 50000, data_status="stale")],
+            broker_capabilities=["order_submit", "paper_trading"],
             as_of=datetime(2026, 5, 13, 15, 30, tzinfo=UTC),
         )
         decision = build_single_stock_decision(

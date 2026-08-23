@@ -2873,6 +2873,13 @@ export const PaperOrderPreviewSchema = z.object({
   projectedAllocation: OrderPreviewAllocationSchema,
   gates: z.array(OrderPreviewGateSchema),
   rejectionReasons: z.array(z.string()),
+  policyVersion: z.number().int().positive().nullable().optional(),
+  policyEvaluatedInputs: z.record(z.unknown()).nullable().optional(),
+  policyAuditEvidence: z
+    .array(z.record(z.unknown()))
+    .nullable()
+    .optional(),
+  policyEvidenceFingerprint: z.string().min(1).nullable().optional(),
   submitted: z.literal(false),
   createdAt: z.string().datetime(),
 });

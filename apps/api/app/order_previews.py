@@ -4,9 +4,16 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import HTTPException
+from stakes_execution_policy import (
+    ExecutionPolicyContext,
+    ExecutionPolicyDecision,
+    evaluate_execution_policy,
+)
 
+from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
 from app.decisions import build_single_stock_decision
+from app.identity import get_platform_account
 from app.kill_switch import kill_switch_reason_codes
 from app.portfolio import get_current_portfolio, list_portfolio_snapshots
 from app.risk import evaluate_strategy_limits, live_strategy_drawdown_pct
@@ -31,6 +38,77 @@ MIN_PREVIEW_CONFIDENCE_SCORE = 40
 def _timestamp() -> str:
     return datetime(2026, 5, 13, 15, 30, tzinfo=UTC).isoformat().replace(
         "+00:00", "Z"
+    )
+
+
+def evaluate_order_preview_precondition_policy(
+    platform_account_id: str,
+    *,
+    connected_financial_account_id: str | None,
+    reason_code: str,
+) -> ExecutionPolicyDecision:
+    """Build fail-closed policy evidence when preview setup is rejected."""
+
+    try:
+        account = get_platform_account(platform_account_id)
+    except Exception:
+        account = None
+    try:
+        portfolio = get_current_portfolio(
+            platform_account_id,
+            connected_financial_account_id,
+        )
+    except Exception:
+        portfolio = None
+    return evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="order_preview",
+            platform_account_id=platform_account_id,
+            kill_switch=getattr(account, "kill_switch", None),
+            lifecycle=None,
+            available_capabilities=(
+                tuple(portfolio.broker_capabilities)
+                if portfolio is not None
+                else None
+            ),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status=getattr(portfolio, "freshness_status", None),
+            reconciliation_status=getattr(
+                portfolio,
+                "reconciliation_status",
+                None,
+            ),
+            sync_status=getattr(portfolio, "sync_status", None),
+            permission_granted=True,
+            environment=getattr(portfolio, "provider_environment", None),
+            risk_allowed=False,
+            risk_reason_codes=(reason_code,),
+            require_strategy_lifecycle=True,
+            audit_context={"precondition_reason": reason_code},
+        )
+    )
+
+
+def record_order_preview_policy_audit(
+    *,
+    platform_account_id: str,
+    object_id: str,
+    decision: ExecutionPolicyDecision,
+    reason_codes: list[str],
+    store: AuditEventRepository | None = None,
+) -> None:
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="order_preview.created",
+        object_type="order_preview",
+        object_id=object_id,
+        outcome="blocked",
+        reason_codes=reason_codes,
+        evidence_fingerprint=decision.audit_evidence_fingerprint,
+        policy_version=decision.policy_version,
+        policy_evaluated_inputs=decision.evaluated_inputs,
+        policy_audit_evidence=decision.audit_evidence,
+        store=store,
     )
 
 
@@ -384,12 +462,68 @@ def build_paper_order_preview(
     ):
         account_reason_codes.append("ALPACA_PAPER_ACCOUNT_REQUIRED")
 
+    policy_decision = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="order_preview",
+            platform_account_id=platform_account_id,
+            kill_switch=get_platform_account(platform_account_id).kill_switch,
+            lifecycle=policy.lifecycle if policy is not None else None,
+            available_capabilities=tuple(portfolio.broker_capabilities),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status=portfolio.freshness_status,
+            reconciliation_status=portfolio.reconciliation_status,
+            sync_status=portfolio.sync_status,
+            permission_granted=True,
+            environment=portfolio.provider_environment,
+            risk_allowed=all(
+                reason_code == "RISK_OVERRIDE_ACTIVE"
+                for reason_code in risk_reason_codes
+            ),
+            risk_reason_codes=tuple(risk_reason_codes),
+            require_strategy_lifecycle=policy is not None,
+            freshness_reason_code="PORTFOLIO_STATE_NOT_ELIGIBLE",
+            environment_reason_code="ALPACA_PAPER_ACCOUNT_REQUIRED",
+            audit_context={
+                "strategy_id": strategy.strategy_id,
+                "connected_financial_account_id": connected_financial_account_id,
+            },
+        )
+    )
+
+    decision_reason_codes = (
+        []
+        if decision.order_intent_allowed and decision.risk_check_status == "passed"
+        else ["DECISION_ORDER_INTENT_NOT_ALLOWED", *decision.risk_reason_codes]
+    )
+    for evidence in policy_decision.audit_evidence:
+        if evidence.get("status") != "blocked":
+            continue
+        check = evidence.get("check")
+        codes = [
+            code
+            for code in evidence.get("reason_codes", [])
+            if isinstance(code, str)
+        ]
+        if check == "freshness":
+            # The portfolio gate owns freshness and reconciliation failures.
+            continue
+        elif check in {"kill_switch", "environment", "permission", "capability"}:
+            account_reason_codes.extend(
+                code for code in codes if code not in account_reason_codes
+            )
+        elif check == "risk_limits":
+            risk_reason_codes.extend(
+                code for code in codes if code not in risk_reason_codes
+            )
+        elif check == "lifecycle":
+            decision_reason_codes.extend(
+                code for code in codes if code not in decision_reason_codes
+            )
+
     gates = [
         _gate(
             "decision",
-            []
-            if decision.order_intent_allowed and decision.risk_check_status == "passed"
-            else ["DECISION_ORDER_INTENT_NOT_ALLOWED", *decision.risk_reason_codes],
+            decision_reason_codes,
         ),
         _gate(
             "confidence",
@@ -399,7 +533,19 @@ def build_paper_order_preview(
         ),
         _gate(
             "portfolio",
-            [] if portfolio_is_eligible else ["PORTFOLIO_STATE_NOT_ELIGIBLE"],
+            []
+            if portfolio_is_eligible and policy_decision.failed_check != "freshness"
+            else [
+                "PORTFOLIO_STATE_NOT_ELIGIBLE",
+                *(
+                    code
+                    for evidence in policy_decision.audit_evidence
+                    if evidence.get("check") == "freshness"
+                    and evidence.get("status") == "blocked"
+                    for code in evidence.get("reason_codes", [])
+                    if isinstance(code, str)
+                ),
+            ],
         ),
         _gate(
             "account",
@@ -467,6 +613,12 @@ def build_paper_order_preview(
         ),
         gates=gates,
         rejection_reasons=rejection_reasons,
+        policy_version=policy_decision.policy_version,
+        policy_evaluated_inputs=dict(policy_decision.evaluated_inputs),
+        policy_audit_evidence=[
+            dict(item) for item in policy_decision.audit_evidence
+        ],
+        policy_evidence_fingerprint=policy_decision.audit_evidence_fingerprint,
         submitted=False,
         created_at=_timestamp(),
     )

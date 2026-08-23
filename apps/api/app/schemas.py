@@ -2237,6 +2237,10 @@ class PaperOrderPreviewResponse(BaseModel):
     projected_allocation: OrderPreviewAllocationResponse
     gates: list[OrderPreviewGateResponse]
     rejection_reasons: list[str]
+    policy_version: int | None = None
+    policy_evaluated_inputs: dict[str, Any] | None = None
+    policy_audit_evidence: list[dict[str, Any]] | None = None
+    policy_evidence_fingerprint: str | None = None
     submitted: Literal[False]
     created_at: str
 
@@ -2315,6 +2319,9 @@ class AuditEventResponse(BaseModel):
     reason_codes: list[str]
     reason: str | None = None
     evidence_fingerprint: str | None = None
+    policy_version: int | None = None
+    policy_evaluated_inputs: dict[str, Any] | None = None
+    policy_audit_evidence: list[dict[str, Any]] | None = None
     test_run_id: str | None = None
     request_metadata: ProviderRequestMetadataResponse | None
     idempotency_key: str

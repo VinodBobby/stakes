@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from threading import RLock, local
@@ -10,6 +10,10 @@ from typing import Protocol
 import psycopg
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
+from stakes_execution_policy import (
+    ExecutionPolicyContext,
+    evaluate_execution_policy,
+)
 
 from app.alpaca import (
     AlpacaPaperTradingGateway,
@@ -18,8 +22,9 @@ from app.alpaca import (
 )
 from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
-from app.kill_switch import require_kill_switch_inactive
+from app.identity import get_platform_account
 from app.order_previews import sample_paper_order_preview
+from app.portfolio import get_current_portfolio
 from app.schemas import (
     PaperOrderActionRequest,
     PaperOrderApprovalRequest,
@@ -85,6 +90,91 @@ class PaperOrderRecoveryRepository(Protocol):
 
 def _timestamp() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _ensure_paper_order_kill_switch(
+    *,
+    platform_account_id: str,
+    object_id: str,
+    audit_store: AuditEventRepository | None,
+    audit_action: str = "paper_order.approved",
+) -> str:
+    kill_switch_error: str | None = None
+    try:
+        kill_switch = get_platform_account(platform_account_id).kill_switch
+    except Exception as error:
+        kill_switch = "unknown"
+        kill_switch_error = str(error)
+    decision = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="manual_order",
+            platform_account_id=platform_account_id,
+            kill_switch=kill_switch,
+            permission_granted=True,
+            environment="paper",
+            risk_allowed=True,
+            require_strategy_lifecycle=False,
+            require_freshness=False,
+            require_execution_mode=False,
+            audit_context={
+                "source": audit_action,
+                "object_id": object_id,
+                **(
+                    {"kill_switch_error": kill_switch_error}
+                    if kill_switch_error is not None
+                    else {}
+                ),
+            },
+        )
+    )
+    if decision.allowed:
+        return kill_switch
+    try:
+        record_audit_event(
+            platform_account_id=platform_account_id,
+            action=audit_action,
+            object_type="paper_order",
+            object_id=object_id,
+            outcome="blocked",
+            reason_codes=list(decision.reason_codes),
+            policy_version=decision.policy_version,
+            policy_evaluated_inputs=decision.evaluated_inputs,
+            policy_audit_evidence=decision.audit_evidence,
+            evidence_fingerprint=decision.audit_evidence_fingerprint,
+            store=audit_store,
+        )
+    except Exception as error:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "AUDIT_PERSISTENCE_FAILED",
+                "policy_reason_code": decision.reason_code,
+                "reason_codes": [
+                    *decision.reason_codes,
+                    "AUDIT_PERSISTENCE_FAILED",
+                ],
+                "policy_version": decision.policy_version,
+                "evaluated_inputs": dict(decision.evaluated_inputs),
+                "audit_evidence": [dict(item) for item in decision.audit_evidence],
+                "audit_evidence_fingerprint": decision.audit_evidence_fingerprint,
+            },
+        ) from error
+    raise HTTPException(
+        status_code=(
+            423
+            if decision.reason_code
+            in {"KILL_SWITCH_ACTIVE", "KILL_SWITCH_STATE_INVALID"}
+            else 409
+        ),
+        detail={
+            "code": decision.reason_code,
+            "reason_codes": list(decision.reason_codes),
+            "policy_version": decision.policy_version,
+            "evaluated_inputs": dict(decision.evaluated_inputs),
+            "audit_evidence": [dict(item) for item in decision.audit_evidence],
+            "audit_evidence_fingerprint": decision.audit_evidence_fingerprint,
+        },
+    )
 
 
 class PaperOrderStore:
@@ -864,9 +954,10 @@ def _submit_paper_order_unlocked(
     audit_store: AuditEventRepository | None = None,
     gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
 ) -> PaperOrderResponse:
-    require_kill_switch_inactive(
-        platform_account_id,
-        blocked_action="paper_order.submit",
+    kill_switch = _ensure_paper_order_kill_switch(
+        platform_account_id=platform_account_id,
+        object_id=request.preview_id,
+        audit_store=audit_store,
     )
     builder = preview_builder or sample_paper_order_preview
     active_store = _active_store(store)
@@ -889,7 +980,7 @@ def _submit_paper_order_unlocked(
             detail={"code": "PREVIEW_STALE_OR_MISMATCHED"},
         )
 
-    ensure_strategy_can_execute(
+    strategy_policy = ensure_strategy_can_execute(
         platform_account_id,
         strategy_id,
         policy_version=preview.strategy_policy_version,
@@ -901,6 +992,81 @@ def _submit_paper_order_unlocked(
             detail={
                 "code": "PREVIEW_NOT_APPROVED",
                 "rejection_reasons": preview.rejection_reasons,
+            },
+        )
+
+    gate_by_name = {gate.gate: gate for gate in preview.gates}
+    risk_gate = gate_by_name.get("risk")
+    portfolio_gate = gate_by_name.get("portfolio")
+    portfolio = get_current_portfolio(
+        platform_account_id,
+        preview.connected_financial_account_id,
+    )
+    policy_decision = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="manual_order",
+            platform_account_id=platform_account_id,
+            kill_switch=kill_switch,
+            lifecycle=strategy_policy.lifecycle,
+            available_capabilities=tuple(portfolio.broker_capabilities),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status=(
+                "fresh"
+                if portfolio_gate and portfolio_gate.status == "passed"
+                else "stale"
+            ),
+            reconciliation_status=(
+                "reconciled"
+                if portfolio_gate and portfolio_gate.status == "passed"
+                else "unreconciled"
+            ),
+            sync_status=(
+                "succeeded"
+                if portfolio_gate and portfolio_gate.status == "passed"
+                else "failed"
+            ),
+            permission_granted=True,
+            environment="paper",
+            risk_allowed=bool(risk_gate and risk_gate.status == "passed"),
+            risk_reason_codes=(
+                tuple(risk_gate.reason_codes) if risk_gate is not None else ()
+            ),
+            audit_context={
+                "strategy_id": strategy_id,
+                "preview_id": preview.preview_id,
+            },
+        )
+    )
+    if not policy_decision.allowed:
+        try:
+            record_audit_event(
+                platform_account_id=platform_account_id,
+                action="paper_order.approved",
+                object_type="paper_order",
+                object_id=preview.preview_id,
+                outcome="blocked",
+                reason_codes=list(policy_decision.reason_codes),
+                policy_version=policy_decision.policy_version,
+                policy_evaluated_inputs=policy_decision.evaluated_inputs,
+                policy_audit_evidence=policy_decision.audit_evidence,
+                evidence_fingerprint=policy_decision.audit_evidence_fingerprint,
+                store=audit_store,
+            )
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": policy_decision.reason_code,
+                "reason_codes": list(policy_decision.reason_codes),
+                "policy_version": policy_decision.policy_version,
+                "evaluated_inputs": dict(policy_decision.evaluated_inputs),
+                "audit_evidence": [
+                    dict(item) for item in policy_decision.audit_evidence
+                ],
+                "audit_evidence_fingerprint": (
+                    policy_decision.audit_evidence_fingerprint
+                ),
             },
         )
 
@@ -944,10 +1110,19 @@ def _submit_paper_order_unlocked(
             "RISK_LIMIT_OVERRIDDEN" if risk_was_overridden else "RISK_CHECK_PASSED",
             *risk_reason_codes,
         ],
+        evidence_fingerprint=policy_decision.audit_evidence_fingerprint,
+        policy_version=policy_decision.policy_version,
+        policy_evaluated_inputs=policy_decision.evaluated_inputs,
+        policy_audit_evidence=policy_decision.audit_evidence,
         occurred_at=approved_at,
         store=audit_store,
     )
 
+    _ensure_paper_order_kill_switch(
+        platform_account_id=platform_account_id,
+        object_id=paper_order_id,
+        audit_store=audit_store,
+    )
     record, metadata = active_gateway.submit_order(
         client_order_id=client_order_id,
         symbol=preview.symbol,
@@ -1060,6 +1235,49 @@ def reconcile_paper_order(
     if order is None or order.platform_account_id != platform_account_id:
         raise HTTPException(status_code=404, detail="PAPER_ORDER_NOT_FOUND")
 
+    reconciliation_policy = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="reconciliation",
+            platform_account_id=platform_account_id,
+            kill_switch=get_platform_account(platform_account_id).kill_switch,
+            permission_granted=True,
+            environment="paper",
+            risk_allowed=True,
+            require_kill_switch_inactive=False,
+            require_freshness=False,
+            audit_context={"paper_order_id": paper_order_id},
+        )
+    )
+    if not reconciliation_policy.allowed:
+        try:
+            record_audit_event(
+                platform_account_id=platform_account_id,
+                action="paper_order.reconciled",
+                object_type="paper_order",
+                object_id=paper_order_id,
+                outcome="blocked",
+                reason_codes=list(reconciliation_policy.reason_codes),
+                policy_version=reconciliation_policy.policy_version,
+                policy_evaluated_inputs=reconciliation_policy.evaluated_inputs,
+                policy_audit_evidence=reconciliation_policy.audit_evidence,
+                evidence_fingerprint=reconciliation_policy.audit_evidence_fingerprint,
+                store=audit_store,
+            )
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": reconciliation_policy.reason_code,
+                "reason_codes": list(reconciliation_policy.reason_codes),
+                "policy_version": reconciliation_policy.policy_version,
+                "evaluated_inputs": dict(reconciliation_policy.evaluated_inputs),
+                "audit_evidence": [
+                    dict(item) for item in reconciliation_policy.audit_evidence
+                ],
+            },
+        )
+
     recovery = active_recovery_store.get_for_paper_order(
         platform_account_id,
         paper_order_id,
@@ -1112,6 +1330,10 @@ def reconcile_paper_order(
             "PAPER_ORDER_RECONCILED",
             f"PAPER_ORDER_STATUS_{updated.status.upper()}",
         ],
+        evidence_fingerprint=reconciliation_policy.audit_evidence_fingerprint,
+        policy_version=reconciliation_policy.policy_version,
+        policy_evaluated_inputs=reconciliation_policy.evaluated_inputs,
+        policy_audit_evidence=reconciliation_policy.audit_evidence,
         occurred_at=updated.reconciled_at,
         store=audit_store,
     )
@@ -1612,6 +1834,12 @@ def cancel_paper_order_recovery(
             )
             metadata_items = [fetch_metadata]
             if provider_order.status not in {"cancelled", "rejected", "filled"}:
+                _ensure_paper_order_kill_switch(
+                    platform_account_id=platform_account_id,
+                    object_id=recovery.paper_order_id,
+                    audit_store=audit_store,
+                    audit_action="paper_order.recovery_cancelled",
+                )
                 provider_order, cancel_metadata = active_gateway.cancel_order(
                     order.client_order_id,
                     mode="paper",
@@ -1666,7 +1894,18 @@ def cancel_paper_order_recovery(
                 resolved_by=actor_user_id,
                 recovery_store=active_recovery_store,
             )
-        except Exception:
+        except Exception as error:
+            if (
+                isinstance(error, HTTPException)
+                and isinstance(error.detail, Mapping)
+                and error.detail.get("code")
+                in {
+                    "KILL_SWITCH_ACTIVE",
+                    "KILL_SWITCH_STATE_INVALID",
+                    "AUDIT_PERSISTENCE_FAILED",
+                }
+            ):
+                raise
             result = _complete_recovery_action(
                 recovery,
                 action="cancel",

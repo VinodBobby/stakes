@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -228,6 +229,9 @@ def _build_audit_event(
     reason_codes: list[str] | None = None,
     reason: str | None = None,
     evidence_fingerprint: str | None = None,
+    policy_version: int | None = None,
+    policy_evaluated_inputs: Mapping[str, Any] | None = None,
+    policy_audit_evidence: tuple[Mapping[str, Any], ...] | None = None,
     test_run_id: str | None = None,
     request_metadata: ProviderRequestMetadataResponse | None = None,
     occurred_at: str | None = None,
@@ -256,6 +260,17 @@ def _build_audit_event(
         reason_codes=event_reason_codes,
         reason=reason,
         evidence_fingerprint=evidence_fingerprint,
+        policy_version=policy_version,
+        policy_evaluated_inputs=(
+            dict(policy_evaluated_inputs)
+            if policy_evaluated_inputs is not None
+            else None
+        ),
+        policy_audit_evidence=(
+            [dict(item) for item in policy_audit_evidence]
+            if policy_audit_evidence is not None
+            else None
+        ),
         test_run_id=test_run_id,
         request_metadata=request_metadata,
         idempotency_key=f"audit:{stable_suffix}",
@@ -275,6 +290,9 @@ def record_audit_event(
     reason_codes: list[str] | None = None,
     reason: str | None = None,
     evidence_fingerprint: str | None = None,
+    policy_version: int | None = None,
+    policy_evaluated_inputs: Mapping[str, Any] | None = None,
+    policy_audit_evidence: tuple[Mapping[str, Any], ...] | None = None,
     test_run_id: str | None = None,
     request_metadata: ProviderRequestMetadataResponse | None = None,
     occurred_at: str | None = None,
@@ -291,6 +309,9 @@ def record_audit_event(
         reason_codes=reason_codes,
         reason=reason,
         evidence_fingerprint=evidence_fingerprint,
+        policy_version=policy_version,
+        policy_evaluated_inputs=policy_evaluated_inputs,
+        policy_audit_evidence=policy_audit_evidence,
         test_run_id=test_run_id,
         request_metadata=request_metadata,
         occurred_at=occurred_at,

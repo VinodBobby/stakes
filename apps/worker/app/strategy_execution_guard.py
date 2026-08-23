@@ -10,8 +10,14 @@ from typing import Protocol
 
 import psycopg
 from psycopg.types.json import Jsonb
+from stakes_execution_policy import (
+    ExecutionPolicyContext,
+    ExecutionPolicyDecision,
+    evaluate_execution_policy,
+)
 
 from app.jobs import WorkerJobEnvelope
+from app.kill_switch import KillSwitchStateReader, KillSwitchUnavailableError
 
 MAX_STRATEGY_ALLOCATION_PCT = 10.0
 MAX_STRATEGY_DRAWDOWN_PCT = 30.0
@@ -32,6 +38,15 @@ REQUIRED_RELEASE_GATE_CHECK_IDS = frozenset(
 class StrategyExecutionBlockedError(RuntimeError):
     """Raised when a queued execution no longer meets safety controls."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        policy_decision: ExecutionPolicyDecision | None = None,
+    ) -> None:
+        self.policy_decision = policy_decision
+        super().__init__(message)
+
 
 class StrategyExecutionGuard(Protocol):
     def ensure_allowed(self, envelope: WorkerJobEnvelope) -> None: ...
@@ -44,10 +59,41 @@ class _Cursor(Protocol):
 
 
 class PostgresStrategyExecutionGuard:
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self,
+        database_url: str,
+        *,
+        kill_switch_reader: KillSwitchStateReader | None = None,
+    ) -> None:
         self.database_url = database_url
+        self.kill_switch_reader = kill_switch_reader
 
     def ensure_allowed(self, envelope: WorkerJobEnvelope) -> None:
+        try:
+            self._ensure_allowed(envelope)
+        except StrategyExecutionBlockedError as error:
+            if error.policy_decision is not None:
+                raise
+            decision = _context_blocked_policy_decision(
+                envelope,
+                str(error),
+                kill_switch=(
+                    envelope.payload.get("kill_switch")
+                    if isinstance(envelope.payload.get("kill_switch"), str)
+                    else None
+                ),
+                environment=(
+                    envelope.payload.get("environment")
+                    if isinstance(envelope.payload.get("environment"), str)
+                    else None
+                ),
+            )
+            raise StrategyExecutionBlockedError(
+                decision.reason_code,
+                policy_decision=decision,
+            ) from error
+
+    def _ensure_allowed(self, envelope: WorkerJobEnvelope) -> None:
         if envelope.job_name != "paper_execution":
             return
 
@@ -122,14 +168,174 @@ class PostgresStrategyExecutionGuard:
                     strategy_version_id,
                     policy_version,
                 )
-                _ensure_current_risk_limits(
-                    cursor,
-                    envelope.platform_account_id,
-                    strategy_id,
-                    connected_financial_account_id,
-                    policy,
-                    deployment_config,
+                kill_switch_error: str | None = None
+                try:
+                    if self.kill_switch_reader is None:
+                        raise KillSwitchUnavailableError(
+                            "WORKER_KILL_SWITCH_READER_REQUIRED"
+                        )
+                    kill_switch = self.kill_switch_reader.read_state(
+                        envelope.platform_account_id
+                    )
+                except KillSwitchUnavailableError as error:
+                    kill_switch = "unknown"
+                    kill_switch_error = str(error)
+                risk_failure_code: str | None = None
+                try:
+                    risk_context = _ensure_current_risk_limits(
+                        cursor,
+                        envelope.platform_account_id,
+                        strategy_id,
+                        connected_financial_account_id,
+                        policy,
+                        deployment_config,
+                    )
+                    risk_snapshot = risk_context.get("snapshot")
+                except StrategyExecutionBlockedError as error:
+                    risk_failure_code = str(error)
+                    risk_snapshot = _latest_risk_snapshot(
+                        cursor,
+                        envelope,
+                        connected_financial_account_id,
+                    )
+                if not isinstance(risk_snapshot, Mapping):
+                    risk_snapshot = {}
+                available_capabilities = _capabilities(
+                    risk_snapshot.get("broker_capabilities")
                 )
+                execution_mode = envelope.payload.get("mode")
+                policy_decision = evaluate_execution_policy(
+                    ExecutionPolicyContext(
+                        action="scheduled_execution",
+                        platform_account_id=envelope.platform_account_id,
+                        kill_switch=kill_switch,
+                        lifecycle=(
+                            policy.get("lifecycle", "approved")
+                            if isinstance(policy, Mapping)
+                            else "approved"
+                        ),
+                        available_capabilities=available_capabilities,
+                        required_capabilities=("order_submit", "paper_trading"),
+                        freshness_status=risk_snapshot.get("freshness_status"),
+                        reconciliation_status=risk_snapshot.get(
+                            "reconciliation_status"
+                        ),
+                        sync_status=risk_snapshot.get("sync_status"),
+                        permission_granted=(deployment_status == "active"),
+                        environment=environment,
+                        execution_mode=(
+                            execution_mode
+                            if isinstance(execution_mode, str)
+                            else None
+                        ),
+                        risk_allowed=risk_failure_code is None,
+                        risk_reason_codes=(
+                            (risk_failure_code,)
+                            if risk_failure_code is not None
+                            else ()
+                        ),
+                        require_execution_mode=True,
+                        freshness_reason_code="PORTFOLIO_RISK_DATA_NOT_ELIGIBLE",
+                        environment_reason_code="PAPER_PROVIDER_ENVIRONMENT_REQUIRED",
+                        audit_context=(
+                            {
+                                **(
+                                    {"kill_switch_error": kill_switch_error}
+                                    if kill_switch_error is not None
+                                    else {}
+                                ),
+                                **(
+                                    {"risk_failure_code": risk_failure_code}
+                                    if risk_failure_code is not None
+                                    else {}
+                                ),
+                            }
+                            or None
+                        ),
+                    )
+                )
+                if not policy_decision.allowed:
+                    raise StrategyExecutionBlockedError(
+                        policy_decision.reason_code,
+                        policy_decision=policy_decision,
+                    )
+
+
+def _context_blocked_policy_decision(
+    envelope: WorkerJobEnvelope,
+    reason_code: str,
+    *,
+    kill_switch: str | None = None,
+    lifecycle: str | None = None,
+    available_capabilities: tuple[str, ...] | None = None,
+    freshness_status: str | None = None,
+    reconciliation_status: str | None = None,
+    sync_status: str | None = None,
+    permission_granted: bool | None = None,
+    environment: str | None = None,
+    execution_mode: str | None = None,
+    risk_allowed: bool | None = None,
+) -> ExecutionPolicyDecision:
+    """Attach shared fail-closed evidence without inventing unavailable inputs."""
+
+    return evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="scheduled_execution",
+            platform_account_id=envelope.platform_account_id,
+            kill_switch=kill_switch,
+            lifecycle=lifecycle,
+            available_capabilities=available_capabilities,
+            required_capabilities=(),
+            freshness_status=freshness_status,
+            reconciliation_status=reconciliation_status,
+            sync_status=sync_status,
+            permission_granted=permission_granted,
+            environment=environment,
+            execution_mode=execution_mode,
+            risk_allowed=risk_allowed,
+            require_kill_switch_inactive=False,
+            require_strategy_lifecycle=False,
+            require_freshness=False,
+            require_execution_mode=False,
+            precondition_reason_codes=(reason_code,),
+            audit_context={
+                "source": "strategy_execution_guard",
+                "context_failure": reason_code,
+            },
+        )
+    )
+
+
+def _capabilities(value: object) -> tuple[str, ...] | None:
+    if not isinstance(value, list | tuple) or any(
+        not isinstance(capability, str) or not capability
+        for capability in value
+    ):
+        return None
+    return tuple(value)
+
+
+def _latest_risk_snapshot(
+    cursor: _Cursor,
+    envelope: WorkerJobEnvelope,
+    connected_financial_account_id: object,
+) -> Mapping[str, object] | None:
+    cursor.execute(
+        """
+        select snapshot_payload
+        from portfolio_snapshots
+        where platform_account_id = %s
+          and connected_financial_account_id = %s
+        order by sync_started_at desc nulls last, as_of desc, id
+        limit 1
+        """,
+        (
+            envelope.platform_account_id,
+            connected_financial_account_id,
+        ),
+    )
+    row = cursor.fetchone()
+    return row[0] if row is not None and isinstance(row[0], Mapping) else None
 
 
 def _load_current_strategy_policy(
@@ -161,7 +367,9 @@ def _load_current_strategy_policy(
         raise StrategyExecutionBlockedError("STRATEGY_LIFECYCLE_NOT_EXECUTABLE")
     if execution_version_id != strategy_version_id:
         raise StrategyExecutionBlockedError("STRATEGY_EXECUTION_VERSION_STALE")
-    return policy
+    if not isinstance(policy, Mapping):
+        raise StrategyExecutionBlockedError("STRATEGY_POLICY_CONTEXT_INVALID")
+    return {**policy, "lifecycle": lifecycle}
 
 
 def _ensure_pilot_enrollment_allowed(
@@ -944,7 +1152,7 @@ def _ensure_current_risk_limits(
     deployment_config: object,
     *,
     risk_policy: Mapping[str, object] | None = None,
-) -> None:
+) -> dict[str, object]:
     if (
         not isinstance(connected_financial_account_id, str)
         or not connected_financial_account_id
@@ -1256,6 +1464,7 @@ def _ensure_current_risk_limits(
         and not global_drawdown_override
     ):
         raise StrategyExecutionBlockedError("RISK_POLICY_LIMIT_EXCEEDED")
+    return {"snapshot": snapshot}
 
 
 def _live_strategy_drawdown_pct(

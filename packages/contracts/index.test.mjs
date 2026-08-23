@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  PaperOrderPreviewSchema,
   PilotEnrollmentSchema,
   ReleaseGateReadinessResponseSchema,
 } from "./src/index.ts";
@@ -79,6 +80,41 @@ test("pilot enrollment validates durable account limits and gate evidence", () =
     lastTransitionIdempotencyKey: "activate-1",
     createdAt: "2026-08-22T20:00:00.000Z",
     updatedAt: "2026-08-22T20:00:00.000Z",
+  });
+
+  assert.equal(result.success, true);
+});
+
+test("paper order previews retain structured policy evidence", () => {
+  const result = PaperOrderPreviewSchema.safeParse({
+    previewId: "preview-1",
+    platformAccountId: "platform-account-id",
+    strategyId: "strategy-id",
+    strategyVersionId: "strategy-version-id",
+    decisionId: "decision-id",
+    confidenceId: "confidence-id",
+    connectedFinancialAccountId: "connected-account-id",
+    symbol: "AAPL",
+    side: "buy",
+    status: "rejected",
+    estimatedNotional: 100,
+    estimatedCashImpact: 100,
+    projectedCashBalance: 900,
+    projectedCashAllocationPct: 90,
+    projectedAllocation: {
+      symbol: "AAPL",
+      currentAllocationPct: 0,
+      projectedAllocationPct: 1,
+      targetAllocationPct: 1,
+    },
+    gates: [],
+    rejectionReasons: ["KILL_SWITCH_ACTIVE"],
+    policyVersion: 1,
+    policyEvaluatedInputs: { kill_switch: "armed" },
+    policyAuditEvidence: [{ check: "kill_switch", status: "blocked" }],
+    policyEvidenceFingerprint: "a".repeat(64),
+    submitted: false,
+    createdAt: "2026-08-22T20:00:00.000Z",
   });
 
   assert.equal(result.success, true);

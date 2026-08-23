@@ -2,12 +2,18 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
+from collections.abc import Mapping
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from math import isclose
 from typing import Literal
 
 from fastapi import HTTPException, status
+from stakes_execution_policy import (
+    ExecutionPolicyContext,
+    ExecutionPolicyDecision,
+    evaluate_execution_policy,
+)
 
 from app.alpaca import (
     AlpacaPaperTradingGateway,
@@ -24,7 +30,6 @@ from app.identity import (
     list_connected_accounts,
     set_platform_account_kill_switch,
 )
-from app.kill_switch import require_kill_switch_inactive
 from app.operations import get_risk_policy
 from app.paper_orders import (
     PaperOrderRecoveryRepository,
@@ -74,6 +79,168 @@ def _manual_client_order_id(platform_account_id: str, idempotency_key: str) -> s
     return f"manual-{platform_account_id[:8]}-{digest}"
 
 
+def _enforce_manual_kill_switch(
+    platform_account_id: str,
+    *,
+    idempotency_key: str,
+) -> None:
+    decision = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="manual_order",
+            platform_account_id=platform_account_id,
+            kill_switch=_manual_kill_switch(platform_account_id),
+            permission_granted=True,
+            environment="paper",
+            risk_allowed=True,
+            require_strategy_lifecycle=False,
+            require_freshness=False,
+            require_execution_mode=False,
+        )
+    )
+    if decision.allowed:
+        return
+    _record_manual_policy_audit(
+        platform_account_id=platform_account_id,
+        object_id=f"manual-action-{idempotency_key}",
+        decision=decision,
+    )
+    raise HTTPException(
+        status_code=(
+            423
+            if decision.reason_code
+            in {"KILL_SWITCH_ACTIVE", "KILL_SWITCH_STATE_INVALID"}
+            else status.HTTP_409_CONFLICT
+        ),
+        detail={
+            "code": decision.reason_code,
+            "reason_codes": list(decision.reason_codes),
+            "policy_version": decision.policy_version,
+            "evaluated_inputs": dict(decision.evaluated_inputs),
+            "audit_evidence": [dict(item) for item in decision.audit_evidence],
+            "audit_evidence_fingerprint": decision.audit_evidence_fingerprint,
+        },
+    )
+
+
+def _manual_kill_switch(platform_account_id: str) -> str | None:
+    try:
+        return get_platform_account(platform_account_id).kill_switch
+    except HTTPException:
+        return "unknown"
+
+
+def _record_manual_policy_audit(
+    *,
+    platform_account_id: str,
+    object_id: str,
+    decision: ExecutionPolicyDecision,
+) -> None:
+    try:
+        record_audit_event(
+            platform_account_id=platform_account_id,
+            action="paper_order.submitted",
+            object_type="paper_order",
+            object_id=object_id,
+            outcome="blocked",
+            reason_codes=list(decision.reason_codes),
+            evidence_fingerprint=decision.audit_evidence_fingerprint,
+            policy_version=decision.policy_version,
+            policy_evaluated_inputs=decision.evaluated_inputs,
+            policy_audit_evidence=decision.audit_evidence,
+        )
+    except Exception as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "AUDIT_PERSISTENCE_FAILED",
+                "policy_reason_code": decision.reason_code,
+                "reason_codes": [
+                    *decision.reason_codes,
+                    "AUDIT_PERSISTENCE_FAILED",
+                ],
+                "policy_version": decision.policy_version,
+                "evaluated_inputs": dict(decision.evaluated_inputs),
+                "audit_evidence": [
+                    dict(item) for item in decision.audit_evidence
+                ],
+                "audit_evidence_fingerprint": decision.audit_evidence_fingerprint,
+            },
+        ) from error
+
+
+def _raise_manual_policy_block(
+    platform_account_id: str,
+    *,
+    idempotency_key: str,
+    legacy_code: str,
+    policy_reason_code: str = "EXECUTION_POLICY_PRECONDITION_BLOCKED",
+    status_code: int,
+    environment: str | None,
+    available_capabilities: tuple[str, ...] | None = None,
+    permission_granted: bool | None = None,
+    message: str | None = None,
+    audit_context: Mapping[str, object] | None = None,
+) -> None:
+    decision = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="manual_order",
+            platform_account_id=platform_account_id,
+            kill_switch=_manual_kill_switch(platform_account_id),
+            available_capabilities=available_capabilities,
+            required_capabilities=(
+                ("order_submit", "paper_trading")
+                if available_capabilities is not None
+                else ()
+            ),
+            permission_granted=permission_granted,
+            environment=environment,
+            risk_allowed=True,
+            require_freshness=False,
+            require_strategy_lifecycle=False,
+            require_execution_mode=False,
+            precondition_reason_codes=(policy_reason_code,),
+            audit_context={
+                "source": "manual_order",
+                "legacy_code": legacy_code,
+                "legacy_reason_codes": [legacy_code],
+                **(dict(audit_context) if audit_context else {}),
+            },
+        )
+    )
+    try:
+        _record_manual_policy_audit(
+            platform_account_id=platform_account_id,
+            object_id=f"manual-action-{idempotency_key}",
+            decision=decision,
+        )
+    except HTTPException as error:
+        if isinstance(error.detail, dict):
+            error.detail.setdefault("legacy_code", legacy_code)
+            error.detail.setdefault("legacy_reason_codes", [legacy_code])
+        raise
+    detail: dict[str, object] = {
+        "code": decision.reason_code,
+        "reason_codes": list(decision.reason_codes),
+        "legacy_code": legacy_code,
+        "legacy_reason_codes": [legacy_code],
+        "policy_version": decision.policy_version,
+        "evaluated_inputs": dict(decision.evaluated_inputs),
+        "audit_evidence": [dict(item) for item in decision.audit_evidence],
+        "audit_evidence_fingerprint": decision.audit_evidence_fingerprint,
+    }
+    if message is not None:
+        detail["message"] = message
+    raise HTTPException(
+        status_code=(
+            status.HTTP_423_LOCKED
+            if decision.reason_code
+            in {"KILL_SWITCH_ACTIVE", "KILL_SWITCH_STATE_INVALID"}
+            else status_code
+        ),
+        detail=detail,
+    )
+
+
 def _gates() -> list[OrderPreviewGateResponse]:
     return [
         OrderPreviewGateResponse(
@@ -100,6 +267,8 @@ def _gates() -> list[OrderPreviewGateResponse]:
 def _paper_connected_account(
     platform_account_id: str,
     connected_financial_account_id: str,
+    *,
+    idempotency_key: str | None = None,
 ) -> object:
     connected_account = next(
         (
@@ -110,6 +279,18 @@ def _paper_connected_account(
         None,
     )
     if connected_account is None:
+        if idempotency_key is not None:
+            _raise_manual_policy_block(
+                platform_account_id,
+                idempotency_key=idempotency_key,
+                legacy_code="CONNECTED_ACCOUNT_NOT_FOUND",
+                status_code=status.HTTP_404_NOT_FOUND,
+                environment="paper",
+                permission_granted=False,
+                audit_context={
+                    "connected_financial_account_id": connected_financial_account_id,
+                },
+            )
         raise HTTPException(status_code=404, detail="CONNECTED_ACCOUNT_NOT_FOUND")
     if (
         connected_account.platform_account_id != platform_account_id
@@ -119,6 +300,19 @@ def _paper_connected_account(
             set(connected_account.capabilities)
         )
     ):
+        if idempotency_key is not None:
+            _raise_manual_policy_block(
+                platform_account_id,
+                idempotency_key=idempotency_key,
+                legacy_code="PAPER_CONNECTED_ACCOUNT_REQUIRED",
+                status_code=status.HTTP_409_CONFLICT,
+                environment="paper",
+                available_capabilities=tuple(connected_account.capabilities),
+                permission_granted=False,
+                audit_context={
+                    "connected_financial_account_id": connected_financial_account_id,
+                },
+            )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
@@ -311,6 +505,21 @@ def _reconciliation_for_account(
     recoveries = list_paper_order_recoveries(platform_account_id)
     reconciliation_orders: list[ExecutionReconciliationOrderResponse] = []
     reason_codes: list[str] = []
+    reconciliation_policy = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="reconciliation",
+            platform_account_id=platform_account_id,
+            kill_switch=get_platform_account(platform_account_id).kill_switch,
+            permission_granted=True,
+            environment="paper",
+            risk_allowed=True,
+            require_kill_switch_inactive=False,
+            require_freshness=False,
+            audit_context={"order_count": len(orders)},
+        )
+    )
+    if not reconciliation_policy.allowed:
+        reason_codes.extend(reconciliation_policy.reason_codes)
     if any(recovery.status == "open" for recovery in recoveries):
         reason_codes.append("PAPER_ORDER_RECOVERY_UNRESOLVED")
     snapshots = {}
@@ -594,27 +803,47 @@ def _validate_manual_risk(
     connected_financial_account_id: str,
     store: PaperOrderRepository,
     exclude_paper_order_id: str | None = None,
-) -> str:
-    _paper_connected_account(platform_account_id, connected_financial_account_id)
+) -> tuple[str, ExecutionPolicyDecision]:
+    try:
+        connected_account = _paper_connected_account(
+            platform_account_id,
+            connected_financial_account_id,
+        )
+    except HTTPException as error:
+        legacy_code = (
+            error.detail
+            if isinstance(error.detail, str)
+            else (
+                error.detail.get("code")
+                if isinstance(error.detail, Mapping)
+                else None
+            )
+        )
+        _raise_manual_policy_block(
+            platform_account_id,
+            idempotency_key=request.idempotency_key,
+            legacy_code=(
+                legacy_code
+                if isinstance(legacy_code, str)
+                else "PAPER_CONNECTED_ACCOUNT_REQUIRED"
+            ),
+            status_code=error.status_code,
+            environment="paper",
+            permission_granted=False,
+            audit_context={
+                "connected_financial_account_id": connected_financial_account_id,
+            },
+        )
     snapshot = get_current_portfolio(
         platform_account_id,
         connected_financial_account_id,
     )
     policy = get_risk_policy(platform_account_id)
-    if (
+    freshness_blocked = (
         snapshot.freshness_status != "fresh"
         or snapshot.reconciliation_status != "reconciled"
         or snapshot.sync_status != "succeeded"
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "PORTFOLIO_NOT_READY_FOR_MANUAL_ACTION",
-                "reason_codes": [
-                    "PORTFOLIO_STALE_OR_UNRECONCILED"
-                ],
-            },
-        )
+    )
     account_safety_warnings = [
         warning
         for warning in snapshot.warnings
@@ -625,15 +854,6 @@ def _validate_manual_risk(
             "ALPACA_ACCOUNT_BLOCKED",
         }
     ]
-    if account_safety_warnings:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "PAPER_ACCOUNT_NOT_READY_FOR_MANUAL_ACTION",
-                "reason_codes": account_safety_warnings,
-            },
-        )
-
     symbol = normalize_alpaca_symbol(request.symbol)
     validate_tradable_alpaca_asset(symbol)
     position_value = next(
@@ -664,14 +884,19 @@ def _validate_manual_risk(
         order.notional for order in symbol_pending_orders if order.side == "buy"
     )
     available_position = max(0, position_value - pending_sell_notional_for_symbol)
+    risk_reason_codes: list[str] = []
+    legacy_failure_code: str | None = None
+    legacy_reason_codes: list[str] | None = None
+    if freshness_blocked:
+        legacy_failure_code = "PORTFOLIO_NOT_READY_FOR_MANUAL_ACTION"
+        legacy_reason_codes = ["PORTFOLIO_STALE_OR_UNRECONCILED"]
+    elif account_safety_warnings:
+        legacy_failure_code = "PAPER_ACCOUNT_NOT_READY_FOR_MANUAL_ACTION"
+        legacy_reason_codes = account_safety_warnings
     if request.side == "sell" and request.notional > available_position:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "MANUAL_SELL_EXCEEDS_POSITION",
-                "reason_codes": ["NO_SHORTING", "POSITION_VALUE_INSUFFICIENT"],
-            },
-        )
+        legacy_failure_code = "MANUAL_SELL_EXCEEDS_POSITION"
+        legacy_reason_codes = ["NO_SHORTING", "POSITION_VALUE_INSUFFICIENT"]
+        risk_reason_codes.extend(legacy_reason_codes)
     if request.side == "buy":
         available_cash = snapshot.cash_balance - pending_buy_notional - (
             snapshot.total_equity * policy.cash_buffer_pct / 100
@@ -684,22 +909,67 @@ def _validate_manual_risk(
         )
         max_position = snapshot.total_equity * policy.max_single_position_pct / 100
         if request.notional > available_cash:
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "code": "MANUAL_BUY_EXCEEDS_CASH_BUFFER",
-                    "reason_codes": ["CASH_BUFFER_LIMIT"],
-                },
-            )
+            legacy_failure_code = "MANUAL_BUY_EXCEEDS_CASH_BUFFER"
+            legacy_reason_codes = ["CASH_BUFFER_LIMIT"]
+            risk_reason_codes.extend(legacy_reason_codes)
         if projected_position > max_position:
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "code": "MANUAL_BUY_EXCEEDS_POSITION_LIMIT",
-                    "reason_codes": ["MAX_SINGLE_POSITION_LIMIT"],
-                },
-            )
-    return symbol
+            legacy_failure_code = "MANUAL_BUY_EXCEEDS_POSITION_LIMIT"
+            legacy_reason_codes = ["MAX_SINGLE_POSITION_LIMIT"]
+            risk_reason_codes.extend(legacy_reason_codes)
+    policy_decision = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="manual_order",
+            platform_account_id=platform_account_id,
+            kill_switch=get_platform_account(platform_account_id).kill_switch,
+            available_capabilities=tuple(connected_account.capabilities),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status=snapshot.freshness_status,
+            reconciliation_status=snapshot.reconciliation_status,
+            sync_status=snapshot.sync_status,
+            permission_granted=not account_safety_warnings,
+            environment="paper",
+            risk_allowed=not risk_reason_codes,
+            risk_reason_codes=tuple(risk_reason_codes),
+            audit_context={
+                "connected_financial_account_id": connected_financial_account_id,
+                "symbol": symbol,
+                "side": request.side,
+            },
+        )
+    )
+    if not policy_decision.allowed:
+        _record_manual_policy_audit(
+            platform_account_id=platform_account_id,
+            object_id=f"manual-action-{request.idempotency_key}",
+            decision=policy_decision,
+        )
+        raise HTTPException(
+            status_code=(
+                422
+                if legacy_failure_code
+                in {
+                    "MANUAL_SELL_EXCEEDS_POSITION",
+                    "MANUAL_BUY_EXCEEDS_CASH_BUFFER",
+                    "MANUAL_BUY_EXCEEDS_POSITION_LIMIT",
+                }
+                else status.HTTP_409_CONFLICT
+            ),
+            detail={
+                "code": policy_decision.reason_code,
+                "reason_codes": list(policy_decision.reason_codes),
+                "legacy_code": legacy_failure_code,
+                "legacy_reason_codes": legacy_reason_codes or [],
+                "policy_version": policy_decision.policy_version,
+                "evaluated_inputs": dict(policy_decision.evaluated_inputs),
+                "audit_evidence": [
+                    dict(item) for item in policy_decision.audit_evidence
+                ],
+                "audit_evidence_fingerprint": (
+                    policy_decision.audit_evidence_fingerprint
+                ),
+            },
+        )
+    return symbol, policy_decision
 
 
 def create_manual_paper_order(
@@ -712,19 +982,21 @@ def create_manual_paper_order(
     gateway: PaperOrdersGateway | None = None,
 ) -> PaperOrderResponse:
     if request.environment == "live":
-        raise HTTPException(
+        _raise_manual_policy_block(
+            platform_account_id,
+            idempotency_key=request.idempotency_key,
+            legacy_code="LIVE_EXECUTION_DISABLED",
             status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "LIVE_EXECUTION_DISABLED",
-                "message": "Live execution is disabled. Submit a paper action instead.",
-            },
+            environment="live",
+            permission_granted=True,
+            message="Live execution is disabled. Submit a paper action instead.",
         )
     active_store = store or default_paper_order_store()
     active_recovery_store = recovery_store or default_paper_order_recovery_store()
     with _account_lock(active_store, platform_account_id):
-        require_kill_switch_inactive(
+        _enforce_manual_kill_switch(
             platform_account_id,
-            blocked_action="manual_paper_order.submit",
+            idempotency_key=request.idempotency_key,
         )
         client_order_id = _manual_client_order_id(
             platform_account_id,
@@ -737,13 +1009,17 @@ def create_manual_paper_order(
         if existing is not None:
             return existing
 
-        symbol = _validate_manual_risk(
+        symbol, policy_decision = _validate_manual_risk(
             request,
             platform_account_id,
             connected_financial_account_id=request.connected_financial_account_id,
             store=active_store,
         )
         active_gateway = gateway or default_alpaca_paper_orders_gateway()
+        _enforce_manual_kill_switch(
+            platform_account_id,
+            idempotency_key=request.idempotency_key,
+        )
         record, metadata = active_gateway.submit_order(
             client_order_id=client_order_id,
             symbol=symbol,
@@ -798,6 +1074,10 @@ def create_manual_paper_order(
                 object_id=order.paper_order_id,
                 reason_codes=["MANUAL_OVERRIDE_CONFIRMED", "PAPER_MODE"],
                 reason=request.reason,
+                evidence_fingerprint=policy_decision.audit_evidence_fingerprint,
+                policy_version=policy_decision.policy_version,
+                policy_evaluated_inputs=policy_decision.evaluated_inputs,
+                policy_audit_evidence=policy_decision.audit_evidence,
                 occurred_at=submitted_at,
             )
         except Exception:
@@ -870,6 +1150,7 @@ def cancel_paper_order(
         _paper_connected_account(
             platform_account_id,
             order.connected_financial_account_id,
+            idempotency_key=request.idempotency_key,
         )
         existing = _action_result(
             order,
@@ -906,6 +1187,10 @@ def cancel_paper_order(
         )
         metadata_items = [metadata]
         if record.status != "cancelled":
+            _enforce_manual_kill_switch(
+                platform_account_id,
+                idempotency_key=request.idempotency_key,
+            )
             record, cancel_metadata = active_gateway.cancel_order(
                 order.client_order_id,
                 mode="paper",
@@ -1006,6 +1291,7 @@ def replace_paper_order(
         _paper_connected_account(
             platform_account_id,
             order.connected_financial_account_id,
+            idempotency_key=request.idempotency_key,
         )
         existing = _action_result(
             order,
@@ -1030,9 +1316,9 @@ def replace_paper_order(
                         "status": order.status,
                     },
                 )
-            require_kill_switch_inactive(
+            _enforce_manual_kill_switch(
                 platform_account_id,
-                blocked_action="paper_order.replace",
+                idempotency_key=request.idempotency_key,
             )
             manual_request = ManualPaperOrderRequest(
                 connected_financial_account_id=order.connected_financial_account_id,
@@ -1043,7 +1329,7 @@ def replace_paper_order(
                 confirmed=True,
                 idempotency_key=request.idempotency_key,
             )
-            symbol = _validate_manual_risk(
+            symbol, _ = _validate_manual_risk(
                 manual_request,
                 platform_account_id,
                 connected_financial_account_id=order.connected_financial_account_id,
@@ -1111,9 +1397,9 @@ def replace_paper_order(
                 raise
         replacement_submission_metadata = None
         if replacement_record is None:
-            require_kill_switch_inactive(
+            _enforce_manual_kill_switch(
                 platform_account_id,
-                blocked_action="paper_order.replace",
+                idempotency_key=action_record.idempotency_key,
             )
             manual_request = ManualPaperOrderRequest(
                 connected_financial_account_id=order.connected_financial_account_id,
@@ -1124,7 +1410,7 @@ def replace_paper_order(
                 confirmed=True,
                 idempotency_key=action_record.idempotency_key,
             )
-            _validate_manual_risk(
+            _, _ = _validate_manual_risk(
                 manual_request,
                 platform_account_id,
                 connected_financial_account_id=order.connected_financial_account_id,
@@ -1132,11 +1418,19 @@ def replace_paper_order(
                 exclude_paper_order_id=order.paper_order_id,
             )
             if source_record.status != "cancelled":
+                _enforce_manual_kill_switch(
+                    platform_account_id,
+                    idempotency_key=action_record.idempotency_key,
+                )
                 source_record, cancel_metadata = active_gateway.cancel_order(
                     order.client_order_id,
                     mode="paper",
                 )
                 metadata_items.append(cancel_metadata)
+            _enforce_manual_kill_switch(
+                platform_account_id,
+                idempotency_key=action_record.idempotency_key,
+            )
             record, submit_metadata = active_gateway.submit_order(
                 client_order_id=replacement_client_order_id,
                 symbol=action_record.symbol,

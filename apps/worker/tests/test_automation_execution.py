@@ -1,16 +1,22 @@
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 from app.automation.cycles import MemoryAutomationCycleStore
 from app.automation.execution import (
+    PostgresPaperExecutionEngine,
+    _context_blocked_policy_decision,
     _coordinated_result_status,
     _ensure_kill_switch_inactive,
     _order_digest,
+    _upsert_paper_order,
     _upsert_paper_order_set,
     evaluate_paper_cycle,
 )
-from app.jobs import WorkerJobEnvelope
+from app.jobs import WorkerJobEnvelope, worker_job_failure_details
 from app.kill_switch import KillSwitchActiveError
+from app.strategy_execution_guard import StrategyExecutionBlockedError
+from stakes_execution_policy import ExecutionPolicyContext, evaluate_execution_policy
 
 
 def _envelope() -> WorkerJobEnvelope:
@@ -28,23 +34,70 @@ def _envelope() -> WorkerJobEnvelope:
 
 class AutomationExecutionTests(unittest.TestCase):
     def test_worker_kill_switch_check_uses_account_lock_and_fails_closed(self) -> None:
-        class Cursor:
-            def __init__(self) -> None:
-                self.queries: list[str] = []
-
-            def execute(self, query: str, _params: object) -> None:
-                self.queries.append(query)
-
-            def fetchone(self) -> tuple[str]:
-                return ("armed",)
-
-        cursor = Cursor()
-
         with self.assertRaisesRegex(KillSwitchActiveError, "KILL_SWITCH_ACTIVE"):
-            _ensure_kill_switch_inactive(cursor, "account-1")
+            _ensure_kill_switch_inactive("armed", "account-1")
 
-        self.assertIn("pg_advisory_xact_lock", cursor.queries[0])
-        self.assertIn("for update", cursor.queries[1].lower())
+    def test_worker_rechecks_kill_switch_before_paper_order_insert(self) -> None:
+        class ArmingKillSwitchReader:
+            def __init__(self) -> None:
+                self.armed = False
+
+            def read_state(self, _platform_account_id: str) -> str:
+                return "armed" if self.armed else "inactive"
+
+        reader = ArmingKillSwitchReader()
+
+        class LockArmingCursor(_CoordinatedCursor):
+            def execute(self, query: str, params: object = None) -> None:
+                if "pg_advisory_xact_lock" in query:
+                    reader.armed = True
+                super().execute(query, params)
+
+        envelope = _envelope()
+        envelope.payload["automation_deployment_id"] = "deployment-1"
+        policy_context = ExecutionPolicyContext(
+            action="worker_execution",
+            platform_account_id="account-1",
+            kill_switch="inactive",
+            lifecycle="active",
+            available_capabilities=("order_submit", "paper_trading"),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status="fresh",
+            reconciliation_status="reconciled",
+            sync_status="succeeded",
+            permission_granted=True,
+            environment="paper",
+            execution_mode="automatic",
+            risk_allowed=True,
+        )
+        self.assertTrue(evaluate_execution_policy(policy_context).allowed)
+
+        cursor = LockArmingCursor()
+        with self.assertRaisesRegex(
+            StrategyExecutionBlockedError,
+            "KILL_SWITCH_ACTIVE",
+        ):
+            _upsert_paper_order(
+                cursor,
+                envelope,
+                account_id="account-1",
+                strategy_version_id="strategy-v1",
+                evaluation={"action": {"notional": 100, "symbol": "AAPL"}},
+                caps={
+                    "max_notional_per_order": 1_000,
+                    "max_daily_notional": 10_000,
+                    "max_daily_orders": 5,
+                },
+                policy_context=policy_context,
+                kill_switch_reader=reader,
+            )
+
+        self.assertTrue(
+            any("pg_advisory_xact_lock" in query for query in cursor.queries)
+        )
+        self.assertFalse(
+            any("insert into paper_orders" in query for query in cursor.queries)
+        )
 
     def test_late_message_does_not_reopen_terminal_cycle(self) -> None:
         store = MemoryAutomationCycleStore()
@@ -272,6 +325,232 @@ class AutomationExecutionTests(unittest.TestCase):
         self.assertEqual(reason, "MAX_DAILY_NOTIONAL_EXCEEDED")
         submit_order.assert_not_called()
 
+    def test_single_order_caps_are_attached_to_policy_evidence(self) -> None:
+        cursor = _CoordinatedCursor(daily_notional=0, daily_orders=0)
+        envelope = _envelope()
+        envelope.payload.update(
+            {
+                "automation_deployment_id": "deployment-1",
+                "strategy_version_id": "strategy-v1",
+            }
+        )
+        evaluation = {
+            "decision": {"reason_codes": ["TARGET_ALLOCATION_DRIFT"]},
+            "action": {
+                "symbol": "AAPL",
+                "side": "buy",
+                "notional": 2_000,
+            },
+            "result": {"status": "pending"},
+        }
+        policy_context = ExecutionPolicyContext(
+            action="worker_execution",
+            platform_account_id="account-1",
+            kill_switch="inactive",
+            lifecycle="active",
+            available_capabilities=("order_submit", "paper_trading"),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status="fresh",
+            reconciliation_status="reconciled",
+            sync_status="succeeded",
+            permission_granted=True,
+            environment="paper",
+            execution_mode="automatic",
+            risk_allowed=True,
+        )
+
+        order, reason = _upsert_paper_order(
+            cursor,
+            envelope,
+            account_id="account-1",
+            strategy_version_id="strategy-v1",
+            evaluation=evaluation,
+            caps={
+                "max_notional_per_order": 1_000,
+                "max_daily_notional": 10_000,
+                "max_daily_orders": 5,
+            },
+            policy_context=policy_context,
+        )
+
+        self.assertIsNone(order)
+        self.assertEqual(reason, "MAX_NOTIONAL_PER_ORDER_EXCEEDED")
+        policy_evidence = evaluation["decision"]["execution_policy"]
+        self.assertEqual(
+            policy_evidence["reason_code"],
+            "MAX_NOTIONAL_PER_ORDER_EXCEEDED",
+        )
+        self.assertEqual(
+            policy_evidence["evaluated_inputs"]["deployment_caps"][
+                "order_notional"
+            ],
+            2_000.0,
+        )
+
+    def test_coordinated_caps_use_aggregate_notional_before_inserts(self) -> None:
+        cursor = _CoordinatedCursor(daily_notional=9_000, daily_orders=0)
+        envelope = _envelope()
+        policy_context = ExecutionPolicyContext(
+            action="worker_execution",
+            platform_account_id="account-1",
+            kill_switch="inactive",
+            lifecycle="active",
+            available_capabilities=("order_submit", "paper_trading"),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status="fresh",
+            reconciliation_status="reconciled",
+            sync_status="succeeded",
+            permission_granted=True,
+            environment="paper",
+            execution_mode="automatic",
+            risk_allowed=True,
+        )
+        evaluation = {
+            "decision": {"reason_codes": ["TARGET_ALLOCATION_DRIFT"]},
+            "action": {
+                "orders": [
+                    {"symbol": "AAPL", "side": "buy", "notional": 2_000},
+                    {"symbol": "MSFT", "side": "buy", "notional": 2_000},
+                ]
+            },
+        }
+
+        with patch("app.automation.execution._upsert_paper_order") as submit:
+            orders, reason = _upsert_paper_order_set(
+                cursor,
+                envelope,
+                account_id="account-1",
+                strategy_version_id="strategy-v1",
+                evaluation=evaluation,
+                caps={
+                    "max_notional_per_order": 5_000,
+                    "max_daily_notional": 10_000,
+                    "max_daily_orders": 5,
+                },
+                policy_context=policy_context,
+            )
+
+        self.assertIsNone(orders)
+        self.assertEqual(reason, "MAX_DAILY_NOTIONAL_EXCEEDED")
+        submit.assert_not_called()
+        policy_evidence = evaluation["decision"]["execution_policy"]
+        self.assertEqual(
+            policy_evidence["evaluated_inputs"]["deployment_caps"][
+                "batch_notional"
+            ],
+            4_000.0,
+        )
+        self.assertEqual(
+            policy_evidence["audit_evidence"][-1]["projected_daily_notional"],
+            13_000.0,
+        )
+
+    def test_context_policy_preserves_known_kill_switch_state(self) -> None:
+        for kill_switch in ("inactive", "armed", "unknown"):
+            with self.subTest(kill_switch=kill_switch):
+                decision = _context_blocked_policy_decision(
+                    _envelope(),
+                    "PORTFOLIO_RISK_CONTEXT_REQUIRED",
+                    kill_switch=kill_switch,
+                )
+
+                self.assertFalse(decision.allowed)
+                self.assertEqual(
+                    decision.reason_code,
+                    "PORTFOLIO_RISK_CONTEXT_REQUIRED",
+                )
+                self.assertEqual(
+                    decision.evaluated_inputs["kill_switch"],
+                    kill_switch,
+                )
+
+    def test_payload_failures_persist_policy_evidence(self) -> None:
+        engine = PostgresPaperExecutionEngine("postgres://unused")
+        for payload, reason_code in (
+            ({"environment": "paper"}, "AUTOMATION_DEPLOYMENT_ID_REQUIRED"),
+            (
+                {"environment": "paper", "automation_deployment_id": "dep-1"},
+                "STRATEGY_VERSION_ID_REQUIRED",
+            ),
+        ):
+            with self.subTest(reason_code=reason_code):
+                envelope = replace(_envelope(), payload=payload)
+                with self.assertRaises(StrategyExecutionBlockedError) as context:
+                    engine.execute(envelope)
+
+                details = worker_job_failure_details(
+                    context.exception,
+                    retry_scheduled=False,
+                )
+                self.assertEqual(
+                    details["execution_policy"]["reason_code"],
+                    reason_code,
+                )
+                self.assertEqual(
+                    details["execution_policy"]["evaluated_inputs"][
+                        "environment"
+                    ],
+                    "paper",
+                )
+
+    def test_payload_failure_preserves_known_kill_switch_evidence(self) -> None:
+        engine = PostgresPaperExecutionEngine("postgres://unused")
+        envelope = replace(
+            _envelope(),
+            payload={"environment": "paper", "kill_switch": "armed"},
+        )
+
+        with self.assertRaises(StrategyExecutionBlockedError) as context:
+            engine.execute(envelope)
+
+        details = worker_job_failure_details(
+            context.exception,
+            retry_scheduled=False,
+        )
+        self.assertEqual(
+            details["execution_policy"]["evaluated_inputs"]["kill_switch"],
+            "armed",
+        )
+
+    def test_early_engine_blocks_preserve_known_kill_switch_evidence(self) -> None:
+        engine = PostgresPaperExecutionEngine("postgres://unused")
+        for payload, reason_code, kill_switch in (
+            (
+                {"environment": "live", "kill_switch": "armed"},
+                "PAPER_EXECUTION_REQUIRED",
+                "armed",
+            ),
+            (
+                {
+                    "environment": "paper",
+                    "kill_switch": "unknown",
+                    "automation_deployment_id": "deployment-1",
+                    "strategy_version_id": "strategy-v1",
+                },
+                "STRATEGY_POLICY_CONTEXT_REQUIRED",
+                "unknown",
+            ),
+        ):
+            with self.subTest(reason_code=reason_code):
+                envelope = replace(_envelope(), payload=payload)
+                with self.assertRaises(StrategyExecutionBlockedError) as context:
+                    engine.execute(envelope)
+
+                details = worker_job_failure_details(
+                    context.exception,
+                    retry_scheduled=False,
+                )
+                self.assertEqual(
+                    details["execution_policy"]["reason_code"],
+                    reason_code,
+                )
+                self.assertEqual(
+                    details["execution_policy"]["evaluated_inputs"][
+                        "kill_switch"
+                    ],
+                    kill_switch,
+                )
+
     def test_coordinated_orders_use_distinct_symbol_scoped_idempotency_keys(
         self,
     ) -> None:
@@ -438,10 +717,12 @@ class _CoordinatedCursor:
         self.existing_order_statuses = existing_order_statuses or {}
         self.last_query = ""
         self.last_params: object = None
+        self.queries: list[str] = []
 
     def execute(self, query: str, params: object = None) -> None:
         self.last_query = query
         self.last_params = params
+        self.queries.append(query)
 
     def fetchone(self) -> tuple[float, int] | tuple[int] | None:
         if "coalesce(sum(notional)" in self.last_query:

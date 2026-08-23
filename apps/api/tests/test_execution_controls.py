@@ -91,7 +91,70 @@ class ExecutionControlsTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()["detail"]["code"], "LIVE_EXECUTION_DISABLED")
+        self.assertEqual(
+            response.json()["detail"]["code"],
+            "EXECUTION_POLICY_PRECONDITION_BLOCKED",
+        )
+        self.assertEqual(
+            response.json()["detail"]["legacy_code"],
+            "LIVE_EXECUTION_DISABLED",
+        )
+
+    def test_live_manual_block_keeps_policy_evidence_when_account_lookup_fails(
+        self,
+    ) -> None:
+        request = _manual_request(
+            idempotency_key="live-account-lookup-fails"
+        ).model_copy(update={"environment": "live"})
+        with (
+            patch(
+                "app.execution_controls.get_platform_account",
+                side_effect=HTTPException(status_code=404, detail="ACCOUNT_NOT_FOUND"),
+            ),
+            patch("app.execution_controls._enforce_manual_kill_switch"),
+            patch("app.execution_controls.record_audit_event") as record_audit,
+            self.assertRaises(HTTPException) as context,
+        ):
+            create_manual_paper_order(
+                ACCOUNT_ID,
+                request,
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                gateway=StaticAlpacaPaperOrdersGateway(),
+            )
+
+        self.assertEqual(context.exception.status_code, 423)
+        detail = context.exception.detail
+        self.assertEqual(detail["code"], "KILL_SWITCH_STATE_INVALID")
+        self.assertEqual(detail["legacy_code"], "LIVE_EXECUTION_DISABLED")
+        self.assertEqual(detail["audit_evidence"][0]["check"], "kill_switch")
+        record_audit.assert_called_once()
+
+    def test_kill_switch_precedes_live_manual_legacy_block(self) -> None:
+        with (
+            patch(
+                "app.execution_controls.get_platform_account",
+                return_value=SimpleNamespace(kill_switch="armed"),
+            ),
+            patch("app.execution_controls.record_audit_event"),
+            self.assertRaises(HTTPException) as context,
+        ):
+            create_manual_paper_order(
+                ACCOUNT_ID,
+                _manual_request(idempotency_key="armed-live").model_copy(
+                    update={"environment": "live"}
+                ),
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                gateway=StaticAlpacaPaperOrdersGateway(),
+            )
+
+        self.assertEqual(context.exception.status_code, 423)
+        self.assertEqual(context.exception.detail["code"], "KILL_SWITCH_ACTIVE")
+        self.assertEqual(
+            context.exception.detail["legacy_code"],
+            "LIVE_EXECUTION_DISABLED",
+        )
 
     def test_manual_order_requires_confirmation_and_records_reason(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
@@ -390,8 +453,83 @@ class ExecutionControlsTests(unittest.TestCase):
         self.assertEqual(context.exception.status_code, 409)
         self.assertEqual(
             context.exception.detail["code"],
+            "EXECUTION_POLICY_PRECONDITION_BLOCKED",
+        )
+        self.assertEqual(
+            context.exception.detail["legacy_code"],
             "PAPER_CONNECTED_ACCOUNT_REQUIRED",
         )
+
+    def test_paper_account_block_keeps_policy_evidence_when_account_lookup_fails(
+        self,
+    ) -> None:
+        live_account = SimpleNamespace(
+            id="cfa-live",
+            platform_account_id=ACCOUNT_ID,
+            provider="Alpaca",
+            kind="live_read_only",
+            capabilities=["account_read", "orders_read"],
+        )
+        with (
+            patch(
+                "app.execution_controls.list_connected_accounts",
+                return_value=[live_account],
+            ),
+            patch(
+                "app.execution_controls.get_platform_account",
+                side_effect=HTTPException(status_code=404, detail="ACCOUNT_NOT_FOUND"),
+            ),
+            patch("app.execution_controls._enforce_manual_kill_switch"),
+            patch("app.execution_controls.record_audit_event") as record_audit,
+            self.assertRaises(HTTPException) as context,
+        ):
+            create_manual_paper_order(
+                ACCOUNT_ID,
+                _manual_request(idempotency_key="paper-account-lookup-fails").model_copy(
+                    update={"connected_financial_account_id": "cfa-live"}
+                ),
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                gateway=StaticAlpacaPaperOrdersGateway(),
+            )
+
+        self.assertEqual(context.exception.status_code, 423)
+        detail = context.exception.detail
+        self.assertEqual(detail["code"], "KILL_SWITCH_STATE_INVALID")
+        self.assertEqual(
+            detail["legacy_code"],
+            "PAPER_CONNECTED_ACCOUNT_REQUIRED",
+        )
+        self.assertEqual(detail["audit_evidence"][0]["check"], "kill_switch")
+        record_audit.assert_called_once()
+
+    def test_manual_order_revalidates_kill_switch_before_gateway(self) -> None:
+        gateway = StaticAlpacaPaperOrdersGateway()
+        account_states = iter(
+            [
+                SimpleNamespace(kill_switch="inactive"),
+                SimpleNamespace(kill_switch="inactive"),
+                SimpleNamespace(kill_switch="armed"),
+            ]
+        )
+        with (
+            patch(
+                "app.execution_controls.get_platform_account",
+                side_effect=lambda _account_id: next(account_states),
+            ),
+            self.assertRaises(HTTPException) as context,
+        ):
+            create_manual_paper_order(
+                ACCOUNT_ID,
+                _manual_request(idempotency_key="armed-before-submit"),
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                gateway=gateway,
+            )
+
+        self.assertEqual(context.exception.status_code, 423)
+        self.assertEqual(context.exception.detail["code"], "KILL_SWITCH_ACTIVE")
+        self.assertEqual(gateway.submitted_orders, {})
 
     def test_emergency_stop_blocks_new_manual_orders_and_is_audited(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
@@ -467,7 +605,71 @@ class ExecutionControlsTests(unittest.TestCase):
         self.assertEqual(context.exception.status_code, 422)
         self.assertEqual(
             context.exception.detail["code"],
-            "MANUAL_BUY_EXCEEDS_POSITION_LIMIT",
+            "MAX_SINGLE_POSITION_LIMIT",
+        )
+
+    def test_manual_policy_block_returns_stable_error_when_audit_fails(self) -> None:
+        with (
+            patch(
+                "app.execution_controls.record_audit_event",
+                side_effect=RuntimeError("audit store unavailable"),
+            ),
+            self.assertRaises(HTTPException) as context,
+        ):
+            create_manual_paper_order(
+                ACCOUNT_ID,
+                _manual_request(symbol="SPY", idempotency_key="audit-down"),
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                gateway=StaticAlpacaPaperOrdersGateway(),
+            )
+
+        self.assertEqual(context.exception.status_code, 503)
+        self.assertEqual(
+            context.exception.detail["code"],
+            "AUDIT_PERSISTENCE_FAILED",
+        )
+        self.assertEqual(
+            context.exception.detail["policy_reason_code"],
+            "MAX_SINGLE_POSITION_LIMIT",
+        )
+        self.assertIn(
+            "MAX_SINGLE_POSITION_LIMIT",
+            context.exception.detail["reason_codes"],
+        )
+
+    def test_kill_switch_block_returns_stable_error_when_audit_fails(self) -> None:
+        with (
+            patch(
+                "app.execution_controls.get_platform_account",
+                return_value=SimpleNamespace(kill_switch="armed"),
+            ),
+            patch(
+                "app.execution_controls.record_audit_event",
+                side_effect=RuntimeError("audit store unavailable"),
+            ),
+            self.assertRaises(HTTPException) as context,
+        ):
+            create_manual_paper_order(
+                ACCOUNT_ID,
+                _manual_request(idempotency_key="audit-kill-switch"),
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                gateway=StaticAlpacaPaperOrdersGateway(),
+            )
+
+        self.assertEqual(context.exception.status_code, 503)
+        self.assertEqual(
+            context.exception.detail["code"],
+            "AUDIT_PERSISTENCE_FAILED",
+        )
+        self.assertEqual(
+            context.exception.detail["policy_reason_code"],
+            "KILL_SWITCH_ACTIVE",
+        )
+        self.assertIn(
+            "KILL_SWITCH_ACTIVE",
+            context.exception.detail["reason_codes"],
         )
 
     def test_manual_order_blocks_provider_account_safety_warning(self) -> None:
@@ -492,10 +694,18 @@ class ExecutionControlsTests(unittest.TestCase):
         self.assertEqual(context.exception.status_code, 409)
         self.assertEqual(
             context.exception.detail["code"],
-            "PAPER_ACCOUNT_NOT_READY_FOR_MANUAL_ACTION",
+            "EXECUTION_PERMISSION_DENIED",
         )
         self.assertEqual(
             context.exception.detail["reason_codes"],
+            ["EXECUTION_PERMISSION_DENIED"],
+        )
+        self.assertEqual(
+            context.exception.detail["legacy_code"],
+            "PAPER_ACCOUNT_NOT_READY_FOR_MANUAL_ACTION",
+        )
+        self.assertEqual(
+            context.exception.detail["legacy_reason_codes"],
             ["ALPACA_TRADING_BLOCKED"],
         )
 

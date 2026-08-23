@@ -30,7 +30,12 @@ from app.jobs import (
     worker_job_failure_details,
     worker_job_retry_payload,
 )
-from app.kill_switch import KillSwitchActiveError, KillSwitchGuard
+from app.kill_switch import (
+    KillSwitchActiveError,
+    KillSwitchGuard,
+    KillSwitchUnavailableError,
+    evaluate_kill_switch_policy,
+)
 from app.strategy_execution_guard import (
     StrategyExecutionBlockedError,
     StrategyExecutionGuard,
@@ -826,7 +831,31 @@ class RedisQueueConsumer:
     def _enforce_kill_switch(self, envelope: WorkerJobEnvelope) -> None:
         if envelope.job_name != "paper_execution" or self.kill_switch_guard is None:
             return
-        self.kill_switch_guard.ensure_not_armed(envelope.platform_account_id)
+        try:
+            kill_switch = self.kill_switch_guard.read_state(
+                envelope.platform_account_id
+            )
+        except KillSwitchUnavailableError as error:
+            decision = evaluate_kill_switch_policy(
+                "unknown",
+                envelope.platform_account_id,
+                audit_context={"kill_switch_error": str(error)},
+            )
+            error.policy_decision = decision
+            raise StrategyExecutionBlockedError(
+                decision.reason_code,
+                policy_decision=decision,
+            ) from error
+        decision = evaluate_kill_switch_policy(
+            kill_switch,
+            envelope.platform_account_id,
+        )
+        if not decision.allowed:
+            raise StrategyExecutionBlockedError(
+                decision.reason_code,
+                policy_decision=decision,
+            )
+        envelope.payload["kill_switch"] = kill_switch
 
     def _enforce_strategy_execution(self, envelope: WorkerJobEnvelope) -> None:
         if envelope.job_name != "paper_execution":

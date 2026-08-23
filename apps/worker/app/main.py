@@ -36,6 +36,15 @@ def main() -> None:
         socket_timeout=_redis_socket_timeout_seconds(),
     )
     disabled_job_names: set[JobName] = set()
+    kill_switch_guard = (
+        SupabaseKillSwitchGuard(
+            supabase_url=settings.supabase_url,
+            service_role_key=settings.supabase_service_role_key,
+            timeout_seconds=settings.supabase_timeout_seconds,
+        )
+        if settings.auth_mode == "supabase"
+        else UnavailableKillSwitchGuard("LOCAL_WORKER_EXECUTION_DISABLED")
+    )
     consumer = RedisQueueConsumer(
         client=client,
         queues=supported_queue_names(),
@@ -44,6 +53,7 @@ def main() -> None:
             logger,
             paper_execution_engine=PostgresPaperExecutionEngine(
                 settings.database_url,
+                kill_switch_reader=kill_switch_guard,
             ),
             disabled_job_names=disabled_job_names,
         ),
@@ -56,17 +66,10 @@ def main() -> None:
         stream_maxlen=settings.worker_stream_maxlen,
         job_store=PostgresWorkerJobStore(settings.database_url),
         automation_cycle_store=PostgresAutomationCycleStore(settings.database_url),
-        kill_switch_guard=(
-            SupabaseKillSwitchGuard(
-                supabase_url=settings.supabase_url,
-                service_role_key=settings.supabase_service_role_key,
-                timeout_seconds=settings.supabase_timeout_seconds,
-            )
-            if settings.auth_mode == "supabase"
-            else UnavailableKillSwitchGuard("LOCAL_WORKER_EXECUTION_DISABLED")
-        ),
+        kill_switch_guard=kill_switch_guard,
         strategy_execution_guard=PostgresStrategyExecutionGuard(
             settings.database_url,
+            kill_switch_reader=kill_switch_guard,
         ),
         disabled_job_names=disabled_job_names,
         logger=logger,

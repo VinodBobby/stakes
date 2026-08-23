@@ -78,7 +78,7 @@ def worker_job_failure_details(
 ) -> dict[str, Any]:
     """Return stable, UI-safe failure metadata for job stores and dead letters."""
 
-    return {
+    details: dict[str, Any] = {
         "error_code": str(
             getattr(error, "error_code", error.__class__.__name__)
         ),
@@ -93,6 +93,10 @@ def worker_job_failure_details(
         "error": str(getattr(error, "public_message", error)),
         "retry_scheduled": retry_scheduled,
     }
+    policy_decision = getattr(error, "policy_decision", None)
+    if policy_decision is not None and hasattr(policy_decision, "as_dict"):
+        details["execution_policy"] = policy_decision.as_dict()
+    return details
 
 
 @dataclass(frozen=True)

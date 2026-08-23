@@ -20,7 +20,11 @@ from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
 from app.decisions import SingleStockDecisionSignal, build_single_stock_decision
 from app.operations import get_risk_policy
-from app.order_previews import build_paper_order_preview
+from app.order_previews import (
+    build_paper_order_preview,
+    evaluate_order_preview_precondition_policy,
+    record_order_preview_policy_audit,
+)
 from app.portfolio import get_current_portfolio
 from app.schemas import (
     CreateTradeCallRequest,
@@ -574,6 +578,36 @@ def get_trade_call(
     return response
 
 
+def _trade_call_preview_reason_code(error: HTTPException) -> str:
+    if isinstance(error.detail, str):
+        return error.detail
+    if isinstance(error.detail, dict):
+        return str(error.detail.get("code", "ORDER_PREVIEW_BLOCKED"))
+    return "ORDER_PREVIEW_BLOCKED"
+
+
+def _record_trade_call_preview_precondition(
+    *,
+    platform_account_id: str,
+    run_id: str,
+    connected_financial_account_id: str | None,
+    reason_code: str,
+    audit_store: AuditEventRepository | None,
+) -> None:
+    decision = evaluate_order_preview_precondition_policy(
+        platform_account_id,
+        connected_financial_account_id=connected_financial_account_id,
+        reason_code=reason_code,
+    )
+    record_order_preview_policy_audit(
+        platform_account_id=platform_account_id,
+        object_id=f"{run_id}:order-preview-blocked",
+        decision=decision,
+        reason_codes=[reason_code, *decision.reason_codes],
+        store=audit_store,
+    )
+
+
 def create_trade_call_paper_preview(
     platform_account_id: str,
     run_id: str,
@@ -582,8 +616,25 @@ def create_trade_call_paper_preview(
     store: TradeCallRepository | None = None,
     audit_store: AuditEventRepository | None = None,
 ) -> PaperOrderPreviewResponse:
-    trade_call = get_trade_call(platform_account_id, run_id, store=store)
+    try:
+        trade_call = get_trade_call(platform_account_id, run_id, store=store)
+    except HTTPException as exc:
+        _record_trade_call_preview_precondition(
+            platform_account_id=platform_account_id,
+            run_id=run_id,
+            connected_financial_account_id=connected_financial_account_id,
+            reason_code=_trade_call_preview_reason_code(exc),
+            audit_store=audit_store,
+        )
+        raise
     if not _paper_preview_allowed(trade_call):
+        _record_trade_call_preview_precondition(
+            platform_account_id=platform_account_id,
+            run_id=run_id,
+            connected_financial_account_id=connected_financial_account_id,
+            reason_code="VERIFIED_ACTIONABLE_CALL_REQUIRED",
+            audit_store=audit_store,
+        )
         raise HTTPException(status_code=422, detail="VERIFIED_ACTIONABLE_CALL_REQUIRED")
 
     try:
@@ -592,38 +643,59 @@ def create_trade_call_paper_preview(
             f"strat-{trade_call.ticker.lower()}-cash",
         )
     except HTTPException as exc:
+        reason_code = _trade_call_preview_reason_code(exc)
+        _record_trade_call_preview_precondition(
+            platform_account_id=platform_account_id,
+            run_id=run_id,
+            connected_financial_account_id=connected_financial_account_id,
+            reason_code=reason_code,
+            audit_store=audit_store,
+        )
         if exc.status_code == 404:
             raise HTTPException(
                 status_code=422,
                 detail="TRADE_CALL_STRATEGY_POLICY_REQUIRED",
             ) from exc
         raise
-    strategy = strategy_for_execution(policy)
-    if strategy.strategy_type != "single_stock_vs_cash":
-        raise HTTPException(status_code=422, detail="SINGLE_STOCK_STRATEGY_REQUIRED")
+    try:
+        strategy = strategy_for_execution(policy)
+        if strategy.strategy_type != "single_stock_vs_cash":
+            raise HTTPException(
+                status_code=422,
+                detail="SINGLE_STOCK_STRATEGY_REQUIRED",
+            )
 
-    portfolio = get_current_portfolio(
-        platform_account_id,
-        connected_financial_account_id,
-    )
-    decision = build_single_stock_decision(
-        platform_account_id=platform_account_id,
-        strategy=strategy,
-        portfolio=portfolio,
-        signal=SingleStockDecisionSignal(
-            price_above_entry_moving_average=trade_call.final_call == "BUY_CALL",
-            price_below_exit_moving_average=trade_call.final_call == "SELL_CALL",
-            risk_checks_passed=True,
-        ),
-    ).model_copy(update={"decision_id": f"dec-{trade_call.run_id}"})
-    preview = build_paper_order_preview(
-        platform_account_id=platform_account_id,
-        connected_financial_account_id=portfolio.connected_financial_account_id,
-        strategy=strategy,
-        decision=decision,
-        portfolio=portfolio,
-        policy=policy,
-    )
+        portfolio = get_current_portfolio(
+            platform_account_id,
+            connected_financial_account_id,
+        )
+        decision = build_single_stock_decision(
+            platform_account_id=platform_account_id,
+            strategy=strategy,
+            portfolio=portfolio,
+            signal=SingleStockDecisionSignal(
+                price_above_entry_moving_average=trade_call.final_call == "BUY_CALL",
+                price_below_exit_moving_average=trade_call.final_call == "SELL_CALL",
+                risk_checks_passed=True,
+            ),
+        ).model_copy(update={"decision_id": f"dec-{trade_call.run_id}"})
+        preview = build_paper_order_preview(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id=portfolio.connected_financial_account_id,
+            strategy=strategy,
+            decision=decision,
+            portfolio=portfolio,
+            policy=policy,
+        )
+    except HTTPException as exc:
+        _record_trade_call_preview_precondition(
+            platform_account_id=platform_account_id,
+            run_id=run_id,
+            connected_financial_account_id=connected_financial_account_id,
+            reason_code=_trade_call_preview_reason_code(exc),
+            audit_store=audit_store,
+        )
+        raise
     _record_trade_call_preview_audit_event(
         trade_call=trade_call,
         preview=preview,
@@ -776,6 +848,14 @@ def _record_trade_call_preview_audit_event(
             f"TRADE_CALL_{trade_call.final_call}",
             *preview.rejection_reasons,
         ],
+        evidence_fingerprint=preview.policy_evidence_fingerprint,
+        policy_version=preview.policy_version,
+        policy_evaluated_inputs=preview.policy_evaluated_inputs,
+        policy_audit_evidence=(
+            tuple(preview.policy_audit_evidence)
+            if preview.policy_audit_evidence is not None
+            else None
+        ),
         occurred_at=preview.created_at,
         store=audit_store,
     )
