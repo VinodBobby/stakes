@@ -17,7 +17,32 @@ _LIVE_SCOPE = {
     "account_ids": ["cfa-live-1"],
     "strategy_ids": ["strat-aapl-cash-v1"],
 }
-_LIVE_CHECKS: list[dict[str, object]] = []
+_LIVE_CHECKS: list[dict[str, object]] = [
+    {
+        "id": check_id,
+        "label": check_id,
+        "owner": "fixture",
+        "required_for": ["pilot", "production"],
+        "decision": "pass",
+        "message": "Fixture check passed.",
+        "evidence": (
+            ["Reconciliation: reconciled ()."]
+            if check_id == "execution_controls"
+            else []
+        ),
+        "reason_codes": [],
+    }
+    for check_id in (
+        "provider_capability",
+        "account_portfolio_truth",
+        "strategy_evidence",
+        "risk_limits",
+        "execution_controls",
+        "monitoring_incident_response",
+        "rollback_kill_switch",
+        "operator_ownership",
+    )
+]
 _LIVE_RELEASE_FINGERPRINT = hashlib.sha256(
     json.dumps(
         {"scope": _LIVE_SCOPE, "checks": _LIVE_CHECKS},
@@ -53,6 +78,8 @@ def _live_enrollment_row() -> tuple[object, ...]:
             "checks": _LIVE_CHECKS,
             "approval": {
                 "status": "approved",
+                "approved_at": datetime.now(UTC).isoformat(),
+                "audit_event_id": "audit-release-1",
                 "evidence_fingerprint": _LIVE_RELEASE_FINGERPRINT,
             },
             "warnings": [],
@@ -513,7 +540,6 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     {"position_size_by_symbol": {"AAPL": 8}},
                 ),
                 _live_enrollment_row(),
-                ("inactive",),
                 (
                     {
                         "kind": "live_executable",
@@ -616,7 +642,6 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     {"position_size_by_symbol": {"AAPL": 8}},
                 ),
                 _live_enrollment_row(),
-                ("inactive",),
                 (
                     {
                         "kind": "live_executable",
@@ -677,7 +702,6 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                     {"position_size_by_symbol": {"AAPL": 8}},
                 ),
                 _live_enrollment_row(),
-                ("inactive",),
                 (
                     {
                         "kind": "live_executable",

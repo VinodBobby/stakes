@@ -15,6 +15,18 @@ from app.jobs import WorkerJobEnvelope
 
 MAX_STRATEGY_ALLOCATION_PCT = 10.0
 MAX_STRATEGY_DRAWDOWN_PCT = 30.0
+REQUIRED_RELEASE_GATE_CHECK_IDS = frozenset(
+    {
+        "provider_capability",
+        "account_portfolio_truth",
+        "strategy_evidence",
+        "risk_limits",
+        "execution_controls",
+        "monitoring_incident_response",
+        "rollback_kill_switch",
+        "operator_ownership",
+    }
+)
 
 
 class StrategyExecutionBlockedError(RuntimeError):
@@ -273,20 +285,8 @@ def _ensure_pilot_enrollment_allowed(
         strategy_version_id,
     )
 
-    cursor.execute(
-        """
-        select kill_switch
-        from platform_accounts
-        where id = %s
-          and platform_account_id = %s
-        limit 1
-        """,
-        (envelope.platform_account_id, envelope.platform_account_id),
-    )
-    platform_row = cursor.fetchone()
-    if platform_row is None or platform_row[0] != "inactive":
-        raise StrategyExecutionBlockedError("KILL_SWITCH_ARMED")
-
+    # RedisQueueConsumer already checks the Supabase-owned kill-switch store.
+    # Keep this Postgres guard focused on application-owned execution state.
     cursor.execute(
         """
         select account_payload,
@@ -486,6 +486,18 @@ def _validate_release_gate_evidence(
     checks = evidence.get("checks")
     if not isinstance(scope, Mapping) or not isinstance(checks, list):
         raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
+    check_ids = [
+        check.get("id")
+        for check in checks
+        if isinstance(check, Mapping)
+    ]
+    if (
+        len(check_ids) != len(checks)
+        or not all(isinstance(check_id, str) for check_id in check_ids)
+        or len(set(check_ids)) != len(check_ids)
+        or set(check_ids) != REQUIRED_RELEASE_GATE_CHECK_IDS
+    ):
+        raise StrategyExecutionBlockedError("PILOT_RELEASE_EVIDENCE_STALE")
     account_ids = scope.get("account_ids")
     strategy_ids = scope.get("strategy_ids")
     if not isinstance(account_ids, list) or not isinstance(strategy_ids, list):
@@ -499,6 +511,15 @@ def _validate_release_gate_evidence(
         for check in checks
     ):
         raise StrategyExecutionBlockedError("PILOT_RELEASE_GATES_BLOCKED")
+    execution_check = next(
+        check for check in checks if check.get("id") == "execution_controls"
+    )
+    execution_evidence = execution_check.get("evidence")
+    if not isinstance(execution_evidence, list) or not any(
+        isinstance(item, str) and item.startswith("Reconciliation: reconciled")
+        for item in execution_evidence
+    ):
+        raise StrategyExecutionBlockedError("PILOT_RECONCILIATION_BLOCKED")
     fingerprint = hashlib.sha256(
         json.dumps(
             {"scope": scope, "checks": checks},
@@ -512,6 +533,8 @@ def _validate_release_gate_evidence(
     if (
         not isinstance(approval, Mapping)
         or approval.get("status") != "approved"
+        or not isinstance(approval.get("approved_at"), str)
+        or not isinstance(approval.get("audit_event_id"), str)
         or approval.get("evidence_fingerprint") != approval_fingerprint
     ):
         raise StrategyExecutionBlockedError("PILOT_APPROVAL_REQUIRED")

@@ -94,6 +94,10 @@ import {
 } from "../lib/tradeDesk";
 import { formatBenchmarkDelta } from "../lib/backtestPresentation";
 import {
+  pilotEnrollmentLoadFailed,
+  pilotEnrollmentLoadSucceeded,
+} from "../lib/pilotEnrollmentState";
+import {
   appendAutomationCyclePage,
   automationCycleHistoryStatus,
 } from "../lib/automationCycleHistory";
@@ -3109,14 +3113,8 @@ export default function Home() {
         .catch(() => null);
       const pilotEnrollmentRequest = stakesApi
         .pilotEnrollments(accountId, token)
-        .then((rows) => ({ rows, error: "" }))
-        .catch((error) => ({
-          rows: [] as PilotEnrollment[],
-          error:
-            error instanceof Error
-              ? error.message
-              : "Pilot enrollment state is unavailable.",
-        }));
+        .then(pilotEnrollmentLoadSucceeded)
+        .catch(pilotEnrollmentLoadFailed);
       const [
         account,
         users,

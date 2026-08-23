@@ -25,6 +25,19 @@ from app.schemas import (
     ReleaseGateReadinessResponse,
 )
 
+REQUIRED_RELEASE_GATE_CHECK_IDS = frozenset(
+    {
+        "provider_capability",
+        "account_portfolio_truth",
+        "strategy_evidence",
+        "risk_limits",
+        "execution_controls",
+        "monitoring_incident_response",
+        "rollback_kill_switch",
+        "operator_ownership",
+    }
+)
+
 
 class PilotEnrollmentRepository(Protocol):
     def get_by_id(
@@ -1074,6 +1087,15 @@ def ensure_pilot_action_allowed(
         or enrollment.approval_fingerprint != current_fingerprint
     ):
         reason_codes.append("PILOT_RELEASE_EVIDENCE_STALE")
+    reason_codes.extend(
+        _persisted_release_gate_reason_codes(
+            enrollment.release_gate_evidence,
+            readiness,
+            expected_fingerprint=current_fingerprint,
+            connected_financial_account_id=connected_financial_account_id,
+            strategy_version_id=strategy_version_id,
+        )
+    )
     if connected_financial_account_id not in readiness.scope.account_ids:
         reason_codes.append("PILOT_ACCOUNT_SCOPE_OUT_OF_RANGE")
     if strategy_version_id not in readiness.scope.strategy_ids:
@@ -1107,6 +1129,62 @@ def ensure_pilot_action_allowed(
             detail=_blocked_detail("PILOT_ACTION_BLOCKED", reason_codes),
         )
     return enrollment
+
+
+def _persisted_release_gate_reason_codes(
+    evidence: ReleaseGateReadinessResponse | None,
+    current_readiness: ReleaseGateReadinessResponse,
+    *,
+    expected_fingerprint: str,
+    connected_financial_account_id: str,
+    strategy_version_id: str,
+) -> list[str]:
+    """Validate the durable evidence envelope against the current gate report."""
+    if evidence is None:
+        return ["PILOT_RELEASE_EVIDENCE_STALE"]
+    if evidence.platform_account_id != current_readiness.platform_account_id:
+        return ["PILOT_RELEASE_EVIDENCE_STALE"]
+    if (
+        evidence.scope != current_readiness.scope
+        or evidence.checks != current_readiness.checks
+    ):
+        return ["PILOT_RELEASE_EVIDENCE_STALE"]
+    if evidence.status != "ready":
+        return ["PILOT_RELEASE_GATES_BLOCKED"]
+
+    check_ids = [check.id for check in evidence.checks]
+    if (
+        len(set(check_ids)) != len(check_ids)
+        or set(check_ids) != REQUIRED_RELEASE_GATE_CHECK_IDS
+    ):
+        return ["PILOT_RELEASE_EVIDENCE_STALE"]
+    if any(check.decision != "pass" for check in evidence.checks):
+        return ["PILOT_RELEASE_GATES_BLOCKED"]
+    execution_check = next(
+        check for check in evidence.checks if check.id == "execution_controls"
+    )
+    if not any(
+        item.startswith("Reconciliation: reconciled")
+        for item in execution_check.evidence
+    ):
+        return ["PILOT_RECONCILIATION_BLOCKED"]
+    if (
+        _readiness_fingerprint(evidence.scope, evidence.checks)
+        != expected_fingerprint
+    ):
+        return ["PILOT_RELEASE_EVIDENCE_STALE"]
+
+    persisted_approval = evidence.approval
+    if (
+        persisted_approval.status != "approved"
+        or not persisted_approval.approved_at
+        or not persisted_approval.audit_event_id
+        or persisted_approval.evidence_fingerprint != expected_fingerprint
+        or connected_financial_account_id not in evidence.scope.account_ids
+        or strategy_version_id not in evidence.scope.strategy_ids
+    ):
+        return ["PILOT_APPROVAL_REQUIRED"]
+    return []
 
 
 def _pilot_limit_exceeded(value: float | None, limit: float) -> bool:

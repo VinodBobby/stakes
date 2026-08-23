@@ -78,7 +78,23 @@ def _portfolio_snapshot(
 def _ready_readiness():
     current = get_release_gate_readiness(ACCOUNT_ID)
     checks = [
-        check.model_copy(update={"decision": "pass", "reason_codes": []})
+        check.model_copy(
+            update={
+                "decision": "pass",
+                "reason_codes": [],
+                **(
+                    {
+                        "evidence": [
+                            "Live execution enabled",
+                            "Selected environment: live.",
+                            "Reconciliation: reconciled ().",
+                        ]
+                    }
+                    if check.id == "execution_controls"
+                    else {}
+                ),
+            }
+        )
         for check in current.checks
     ]
     scope = current.scope.model_copy(
@@ -924,6 +940,65 @@ class PilotEnrollmentTests(unittest.TestCase):
             patch(
                 "app.pilot_enrollment.get_release_gate_readiness",
                 return_value=changed_readiness,
+            ),
+        ):
+            with self.assertRaisesRegex(HTTPException, "PILOT_RELEASE_EVIDENCE_STALE"):
+                ensure_pilot_action_allowed(
+                    ACCOUNT_ID,
+                    connected_financial_account_id="cfa-live-1",
+                    strategy_version_id="strategy-version-1",
+                    store=self.store,
+                )
+
+    def test_pilot_action_gate_blocks_changed_persisted_release_evidence(self) -> None:
+        readiness = _ready_readiness()
+        with patch(
+            "app.pilot_enrollment.get_release_gate_readiness",
+            return_value=readiness,
+        ):
+            enrollment = activate_pilot_enrollment(
+                ACCOUNT_ID,
+                _request(),
+                actor_user_id="usr-admin",
+                store=self.store,
+            )
+
+        changed_checks = enrollment.release_gate_evidence.checks.copy()
+        changed_checks[0] = changed_checks[0].model_copy(
+            update={"evidence": ["tampered persisted evidence"]}
+        )
+        self.store.update(
+            enrollment.model_copy(
+                update={
+                    "release_gate_evidence": (
+                        enrollment.release_gate_evidence.model_copy(
+                            update={"checks": changed_checks}
+                        )
+                    )
+                }
+            )
+        )
+
+        with (
+            patch(
+                "app.pilot_enrollment.get_platform_account",
+                return_value=get_platform_account(ACCOUNT_ID),
+            ),
+            patch(
+                "app.pilot_enrollment.list_connected_accounts",
+                return_value=[_live_connected_account()],
+            ),
+            patch(
+                "app.pilot_enrollment.get_execution_controls",
+                return_value=_live_enabled_execution_controls(),
+            ),
+            patch(
+                "app.pilot_enrollment.default_portfolio_snapshot_store",
+                return_value=_PortfolioSnapshotStore(_portfolio_snapshot()),
+            ),
+            patch(
+                "app.pilot_enrollment.get_release_gate_readiness",
+                return_value=readiness,
             ),
         ):
             with self.assertRaisesRegex(HTTPException, "PILOT_RELEASE_EVIDENCE_STALE"):
