@@ -1489,6 +1489,7 @@ class PortfolioSnapshotResponse(BaseModel):
         default_factory=list
     )
     transaction_evidence_limitations: list[str] = Field(default_factory=list)
+    transaction_evidence_watermark: str | None = None
 
 
 StrategyLifecycleStatus = Literal[

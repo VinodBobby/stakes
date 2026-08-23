@@ -276,6 +276,86 @@ class PortfolioTests(unittest.TestCase):
         self.assertIn("orders_read", account.capabilities)
         self.assertIsNotNone(account.last_successful_refresh_at)
 
+    def test_refresh_reuses_last_successful_activity_watermark_after_failure(
+        self,
+    ) -> None:
+        class ActivityRecoveryGateway(StaticAlpacaPortfolioGateway):
+            def __init__(self) -> None:
+                super().__init__(
+                    accounts={
+                        "cfa-watermark": AlpacaAccountRecord(
+                            account_id="cfa-watermark",
+                            currency="USD",
+                            equity=100,
+                            cash=100,
+                            buying_power=100,
+                            status="ACTIVE",
+                        )
+                    },
+                    positions={"cfa-watermark": []},
+                    orders={"cfa-watermark": []},
+                    activities={"cfa-watermark": []},
+                )
+                self.activity_afters: list[str | None] = []
+                self.fail_activities = False
+
+            def fetch_activities(
+                self,
+                connected_financial_account_id: str,
+                *,
+                after: str | None = None,
+                until: str | None = None,
+                mode: str = "paper",
+            ):
+                self.activity_afters.append(after)
+                if self.fail_activities:
+                    raise RuntimeError("activity provider unavailable")
+                return super().fetch_activities(
+                    connected_financial_account_id,
+                    after=after,
+                    until=until,
+                    mode=mode,
+                )
+
+        store = MemoryPortfolioSnapshotStore()
+        gateway = ActivityRecoveryGateway()
+        first = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-watermark",
+            gateway=gateway,
+            store=store,
+        )
+        gateway.fail_activities = True
+        failed = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-watermark",
+            gateway=gateway,
+            store=store,
+        )
+        gateway.fail_activities = False
+        recovered = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-watermark",
+            gateway=gateway,
+            store=store,
+        )
+
+        self.assertEqual(gateway.activity_afters[0], None)
+        self.assertEqual(
+            gateway.activity_afters[1], first.transaction_evidence_watermark
+        )
+        self.assertEqual(
+            failed.transaction_evidence_watermark,
+            first.transaction_evidence_watermark,
+        )
+        self.assertEqual(
+            gateway.activity_afters[2], first.transaction_evidence_watermark
+        )
+        self.assertNotEqual(
+            recovered.transaction_evidence_watermark,
+            failed.transaction_evidence_watermark,
+        )
+
     def test_refresh_reports_day_and_period_performance(self) -> None:
         store = MemoryPortfolioSnapshotStore()
         first_gateway = StaticAlpacaPortfolioGateway(

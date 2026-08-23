@@ -554,6 +554,7 @@ def build_portfolio_snapshot(
     transaction_evidence: list[ProviderTransactionEvidenceResponse] | None = None,
     transaction_evidence_status: str | None = None,
     transaction_evidence_limitations: list[str] | None = None,
+    transaction_evidence_watermark: str | None = None,
 ) -> PortfolioSnapshotResponse:
     stock_market_value = round(sum(position.market_value for position in positions), 2)
     reconciled_total = round(stock_market_value + cash_balance, 2)
@@ -693,6 +694,7 @@ def build_portfolio_snapshot(
         transaction_evidence_status=resolved_transaction_evidence_status,  # type: ignore[arg-type]
         transaction_evidence=transaction_evidence or [],
         transaction_evidence_limitations=transaction_evidence_limitations or [],
+        transaction_evidence_watermark=transaction_evidence_watermark,
     )
 
 
@@ -972,6 +974,15 @@ def refresh_alpaca_portfolio(
     transaction_evidence: list[ProviderTransactionEvidenceResponse] = []
     transaction_evidence_status = "unavailable"
     transaction_evidence_limitations: list[str] = []
+    transaction_evidence_watermark = (
+        previous.transaction_evidence_watermark
+        if previous is not None
+        else None
+    )
+    activity_after = (
+        transaction_evidence_watermark
+        or (previous.as_of if previous is not None else None)
+    )
     fetch_activities = getattr(adapter, "fetch_activities", None)
     if fetch_activities is None:
         transaction_evidence_limitations.append("ALPACA_ACTIVITIES_NOT_SUPPORTED")
@@ -979,7 +990,7 @@ def refresh_alpaca_portfolio(
         try:
             activities, activities_metadata = fetch_activities(
                 connected_financial_account_id,
-                after=previous.as_of if previous is not None else None,
+                after=activity_after,
                 until=as_of.isoformat().replace("+00:00", "Z"),
             )
             metadata_by_request_id[activities_metadata.request_id] = activities_metadata
@@ -987,7 +998,7 @@ def refresh_alpaca_portfolio(
                 _transaction_evidence_response(
                     activity,
                     connected_financial_account_id=connected_financial_account_id,
-                    period_start=previous.as_of if previous is not None else None,
+                    period_start=activity_after,
                     period_end=as_of.isoformat().replace("+00:00", "Z"),
                 )
                 for activity in activities
@@ -1014,6 +1025,9 @@ def refresh_alpaca_portfolio(
                     activity.data_status != "fresh" for activity in transaction_evidence
                 )
                 else "complete"
+            )
+            transaction_evidence_watermark = as_of.isoformat().replace(
+                "+00:00", "Z"
             )
         except Exception as error:
             transaction_evidence_limitations.append(
@@ -1110,6 +1124,7 @@ def refresh_alpaca_portfolio(
         transaction_evidence=transaction_evidence,
         transaction_evidence_status=transaction_evidence_status,
         transaction_evidence_limitations=transaction_evidence_limitations,
+        transaction_evidence_watermark=transaction_evidence_watermark,
         day_equity=account.last_equity if account is not None else None,
         period_baseline_equity=(
             previous.total_equity if account is not None and previous else None

@@ -184,6 +184,7 @@ export const PortfolioSnapshotSchema = z.object({
     .default("unavailable"),
   transactionEvidence: z.array(ProviderTransactionEvidenceSchema).default([]),
   transactionEvidenceLimitations: z.array(z.string()).default([]),
+  transactionEvidenceWatermark: z.string().datetime().nullable().default(null),
 });
 export type PortfolioSnapshot = z.infer<typeof PortfolioSnapshotSchema>;
 
