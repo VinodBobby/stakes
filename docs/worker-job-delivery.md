@@ -1,24 +1,38 @@
 # Worker job delivery
 
-Stakes uses Redis Streams consumer groups for worker jobs. The API and the
-automation scheduler append an envelope to the stream. A worker reads the
+Stakes uses versioned Redis Streams consumer groups for worker jobs. New API
+and scheduler messages use `stakes:stream:<job-name>` keys. During the cutover,
+the worker also drains the legacy `stakes:<job-name>` lists without creating a
+stream over an existing list key. New retries always go to the versioned
+stream. The API and the automation scheduler append an envelope to the stream.
+A worker reads the
 message into its consumer-group pending list, processes it, and acknowledges
 the message only after success, terminal failure, retry publication, or dead
 letter publication has been accepted.
 
 Delivery is at least once. A worker crash before acknowledgement leaves the
 message pending. After `WORKER_VISIBILITY_TIMEOUT_SECONDS`, another worker can
-claim it with `XAUTOCLAIM` and run the idempotent job again. Redis locks and the
-account-scoped request key reduce concurrent duplicate execution. Handlers must
-remain idempotent. The envelope includes a schema version, account context,
-idempotency key, attempt count, and correlation ID.
+claim it with `XAUTOCLAIM` and run the idempotent job again. Redis lock leases
+are renewed and fenced with a per-delivery token; `WORKER_LOCK_TTL_SECONDS`
+must exceed the visibility timeout. Redis locks and the account-scoped request
+key reduce concurrent duplicate execution. Handlers must remain idempotent.
+The envelope includes a supported schema version, account context,
+idempotency key, explicit attempt count, and correlation ID. Unsupported schema
+versions fail closed.
 
 The scheduler records an `automation_tick_enqueued` event with
-`published=false` before appending the stream message. It marks the event
-published only after Redis accepts the append. A later scheduler scan retries
-unpublished events. If Redis accepts a message but the database update fails,
-the retry may publish a duplicate; the request key and worker idempotency
-fences make that safe.
+`published=false` before appending the stream message. It stores the complete
+job envelope in that event and marks it published only after Redis accepts the
+append. Every scheduler scan replays all unpublished events, even when their
+deployment is no longer due. If Redis accepts a message but the database
+update fails, the retry may publish a duplicate; the request key and worker
+idempotency fences make that safe.
+
+Stream retention is bounded by `WORKER_STREAM_MAXLEN` and
+`STAKES_QUEUE_STREAM_MAXLEN`. Trimming checks the consumer group's oldest
+pending entry first and uses a safe minimum ID, so pending messages are not
+trimmed. A stream with a stuck pending entry can remain above the target until
+that entry is recovered.
 
 ## Recovery
 

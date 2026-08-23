@@ -302,20 +302,50 @@ class PostgresTradeCallStore:
 
 
 class RedisTradeCallQueueProducer:
-    def __init__(self, redis_url: str) -> None:
+    def __init__(self, redis_url: str, *, stream_maxlen: int = 10_000) -> None:
         self.redis_url = redis_url
+        self.stream_maxlen = stream_maxlen
 
     def enqueue(self, queue_name: str, envelope: dict[str, Any]) -> None:
         client = redis.Redis.from_url(self.redis_url, decode_responses=True)
+        stream_name = (
+            queue_name
+            if queue_name.startswith("stakes:stream:")
+            else queue_name.replace("stakes:", "stakes:stream:", 1)
+        )
         client.xadd(
-            queue_name,
+            stream_name,
             {"payload": json.dumps(envelope, sort_keys=True)},
+        )
+        _trim_queue_stream(
+            client,
+            stream_name,
+            maxlen=self.stream_maxlen,
         )
 
 
 _memory_trade_call_store = MemoryTradeCallStore()
 _postgres_trade_call_store: PostgresTradeCallStore | None = None
 _redis_trade_call_queue_producer: RedisTradeCallQueueProducer | None = None
+
+
+def _trim_queue_stream(
+    client: redis.Redis,
+    queue_name: str,
+    *,
+    maxlen: int,
+) -> None:
+    try:
+        pending = client.xpending(queue_name, settings.queue_consumer_group)
+        minimum = pending.get("min") if isinstance(pending, dict) else None
+        if minimum:
+            client.xtrim(queue_name, minid=minimum, approximate=True)
+        else:
+            client.xtrim(queue_name, maxlen=maxlen, approximate=True)
+    except redis.RedisError:
+        # Publication already succeeded. Retention is best-effort and the
+        # worker performs the same pending-safe trim after acknowledgement.
+        return
 
 
 def default_trade_call_store() -> TradeCallRepository:
@@ -335,6 +365,7 @@ def default_trade_call_queue_producer() -> TradeCallQueueProducer:
     if _redis_trade_call_queue_producer is None:
         _redis_trade_call_queue_producer = RedisTradeCallQueueProducer(
             settings.redis_url,
+            stream_maxlen=settings.queue_stream_maxlen,
         )
     return _redis_trade_call_queue_producer
 
@@ -408,6 +439,7 @@ def enqueue_trade_call(
 
     envelope = {
         "schema_version": 1,
+        "attempts": 0,
         "id": job_id,
         "job_id": job_id,
         "job_name": "strategy_validation",

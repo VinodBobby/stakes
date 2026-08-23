@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
@@ -10,6 +11,8 @@ from typing import Protocol
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+
+from app.jobs import stream_queue_name
 
 
 @dataclass(frozen=True)
@@ -47,9 +50,15 @@ class AutomationDeploymentRepository(Protocol):
 
     def tick_was_enqueued(self, event_id: str) -> bool: ...
 
+    def list_unpublished_ticks(self) -> list[AutomationTick]: ...
+
+    def claim_tick_publication(self, tick: AutomationTick, claim_id: str) -> bool: ...
+
+    def release_tick_publication(self, tick: AutomationTick, claim_id: str) -> None: ...
+
     def record_tick_enqueued(self, tick: AutomationTick) -> None: ...
 
-    def record_tick_published(self, tick: AutomationTick) -> None: ...
+    def record_tick_published(self, tick: AutomationTick, claim_id: str) -> bool: ...
 
     def record_tick_enqueue_failed(
         self,
@@ -86,6 +95,16 @@ class RedisPushClient(Protocol):
         approximate: bool = True,
     ) -> str: ...
 
+    def xpending(self, name: str, groupname: str) -> object: ...
+
+    def xtrim(
+        self,
+        name: str,
+        maxlen: int | None = None,
+        approximate: bool = True,
+        minid: str | None = None,
+    ) -> int: ...
+
 
 class MemoryAutomationDeploymentRepository:
     def __init__(
@@ -98,6 +117,7 @@ class MemoryAutomationDeploymentRepository:
         self.skipped_events: list[dict[str, object]] = []
         self.cycles: dict[str, dict[str, object]] = {}
         self.published_event_ids: set[str] = set()
+        self.publication_claims: dict[str, str] = {}
 
     def list_due_deployments(
         self,
@@ -111,6 +131,25 @@ class MemoryAutomationDeploymentRepository:
 
     def tick_was_enqueued(self, event_id: str) -> bool:
         return event_id in self.published_event_ids
+
+    def list_unpublished_ticks(self) -> list[AutomationTick]:
+        return [
+            tick
+            for event_id, tick in self.events.items()
+            if event_id not in self.published_event_ids
+        ]
+
+    def claim_tick_publication(self, tick: AutomationTick, claim_id: str) -> bool:
+        if tick.event_id in self.published_event_ids:
+            return False
+        if tick.event_id in self.publication_claims:
+            return False
+        self.publication_claims[tick.event_id] = claim_id
+        return True
+
+    def release_tick_publication(self, tick: AutomationTick, claim_id: str) -> None:
+        if self.publication_claims.get(tick.event_id) == claim_id:
+            del self.publication_claims[tick.event_id]
 
     def record_tick_enqueued(self, tick: AutomationTick) -> None:
         self.events[tick.event_id] = tick
@@ -127,8 +166,12 @@ class MemoryAutomationDeploymentRepository:
         if existing is None or existing["status"] in {"queued", "skipped", "failed"}:
             self.cycles[tick.cycle_id] = cycle
 
-    def record_tick_published(self, tick: AutomationTick) -> None:
+    def record_tick_published(self, tick: AutomationTick, claim_id: str) -> bool:
+        if self.publication_claims.get(tick.event_id) != claim_id:
+            return False
         self.published_event_ids.add(tick.event_id)
+        del self.publication_claims[tick.event_id]
+        return True
 
     def record_tick_enqueue_failed(
         self,
@@ -276,6 +319,67 @@ class PostgresAutomationDeploymentRepository:
                 )
                 return cursor.fetchone() is not None
 
+    def list_unpublished_ticks(self) -> list[AutomationTick]:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    """
+                    select
+                      id,
+                      platform_account_id,
+                      supabase_user_id,
+                      supabase_profile_id,
+                      automation_deployment_id,
+                      payload
+                    from automation_events
+                    where event_type = 'automation_tick_enqueued'
+                      and coalesce(payload->>'published', 'false') <> 'true'
+                    order by created_at, id
+                    """
+                )
+                rows = cursor.fetchall()
+        return [_tick_from_event_row(row) for row in rows]
+
+    def claim_tick_publication(self, tick: AutomationTick, claim_id: str) -> bool:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update automation_events
+                    set payload = payload || jsonb_build_object(
+                      'publication_claim', %s,
+                      'publication_claimed_at', now()
+                    )
+                    where id = %s
+                      and event_type = 'automation_tick_enqueued'
+                      and coalesce(payload->>'published', 'false') <> 'true'
+                      and (
+                        payload->>'publication_claim' is null
+                        or (
+                          payload->>'publication_claimed_at' is not null
+                          and (payload->>'publication_claimed_at')::timestamptz
+                            < now() - interval '5 minutes'
+                        )
+                      )
+                    """,
+                    (claim_id, tick.event_id),
+                )
+                return cursor.rowcount == 1
+
+    def release_tick_publication(self, tick: AutomationTick, claim_id: str) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update automation_events
+                    set payload = payload - 'publication_claim'
+                      - 'publication_claimed_at'
+                    where id = %s
+                      and payload->>'publication_claim' = %s
+                    """,
+                    (tick.event_id, claim_id),
+                )
+
     def record_tick_enqueued(self, tick: AutomationTick) -> None:
         with self._connect() as connection:
             with connection.cursor() as cursor:
@@ -316,20 +420,24 @@ class PostgresAutomationDeploymentRepository:
                     ),
                 )
 
-    def record_tick_published(self, tick: AutomationTick) -> None:
+    def record_tick_published(self, tick: AutomationTick, claim_id: str) -> bool:
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
                     update automation_events
-                    set payload = payload || jsonb_build_object(
+                    set payload = (payload - 'publication_claim'
+                      - 'publication_claimed_at') || jsonb_build_object(
                       'published', true,
                       'published_at', now()
                     )
                     where id = %s
+                      and payload->>'publication_claim' = %s
+                      and coalesce(payload->>'published', 'false') <> 'true'
                     """,
-                    (tick.event_id,),
+                    (tick.event_id, claim_id),
                 )
+                return cursor.rowcount == 1
 
     def record_tick_enqueue_failed(
         self,
@@ -512,15 +620,19 @@ class AutomationScheduler:
         *,
         repository: AutomationDeploymentRepository,
         queue_client: RedisPushClient,
-        queue_name: str = "stakes:paper_execution",
+        queue_name: str = "stakes:stream:paper_execution",
+        stream_maxlen: int = 10_000,
+        consumer_group: str = "stakes-workers",
     ) -> None:
         self.repository = repository
         self.queue_client = queue_client
         self.queue_name = queue_name
+        self.stream_maxlen = stream_maxlen
+        self.consumer_group = consumer_group
 
     def enqueue_due_ticks(self, now: datetime | None = None) -> int:
         now = now or datetime.now(UTC)
-        enqueued = 0
+        enqueued = self.replay_unpublished_ticks()
         for deployment in self.repository.list_due_deployments(now):
             allowed, reason = self.repository.strategy_execution_allowed(deployment)
             if not allowed:
@@ -539,16 +651,64 @@ class AutomationScheduler:
 
             self.repository.record_tick_enqueued(tick)
             try:
-                self.queue_client.xadd(
-                    tick.queue_name,
-                    {"payload": json.dumps(tick.job_payload, sort_keys=True)},
-                )
-                self.repository.record_tick_published(tick)
+                published = self._publish_tick(tick)
+                if not published:
+                    continue
             except Exception as error:
                 self.repository.record_tick_enqueue_failed(tick, error)
                 continue
             enqueued += 1
         return enqueued
+
+    def replay_unpublished_ticks(self) -> int:
+        replayed = 0
+        for tick in self.repository.list_unpublished_ticks():
+            try:
+                published = self._publish_tick(tick)
+                if not published:
+                    continue
+            except Exception as error:
+                self.repository.record_tick_enqueue_failed(tick, error)
+                continue
+            replayed += 1
+        return replayed
+
+    def _publish_tick(self, tick: AutomationTick) -> bool:
+        claim_id = uuid.uuid4().hex
+        if not self.repository.claim_tick_publication(tick, claim_id):
+            return False
+        queue_name = stream_queue_name(tick.queue_name)
+        try:
+            self.queue_client.xadd(
+                queue_name,
+                {
+                    "event_id": tick.event_id,
+                    "payload": json.dumps(tick.job_payload, sort_keys=True),
+                },
+            )
+            self._trim_stream(queue_name)
+            return self.repository.record_tick_published(tick, claim_id)
+        except Exception:
+            self.repository.release_tick_publication(tick, claim_id)
+            raise
+
+    def _trim_stream(self, queue_name: str) -> None:
+        try:
+            pending = self.queue_client.xpending(queue_name, self.consumer_group)
+            if isinstance(pending, dict) and pending.get("min"):
+                self.queue_client.xtrim(
+                    queue_name,
+                    minid=str(pending["min"]),
+                    approximate=True,
+                )
+            else:
+                self.queue_client.xtrim(
+                    queue_name,
+                    maxlen=self.stream_maxlen,
+                    approximate=True,
+                )
+        except (AttributeError, NotImplementedError):
+            return
 
 
 def build_automation_tick(
@@ -609,6 +769,7 @@ def build_automation_tick(
         payload["strategy_policy_version"] = policy_version
     job_payload = {
         "schema_version": 1,
+        "attempts": 0,
         "job_id": job_id,
         "job_name": "paper_execution",
         "queue_name": queue_name,
@@ -621,10 +782,13 @@ def build_automation_tick(
     }
     event_payload = {
         **payload,
+        "trace_id": trace_id,
+        "correlation_id": trace_id,
         "job_id": job_id,
         "queue_name": queue_name,
         "request_key": request_key,
         "enqueued_at": now.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+        "job_payload": job_payload,
     }
     return AutomationTick(
         cycle_id=cycle_id,
@@ -699,6 +863,62 @@ def _deployment_from_row(row: dict[str, object]) -> AutomationDeploymentRecord:
         schedule=str(row["schedule"]),
         caps=dict(row["caps"] or {}),
         deployment_config=dict(row["deployment_config"] or {}),
+    )
+
+
+def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
+    event_payload = dict(row["payload"] or {})
+    stored_job_payload = event_payload.get("job_payload")
+    if isinstance(stored_job_payload, dict):
+        job_payload = stored_job_payload
+    else:
+        trace_id = str(event_payload.get("trace_id") or row["id"])
+        job_payload = {
+            "schema_version": 1,
+            "attempts": 0,
+            "job_id": event_payload["job_id"],
+            "job_name": "paper_execution",
+            "queue_name": stream_queue_name(str(event_payload["queue_name"])),
+            "platform_account_id": row["platform_account_id"],
+            "requested_by_user_id": row["supabase_user_id"] or "system",
+            "trace_id": trace_id,
+            "correlation_id": str(event_payload.get("correlation_id") or trace_id),
+            "request_key": event_payload["request_key"],
+            "payload": {
+                key: value
+                for key, value in event_payload.items()
+                if key
+                not in {
+                    "job_id",
+                    "queue_name",
+                    "request_key",
+                    "enqueued_at",
+                    "published",
+                    "published_at",
+                    "trace_id",
+                    "correlation_id",
+                    "job_payload",
+                }
+            },
+        }
+    return AutomationTick(
+        cycle_id=str(event_payload["automation_cycle_id"]),
+        event_id=str(row["id"]),
+        queue_name=str(job_payload["queue_name"]),
+        job_payload=job_payload,
+        event_payload=event_payload,
+        platform_account_id=str(row["platform_account_id"]),
+        supabase_user_id=(
+            str(row["supabase_user_id"])
+            if row["supabase_user_id"]
+            else None
+        ),
+        supabase_profile_id=(
+            str(row["supabase_profile_id"])
+            if row["supabase_profile_id"]
+            else None
+        ),
+        automation_deployment_id=str(row["automation_deployment_id"]),
     )
 
 

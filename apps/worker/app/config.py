@@ -28,7 +28,9 @@ class Settings:
         self.worker_idle_sleep_seconds = float(
             os.getenv("WORKER_IDLE_SLEEP_SECONDS", "1")
         )
-        self.worker_lock_ttl_seconds = int(os.getenv("WORKER_LOCK_TTL_SECONDS", "300"))
+        self.worker_lock_ttl_seconds = int(
+            os.getenv("WORKER_LOCK_TTL_SECONDS", "900")
+        )
         self.worker_visibility_timeout_seconds = float(
             os.getenv("WORKER_VISIBILITY_TIMEOUT_SECONDS", "300")
         )
@@ -36,6 +38,15 @@ class Settings:
             "WORKER_CONSUMER_GROUP",
             "stakes-workers",
         )
+        self.worker_stream_maxlen = int(
+            os.getenv("WORKER_STREAM_MAXLEN", "10000")
+        )
+        if self.worker_visibility_timeout_seconds <= 0:
+            raise ValueError("WORKER_VISIBILITY_TIMEOUT_SECONDS must be positive")
+        if self.worker_lock_ttl_seconds <= self.worker_visibility_timeout_seconds:
+            raise ValueError(
+                "WORKER_LOCK_TTL_SECONDS must exceed visibility timeout"
+            )
         self.worker_max_attempts = int(os.getenv("WORKER_MAX_ATTEMPTS", "3"))
         self.worker_automation_scheduler_interval_seconds = float(
             os.getenv("WORKER_AUTOMATION_SCHEDULER_INTERVAL_SECONDS", "30")

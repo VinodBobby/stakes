@@ -47,6 +47,26 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(handled[0].payload, {"symbol": "AAPL"})
         self.assertEqual(client.dead_letters, [])
 
+    def test_legacy_list_is_drained_into_the_stream_cutover(self) -> None:
+        handled: list[str] = []
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps(_job_payload("backtest")))]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:backtest"],
+            legacy_queues=["stakes:backtest"],
+            handlers={
+                "backtest": lambda envelope: handled.append(envelope.job_id)
+            },
+            poll_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(handled, ["job-backtest"])
+        self.assertEqual(client.items, [])
+
     def test_successful_job_logs_lifecycle(self) -> None:
         client = FakeRedisClient(
             [
@@ -849,7 +869,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(len(client.dead_letters), 1)
         queue_name, payload = client.dead_letters[0]
         dead_letter = json.loads(payload)
-        self.assertEqual(queue_name, "stakes:dead_letter")
+        self.assertEqual(queue_name, "stakes:stream:dead_letter")
         self.assertEqual(dead_letter["queue_name"], "stakes:backtest")
         self.assertEqual(dead_letter["error_type"], "RuntimeError")
         self.assertEqual(dead_letter["error"], "handler failed")
@@ -956,6 +976,37 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertTrue(consumer.poll_once())
         self.assertEqual(store.records["request-key"].status, "failed")
         self.assertEqual(store.records["request-key"].attempts, 2)
+        self.assertEqual(len(client.dead_letters), 1)
+
+    def test_retry_uses_authoritative_persisted_attempt(self) -> None:
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps(_job_payload("backtest")))]
+        )
+        store = MemoryWorkerJobStore()
+        store.records["job-backtest"] = WorkerJobRecord(
+            request_key="job-backtest",
+            status="queued",
+            attempts=2,
+            job_id="job-backtest",
+            platform_account_id="platform-account-id",
+        )
+
+        def fail(_envelope: WorkerJobEnvelope) -> None:
+            raise RuntimeError("handler failed")
+
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": fail},
+            poll_timeout_seconds=1,
+            max_attempts=3,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(store.records["job-backtest"].status, "failed")
+        self.assertEqual(store.records["job-backtest"].attempts, 3)
         self.assertEqual(len(client.dead_letters), 1)
 
     def test_completed_job_with_same_request_key_is_skipped(self) -> None:
@@ -1428,6 +1479,8 @@ def _job_payload(
     payload: dict[str, object] | None = None,
 ) -> dict[str, object]:
     return {
+        "schema_version": 1,
+        "attempts": 0,
         "id": f"job-{job_name}",
         "job_name": job_name,
         "request_key": request_key or f"job-{job_name}",
@@ -1469,6 +1522,7 @@ class FakeRedisClient:
         self.pending: dict[str, tuple[str, bytes | str]] = {}
         self.expired_pending_ids: set[str] = set()
         self.acknowledged_ids: list[str] = []
+        self.trimmed_streams: list[tuple[str, int | None, str | None]] = []
         self.next_message_id = 0
 
     def xgroup_create(
@@ -1526,6 +1580,13 @@ class FakeRedisClient:
             )
         return ("0-0", [], [])
 
+    def lpop(self, name: str) -> bytes | str | None:
+        for index, (item_queue, raw_payload) in enumerate(self.items):
+            if _decode(item_queue) == name:
+                self.items.pop(index)
+                return raw_payload
+        return None
+
     def xack(self, _name: str, _groupname: str, *ids: str) -> int:
         acknowledged = 0
         for message_id in ids:
@@ -1543,11 +1604,45 @@ class FakeRedisClient:
         approximate: bool = True,
     ) -> str:
         message_id = self._next_message_id()
-        if name == "stakes:dead_letter":
+        if name.endswith(":dead_letter"):
             self.dead_letters.append((name, fields["payload"]))
         else:
             self.items.append((name, fields["payload"]))
         return message_id
+
+    def xpending(self, name: str, _groupname: str) -> dict[str, object]:
+        pending_ids = [
+            message_id
+            for message_id, (queue_name, _payload) in self.pending.items()
+            if queue_name == name
+        ]
+        return {
+            "pending": len(pending_ids),
+            "min": min(pending_ids) if pending_ids else None,
+            "max": max(pending_ids) if pending_ids else None,
+        }
+
+    def xtrim(
+        self,
+        name: str,
+        maxlen: int | None = None,
+        approximate: bool = True,
+        minid: str | None = None,
+    ) -> int:
+        self.trimmed_streams.append((name, maxlen, minid))
+        return 0
+
+    def get(self, name: str) -> str | None:
+        return self.locks.get(name)
+
+    def eval(self, script: str, _numkeys: int, *keys_and_args: str) -> int:
+        key, token = keys_and_args[:2]
+        if self.locks.get(key) != token:
+            return 0
+        if "pexpire" in script:
+            return 1
+        del self.locks[key]
+        return 1
 
     def expire_pending(self) -> None:
         self.expired_pending_ids.update(self.pending)

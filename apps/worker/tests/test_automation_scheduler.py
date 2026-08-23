@@ -25,7 +25,7 @@ class AutomationSchedulerTests(unittest.TestCase):
         self.assertEqual(len(queue.items), 1)
         queue_name, raw_payload = queue.items[0]
         payload = json.loads(raw_payload)
-        self.assertEqual(queue_name, "stakes:paper_execution")
+        self.assertEqual(queue_name, "stakes:stream:paper_execution")
         self.assertEqual(payload["job_name"], "paper_execution")
         self.assertEqual(payload["schema_version"], 1)
         self.assertEqual(payload["platform_account_id"], "platform-account-id")
@@ -163,6 +163,17 @@ class AutomationSchedulerTests(unittest.TestCase):
             next(iter(repository.cycles.values()))["result"]["status"],
             "enqueue_retry_pending",
         )
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+        self.assertEqual(len(queue.items), 1)
+
+    def test_unpublished_outbox_replays_without_a_due_deployment(self) -> None:
+        repository = MemoryAutomationDeploymentRepository([_deployment()])
+        queue = FailingOnceRedisPushClient()
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
+        repository.deployments.clear()
+
         self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
         self.assertEqual(len(queue.items), 1)
 

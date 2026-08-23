@@ -22,7 +22,7 @@ class WorkerJobRecord:
 
 
 class WorkerJobStore(Protocol):
-    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> bool: ...
+    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> int | None: ...
 
     def succeed(
         self,
@@ -47,19 +47,19 @@ class MemoryWorkerJobStore:
     def __init__(self) -> None:
         self.records: dict[str, WorkerJobRecord] = {}
 
-    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> bool:
+    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> int | None:
         existing = self.records.get(envelope.idempotency_key)
         if (
             existing is not None
             and not _same_platform_account(existing.platform_account_id, envelope)
         ):
-            return False
+            return None
         if existing is not None and existing.status in {
             "succeeded",
             "failed",
             "canceled",
         }:
-            return False
+            return None
 
         attempts = existing.attempts + 1 if existing is not None else 1
         self.records[envelope.idempotency_key] = WorkerJobRecord(
@@ -70,7 +70,7 @@ class MemoryWorkerJobStore:
             platform_account_id=envelope.platform_account_id,
             locked_by=worker_id,
         )
-        return True
+        return attempts
 
     def succeed(
         self,
@@ -119,7 +119,7 @@ class PostgresWorkerJobStore:
     def __init__(self, database_url: str) -> None:
         self.database_url = database_url
 
-    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> bool:
+    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> int | None:
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -148,7 +148,7 @@ class PostgresWorkerJobStore:
                         updated_at = now()
                     where worker_jobs.status not in ('succeeded', 'failed', 'canceled')
                       and worker_jobs.platform_account_id = excluded.platform_account_id
-                    returning status
+                    returning attempts
                     """,
                     (
                         envelope.job_id,
@@ -162,7 +162,8 @@ class PostgresWorkerJobStore:
                         worker_id,
                     ),
                 )
-                return cursor.fetchone() is not None
+                row = cursor.fetchone()
+                return int(row[0]) if row is not None else None
 
     def succeed(
         self,

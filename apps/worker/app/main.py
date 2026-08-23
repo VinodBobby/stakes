@@ -14,7 +14,7 @@ from app.config import settings
 from app.consumer import RedisQueueConsumer, default_job_handlers
 from app.health import check_worker_readiness
 from app.job_store import PostgresWorkerJobStore
-from app.jobs import JobName, supported_queue_names
+from app.jobs import JobName, legacy_queue_names, supported_queue_names
 from app.kill_switch import SupabaseKillSwitchGuard, UnavailableKillSwitchGuard
 from app.strategy_execution_guard import PostgresStrategyExecutionGuard
 
@@ -39,6 +39,7 @@ def main() -> None:
     consumer = RedisQueueConsumer(
         client=client,
         queues=supported_queue_names(),
+        legacy_queues=legacy_queue_names(),
         handlers=default_job_handlers(
             logger,
             paper_execution_engine=PostgresPaperExecutionEngine(
@@ -52,6 +53,7 @@ def main() -> None:
         lock_ttl_seconds=settings.worker_lock_ttl_seconds,
         visibility_timeout_seconds=settings.worker_visibility_timeout_seconds,
         consumer_group=settings.worker_consumer_group,
+        stream_maxlen=settings.worker_stream_maxlen,
         job_store=PostgresWorkerJobStore(settings.database_url),
         automation_cycle_store=PostgresAutomationCycleStore(settings.database_url),
         kill_switch_guard=(
@@ -72,6 +74,7 @@ def main() -> None:
     scheduler = AutomationScheduler(
         repository=PostgresAutomationDeploymentRepository(settings.database_url),
         queue_client=client,
+        stream_maxlen=settings.worker_stream_maxlen,
     )
     logger.info("%s started queues=%s", settings.app_name, ",".join(consumer.queues))
     last_scheduler_scan = 0.0

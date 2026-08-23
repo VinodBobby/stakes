@@ -17,6 +17,7 @@ JobName = Literal[
 
 SUPPORTED_JOB_NAMES = frozenset(get_args(JobName))
 WORKER_JOB_SCHEMA_VERSION = 1
+STREAM_QUEUE_PREFIX = "stakes:stream"
 
 
 class WorkerJobPayloadError(ValueError):
@@ -125,7 +126,24 @@ class WorkerJobEnvelope:
 
 
 def supported_queue_names(prefix: str = "stakes") -> list[str]:
+    return [
+        stream_queue_name(f"{prefix}:{job_name}")
+        for job_name in sorted(SUPPORTED_JOB_NAMES)
+    ]
+
+
+def legacy_queue_names(prefix: str = "stakes") -> list[str]:
+    """Return pre-stream list keys that must be drained during cutover."""
+
     return [f"{prefix}:{job_name}" for job_name in sorted(SUPPORTED_JOB_NAMES)]
+
+
+def stream_queue_name(queue_name: str) -> str:
+    if queue_name.startswith(f"{STREAM_QUEUE_PREFIX}:"):
+        return queue_name
+    if queue_name.startswith("stakes:"):
+        return f"{STREAM_QUEUE_PREFIX}:{queue_name.removeprefix('stakes:')}"
+    return queue_name
 
 
 def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
@@ -328,6 +346,10 @@ def _schema_version(data: dict[str, Any]) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise WorkerJobPayloadError(
             "Worker job payload schema_version must be a positive integer"
+        )
+    if value != WORKER_JOB_SCHEMA_VERSION:
+        raise WorkerJobPayloadError(
+            f"Worker job payload schema_version {value} is unsupported"
         )
     return value
 
