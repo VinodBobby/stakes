@@ -149,3 +149,62 @@ class ExecutionPolicyTests(unittest.TestCase):
             "permission_granted",
             decision.audit_evidence[0]["missing_inputs"],
         )
+
+    def test_kill_switch_precedes_manual_preconditions(self) -> None:
+        for kill_switch, expected_reason in (
+            ("armed", "KILL_SWITCH_ACTIVE"),
+            ("unknown", "KILL_SWITCH_STATE_INVALID"),
+        ):
+            with self.subTest(kill_switch=kill_switch):
+                decision = evaluate_execution_policy(
+                    ExecutionPolicyContext(
+                        action="manual_order",
+                        platform_account_id="account-1",
+                        kill_switch=kill_switch,
+                        permission_granted=None,
+                        environment="live",
+                        risk_allowed=True,
+                        precondition_reason_codes=(
+                            "EXECUTION_POLICY_PRECONDITION_BLOCKED",
+                        ),
+                        audit_context={
+                            "legacy_code": "LIVE_EXECUTION_DISABLED",
+                        },
+                    )
+                )
+
+                self.assertFalse(decision.allowed)
+                self.assertEqual(decision.reason_code, expected_reason)
+                self.assertEqual(
+                    decision.reason_codes,
+                    (
+                        expected_reason,
+                        "EXECUTION_POLICY_PRECONDITION_BLOCKED",
+                    ),
+                )
+                self.assertEqual(
+                    decision.audit_evidence[0]["check"],
+                    "kill_switch",
+                )
+                self.assertEqual(
+                    decision.evaluated_inputs["audit_context"]["legacy_code"],
+                    "LIVE_EXECUTION_DISABLED",
+                )
+
+        inactive = evaluate_execution_policy(
+            ExecutionPolicyContext(
+                action="manual_order",
+                platform_account_id="account-1",
+                kill_switch="inactive",
+                permission_granted=None,
+                environment="live",
+                risk_allowed=True,
+                precondition_reason_codes=(
+                    "EXECUTION_POLICY_PRECONDITION_BLOCKED",
+                ),
+            )
+        )
+        self.assertEqual(
+            inactive.reason_code,
+            "EXECUTION_POLICY_PRECONDITION_BLOCKED",
+        )

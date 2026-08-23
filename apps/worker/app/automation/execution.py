@@ -185,6 +185,14 @@ class PostgresPaperExecutionEngine:
                 if evaluation["action"]["status"] != "eligible":
                     return evaluation
 
+                policy_context, policy_decision = (
+                    _revalidate_policy_before_side_effect(
+                        envelope,
+                        policy_context,
+                        kill_switch_reader=self.kill_switch_reader,
+                    )
+                )
+                evaluation = _attach_policy_evidence(evaluation, policy_decision)
                 if not isinstance(persisted_caps, Mapping):
                     raise RuntimeError("DEPLOYMENT_CAPS_REQUIRED")
                 if evaluation["action"].get("type") == "paper_order_set":
@@ -196,6 +204,7 @@ class PostgresPaperExecutionEngine:
                         evaluation=evaluation,
                         caps=persisted_caps,
                         policy_context=policy_context,
+                        kill_switch_reader=self.kill_switch_reader,
                     )
                     if block_reason is not None:
                         return _blocked_evaluation(
@@ -234,6 +243,7 @@ class PostgresPaperExecutionEngine:
                     evaluation=evaluation,
                     caps=persisted_caps,
                     policy_context=policy_context,
+                    kill_switch_reader=self.kill_switch_reader,
                 )
                 if block_reason is not None:
                     return _blocked_evaluation(
@@ -334,6 +344,41 @@ def _policy_precondition_decision(
             precondition_reason_codes=(reason_code,),
         )
     )
+
+
+def _revalidate_policy_before_side_effect(
+    envelope: WorkerJobEnvelope,
+    policy_context: ExecutionPolicyContext,
+    *,
+    kill_switch_reader: KillSwitchStateReader | None,
+) -> tuple[ExecutionPolicyContext, ExecutionPolicyDecision]:
+    """Re-read the authoritative switch immediately before persistence."""
+
+    kill_switch_error: str | None = None
+    try:
+        if kill_switch_reader is None:
+            raise KillSwitchUnavailableError("WORKER_KILL_SWITCH_READER_REQUIRED")
+        kill_switch = kill_switch_reader.read_state(envelope.platform_account_id)
+    except KillSwitchUnavailableError as error:
+        kill_switch = "unknown"
+        kill_switch_error = str(error)
+
+    audit_context = dict(policy_context.audit_context or {})
+    audit_context["kill_switch_revalidated"] = True
+    if kill_switch_error is not None:
+        audit_context["kill_switch_revalidation_error"] = kill_switch_error
+    refreshed_context = replace(
+        policy_context,
+        kill_switch=kill_switch,
+        audit_context=audit_context,
+    )
+    decision = evaluate_execution_policy(refreshed_context)
+    if not decision.allowed:
+        raise StrategyExecutionBlockedError(
+            decision.reason_code,
+            policy_decision=decision,
+        )
+    return refreshed_context, decision
 
 
 def _evaluate_deployment_caps(
@@ -898,6 +943,8 @@ def _upsert_paper_order(
     evaluation: dict[str, Any],
     caps: Mapping[str, Any],
     policy_context: ExecutionPolicyContext | None = None,
+    kill_switch_reader: KillSwitchStateReader | None = None,
+    kill_switch_context: ExecutionPolicyContext | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     action = evaluation["action"]
     digest = hashlib.sha256(envelope.idempotency_key.encode()).hexdigest()[:16]
@@ -917,6 +964,19 @@ def _upsert_paper_order(
         if policy_context is None
         else 0
     )
+    if kill_switch_reader is not None and (
+        kill_switch_context is not None or policy_context is not None
+    ):
+        refreshed_context, refreshed_decision = (
+            _revalidate_policy_before_side_effect(
+                envelope,
+                kill_switch_context or policy_context,
+                kill_switch_reader=kill_switch_reader,
+            )
+        )
+        evaluation.update(_attach_policy_evidence(evaluation, refreshed_decision))
+        if policy_context is not None:
+            policy_context = refreshed_context
     cursor.execute(
         "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
         (envelope.platform_account_id,),
@@ -1065,6 +1125,7 @@ def _upsert_paper_order_set(
     evaluation: dict[str, Any],
     caps: Mapping[str, Any],
     policy_context: ExecutionPolicyContext | None = None,
+    kill_switch_reader: KillSwitchStateReader | None = None,
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
     actions = evaluation.get("action", {}).get("orders")
     if not isinstance(actions, list) or not actions:
@@ -1191,7 +1252,11 @@ def _upsert_paper_order_set(
                 evaluation=order_evaluation,
                 caps=caps,
                 policy_context=None,
+                kill_switch_reader=kill_switch_reader,
+                kill_switch_context=policy_context,
             )
+        except StrategyExecutionBlockedError:
+            raise
         except Exception as error:
             cursor.execute(f"rollback to savepoint {savepoint}")
             cursor.execute(f"release savepoint {savepoint}")

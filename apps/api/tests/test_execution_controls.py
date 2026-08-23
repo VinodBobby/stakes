@@ -91,7 +91,14 @@ class ExecutionControlsTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()["detail"]["code"], "LIVE_EXECUTION_DISABLED")
+        self.assertEqual(
+            response.json()["detail"]["code"],
+            "EXECUTION_POLICY_PRECONDITION_BLOCKED",
+        )
+        self.assertEqual(
+            response.json()["detail"]["legacy_code"],
+            "LIVE_EXECUTION_DISABLED",
+        )
 
     def test_live_manual_block_keeps_policy_evidence_when_account_lookup_fails(
         self,
@@ -116,12 +123,38 @@ class ExecutionControlsTests(unittest.TestCase):
                 gateway=StaticAlpacaPaperOrdersGateway(),
             )
 
-        self.assertEqual(context.exception.status_code, 409)
+        self.assertEqual(context.exception.status_code, 423)
         detail = context.exception.detail
-        self.assertEqual(detail["code"], "LIVE_EXECUTION_DISABLED")
-        self.assertIn("LIVE_EXECUTION_DISABLED", detail["reason_codes"])
-        self.assertEqual(detail["audit_evidence"][0]["check"], "preconditions")
+        self.assertEqual(detail["code"], "KILL_SWITCH_STATE_INVALID")
+        self.assertEqual(detail["legacy_code"], "LIVE_EXECUTION_DISABLED")
+        self.assertEqual(detail["audit_evidence"][0]["check"], "kill_switch")
         record_audit.assert_called_once()
+
+    def test_kill_switch_precedes_live_manual_legacy_block(self) -> None:
+        with (
+            patch(
+                "app.execution_controls.get_platform_account",
+                return_value=SimpleNamespace(kill_switch="armed"),
+            ),
+            patch("app.execution_controls.record_audit_event"),
+            self.assertRaises(HTTPException) as context,
+        ):
+            create_manual_paper_order(
+                ACCOUNT_ID,
+                _manual_request(idempotency_key="armed-live").model_copy(
+                    update={"environment": "live"}
+                ),
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                gateway=StaticAlpacaPaperOrdersGateway(),
+            )
+
+        self.assertEqual(context.exception.status_code, 423)
+        self.assertEqual(context.exception.detail["code"], "KILL_SWITCH_ACTIVE")
+        self.assertEqual(
+            context.exception.detail["legacy_code"],
+            "LIVE_EXECUTION_DISABLED",
+        )
 
     def test_manual_order_requires_confirmation_and_records_reason(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
@@ -420,6 +453,10 @@ class ExecutionControlsTests(unittest.TestCase):
         self.assertEqual(context.exception.status_code, 409)
         self.assertEqual(
             context.exception.detail["code"],
+            "EXECUTION_POLICY_PRECONDITION_BLOCKED",
+        )
+        self.assertEqual(
+            context.exception.detail["legacy_code"],
             "PAPER_CONNECTED_ACCOUNT_REQUIRED",
         )
 
@@ -456,12 +493,43 @@ class ExecutionControlsTests(unittest.TestCase):
                 gateway=StaticAlpacaPaperOrdersGateway(),
             )
 
-        self.assertEqual(context.exception.status_code, 409)
+        self.assertEqual(context.exception.status_code, 423)
         detail = context.exception.detail
-        self.assertEqual(detail["code"], "PAPER_CONNECTED_ACCOUNT_REQUIRED")
-        self.assertIn("PAPER_CONNECTED_ACCOUNT_REQUIRED", detail["reason_codes"])
-        self.assertEqual(detail["audit_evidence"][0]["check"], "preconditions")
+        self.assertEqual(detail["code"], "KILL_SWITCH_STATE_INVALID")
+        self.assertEqual(
+            detail["legacy_code"],
+            "PAPER_CONNECTED_ACCOUNT_REQUIRED",
+        )
+        self.assertEqual(detail["audit_evidence"][0]["check"], "kill_switch")
         record_audit.assert_called_once()
+
+    def test_manual_order_revalidates_kill_switch_before_gateway(self) -> None:
+        gateway = StaticAlpacaPaperOrdersGateway()
+        account_states = iter(
+            [
+                SimpleNamespace(kill_switch="inactive"),
+                SimpleNamespace(kill_switch="inactive"),
+                SimpleNamespace(kill_switch="armed"),
+            ]
+        )
+        with (
+            patch(
+                "app.execution_controls.get_platform_account",
+                side_effect=lambda _account_id: next(account_states),
+            ),
+            self.assertRaises(HTTPException) as context,
+        ):
+            create_manual_paper_order(
+                ACCOUNT_ID,
+                _manual_request(idempotency_key="armed-before-submit"),
+                actor_user_id="usr-admin",
+                store=PaperOrderStore(),
+                gateway=gateway,
+            )
+
+        self.assertEqual(context.exception.status_code, 423)
+        self.assertEqual(context.exception.detail["code"], "KILL_SWITCH_ACTIVE")
+        self.assertEqual(gateway.submitted_orders, {})
 
     def test_emergency_stop_blocks_new_manual_orders_and_is_audited(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})

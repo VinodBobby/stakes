@@ -205,6 +205,39 @@ def evaluate_execution_policy(
         for name in required_inputs
         if _is_missing(getattr(context, name))
     ]
+    if (
+        context.precondition_reason_codes
+        and require_kill_switch
+        and context.kill_switch in {"armed", "unknown"}
+    ):
+        kill_switch_reason_code = (
+            "KILL_SWITCH_ACTIVE"
+            if context.kill_switch == "armed"
+            else "KILL_SWITCH_STATE_INVALID"
+        )
+        precondition_reason_codes = tuple(
+            dict.fromkeys(context.precondition_reason_codes)
+        )
+        evidence = (
+            {
+                "check": "kill_switch",
+                "status": "blocked",
+                "reason_codes": [kill_switch_reason_code],
+            },
+            {
+                "check": "preconditions",
+                "status": "blocked",
+                "reason_codes": list(precondition_reason_codes),
+                "missing_inputs": missing_inputs,
+            },
+        )
+        return _decision(
+            allowed=False,
+            reason_codes=(kill_switch_reason_code, *precondition_reason_codes),
+            evaluated_inputs=evaluated_inputs,
+            audit_evidence=evidence,
+            failed_check="kill_switch",
+        )
     if context.precondition_reason_codes:
         reason_codes = tuple(dict.fromkeys(context.precondition_reason_codes))
         evidence = (

@@ -9,6 +9,7 @@ from app.automation.execution import (
     _coordinated_result_status,
     _ensure_kill_switch_inactive,
     _order_digest,
+    _revalidate_policy_before_side_effect,
     _upsert_paper_order,
     _upsert_paper_order_set,
     evaluate_paper_cycle,
@@ -16,7 +17,7 @@ from app.automation.execution import (
 from app.jobs import WorkerJobEnvelope, worker_job_failure_details
 from app.kill_switch import KillSwitchActiveError
 from app.strategy_execution_guard import StrategyExecutionBlockedError
-from stakes_execution_policy import ExecutionPolicyContext
+from stakes_execution_policy import ExecutionPolicyContext, evaluate_execution_policy
 
 
 def _envelope() -> WorkerJobEnvelope:
@@ -36,6 +37,51 @@ class AutomationExecutionTests(unittest.TestCase):
     def test_worker_kill_switch_check_uses_account_lock_and_fails_closed(self) -> None:
         with self.assertRaisesRegex(KillSwitchActiveError, "KILL_SWITCH_ACTIVE"):
             _ensure_kill_switch_inactive("armed", "account-1")
+
+    def test_worker_rechecks_kill_switch_before_paper_order_insert(self) -> None:
+        class ArmingKillSwitchReader:
+            def read_state(self, _platform_account_id: str) -> str:
+                return "armed"
+
+        envelope = _envelope()
+        policy_context = ExecutionPolicyContext(
+            action="worker_execution",
+            platform_account_id="account-1",
+            kill_switch="inactive",
+            lifecycle="active",
+            available_capabilities=("order_submit", "paper_trading"),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status="fresh",
+            reconciliation_status="reconciled",
+            sync_status="succeeded",
+            permission_granted=True,
+            environment="paper",
+            execution_mode="automatic",
+            risk_allowed=True,
+        )
+        self.assertTrue(evaluate_execution_policy(policy_context).allowed)
+
+        with patch("app.automation.execution._upsert_paper_order") as insert:
+            with self.assertRaisesRegex(
+                StrategyExecutionBlockedError,
+                "KILL_SWITCH_ACTIVE",
+            ):
+                refreshed_context, _ = _revalidate_policy_before_side_effect(
+                    envelope,
+                    policy_context,
+                    kill_switch_reader=ArmingKillSwitchReader(),
+                )
+                _upsert_paper_order(
+                    object(),
+                    envelope,
+                    account_id="account-1",
+                    strategy_version_id="strategy-v1",
+                    evaluation={"action": {"notional": 100, "symbol": "AAPL"}},
+                    caps={},
+                    policy_context=refreshed_context,
+                )
+
+        insert.assert_not_called()
 
     def test_late_message_does_not_reopen_terminal_cycle(self) -> None:
         store = MemoryAutomationCycleStore()

@@ -92,6 +92,62 @@ def _timestamp() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
+def _ensure_paper_order_kill_switch(
+    *,
+    platform_account_id: str,
+    object_id: str,
+    audit_store: AuditEventRepository | None,
+) -> str:
+    kill_switch = get_platform_account(platform_account_id).kill_switch
+    decision = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="manual_order",
+            platform_account_id=platform_account_id,
+            kill_switch=kill_switch,
+            permission_granted=True,
+            environment="paper",
+            risk_allowed=True,
+            require_strategy_lifecycle=False,
+            require_freshness=False,
+            require_execution_mode=False,
+        )
+    )
+    if decision.allowed:
+        return kill_switch
+    try:
+        record_audit_event(
+            platform_account_id=platform_account_id,
+            action="paper_order.approved",
+            object_type="paper_order",
+            object_id=object_id,
+            outcome="blocked",
+            reason_codes=list(decision.reason_codes),
+            policy_version=decision.policy_version,
+            policy_evaluated_inputs=decision.evaluated_inputs,
+            policy_audit_evidence=decision.audit_evidence,
+            evidence_fingerprint=decision.audit_evidence_fingerprint,
+            store=audit_store,
+        )
+    except Exception:
+        pass
+    raise HTTPException(
+        status_code=(
+            423
+            if decision.reason_code
+            in {"KILL_SWITCH_ACTIVE", "KILL_SWITCH_STATE_INVALID"}
+            else 409
+        ),
+        detail={
+            "code": decision.reason_code,
+            "reason_codes": list(decision.reason_codes),
+            "policy_version": decision.policy_version,
+            "evaluated_inputs": dict(decision.evaluated_inputs),
+            "audit_evidence": [dict(item) for item in decision.audit_evidence],
+            "audit_evidence_fingerprint": decision.audit_evidence_fingerprint,
+        },
+    )
+
+
 class PaperOrderStore:
     """In-process paper order store for unit tests and local auth mode."""
 
@@ -869,57 +925,11 @@ def _submit_paper_order_unlocked(
     audit_store: AuditEventRepository | None = None,
     gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
 ) -> PaperOrderResponse:
-    kill_switch = get_platform_account(platform_account_id).kill_switch
-    kill_switch_decision = evaluate_execution_policy(
-        ExecutionPolicyContext(
-            action="manual_order",
-            platform_account_id=platform_account_id,
-            kill_switch=kill_switch,
-            permission_granted=True,
-            environment="paper",
-            risk_allowed=True,
-            require_strategy_lifecycle=False,
-            require_freshness=False,
-            require_execution_mode=False,
-        )
+    kill_switch = _ensure_paper_order_kill_switch(
+        platform_account_id=platform_account_id,
+        object_id=request.preview_id,
+        audit_store=audit_store,
     )
-    if not kill_switch_decision.allowed:
-        try:
-            record_audit_event(
-                platform_account_id=platform_account_id,
-                action="paper_order.approved",
-                object_type="paper_order",
-                object_id=request.preview_id,
-                outcome="blocked",
-                reason_codes=list(kill_switch_decision.reason_codes),
-                policy_version=kill_switch_decision.policy_version,
-                policy_evaluated_inputs=kill_switch_decision.evaluated_inputs,
-                policy_audit_evidence=kill_switch_decision.audit_evidence,
-                evidence_fingerprint=kill_switch_decision.audit_evidence_fingerprint,
-                store=audit_store,
-            )
-        except Exception:
-            pass
-        raise HTTPException(
-            status_code=(
-                423
-                if kill_switch_decision.reason_code
-                in {"KILL_SWITCH_ACTIVE", "KILL_SWITCH_STATE_INVALID"}
-                else 409
-            ),
-            detail={
-                "code": kill_switch_decision.reason_code,
-                "reason_codes": list(kill_switch_decision.reason_codes),
-                "policy_version": kill_switch_decision.policy_version,
-                "evaluated_inputs": dict(kill_switch_decision.evaluated_inputs),
-                "audit_evidence": [
-                    dict(item) for item in kill_switch_decision.audit_evidence
-                ],
-                "audit_evidence_fingerprint": (
-                    kill_switch_decision.audit_evidence_fingerprint
-                ),
-            },
-        )
     builder = preview_builder or sample_paper_order_preview
     active_store = _active_store(store)
     active_recovery_store = _active_recovery_store(recovery_store)
@@ -1079,6 +1089,11 @@ def _submit_paper_order_unlocked(
         store=audit_store,
     )
 
+    _ensure_paper_order_kill_switch(
+        platform_account_id=platform_account_id,
+        object_id=paper_order_id,
+        audit_store=audit_store,
+    )
     record, metadata = active_gateway.submit_order(
         client_order_id=client_order_id,
         symbol=preview.symbol,
