@@ -126,6 +126,31 @@ class JobContextTests(unittest.TestCase):
             )
         self.assertIn("platform_account_id", str(error.exception))
 
+    def test_parse_worker_job_rejects_conflicting_payload_account_identity(
+        self,
+    ) -> None:
+        with self.assertRaises(WorkerJobPayloadError) as error:
+            parse_worker_job(
+                json.dumps(
+                    {
+                        "id": "job-1",
+                        "job_name": "backtest",
+                        "platform_account_id": "account-one",
+                        "requested_by_user_id": "user-id",
+                        "trace_id": "trace-id",
+                        "environment": "paper",
+                        "payload": {
+                            "platform_account_id": "account-two",
+                            "environment": "paper",
+                        },
+                    }
+                )
+            )
+        self.assertIn(
+            "payload platform_account_id conflicts",
+            str(error.exception),
+        )
+
     def test_job_context_builds_account_context(self) -> None:
         context = JobContext(
             job_name="paper_execution",

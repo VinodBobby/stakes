@@ -1587,11 +1587,13 @@ def deployments(platform_account_id: str) -> list[DeploymentResponse]:
 )
 def create_deployment(
     platform_account_id: str,
+    http_request: Request,
     request: CreateDeploymentRequest,
 ) -> DeploymentResponse:
     return create_automation_deployment(
         platform_account_id,
         request,
+        account_context=http_request.state.account_context,
         approved_by_user_id=current_user_profile().user_id,
     )
 
@@ -1634,11 +1636,13 @@ def risk_overrides(platform_account_id: str) -> list[RiskOverrideResponse]:
 )
 def create_account_risk_override(
     platform_account_id: str,
+    http_request: Request,
     request: CreateRiskOverrideRequest,
 ) -> RiskOverrideResponse:
     return create_risk_override(
         platform_account_id,
         request,
+        account_context=http_request.state.account_context,
         actor_user_id=current_user_profile().user_id,
     )
 

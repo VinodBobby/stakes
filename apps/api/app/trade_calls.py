@@ -12,9 +12,11 @@ import redis
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
-from app.account_context import AccountContext, get_current_account_context
+from app.account_context import (
+    AccountContext,
+    require_current_account_context,
+)
 from app.audit_events import AuditEventRepository, record_audit_event
-from app.auth import get_current_auth_context
 from app.config import settings
 from app.decisions import SingleStockDecisionSignal, build_single_stock_decision
 from app.operations import get_risk_policy
@@ -446,9 +448,9 @@ def create_trade_call_submission(
     queue_producer: TradeCallQueueProducer | None = None,
     account_context: AccountContext | None = None,
 ) -> TradeCallResponse | TradeCallQueuedResponse:
-    resolved_context = account_context or get_current_account_context()
-    if resolved_context is not None:
-        resolved_context.require_platform_account(platform_account_id)
+    resolved_context = account_context or require_current_account_context()
+    resolved_context.require_platform_account(platform_account_id)
+    platform_account_id = resolved_context.platform_account_id
     if settings.trade_call_create_mode == "sync":
         return create_trade_call(
             platform_account_id,
@@ -497,25 +499,11 @@ def enqueue_trade_call(
     job_id = f"job-{run_id}"
     request_key = f"{platform_account_id}:{run_id}:verified_trade_call"
     trace_id = f"trace-{uuid.uuid4().hex}"
-    account_context = account_context or get_current_account_context()
-    if account_context is not None:
-        account_context.require_platform_account(platform_account_id)
-    auth_context = get_current_auth_context()
-    requested_by_user_id = (
-        account_context.actor.user_id
-        if account_context is not None
-        else auth_context.user_id
-        if auth_context
-        else "stakes-api"
-    )
-    correlation_id = (
-        account_context.correlation_id if account_context is not None else trace_id
-    )
-    environment = (
-        account_context.environment
-        if account_context is not None
-        else settings.environment
-    )
+    account_context = account_context or require_current_account_context()
+    account_context.require_platform_account(platform_account_id)
+    requested_by_user_id = account_context.actor.user_id
+    correlation_id = account_context.correlation_id
+    environment = account_context.environment
 
     envelope = {
         "schema_version": 1,

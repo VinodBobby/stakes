@@ -2,8 +2,11 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
+from app.account_context import AccountContext, role_names_for_profile
 from app.alpaca import StaticAlpacaAssetGateway, StaticAlpacaHistoricalBarsGateway
+from app.auth import AuthContext
 from app.backtests import run_single_stock_backtest
+from app.identity import current_user_profile, get_platform_account
 from app.main import app
 from app.operations import (
     MemoryOperationsStore,
@@ -38,6 +41,24 @@ from fastapi.testclient import TestClient
 
 class OperationsTests(unittest.TestCase):
     account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
+    def _account_context(self) -> AccountContext:
+        profile = current_user_profile()
+        return AccountContext(
+            actor=AuthContext(
+                user_id="usr-admin",
+                email="admin@stakes.example.com",
+                role="authenticated",
+                claims={"sub": "usr-admin"},
+            ),
+            profile=profile,
+            platform_account=get_platform_account(self.account_id),
+            roles=role_names_for_profile(profile),
+            environment="test",
+            connected_financial_account=None,
+            request_id="test-request",
+            correlation_id="test-correlation",
+        )
 
     def _cycle(
         self,
@@ -471,6 +492,7 @@ class OperationsTests(unittest.TestCase):
         created = create_automation_deployment(
             self.account_id,
             request,
+            account_context=self._account_context(),
             approved_by_user_id="usr-admin",
             store=store,
         )
@@ -525,6 +547,7 @@ class OperationsTests(unittest.TestCase):
                     environment="live",
                     status="running",
                 ),
+                account_context=self._account_context(),
                 store=MemoryOperationsStore(),
             )
 
@@ -697,6 +720,7 @@ class OperationsTests(unittest.TestCase):
                 strategy_version_id="strat-aapl-cash-v1",
                 strategy_name="AAPL vs Cash Momentum",
             ),
+            account_context=self._account_context(),
             store=MemoryOperationsStore(),
         )
         settings_response = get_account_settings(

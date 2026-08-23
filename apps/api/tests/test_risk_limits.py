@@ -2,7 +2,10 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
+from app.account_context import AccountContext, role_names_for_profile
 from app.audit_events import list_audit_events
+from app.auth import AuthContext
+from app.identity import current_user_profile, get_platform_account
 from app.operations import (
     MemoryOperationsStore,
     active_risk_overrides,
@@ -18,6 +21,24 @@ from app.schemas import AccountSettingsUpdateRequest, CreateRiskOverrideRequest
 
 class RiskLimitTests(unittest.TestCase):
     account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
+    def _account_context(self) -> AccountContext:
+        profile = current_user_profile()
+        return AccountContext(
+            actor=AuthContext(
+                user_id="usr-admin",
+                email="admin@stakes.example.com",
+                role="authenticated",
+                claims={"sub": "usr-admin"},
+            ),
+            profile=profile,
+            platform_account=get_platform_account(self.account_id),
+            roles=role_names_for_profile(profile),
+            environment="test",
+            connected_financial_account=None,
+            request_id="test-request",
+            correlation_id="test-correlation",
+        )
 
     def test_allocation_limit_is_hard_capped_at_ten_percent(self) -> None:
         evaluation = evaluate_strategy_limits(
@@ -102,6 +123,7 @@ class RiskLimitTests(unittest.TestCase):
                 reason="Approved migration window",
                 expires_at=expires_at,
             ),
+            account_context=self._account_context(),
             actor_user_id="usr-admin",
             store=store,
         )

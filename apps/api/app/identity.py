@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import HTTPException
+from fastapi import HTTPException, status
 
 from app.account_context import (
     AccountContext,
@@ -158,6 +158,14 @@ def resolve_account_context(
 ) -> AccountContext:
     """Resolve and bind one authorized platform-account scope."""
 
+    auth_context = get_current_auth_context()
+    if auth_context is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="AUTHENTICATION_REQUIRED",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     profile = current_user_profile()
     if platform_account_id not in profile.accessible_platform_account_ids:
         raise HTTPException(
@@ -207,17 +215,6 @@ def resolve_account_context(
                 status_code=404,
                 detail="CONNECTED_ACCOUNT_NOT_FOUND",
             )
-
-    auth_context = get_current_auth_context()
-    if auth_context is None:
-        from app.auth import AuthContext
-
-        auth_context = AuthContext(
-            user_id=profile.user_id,
-            email=str(profile.email),
-            role=profile.profile_type,
-            claims={"sub": profile.user_id, "email": str(profile.email)},
-        )
 
     context = AccountContext(
         actor=auth_context,

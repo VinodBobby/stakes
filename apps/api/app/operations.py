@@ -11,6 +11,7 @@ import psycopg
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
+from app.account_context import AccountContext
 from app.alpaca import (
     SAMPLE_ALPACA_ASSETS,
     StaticAlpacaAssetGateway,
@@ -1040,20 +1041,19 @@ def create_automation_deployment(
     platform_account_id: str,
     request: CreateDeploymentRequest,
     *,
+    account_context: AccountContext,
     approved_by_user_id: str | None = None,
     store: OperationsRepository | None = None,
 ) -> DeploymentResponse:
+    account_context.require_platform_account(platform_account_id)
+    platform_account_id = account_context.platform_account_id
+    approved_by_user_id = account_context.actor.user_id
     connected_financial_account_id = request.connected_financial_account_id
-    if connected_financial_account_id is None:
-        connected_accounts = list_connected_account_summaries(platform_account_id)
-        connected_financial_account_id = next(
-            (
-                account.id
-                for account in connected_accounts
-                if account.nickname == request.connected_account_name
-            ),
-            connected_accounts[0].id if connected_accounts else None,
-        )
+    if (
+        connected_financial_account_id is None
+        and account_context.connected_financial_account_id is not None
+    ):
+        connected_financial_account_id = account_context.connected_financial_account_id
     strategy_policy_version = request.strategy_policy_version
     running_portfolio = None
     if request.environment == "live" and request.status == "running":
@@ -1063,6 +1063,21 @@ def create_automation_deployment(
             platform_account_id,
             connected_financial_account_id=connected_financial_account_id or "",
             strategy_version_id=request.strategy_version_id,
+        )
+    if request.connected_financial_account_id is not None:
+        connected_financial_account_id = _validate_connected_account_id(
+            account_context,
+            request.connected_financial_account_id,
+        )
+    if connected_financial_account_id is None:
+        connected_accounts = list_connected_account_summaries(platform_account_id)
+        connected_financial_account_id = next(
+            (
+                account.id
+                for account in connected_accounts
+                if account.nickname == request.connected_account_name
+            ),
+            connected_accounts[0].id if connected_accounts else None,
         )
     if request.status == "running":
         strategy_id = strategy_id_from_version_id(request.strategy_version_id)
@@ -1291,9 +1306,17 @@ def create_risk_override(
     platform_account_id: str,
     request: CreateRiskOverrideRequest,
     *,
+    account_context: AccountContext,
     actor_user_id: str,
     store: OperationsRepository | None = None,
 ) -> RiskOverrideResponse:
+    account_context.require_platform_account(platform_account_id)
+    platform_account_id = account_context.platform_account_id
+    connected_financial_account_id = _validate_connected_account_id(
+        account_context,
+        request.connected_financial_account_id,
+    )
+    actor_user_id = account_context.actor.user_id
     get_platform_account(platform_account_id)
     try:
         expires_at = _parse_timestamp(request.expires_at)
@@ -1319,7 +1342,7 @@ def create_risk_override(
         (
             platform_account_id,
             request.strategy_id,
-            request.connected_financial_account_id or "all",
+            connected_financial_account_id or "all",
             request.scope,
             actor_user_id,
             request.reason,
@@ -1330,7 +1353,7 @@ def create_risk_override(
         id=f"risk-override-{hashlib.sha256(override_key.encode()).hexdigest()[:16]}",
         platform_account_id=platform_account_id,
         strategy_id=request.strategy_id,
-        connected_financial_account_id=request.connected_financial_account_id,
+        connected_financial_account_id=connected_financial_account_id,
         scope=request.scope,
         actor_user_id=actor_user_id,
         reason=request.reason.strip(),
@@ -1354,6 +1377,41 @@ def create_risk_override(
         occurred_at=created_at,
     )
     return override
+
+
+def _validate_connected_account_id(
+    account_context: AccountContext,
+    connected_financial_account_id: str | None,
+) -> str | None:
+    if connected_financial_account_id is None:
+        return None
+    if account_context.connected_financial_account_id is not None:
+        account_context.require_connected_financial_account(
+            connected_financial_account_id,
+        )
+        return account_context.connected_financial_account_id
+
+    connected_account = next(
+        (
+            account
+            for account in list_connected_account_summaries(
+                account_context.platform_account_id,
+            )
+            if account.id == connected_financial_account_id
+        ),
+        None,
+    )
+    if connected_account is None:
+        raise HTTPException(
+            status_code=403,
+            detail="CONNECTED_ACCOUNT_NOT_ALLOWED",
+        )
+    if connected_account.platform_account_id != account_context.platform_account_id:
+        raise HTTPException(
+            status_code=403,
+            detail="CONNECTED_ACCOUNT_NOT_ALLOWED",
+        )
+    return connected_account.id
 
 
 def _allocation_value(allocation: str, total_equity: float) -> float | None:
