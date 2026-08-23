@@ -193,7 +193,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/build-push-action@v6
-        if: (matrix.app.name == 'api' && needs.changes.outputs.server == 'true') || (matrix.app.name == 'worker' && needs.changes.outputs.worker == 'true')
+        if: needs.changes.outputs.server == 'true'
         with:
           context: .
           file: ${{ matrix.app.dockerfile }}

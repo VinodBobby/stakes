@@ -454,13 +454,24 @@ class RedisQueueConsumer:
                 )
                 raise
         finally:
-            if acknowledge and message_id is not None:
-                self.client.xack(queue_name, self.consumer_group, message_id)
-                self._trim_stream(queue_name)
-            if lock_lease is not None:
-                lock_lease.close()
-            if lock_acquired and lock_key is not None and release_lock:
-                self._release_lock(lock_key, worker_attempt_id)
+            try:
+                if acknowledge and message_id is not None:
+                    self.client.xack(queue_name, self.consumer_group, message_id)
+                    try:
+                        self._trim_stream(queue_name)
+                    except Exception:
+                        self.logger.exception(
+                            "worker stream trim failed queue=%s message_id=%s",
+                            queue_name,
+                            message_id,
+                        )
+            finally:
+                try:
+                    if lock_lease is not None:
+                        lock_lease.close()
+                finally:
+                    if lock_acquired and lock_key is not None and release_lock:
+                        self._release_lock(lock_key, worker_attempt_id)
         return True
 
     def _start_failure(

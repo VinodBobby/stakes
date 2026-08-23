@@ -979,6 +979,55 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertTrue(second.poll_once())
         self.assertEqual(len(handled), 1)
 
+    def test_ack_failure_releases_lock_for_visibility_recovery(self) -> None:
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps(_job_payload("backtest")))],
+            xack_failures=1,
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": lambda _envelope: None},
+            poll_timeout_seconds=1,
+            visibility_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        with self.assertRaises(RuntimeError):
+            consumer.poll_once()
+
+        self.assertEqual(client.locks, {})
+
+        client.expire_pending()
+        handled: list[WorkerJobEnvelope] = []
+        recovery_consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": handled.append},
+            poll_timeout_seconds=1,
+            visibility_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(recovery_consumer.poll_once())
+        self.assertEqual([job.job_id for job in handled], ["job-backtest"])
+
+    def test_stream_trim_failure_does_not_keep_lock(self) -> None:
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps(_job_payload("backtest")))],
+            xtrim_failures=1,
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": lambda _envelope: None},
+            poll_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(client.locks, {})
+
     def test_duplicate_delivery_is_acknowledged_after_idempotency_skip(self) -> None:
         payload = _job_payload("backtest", request_key="duplicate-request")
         store = MemoryWorkerJobStore()
@@ -1683,6 +1732,8 @@ class FakeRedisClient:
         *,
         blocked_locks: set[str] | None = None,
         timeout_on_stream_read: bool = False,
+        xack_failures: int = 0,
+        xtrim_failures: int = 0,
     ) -> None:
         self.items = list(items)
         self.dead_letters: list[tuple[str, str]] = []
@@ -1690,6 +1741,8 @@ class FakeRedisClient:
         self.blocked_locks = blocked_locks or set()
         self.deleted_locks: list[str] = []
         self.timeout_on_stream_read = timeout_on_stream_read
+        self.xack_failures = xack_failures
+        self.xtrim_failures = xtrim_failures
         self.pending: dict[str, tuple[str, bytes | str]] = {}
         self.expired_pending_ids: set[str] = set()
         self.acknowledged_ids: list[str] = []
@@ -1759,6 +1812,9 @@ class FakeRedisClient:
         return ("0-0", [], [])
 
     def xack(self, _name: str, _groupname: str, *ids: str) -> int:
+        if self.xack_failures:
+            self.xack_failures -= 1
+            raise RuntimeError("ack unavailable")
         acknowledged = 0
         for message_id in ids:
             self.acknowledged_ids.append(message_id)
@@ -1812,6 +1868,9 @@ class FakeRedisClient:
         approximate: bool = True,
         minid: str | None = None,
     ) -> int:
+        if self.xtrim_failures:
+            self.xtrim_failures -= 1
+            raise RuntimeError("trim unavailable")
         self.trimmed_streams.append((name, maxlen, minid))
         return 0
 
