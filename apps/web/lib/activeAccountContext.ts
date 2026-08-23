@@ -33,3 +33,12 @@ export function isCurrentAuthSessionGeneration(
 ): boolean {
   return sessionGeneration === currentSessionGeneration;
 }
+
+export function mayStartAuthSessionHydration(
+  candidateSessionToken: string | null,
+  currentSessionToken: string | null,
+): boolean {
+  return (
+    currentSessionToken === null || candidateSessionToken === currentSessionToken
+  );
+}

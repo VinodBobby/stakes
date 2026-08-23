@@ -105,6 +105,7 @@ import {
   invalidateActiveAccountSwitches,
   isCurrentAuthSessionGeneration,
   isResolvedActiveAccountContext,
+  mayStartAuthSessionHydration,
   resolveActiveAccountId,
   shouldApplyActiveAccountSwitchResponse,
 } from "../lib/activeAccountContext";
@@ -2936,6 +2937,7 @@ export default function Home() {
     useState<BrokerCredential[]>([]);
   const accountLoadRequestRef = useRef(0);
   const authSessionGenerationRef = useRef(0);
+  const authSessionTokenRef = useRef<string | null>(null);
   const activeAccountSwitchRequestRef = useRef(0);
   const [validatingBrokerCredentialIds, setValidatingBrokerCredentialIds] =
     useState<Set<string>>(new Set());
@@ -3553,7 +3555,7 @@ export default function Home() {
       !isCurrentAuthSessionGeneration(
         sessionGeneration,
         authSessionGenerationRef.current,
-      )
+      ) || authSessionTokenRef.current !== token
     ) {
       return;
     }
@@ -3591,6 +3593,7 @@ export default function Home() {
       }
     }
 
+    authSessionTokenRef.current = token;
     await loadAuthenticatedUser(token);
   }
 
@@ -3613,6 +3616,7 @@ export default function Home() {
 
     const token = data.session?.access_token ?? null;
     if (token) {
+      authSessionTokenRef.current = token;
       await loadAuthenticatedUser(token);
       return undefined;
     }
@@ -3645,6 +3649,7 @@ export default function Home() {
     }
 
     let isCurrent = true;
+    const initialSessionGeneration = authSessionGenerationRef.current;
 
     supabase.auth
       .getSession()
@@ -3658,6 +3663,19 @@ export default function Home() {
         }
         const token = data.session?.access_token ?? null;
         if (token) {
+          if (
+            !isCurrentAuthSessionGeneration(
+              initialSessionGeneration,
+              authSessionGenerationRef.current,
+            ) ||
+            !mayStartAuthSessionHydration(token, authSessionTokenRef.current)
+          ) {
+            if (isCurrent) {
+              setIsRestoringSession(false);
+            }
+            return;
+          }
+          authSessionTokenRef.current = token;
           await loadAuthenticatedUser(token);
         }
         if (isCurrent) {
@@ -3675,6 +3693,7 @@ export default function Home() {
     } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "SIGNED_OUT") {
         authSessionGenerationRef.current += 1;
+        authSessionTokenRef.current = null;
         activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
           activeAccountSwitchRequestRef.current,
         );
@@ -3693,6 +3712,7 @@ export default function Home() {
 
       const token = session?.access_token ?? null;
       if (event === "SIGNED_IN" && token) {
+        authSessionTokenRef.current = token;
         void loadAuthenticatedUser(token);
       }
     });
@@ -4200,6 +4220,7 @@ export default function Home() {
 
   async function handleSignOut() {
     authSessionGenerationRef.current += 1;
+    authSessionTokenRef.current = null;
     activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
       activeAccountSwitchRequestRef.current,
     );

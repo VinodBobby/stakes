@@ -5,6 +5,7 @@ import {
   invalidateActiveAccountSwitches,
   isCurrentAuthSessionGeneration,
   isResolvedActiveAccountContext,
+  mayStartAuthSessionHydration,
   resolveActiveAccountId,
   shouldApplyActiveAccountSwitchResponse,
 } from "./activeAccountContext.ts";
@@ -51,6 +52,19 @@ test("delayed hydration from an earlier session is ignored", async () => {
     isCurrentAuthSessionGeneration(
       sessionAGeneration,
       currentSessionGeneration,
+    ),
+    false,
+  );
+});
+
+test("a delayed initial session cannot start after a newer sign-in", async () => {
+  const delayedInitialSession = Promise.resolve("session-a");
+  const currentSessionToken = "session-b";
+
+  assert.equal(
+    mayStartAuthSessionHydration(
+      await delayedInitialSession,
+      currentSessionToken,
     ),
     false,
   );
