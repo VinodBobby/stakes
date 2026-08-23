@@ -1073,7 +1073,6 @@ def create_automation_deployment(
     connected_financial_account_id = request.connected_financial_account_id
     connected_account: ConnectedAccountResponse | None = None
     connected_accounts: list[ConnectedAccountResponse] = []
-    connected_account_environment_validated = False
     if connected_financial_account_id is not None:
         connected_financial_account_id = _validate_connected_account_id(
             account_context,
@@ -1122,15 +1121,11 @@ def create_automation_deployment(
             status_code=403,
             detail="CONNECTED_ACCOUNT_NOT_ALLOWED",
         )
-    if connected_account is not None and (
-        request.connected_financial_account_id is not None
-        or account_context.connected_financial_account_id is not None
-    ):
+    if connected_account is not None:
         _ensure_deployment_account_environment(
             connected_account,
             request.environment,
         )
-        connected_account_environment_validated = True
     strategy_policy_version = request.strategy_policy_version
     running_portfolio = None
     if request.environment == "live" and request.status == "running":
@@ -1236,11 +1231,6 @@ def create_automation_deployment(
                 detail="DEPLOYMENT_ALLOCATION_EXCEEDS_ACCOUNT_ALLOCATION_LIMIT",
             )
         strategy_policy_version = policy.policy_version
-    if connected_account is not None and not connected_account_environment_validated:
-        _ensure_deployment_account_environment(
-            connected_account,
-            request.environment,
-        )
     account = get_platform_account(platform_account_id)
     deployment = DeploymentResponse(
         id=_deployment_id(

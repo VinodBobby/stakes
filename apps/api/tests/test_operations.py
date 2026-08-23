@@ -609,6 +609,43 @@ class OperationsTests(unittest.TestCase):
 
         self.assertEqual(store.list_deployments(self.account_id), [])
 
+    def test_live_running_implicit_paper_account_rejected_before_pilot(self) -> None:
+        paper_account = ConnectedAccountResponse(
+            id="cfa-paper-default",
+            platform_account_id=self.account_id,
+            provider="Alpaca",
+            nickname="Paper Alpaca",
+            kind="paper",
+            equity=100_000,
+            cash=100_000,
+            buying_power=100_000,
+            freshness="fresh",
+            reconciliation_status="reconciled",
+            sync_status="synced",
+            request_metadata=[],
+        )
+
+        with patch(
+            "app.operations.list_connected_account_summaries",
+            return_value=[paper_account],
+        ):
+            with self.assertRaisesRegex(
+                HTTPException,
+                "DEPLOYMENT_CONNECTED_ACCOUNT_ENVIRONMENT_MISMATCH",
+            ):
+                create_automation_deployment(
+                    self.account_id,
+                    CreateDeploymentRequest(
+                        strategy_version_id="strat-aapl-cash-v1",
+                        strategy_name="AAPL vs Cash Momentum",
+                        connected_account_name="Paper Alpaca",
+                        environment="live",
+                        status="running",
+                    ),
+                    account_context=self._account_context(),
+                    store=MemoryOperationsStore(),
+                )
+
     def test_settings_patch_persists_and_updates_risk_policy(self) -> None:
         store = MemoryOperationsStore()
 
