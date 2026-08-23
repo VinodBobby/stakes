@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
+from collections.abc import Mapping
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from math import isclose
@@ -87,7 +88,7 @@ def _enforce_manual_kill_switch(
         ExecutionPolicyContext(
             action="manual_order",
             platform_account_id=platform_account_id,
-            kill_switch=get_platform_account(platform_account_id).kill_switch,
+            kill_switch=_manual_kill_switch(platform_account_id),
             permission_granted=True,
             environment="paper",
             risk_allowed=True,
@@ -119,6 +120,13 @@ def _enforce_manual_kill_switch(
             "audit_evidence_fingerprint": decision.audit_evidence_fingerprint,
         },
     )
+
+
+def _manual_kill_switch(platform_account_id: str) -> str | None:
+    try:
+        return get_platform_account(platform_account_id).kill_switch
+    except HTTPException:
+        return None
 
 
 def _record_manual_policy_audit(
@@ -160,6 +168,62 @@ def _record_manual_policy_audit(
         ) from error
 
 
+def _raise_manual_policy_block(
+    platform_account_id: str,
+    *,
+    idempotency_key: str,
+    legacy_code: str,
+    status_code: int,
+    environment: str | None,
+    available_capabilities: tuple[str, ...] | None = None,
+    permission_granted: bool | None = None,
+    message: str | None = None,
+    audit_context: Mapping[str, object] | None = None,
+) -> None:
+    decision = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="manual_order",
+            platform_account_id=platform_account_id,
+            kill_switch=_manual_kill_switch(platform_account_id),
+            available_capabilities=available_capabilities,
+            required_capabilities=(
+                ("order_submit", "paper_trading")
+                if available_capabilities is not None
+                else ()
+            ),
+            permission_granted=permission_granted,
+            environment=environment,
+            risk_allowed=True,
+            require_freshness=False,
+            require_strategy_lifecycle=False,
+            require_execution_mode=False,
+            precondition_reason_codes=(legacy_code,),
+            audit_context={
+                "source": "manual_order",
+                "legacy_code": legacy_code,
+                **(dict(audit_context) if audit_context else {}),
+            },
+        )
+    )
+    _record_manual_policy_audit(
+        platform_account_id=platform_account_id,
+        object_id=f"manual-action-{idempotency_key}",
+        decision=decision,
+    )
+    detail: dict[str, object] = {
+        "code": decision.reason_code,
+        "reason_codes": list(decision.reason_codes),
+        "legacy_code": legacy_code,
+        "policy_version": decision.policy_version,
+        "evaluated_inputs": dict(decision.evaluated_inputs),
+        "audit_evidence": [dict(item) for item in decision.audit_evidence],
+        "audit_evidence_fingerprint": decision.audit_evidence_fingerprint,
+    }
+    if message is not None:
+        detail["message"] = message
+    raise HTTPException(status_code=status_code, detail=detail)
+
+
 def _gates() -> list[OrderPreviewGateResponse]:
     return [
         OrderPreviewGateResponse(
@@ -186,6 +250,8 @@ def _gates() -> list[OrderPreviewGateResponse]:
 def _paper_connected_account(
     platform_account_id: str,
     connected_financial_account_id: str,
+    *,
+    idempotency_key: str | None = None,
 ) -> object:
     connected_account = next(
         (
@@ -196,6 +262,17 @@ def _paper_connected_account(
         None,
     )
     if connected_account is None:
+        if idempotency_key is not None:
+            _raise_manual_policy_block(
+                platform_account_id,
+                idempotency_key=idempotency_key,
+                legacy_code="CONNECTED_ACCOUNT_NOT_FOUND",
+                status_code=status.HTTP_404_NOT_FOUND,
+                environment="paper",
+                audit_context={
+                    "connected_financial_account_id": connected_financial_account_id,
+                },
+            )
         raise HTTPException(status_code=404, detail="CONNECTED_ACCOUNT_NOT_FOUND")
     if (
         connected_account.platform_account_id != platform_account_id
@@ -205,6 +282,18 @@ def _paper_connected_account(
             set(connected_account.capabilities)
         )
     ):
+        if idempotency_key is not None:
+            _raise_manual_policy_block(
+                platform_account_id,
+                idempotency_key=idempotency_key,
+                legacy_code="PAPER_CONNECTED_ACCOUNT_REQUIRED",
+                status_code=status.HTTP_409_CONFLICT,
+                environment="paper",
+                available_capabilities=tuple(connected_account.capabilities),
+                audit_context={
+                    "connected_financial_account_id": connected_financial_account_id,
+                },
+            )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
@@ -696,10 +785,35 @@ def _validate_manual_risk(
     store: PaperOrderRepository,
     exclude_paper_order_id: str | None = None,
 ) -> tuple[str, ExecutionPolicyDecision]:
-    connected_account = _paper_connected_account(
-        platform_account_id,
-        connected_financial_account_id,
-    )
+    try:
+        connected_account = _paper_connected_account(
+            platform_account_id,
+            connected_financial_account_id,
+        )
+    except HTTPException as error:
+        legacy_code = (
+            error.detail
+            if isinstance(error.detail, str)
+            else (
+                error.detail.get("code")
+                if isinstance(error.detail, Mapping)
+                else None
+            )
+        )
+        _raise_manual_policy_block(
+            platform_account_id,
+            idempotency_key=request.idempotency_key,
+            legacy_code=(
+                legacy_code
+                if isinstance(legacy_code, str)
+                else "PAPER_CONNECTED_ACCOUNT_REQUIRED"
+            ),
+            status_code=error.status_code,
+            environment="paper",
+            audit_context={
+                "connected_financial_account_id": connected_financial_account_id,
+            },
+        )
     snapshot = get_current_portfolio(
         platform_account_id,
         connected_financial_account_id,
@@ -848,12 +962,13 @@ def create_manual_paper_order(
     gateway: PaperOrdersGateway | None = None,
 ) -> PaperOrderResponse:
     if request.environment == "live":
-        raise HTTPException(
+        _raise_manual_policy_block(
+            platform_account_id,
+            idempotency_key=request.idempotency_key,
+            legacy_code="LIVE_EXECUTION_DISABLED",
             status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "LIVE_EXECUTION_DISABLED",
-                "message": "Live execution is disabled. Submit a paper action instead.",
-            },
+            environment="live",
+            message="Live execution is disabled. Submit a paper action instead.",
         )
     active_store = store or default_paper_order_store()
     active_recovery_store = recovery_store or default_paper_order_recovery_store()
@@ -1010,6 +1125,7 @@ def cancel_paper_order(
         _paper_connected_account(
             platform_account_id,
             order.connected_financial_account_id,
+            idempotency_key=request.idempotency_key,
         )
         existing = _action_result(
             order,
@@ -1146,6 +1262,7 @@ def replace_paper_order(
         _paper_connected_account(
             platform_account_id,
             order.connected_financial_account_id,
+            idempotency_key=request.idempotency_key,
         )
         existing = _action_result(
             order,

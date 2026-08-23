@@ -53,6 +53,7 @@ class ExecutionPolicyContext:
     precondition_reason_codes: tuple[str, ...] = ()
     require_deployment_caps: bool = False
     cap_order_notional: float | None = None
+    cap_batch_notional: float | None = None
     cap_max_order_notional: float | None = None
     cap_daily_notional: float | None = None
     cap_max_daily_notional: float | None = None
@@ -148,6 +149,7 @@ def evaluate_execution_policy(
         "precondition_reason_codes": list(context.precondition_reason_codes),
         "deployment_caps": {
             "order_notional": context.cap_order_notional,
+            "batch_notional": context.cap_batch_notional,
             "max_order_notional": context.cap_max_order_notional,
             "daily_notional": context.cap_daily_notional,
             "max_daily_notional": context.cap_max_daily_notional,
@@ -188,6 +190,7 @@ def evaluate_execution_policy(
         required_inputs.extend(
             [
                 "cap_order_notional",
+                "cap_batch_notional",
                 "cap_max_order_notional",
                 "cap_daily_notional",
                 "cap_max_daily_notional",
@@ -202,6 +205,24 @@ def evaluate_execution_policy(
         for name in required_inputs
         if _is_missing(getattr(context, name))
     ]
+    if context.precondition_reason_codes:
+        reason_codes = tuple(dict.fromkeys(context.precondition_reason_codes))
+        evidence = (
+            {
+                "check": "preconditions",
+                "status": "blocked",
+                "reason_codes": list(reason_codes),
+                "missing_inputs": missing_inputs,
+            },
+        )
+        return _decision(
+            allowed=False,
+            reason_codes=reason_codes,
+            evaluated_inputs=evaluated_inputs,
+            audit_evidence=evidence,
+            failed_check="preconditions",
+        )
+
     if missing_inputs:
         reason_codes = (
             "EXECUTION_POLICY_INPUT_MISSING",
@@ -224,23 +245,6 @@ def evaluate_execution_policy(
             evaluated_inputs=evaluated_inputs,
             audit_evidence=evidence,
             failed_check="required_inputs",
-        )
-
-    if context.precondition_reason_codes:
-        reason_codes = tuple(dict.fromkeys(context.precondition_reason_codes))
-        evidence = (
-            {
-                "check": "preconditions",
-                "status": "blocked",
-                "reason_codes": list(reason_codes),
-            },
-        )
-        return _decision(
-            allowed=False,
-            reason_codes=reason_codes,
-            evaluated_inputs=evaluated_inputs,
-            audit_evidence=evidence,
-            failed_check="preconditions",
         )
 
     failures: list[tuple[str, str]] = []
@@ -332,6 +336,11 @@ def evaluate_execution_policy(
     cap_details: dict[str, Any] = {}
     if context.require_deployment_caps:
         order_notional = context.cap_order_notional or 0.0
+        batch_notional = (
+            context.cap_batch_notional
+            if context.cap_batch_notional is not None
+            else order_notional
+        )
         max_order_notional = context.cap_max_order_notional or 0.0
         daily_notional = context.cap_daily_notional or 0.0
         max_daily_notional = context.cap_max_daily_notional or 0.0
@@ -340,8 +349,10 @@ def evaluate_execution_policy(
         order_count = context.cap_order_count or 0
         cap_details = {
             "order_notional": order_notional,
+            "batch_notional": batch_notional,
             "max_order_notional": max_order_notional,
             "daily_notional": daily_notional,
+            "projected_daily_notional": daily_notional + batch_notional,
             "max_daily_notional": max_daily_notional,
             "daily_order_count": daily_order_count,
             "max_daily_order_count": max_daily_order_count,
@@ -350,7 +361,7 @@ def evaluate_execution_policy(
         if order_notional > max_order_notional:
             cap_blocked = True
             cap_reason_code = "MAX_NOTIONAL_PER_ORDER_EXCEEDED"
-        elif daily_notional + order_notional > max_daily_notional:
+        elif daily_notional + batch_notional > max_daily_notional:
             cap_blocked = True
             cap_reason_code = "MAX_DAILY_NOTIONAL_EXCEEDED"
         elif daily_order_count + order_count > max_daily_order_count:

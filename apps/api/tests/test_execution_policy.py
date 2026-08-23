@@ -92,6 +92,7 @@ class ExecutionPolicyTests(unittest.TestCase):
                 risk_allowed=True,
                 require_deployment_caps=True,
                 cap_order_notional=2_000,
+                cap_batch_notional=2_000,
                 cap_max_order_notional=1_000,
                 cap_daily_notional=2_000,
                 cap_max_daily_notional=10_000,
@@ -120,17 +121,17 @@ class ExecutionPolicyTests(unittest.TestCase):
             ExecutionPolicyContext(
                 action="worker_execution",
                 platform_account_id="account-1",
-                kill_switch="unknown",
-                lifecycle="approved",
-                available_capabilities=("order_submit", "paper_trading"),
-                required_capabilities=("order_submit", "paper_trading"),
-                freshness_status="fresh",
-                reconciliation_status="reconciled",
-                sync_status="succeeded",
-                permission_granted=True,
-                environment="paper",
-                execution_mode="automatic",
-                risk_allowed=True,
+                kill_switch=None,
+                lifecycle=None,
+                available_capabilities=None,
+                required_capabilities=(),
+                freshness_status=None,
+                reconciliation_status=None,
+                sync_status=None,
+                permission_granted=None,
+                environment=None,
+                execution_mode=None,
+                risk_allowed=None,
                 precondition_reason_codes=(
                     "PORTFOLIO_RISK_CONTEXT_REQUIRED",
                 ),
@@ -143,3 +144,8 @@ class ExecutionPolicyTests(unittest.TestCase):
             "PORTFOLIO_RISK_CONTEXT_REQUIRED",
         )
         self.assertEqual(decision.audit_evidence[0]["check"], "preconditions")
+        self.assertIsNone(decision.evaluated_inputs["kill_switch"])
+        self.assertIn(
+            "permission_granted",
+            decision.audit_evidence[0]["missing_inputs"],
+        )

@@ -1,8 +1,11 @@
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 from app.automation.cycles import MemoryAutomationCycleStore
 from app.automation.execution import (
+    PostgresPaperExecutionEngine,
+    _context_blocked_policy_decision,
     _coordinated_result_status,
     _ensure_kill_switch_inactive,
     _order_digest,
@@ -10,8 +13,9 @@ from app.automation.execution import (
     _upsert_paper_order_set,
     evaluate_paper_cycle,
 )
-from app.jobs import WorkerJobEnvelope
+from app.jobs import WorkerJobEnvelope, worker_job_failure_details
 from app.kill_switch import KillSwitchActiveError
+from app.strategy_execution_guard import StrategyExecutionBlockedError
 from stakes_execution_policy import ExecutionPolicyContext
 
 
@@ -320,6 +324,112 @@ class AutomationExecutionTests(unittest.TestCase):
             ],
             2_000.0,
         )
+
+    def test_coordinated_caps_use_aggregate_notional_before_inserts(self) -> None:
+        cursor = _CoordinatedCursor(daily_notional=9_000, daily_orders=0)
+        envelope = _envelope()
+        policy_context = ExecutionPolicyContext(
+            action="worker_execution",
+            platform_account_id="account-1",
+            kill_switch="inactive",
+            lifecycle="active",
+            available_capabilities=("order_submit", "paper_trading"),
+            required_capabilities=("order_submit", "paper_trading"),
+            freshness_status="fresh",
+            reconciliation_status="reconciled",
+            sync_status="succeeded",
+            permission_granted=True,
+            environment="paper",
+            execution_mode="automatic",
+            risk_allowed=True,
+        )
+        evaluation = {
+            "decision": {"reason_codes": ["TARGET_ALLOCATION_DRIFT"]},
+            "action": {
+                "orders": [
+                    {"symbol": "AAPL", "side": "buy", "notional": 2_000},
+                    {"symbol": "MSFT", "side": "buy", "notional": 2_000},
+                ]
+            },
+        }
+
+        with patch("app.automation.execution._upsert_paper_order") as submit:
+            orders, reason = _upsert_paper_order_set(
+                cursor,
+                envelope,
+                account_id="account-1",
+                strategy_version_id="strategy-v1",
+                evaluation=evaluation,
+                caps={
+                    "max_notional_per_order": 5_000,
+                    "max_daily_notional": 10_000,
+                    "max_daily_orders": 5,
+                },
+                policy_context=policy_context,
+            )
+
+        self.assertIsNone(orders)
+        self.assertEqual(reason, "MAX_DAILY_NOTIONAL_EXCEEDED")
+        submit.assert_not_called()
+        policy_evidence = evaluation["decision"]["execution_policy"]
+        self.assertEqual(
+            policy_evidence["evaluated_inputs"]["deployment_caps"][
+                "batch_notional"
+            ],
+            4_000.0,
+        )
+        self.assertEqual(
+            policy_evidence["audit_evidence"][-1]["projected_daily_notional"],
+            13_000.0,
+        )
+
+    def test_context_policy_preserves_known_kill_switch_state(self) -> None:
+        for kill_switch in ("inactive", "armed", "unknown"):
+            with self.subTest(kill_switch=kill_switch):
+                decision = _context_blocked_policy_decision(
+                    _envelope(),
+                    "PORTFOLIO_RISK_CONTEXT_REQUIRED",
+                    kill_switch=kill_switch,
+                )
+
+                self.assertFalse(decision.allowed)
+                self.assertEqual(
+                    decision.reason_code,
+                    "PORTFOLIO_RISK_CONTEXT_REQUIRED",
+                )
+                self.assertEqual(
+                    decision.evaluated_inputs["kill_switch"],
+                    kill_switch,
+                )
+
+    def test_payload_failures_persist_policy_evidence(self) -> None:
+        engine = PostgresPaperExecutionEngine("postgres://unused")
+        for payload, reason_code in (
+            ({"environment": "paper"}, "AUTOMATION_DEPLOYMENT_ID_REQUIRED"),
+            (
+                {"environment": "paper", "automation_deployment_id": "dep-1"},
+                "STRATEGY_VERSION_ID_REQUIRED",
+            ),
+        ):
+            with self.subTest(reason_code=reason_code):
+                envelope = replace(_envelope(), payload=payload)
+                with self.assertRaises(StrategyExecutionBlockedError) as context:
+                    engine.execute(envelope)
+
+                details = worker_job_failure_details(
+                    context.exception,
+                    retry_scheduled=False,
+                )
+                self.assertEqual(
+                    details["execution_policy"]["reason_code"],
+                    reason_code,
+                )
+                self.assertEqual(
+                    details["execution_policy"]["evaluated_inputs"][
+                        "environment"
+                    ],
+                    "paper",
+                )
 
     def test_coordinated_orders_use_distinct_symbol_scoped_idempotency_keys(
         self,

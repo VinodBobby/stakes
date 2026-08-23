@@ -43,6 +43,8 @@ _EXECUTION_CONTEXT_FAILURES = frozenset(
         "STRATEGY_POLICY_CONTEXT_NOT_EXECUTABLE",
         "DEPLOYMENT_CAPS_REQUIRED",
         "PORTFOLIO_RISK_CONTEXT_REQUIRED",
+        "AUTOMATION_DEPLOYMENT_ID_REQUIRED",
+        "STRATEGY_VERSION_ID_REQUIRED",
     }
 )
 
@@ -68,7 +70,15 @@ class PostgresPaperExecutionEngine:
             reason_code = str(error)
             if reason_code not in _EXECUTION_CONTEXT_FAILURES:
                 raise
-            decision = _context_blocked_policy_decision(envelope, reason_code)
+            decision = _context_blocked_policy_decision(
+                envelope,
+                reason_code,
+                environment=(
+                    envelope.payload.get("environment")
+                    if isinstance(envelope.payload.get("environment"), str)
+                    else None
+                ),
+            )
             raise StrategyExecutionBlockedError(
                 decision.reason_code,
                 policy_decision=decision,
@@ -82,6 +92,11 @@ class PostgresPaperExecutionEngine:
                 policy_decision=_context_blocked_policy_decision(
                     envelope,
                     "PAPER_EXECUTION_REQUIRED",
+                    environment=(
+                        payload.get("environment")
+                        if isinstance(payload.get("environment"), str)
+                        else None
+                    ),
                 ),
             )
 
@@ -94,6 +109,7 @@ class PostgresPaperExecutionEngine:
                 policy_decision=_context_blocked_policy_decision(
                     envelope,
                     "STRATEGY_POLICY_CONTEXT_REQUIRED",
+                    environment="paper",
                 ),
             )
 
@@ -246,24 +262,39 @@ class PostgresPaperExecutionEngine:
 def _context_blocked_policy_decision(
     envelope: WorkerJobEnvelope,
     reason_code: str,
+    *,
+    kill_switch: str | None = None,
+    lifecycle: str | None = None,
+    available_capabilities: tuple[str, ...] | None = None,
+    freshness_status: str | None = None,
+    reconciliation_status: str | None = None,
+    sync_status: str | None = None,
+    permission_granted: bool | None = None,
+    environment: str | None = None,
+    execution_mode: str | None = None,
+    risk_allowed: bool | None = None,
 ) -> ExecutionPolicyDecision:
-    """Attach shared fail-closed evidence to engine context failures."""
+    """Attach shared fail-closed evidence without inventing unavailable inputs."""
 
     return evaluate_execution_policy(
         ExecutionPolicyContext(
             action="worker_execution",
             platform_account_id=envelope.platform_account_id,
-            kill_switch="unknown",
-            lifecycle="approved",
-            available_capabilities=("order_submit", "paper_trading"),
-            required_capabilities=("order_submit", "paper_trading"),
-            freshness_status="fresh",
-            reconciliation_status="reconciled",
-            sync_status="succeeded",
-            permission_granted=True,
-            environment="paper",
-            execution_mode="automatic",
-            risk_allowed=True,
+            kill_switch=kill_switch,
+            lifecycle=lifecycle,
+            available_capabilities=available_capabilities,
+            required_capabilities=(),
+            freshness_status=freshness_status,
+            reconciliation_status=reconciliation_status,
+            sync_status=sync_status,
+            permission_granted=permission_granted,
+            environment=environment,
+            execution_mode=execution_mode,
+            risk_allowed=risk_allowed,
+            require_kill_switch_inactive=False,
+            require_strategy_lifecycle=False,
+            require_freshness=False,
+            require_execution_mode=False,
             precondition_reason_codes=(reason_code,),
             audit_context={
                 "source": "paper_execution_engine",
@@ -313,12 +344,16 @@ def _evaluate_deployment_caps(
     daily_notional: float,
     daily_order_count: int,
     order_count: int,
+    batch_notional: float | None = None,
 ) -> ExecutionPolicyDecision:
     return evaluate_execution_policy(
         replace(
             policy_context,
             require_deployment_caps=True,
             cap_order_notional=order_notional,
+            cap_batch_notional=(
+                order_notional if batch_notional is None else batch_notional
+            ),
             cap_max_order_notional=_optional_positive_number(
                 caps.get("max_notional_per_order")
             ),
@@ -621,6 +656,12 @@ def _load_cycle_context(
             policy_decision=_context_blocked_policy_decision(
                 envelope,
                 reason_code,
+                kill_switch=kill_switch,
+                environment=(
+                    envelope.payload.get("environment")
+                    if isinstance(envelope.payload.get("environment"), str)
+                    else None
+                ),
             ),
         )
     (
@@ -639,6 +680,10 @@ def _load_cycle_context(
             policy_decision=_context_blocked_policy_decision(
                 envelope,
                 reason_code,
+                kill_switch=kill_switch,
+                environment=deployment_environment,
+                execution_mode=deployment_mode,
+                permission_granted=(deployment_status == "active"),
             ),
         )
     if deployment_environment != "paper":
@@ -648,6 +693,10 @@ def _load_cycle_context(
             policy_decision=_context_blocked_policy_decision(
                 envelope,
                 reason_code,
+                kill_switch=kill_switch,
+                environment=deployment_environment,
+                execution_mode=deployment_mode,
+                permission_granted=(deployment_status == "active"),
             ),
         )
     if deployment_status != "active":
@@ -657,6 +706,10 @@ def _load_cycle_context(
             policy_decision=_context_blocked_policy_decision(
                 envelope,
                 reason_code,
+                kill_switch=kill_switch,
+                environment=deployment_environment,
+                execution_mode=deployment_mode,
+                permission_granted=(deployment_status == "active"),
             ),
         )
     cursor.execute(
@@ -689,9 +742,23 @@ def _load_cycle_context(
             policy_decision=_context_blocked_policy_decision(
                 envelope,
                 reason_code,
+                kill_switch=kill_switch,
+                lifecycle=(
+                    policy_row[1]
+                    if (
+                        policy_row is not None
+                        and len(policy_row) > 1
+                        and isinstance(policy_row[1], str)
+                    )
+                    else None
+                ),
+                environment=deployment_environment,
+                execution_mode=deployment_mode,
+                permission_granted=(deployment_status == "active"),
             ),
         )
     policy = policy_row[3]
+    policy_lifecycle = policy_row[1]
     risk_allowed = True
     risk_reason_codes: tuple[str, ...] = ()
     if deployment_mode == "automatic":
@@ -744,11 +811,15 @@ def _load_cycle_context(
             policy_decision=_context_blocked_policy_decision(
                 envelope,
                 reason_code,
+                kill_switch=kill_switch,
+                lifecycle=policy_lifecycle,
+                environment=deployment_environment,
+                execution_mode=deployment_mode,
+                permission_granted=(deployment_status == "active"),
             ),
         )
     snapshot = dict(snapshot_row[0])
     snapshot["as_of"] = snapshot_row[1].isoformat() if snapshot_row[1] else None
-    policy_lifecycle = policy_row[1]
     policy_context = ExecutionPolicyContext(
         action="worker_execution",
         platform_account_id=envelope.platform_account_id,
@@ -1081,6 +1152,7 @@ def _upsert_paper_order_set(
                 daily_notional=float(daily_notional),
                 daily_order_count=int(daily_orders),
                 order_count=len(new_records),
+                batch_notional=new_notional,
             )
             evaluation.update(
                 _attach_policy_evidence(evaluation, policy_decision)
