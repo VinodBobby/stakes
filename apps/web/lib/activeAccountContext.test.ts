@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   invalidateActiveAccountSwitches,
+  isCurrentAuthSessionGeneration,
   isResolvedActiveAccountContext,
   resolveActiveAccountId,
   shouldApplyActiveAccountSwitchResponse,
@@ -34,6 +35,23 @@ test("a pending switch response is stale after a new session starts", async () =
   await pendingResponse;
   assert.equal(
     shouldApplyActiveAccountSwitchResponse(staleRequestId, latestRequestId),
+    false,
+  );
+});
+
+test("delayed hydration from an earlier session is ignored", async () => {
+  let currentSessionGeneration = 0;
+  const sessionAGeneration = ++currentSessionGeneration;
+  const delayedHydration = Promise.resolve("user-a");
+
+  currentSessionGeneration += 1;
+
+  await delayedHydration;
+  assert.equal(
+    isCurrentAuthSessionGeneration(
+      sessionAGeneration,
+      currentSessionGeneration,
+    ),
     false,
   );
 });

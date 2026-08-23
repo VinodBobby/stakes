@@ -14,6 +14,10 @@ SUPABASE_MIGRATION = (
     REPO_ROOT
     / "supabase/migrations/20260527060000_create_platform_accounts_memberships.sql"
 )
+ACTIVE_ACCOUNT_MIGRATION = (
+    REPO_ROOT
+    / "supabase/migrations/20260823000200_persist_active_platform_account.sql"
+)
 WORKER_JOB_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202605270700_add_worker_job_request_keys.py"
@@ -139,6 +143,28 @@ class PersistenceSchemaTests(unittest.TestCase):
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, migration)
+
+    def test_active_account_rpc_keeps_security_definer_private(self) -> None:
+        migration = ACTIVE_ACCOUNT_MIGRATION.read_text().lower()
+
+        for expected in (
+            "create schema if not exists private",
+            "create or replace function private.set_active_platform_account",
+            "security definer",
+            "create or replace function public.set_active_platform_account",
+            "security invoker",
+            "grant execute on function public.set_active_platform_account(uuid, uuid)",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+        private_function = migration.index(
+            "create or replace function private.set_active_platform_account"
+        )
+        public_function = migration.index(
+            "create or replace function public.set_active_platform_account"
+        )
+        self.assertLess(private_function, public_function)
 
     def test_worker_jobs_migration_adds_request_key_idempotency(self) -> None:
         migration = WORKER_JOB_MIGRATION.read_text()

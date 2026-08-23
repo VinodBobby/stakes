@@ -26,3 +26,10 @@ export function shouldApplyActiveAccountSwitchResponse(
 export function invalidateActiveAccountSwitches(currentRequestId: number): number {
   return currentRequestId + 1;
 }
+
+export function isCurrentAuthSessionGeneration(
+  sessionGeneration: number,
+  currentSessionGeneration: number,
+): boolean {
+  return sessionGeneration === currentSessionGeneration;
+}

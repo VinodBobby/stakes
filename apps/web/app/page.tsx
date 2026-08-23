@@ -103,6 +103,7 @@ import {
 } from "../lib/automationCycleHistory";
 import {
   invalidateActiveAccountSwitches,
+  isCurrentAuthSessionGeneration,
   isResolvedActiveAccountContext,
   resolveActiveAccountId,
   shouldApplyActiveAccountSwitchResponse,
@@ -2934,6 +2935,7 @@ export default function Home() {
   const [accountBrokerCredentialsState, setAccountBrokerCredentialsState] =
     useState<BrokerCredential[]>([]);
   const accountLoadRequestRef = useRef(0);
+  const authSessionGenerationRef = useRef(0);
   const activeAccountSwitchRequestRef = useRef(0);
   const [validatingBrokerCredentialIds, setValidatingBrokerCredentialIds] =
     useState<Set<string>>(new Set());
@@ -3050,6 +3052,13 @@ export default function Home() {
 
   async function loadAccountResources(accountId: string, token?: string | null) {
     const requestId = ++accountLoadRequestRef.current;
+    const sessionGeneration = authSessionGenerationRef.current;
+    const isCurrentRequest = () =>
+      requestId === accountLoadRequestRef.current &&
+      isCurrentAuthSessionGeneration(
+        sessionGeneration,
+        authSessionGenerationRef.current,
+      );
     setIsActiveAccountContextReady(false);
     setIsAccountDataLoading(true);
     setDataError("");
@@ -3206,7 +3215,7 @@ export default function Home() {
         releaseGateRequest,
       ]);
 
-      if (requestId !== accountLoadRequestRef.current) {
+      if (!isCurrentRequest()) {
         return;
       }
 
@@ -3248,7 +3257,7 @@ export default function Home() {
             .catch(() => null),
         ),
       );
-      if (requestId !== accountLoadRequestRef.current) {
+      if (!isCurrentRequest()) {
         return;
       }
       setStrategyPolicies(
@@ -3284,7 +3293,7 @@ export default function Home() {
         isResolvedActiveAccountContext(account.id, account.id, false),
       );
     } catch (error) {
-      if (requestId !== accountLoadRequestRef.current) {
+      if (!isCurrentRequest()) {
         return;
       }
       setDataError(
@@ -3337,7 +3346,7 @@ export default function Home() {
       setAccountReleaseGateState(null);
       setIsActiveAccountContextReady(false);
     } finally {
-      if (requestId === accountLoadRequestRef.current) {
+      if (isCurrentRequest()) {
         setIsAccountDataLoading(false);
       }
     }
@@ -3371,6 +3380,13 @@ export default function Home() {
       return;
     }
     const requestId = accountLoadRequestRef.current;
+    const sessionGeneration = authSessionGenerationRef.current;
+    const isCurrentRequest = () =>
+      requestId === accountLoadRequestRef.current &&
+      isCurrentAuthSessionGeneration(
+        sessionGeneration,
+        authSessionGenerationRef.current,
+      );
     const accountId = activeAccountState.id;
     setIsLoadingMoreAutomationCycles(true);
     try {
@@ -3379,7 +3395,7 @@ export default function Home() {
         { cursor: accountAutomationCycleCursorState },
         sessionToken,
       );
-      if (requestId !== accountLoadRequestRef.current) {
+      if (!isCurrentRequest()) {
         return;
       }
       setAccountAutomationCyclesState((current) =>
@@ -3388,13 +3404,16 @@ export default function Home() {
       setAccountAutomationCycleCursorState(page.nextCursor);
       setAccountAutomationCyclesHasMore(page.hasMore);
     } catch (error) {
+      if (!isCurrentRequest()) {
+        return;
+      }
       setDataError(
         error instanceof Error
           ? error.message
           : "Unable to load older automation cycles.",
       );
     } finally {
-      if (requestId === accountLoadRequestRef.current) {
+      if (isCurrentRequest()) {
         setIsLoadingMoreAutomationCycles(false);
       }
     }
@@ -3520,6 +3539,7 @@ export default function Home() {
   }
 
   async function loadAuthenticatedUser(token: string | null) {
+    const sessionGeneration = ++authSessionGenerationRef.current;
     activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
       activeAccountSwitchRequestRef.current,
     );
@@ -3529,6 +3549,14 @@ export default function Home() {
       stakesApi.profile(token),
       stakesApi.accounts(token),
     ]);
+    if (
+      !isCurrentAuthSessionGeneration(
+        sessionGeneration,
+        authSessionGenerationRef.current,
+      )
+    ) {
+      return;
+    }
     setSessionToken(token);
     setProfile({
       ...nextProfile,
@@ -3646,6 +3674,7 @@ export default function Home() {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "SIGNED_OUT") {
+        authSessionGenerationRef.current += 1;
         activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
           activeAccountSwitchRequestRef.current,
         );
@@ -4170,6 +4199,7 @@ export default function Home() {
   }
 
   async function handleSignOut() {
+    authSessionGenerationRef.current += 1;
     activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
       activeAccountSwitchRequestRef.current,
     );

@@ -1,6 +1,11 @@
 alter table public.app_user_profiles
   add column if not exists active_platform_account_id uuid null;
 
+create schema if not exists private;
+
+revoke all on schema private from public, anon, authenticated;
+grant usage on schema private to service_role;
+
 create index if not exists app_user_profiles_active_platform_account_id_idx
   on public.app_user_profiles (active_platform_account_id);
 
@@ -31,14 +36,14 @@ for select
 to authenticated
 using ((select auth.uid()) = supabase_user_id);
 
-create or replace function public.set_active_platform_account(
+create or replace function private.set_active_platform_account(
   p_supabase_user_id uuid,
   p_platform_account_id uuid
 )
 returns table(active_platform_account_id uuid)
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
 declare
   v_profile_id uuid;
@@ -100,6 +105,24 @@ begin
   return query select p_platform_account_id;
 end;
 $$;
+
+create or replace function public.set_active_platform_account(
+  p_supabase_user_id uuid,
+  p_platform_account_id uuid
+)
+returns table(active_platform_account_id uuid)
+language sql
+security invoker
+set search_path = ''
+as $$
+  select *
+  from private.set_active_platform_account($1, $2);
+$$;
+
+revoke all on function private.set_active_platform_account(uuid, uuid)
+  from public, anon, authenticated;
+grant execute on function private.set_active_platform_account(uuid, uuid)
+  to service_role;
 
 revoke all on function public.set_active_platform_account(uuid, uuid)
   from public, anon, authenticated;
