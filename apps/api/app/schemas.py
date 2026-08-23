@@ -1350,6 +1350,7 @@ class ProviderTransactionEvidenceResponse(BaseModel):
     provider_activity_type: str
     connected_financial_account_id: str
     source_timestamp: str
+    provider_created_at: str | None = None
     evaluated_period_start: str | None = None
     evaluated_period_end: str | None = None
     data_status: Literal["fresh", "stale", "incomplete", "missing"] = "fresh"

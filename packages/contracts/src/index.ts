@@ -81,6 +81,7 @@ export const ProviderTransactionEvidenceSchema = z.object({
   providerActivityType: z.string().min(1),
   connectedFinancialAccountId: z.string().min(1),
   sourceTimestamp: z.string().datetime(),
+  providerCreatedAt: z.string().datetime().nullable().default(null),
   evaluatedPeriodStart: z.string().datetime().nullable().default(null),
   evaluatedPeriodEnd: z.string().datetime().nullable().default(null),
   dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]).default("fresh"),

@@ -183,6 +183,7 @@ class AlpacaAccountActivityRecord:
     evidence_type: Literal["fill", "fee", "cash_flow", "other_adjustment"]
     provider_activity_type: str
     source_timestamp: str
+    provider_created_at: str | None = None
     symbol: str | None = None
     side: Literal["buy", "sell"] | None = None
     quantity: float | None = None
@@ -447,6 +448,28 @@ def _activity_timestamp(payload: dict[str, Any]) -> str:
     return parsed.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
+def _activity_created_at(source_id: str, payload: dict[str, Any]) -> str | None:
+    value = payload.get("created_at") or payload.get("created_at_timestamp")
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            return parsed.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+    timestamp_prefix = source_id.split("::", 1)[0]
+    if len(timestamp_prefix) != 17 or not timestamp_prefix.isdigit():
+        return None
+    try:
+        parsed = datetime.strptime(timestamp_prefix, "%Y%m%d%H%M%S%f")
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z")
+
+
 def _activity_from_payload(payload: dict[str, Any]) -> AlpacaAccountActivityRecord:
     activity_type = payload.get("activity_type")
     source_id = payload.get("id")
@@ -468,12 +491,13 @@ def _activity_from_payload(payload: dict[str, Any]) -> AlpacaAccountActivityReco
         ] = "fill"
     elif normalized_type in {"FEE", "CFEE", "DIVFEE", "PTC"}:
         evidence_type = "fee"
-    elif normalized_type in {"TRANS", "ACATC", "ACATS", "CSD", "CSW"}:
+    elif normalized_type in {"TRANS", "ACATC", "ACATS", "CSD", "CSW", "JNLC"}:
         evidence_type = "cash_flow"
     else:
         evidence_type = "other_adjustment"
 
     source_timestamp = _activity_timestamp(payload)
+    provider_created_at = _activity_created_at(source_id, payload)
     if evidence_type == "fill":
         side = payload.get("side")
         symbol = payload.get("symbol")
@@ -506,6 +530,7 @@ def _activity_from_payload(payload: dict[str, Any]) -> AlpacaAccountActivityReco
             evidence_type=evidence_type,
             provider_activity_type=normalized_type,
             source_timestamp=source_timestamp,
+            provider_created_at=provider_created_at,
             symbol=symbol.upper(),
             side=side,
             quantity=quantity,
@@ -531,6 +556,7 @@ def _activity_from_payload(payload: dict[str, Any]) -> AlpacaAccountActivityReco
         evidence_type=evidence_type,
         provider_activity_type=normalized_type,
         source_timestamp=source_timestamp,
+        provider_created_at=provider_created_at,
         symbol=str(payload.get("symbol") or "").upper() or None,
         quantity=_to_optional_float(payload.get("qty")),
         amount=amount,

@@ -333,6 +333,12 @@ class AlpacaSettingsTests(unittest.TestCase):
                     "date": "2026-08-20",
                     "net_amount": "100.00",
                 },
+                {
+                    "activity_type": "JNLC",
+                    "id": "20260820120000000::journal-001",
+                    "date": "2026-08-20",
+                    "net_amount": "250.00",
+                },
             ]
 
         with patch.dict(
@@ -365,10 +371,17 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(activities[0].symbol, "AAPL")
         self.assertEqual(activities[0].amount, -100.5)
         self.assertEqual(activities[0].order_id, "provider-order-001")
+        self.assertIsNone(activities[0].provider_created_at)
         self.assertEqual(activities[1].evidence_type, "fee")
         self.assertEqual(activities[1].amount, 1.25)
         self.assertEqual(activities[2].evidence_type, "cash_flow")
         self.assertEqual(activities[2].source_timestamp, "2026-08-20T00:00:00Z")
+        self.assertEqual(activities[3].evidence_type, "cash_flow")
+        self.assertEqual(activities[3].amount, 250)
+        self.assertEqual(
+            activities[3].provider_created_at,
+            "2026-08-20T12:00:00Z",
+        )
 
     def test_live_gateway_paginates_account_activity_pages(self) -> None:
         requests = []

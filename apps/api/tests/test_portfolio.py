@@ -1,5 +1,5 @@
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from threading import Event, Thread
 from unittest.mock import patch
 
@@ -342,14 +342,20 @@ class PortfolioTests(unittest.TestCase):
 
         self.assertEqual(gateway.activity_afters[0], None)
         self.assertEqual(
-            gateway.activity_afters[1], first.transaction_evidence_watermark
+            datetime.fromisoformat(gateway.activity_afters[1].replace("Z", "+00:00")),
+            datetime.fromisoformat(
+                first.transaction_evidence_watermark.replace("Z", "+00:00")
+            ) - timedelta(days=1),
         )
         self.assertEqual(
             failed.transaction_evidence_watermark,
             first.transaction_evidence_watermark,
         )
         self.assertEqual(
-            gateway.activity_afters[2], first.transaction_evidence_watermark
+            datetime.fromisoformat(gateway.activity_afters[2].replace("Z", "+00:00")),
+            datetime.fromisoformat(
+                first.transaction_evidence_watermark.replace("Z", "+00:00")
+            ) - timedelta(days=1),
         )
         self.assertNotEqual(
             recovered.transaction_evidence_watermark,
@@ -433,7 +439,10 @@ class PortfolioTests(unittest.TestCase):
 
         self.assertEqual(gateway.activity_afters[0], None)
         self.assertEqual(
-            gateway.activity_afters[1], first.transaction_evidence_watermark
+            datetime.fromisoformat(gateway.activity_afters[1].replace("Z", "+00:00")),
+            datetime.fromisoformat(
+                first.transaction_evidence_watermark.replace("Z", "+00:00")
+            ) - timedelta(days=1),
         )
         self.assertEqual(
             [entry.source_id for entry in second.transaction_evidence],
@@ -518,6 +527,127 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(second.transaction_evidence_status, "complete")
         self.assertEqual(second.transaction_evidence[0].amount, 1.25)
         self.assertIsNotNone(second.transaction_evidence_watermark)
+
+    def test_refresh_marks_late_activity_for_historical_recomputation(self) -> None:
+        late_activity = AlpacaAccountActivityRecord(
+            source_id="late-activity-001",
+            evidence_type="cash_flow",
+            provider_activity_type="JNLC",
+            source_timestamp="2026-08-01T00:00:00Z",
+            provider_created_at="2099-01-01T00:00:00Z",
+            amount=250,
+        )
+
+        class LateActivityGateway(StaticAlpacaPortfolioGateway):
+            def __init__(self) -> None:
+                super().__init__(
+                    accounts={
+                        "cfa-late": AlpacaAccountRecord(
+                            account_id="cfa-late",
+                            currency="USD",
+                            equity=100,
+                            cash=100,
+                            buying_power=100,
+                            status="ACTIVE",
+                        )
+                    },
+                    positions={"cfa-late": []},
+                    orders={"cfa-late": []},
+                )
+                self.responses = [[], [late_activity]]
+
+            def fetch_activities(
+                self,
+                connected_financial_account_id: str,
+                *,
+                after: str | None = None,
+                until: str | None = None,
+                mode: str = "paper",
+            ):
+                _, metadata = super().fetch_activities(
+                    connected_financial_account_id,
+                    after=after,
+                    until=until,
+                    mode=mode,
+                )
+                return self.responses.pop(0), metadata
+
+        store = MemoryPortfolioSnapshotStore()
+        gateway = LateActivityGateway()
+        refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-late",
+            gateway=gateway,
+            store=store,
+        )
+        second = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-late",
+            gateway=gateway,
+            store=store,
+        )
+
+        self.assertEqual(second.transaction_evidence[0].source_id, "late-activity-001")
+        self.assertIn(
+            "PROVIDER_TRANSACTION_LATE_ACTIVITY_REQUIRES_RECOMPUTATION",
+            second.transaction_evidence_limitations,
+        )
+        self.assertEqual(second.transaction_evidence_status, "partial")
+
+    def test_refresh_preserves_evidence_when_activities_are_unsupported(self) -> None:
+        fee = AlpacaAccountActivityRecord(
+            source_id="fee-unsupported-001",
+            evidence_type="fee",
+            provider_activity_type="FEE",
+            source_timestamp="2026-08-20T15:00:00Z",
+            amount=1.25,
+        )
+        seed_gateway = StaticAlpacaPortfolioGateway(
+            accounts={
+                "cfa-unsupported": AlpacaAccountRecord(
+                    account_id="cfa-unsupported",
+                    currency="USD",
+                    equity=100,
+                    cash=100,
+                    buying_power=100,
+                    status="ACTIVE",
+                )
+            },
+            positions={"cfa-unsupported": []},
+            orders={"cfa-unsupported": []},
+            activities={"cfa-unsupported": [fee]},
+        )
+        store = MemoryPortfolioSnapshotStore()
+        refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-unsupported",
+            gateway=seed_gateway,
+            store=store,
+        )
+
+        class UnsupportedActivityGateway(StaticAlpacaPortfolioGateway):
+            fetch_activities = None
+
+        snapshot = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-unsupported",
+            gateway=UnsupportedActivityGateway(
+                accounts=seed_gateway.accounts,
+                positions=seed_gateway.positions,
+                orders=seed_gateway.orders,
+            ),
+            store=store,
+        )
+
+        self.assertEqual(
+            [entry.source_id for entry in snapshot.transaction_evidence],
+            ["fee-unsupported-001"],
+        )
+        self.assertEqual(snapshot.transaction_evidence_status, "partial")
+        self.assertIn(
+            "ALPACA_ACTIVITIES_NOT_SUPPORTED",
+            snapshot.transaction_evidence_limitations,
+        )
 
     def test_refresh_reports_day_and_period_performance(self) -> None:
         store = MemoryPortfolioSnapshotStore()

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 import psycopg
@@ -780,13 +780,27 @@ def _transaction_evidence_response(
     connected_financial_account_id: str,
     period_start: str | None,
     period_end: str | None,
+    previous_watermark: str | None = None,
 ) -> ProviderTransactionEvidenceResponse:
+    limitations = list(activity.limitations)
+    if (
+        previous_watermark is not None
+        and activity.provider_created_at is not None
+        and datetime.fromisoformat(
+            activity.provider_created_at.replace("Z", "+00:00")
+        )
+        > datetime.fromisoformat(previous_watermark.replace("Z", "+00:00"))
+        and datetime.fromisoformat(activity.source_timestamp.replace("Z", "+00:00"))
+        < datetime.fromisoformat(previous_watermark.replace("Z", "+00:00"))
+    ):
+        limitations.append("PROVIDER_TRANSACTION_LATE_ACTIVITY_REQUIRES_RECOMPUTATION")
     return ProviderTransactionEvidenceResponse(
         source_id=activity.source_id,
         evidence_type=activity.evidence_type,
         provider_activity_type=activity.provider_activity_type,
         connected_financial_account_id=connected_financial_account_id,
         source_timestamp=activity.source_timestamp,
+        provider_created_at=activity.provider_created_at,
         evaluated_period_start=period_start,
         evaluated_period_end=period_end,
         data_status=activity.data_status,
@@ -796,7 +810,19 @@ def _transaction_evidence_response(
         unit_price=activity.unit_price,
         amount=activity.amount,
         order_id=activity.order_id,
-        limitations=list(activity.limitations),
+        limitations=limitations,
+    )
+
+
+def _activity_fetch_after(watermark: str | None) -> str | None:
+    if watermark is None:
+        return None
+    try:
+        timestamp = datetime.fromisoformat(watermark.replace("Z", "+00:00"))
+    except ValueError:
+        return watermark
+    return (timestamp - timedelta(days=1)).astimezone(UTC).isoformat().replace(
+        "+00:00", "Z"
     )
 
 
@@ -988,10 +1014,17 @@ def refresh_alpaca_portfolio(
         if previous is not None
         else None
     )
-    activity_after = transaction_evidence_watermark
+    activity_after = _activity_fetch_after(transaction_evidence_watermark)
     fetch_activities = getattr(adapter, "fetch_activities", None)
     if fetch_activities is None:
         transaction_evidence_limitations.append("ALPACA_ACTIVITIES_NOT_SUPPORTED")
+        if previous is not None:
+            transaction_evidence = previous.transaction_evidence
+            transaction_evidence_limitations = sorted(
+                set(previous.transaction_evidence_limitations)
+                | {"ALPACA_ACTIVITIES_NOT_SUPPORTED"}
+            )
+            transaction_evidence_status = "partial"
     else:
         try:
             activities, activities_metadata = fetch_activities(
@@ -1006,6 +1039,7 @@ def refresh_alpaca_portfolio(
                     connected_financial_account_id=connected_financial_account_id,
                     period_start=activity_after,
                     period_end=as_of.isoformat().replace("+00:00", "Z"),
+                    previous_watermark=transaction_evidence_watermark,
                 )
                 for activity in activities
             ]
@@ -1033,7 +1067,10 @@ def refresh_alpaca_portfolio(
                 )
                 else "complete"
             )
-            if not transaction_evidence_limitations:
+            retry_limitations = set(transaction_evidence_limitations) - {
+                "PROVIDER_TRANSACTION_LATE_ACTIVITY_REQUIRES_RECOMPUTATION"
+            }
+            if not retry_limitations:
                 transaction_evidence_watermark = as_of.isoformat().replace(
                     "+00:00", "Z"
                 )
