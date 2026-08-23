@@ -720,6 +720,7 @@ const profiles: Record<ProfileType, UserProfile> = {
     allowedActions: ["Switch account context", "Manage settings"],
     restrictedActions: ["Submit live-money orders"],
     lastLoginAt: "2026-05-10T13:42:00.000Z",
+    activePlatformAccountId: null,
   },
   regular_user: {
     userId: "usr-analyst",
@@ -732,6 +733,7 @@ const profiles: Record<ProfileType, UserProfile> = {
     allowedActions: ["View assigned account", "Run backtests"],
     restrictedActions: ["Switch account context", "Manage settings"],
     lastLoginAt: "2026-05-10T12:05:00.000Z",
+    activePlatformAccountId: platformAccounts[0]?.id ?? null,
   },
 };
 
@@ -3507,16 +3509,17 @@ export default function Home() {
       stakesApi.accounts(token),
     ]);
     const nextAccountId =
-      me.activePlatformAccountId ??
-      nextProfile.assignedPlatformAccountId ??
-      nextAccounts[0]?.id ??
-      "";
+      me.activePlatformAccountId ?? nextProfile.assignedPlatformAccountId ?? "";
 
     setSessionToken(token);
-    setProfile(nextProfile);
+    setProfile({
+      ...nextProfile,
+      activePlatformAccountId: me.activePlatformAccountId,
+    });
     setProfileType(nextProfile.profileType);
     setAccountRows(nextAccounts);
     setIsAccountDataLoading(true);
+    setActiveAccountState(null);
     setSelectedAdminAccountId(nextAccountId);
     setIsLoggedIn(true);
     setActiveScreenId("account-dashboard");
@@ -3665,6 +3668,7 @@ export default function Home() {
     if (accountId) {
       void loadAccountResources(accountId, sessionToken);
     } else {
+      setActiveAccountState(null);
       setIsAccountDataLoading(false);
     }
   }, [isLoggedIn, profile, selectedAdminAccountId, sessionToken]);
@@ -3758,9 +3762,10 @@ export default function Home() {
       ? selectedAdminAccountId
       : profile.assignedPlatformAccountId;
   const activeAccount =
-    activeAccountState ??
-    platformAccountRows.find((account) => account.id === activeAccountId) ??
-    platformAccountRows[0];
+    (activeAccountState?.id === activeAccountId
+      ? activeAccountState
+      : undefined) ??
+    platformAccountRows.find((account) => account.id === activeAccountId);
   const contextKillSwitch = activeAccount?.killSwitch ?? "unknown";
   const contextKillSwitchTone =
     activeAccount?.killSwitch === "inactive" ? "good" : "warn";
@@ -3854,7 +3859,7 @@ export default function Home() {
   );
   const confidenceThreshold =
     accountRiskPolicyState?.platformAccountId === activeAccount?.id
-      ? accountRiskPolicyState.confidenceThreshold
+      ? accountRiskPolicyState?.confidenceThreshold ?? 40
       : 40;
   const hasConfidenceThreshold = accountStrategies.some(
     (strategy) => strategy.latestConfidence.score >= confidenceThreshold,
@@ -4079,11 +4084,21 @@ export default function Home() {
   }
 
   async function changeActiveAccount(accountId: string) {
+    const previousAccountId = selectedAdminAccountId;
     setSelectedAdminAccountId(accountId);
+    setActiveAccountState(null);
     setDataError("");
     try {
-      await stakesApi.setActiveAccount(accountId, sessionToken);
+      const me = await stakesApi.setActiveAccount(accountId, sessionToken);
+      const effectiveAccountId = me.activePlatformAccountId ?? "";
+      setSelectedAdminAccountId(effectiveAccountId);
+      setProfile((current) =>
+        current
+          ? { ...current, activePlatformAccountId: effectiveAccountId || null }
+          : current,
+      );
     } catch (error) {
+      setSelectedAdminAccountId(previousAccountId);
       setDataError(
         error instanceof Error
           ? error.message
@@ -4765,7 +4780,7 @@ export default function Home() {
               onChange={(event) =>
                 void changeActiveAccount(event.target.value)
               }
-              value={activeAccount?.id}
+              value={activeAccount?.id ?? ""}
             >
               {platformAccountRows
                 .filter((account) =>

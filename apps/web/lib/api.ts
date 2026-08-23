@@ -144,6 +144,7 @@ export type UserProfile = {
   allowedActions: string[];
   restrictedActions: string[];
   lastLoginAt: string;
+  activePlatformAccountId: string | null;
 };
 
 export type ConnectedAccountSummary = {

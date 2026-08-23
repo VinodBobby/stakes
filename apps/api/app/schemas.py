@@ -72,6 +72,7 @@ class UserProfileResponse(BaseModel):
     allowed_actions: list[str]
     restricted_actions: list[str]
     last_login_at: str
+    active_platform_account_id: str | None = None
 
 
 class ConnectedAccountResponse(BaseModel):
@@ -2251,6 +2252,7 @@ class AuditEventResponse(BaseModel):
     actor_type: Literal["user", "system", "provider"]
     actor_id: str
     action: Literal[
+        "account.context_switched",
         "strategy.created",
         "strategy.validation_completed",
         "strategy.lifecycle_changed",
@@ -2291,6 +2293,7 @@ class AuditEventResponse(BaseModel):
         "pilot.enrollment_renewed",
     ]
     object_type: Literal[
+        "platform_account",
         "strategy",
         "validation",
         "decision",

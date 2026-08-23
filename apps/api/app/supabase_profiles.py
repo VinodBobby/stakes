@@ -12,7 +12,7 @@ from app.schemas import PlatformAccountResponse, UserProfileResponse
 
 PROFILE_COLUMNS = (
     "supabase_user_id,email,display_name,profile_type,status,"
-    "assigned_platform_account_id,updated_at,created_at"
+    "assigned_platform_account_id,active_platform_account_id,updated_at,created_at"
 )
 MEMBERSHIP_COLUMNS = "supabase_user_id,platform_account_id,role,status,created_at"
 PLATFORM_ACCOUNT_COLUMNS = (
@@ -28,6 +28,23 @@ def resolve_or_create_profile(auth_context: AuthContext) -> UserProfileResponse:
         row = _create_profile(auth_context)
     memberships = _get_active_memberships(auth_context.user_id)
     return _profile_from_row(row, memberships)
+
+
+def persist_active_platform_account(
+    auth_context: AuthContext,
+    platform_account_id: str,
+) -> None:
+    """Persist a user preference after identity and account validation."""
+
+    _require_profile_store()
+    with _client() as client:
+        response = client.patch(
+            "/rest/v1/app_user_profiles",
+            params={"supabase_user_id": f"eq.{auth_context.user_id}"},
+            json={"active_platform_account_id": platform_account_id},
+            headers={"Prefer": "return=minimal"},
+        )
+    _raise_profile_store_error(response)
 
 
 def list_accessible_platform_accounts(
@@ -245,6 +262,7 @@ def _profile_from_row(
         allowed_actions=allowed_actions,
         restricted_actions=_restricted_actions(allowed_actions),
         last_login_at=row.get("updated_at") or row.get("created_at") or _now_iso(),
+        active_platform_account_id=row.get("active_platform_account_id"),
     )
 
 

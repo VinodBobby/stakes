@@ -1,10 +1,29 @@
 import unittest
+from unittest.mock import patch
 
+from app.audit_events import list_audit_events, reset_audit_event_store
+from app.identity import (
+    PLATFORM_ACCOUNTS,
+    current_me,
+    reset_active_platform_account_preferences,
+)
 from app.main import app
+from app.schemas import UserProfileResponse
 from fastapi.testclient import TestClient
+
+ACCOUNT_ONE_ID = PLATFORM_ACCOUNTS[0].id
+ACCOUNT_TWO_ID = PLATFORM_ACCOUNTS[1].id
 
 
 class MeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_active_platform_account_preferences()
+        reset_audit_event_store()
+
+    def tearDown(self) -> None:
+        reset_active_platform_account_preferences()
+        reset_audit_event_store()
+
     def test_me_shape(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
@@ -68,12 +87,129 @@ class MeTests(unittest.TestCase):
 
     def test_admin_can_switch_active_account(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
-        account_id = "7e15af42-8e5c-471f-bb25-8ef38cdd6887"
 
         response = client.post(
             "/me/active-account",
-            json={"platform_account_id": account_id},
+            json={"platform_account_id": ACCOUNT_TWO_ID},
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["active_platform_account_id"], account_id)
+        self.assertEqual(response.json()["active_platform_account_id"], ACCOUNT_TWO_ID)
+
+    def test_active_account_persists_across_requests_and_sessions(self) -> None:
+        first_session = TestClient(
+            app,
+            headers={"Authorization": "Bearer local-test-token"},
+        )
+        second_session = TestClient(
+            app,
+            headers={"Authorization": "Bearer local-test-token"},
+        )
+
+        response = first_session.post(
+            "/me/active-account",
+            json={"platform_account_id": ACCOUNT_TWO_ID},
+        )
+        self.assertEqual(response.status_code, 200)
+
+        reloaded = second_session.get("/me")
+
+        self.assertEqual(reloaded.status_code, 200)
+        self.assertEqual(reloaded.json()["active_platform_account_id"], ACCOUNT_TWO_ID)
+        switch_events = list_audit_events(
+            ACCOUNT_TWO_ID,
+            action="account.context_switched",
+        )
+        self.assertEqual(len(switch_events), 1)
+        self.assertEqual(switch_events[0].actor_id, "usr-admin")
+
+    def test_concurrent_sessions_use_last_valid_preference(self) -> None:
+        first_session = TestClient(
+            app,
+            headers={"Authorization": "Bearer local-test-token"},
+        )
+        second_session = TestClient(
+            app,
+            headers={"Authorization": "Bearer local-test-token"},
+        )
+
+        first_session.post(
+            "/me/active-account",
+            json={"platform_account_id": ACCOUNT_TWO_ID},
+        )
+        second_session.post(
+            "/me/active-account",
+            json={"platform_account_id": ACCOUNT_ONE_ID},
+        )
+
+        self.assertEqual(
+            first_session.get("/me").json()["active_platform_account_id"],
+            ACCOUNT_ONE_ID,
+        )
+
+    def test_missing_selection_does_not_fall_back_to_first_account(self) -> None:
+        response = TestClient(
+            app,
+            headers={"Authorization": "Bearer local-test-token"},
+        ).get("/me")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()["active_platform_account_id"])
+
+    def test_suspended_selection_is_unavailable(self) -> None:
+        suspended_account = PLATFORM_ACCOUNTS[1].model_copy(
+            update={"status": "suspended"}
+        )
+        with patch(
+            "app.identity.list_platform_accounts",
+            return_value=[PLATFORM_ACCOUNTS[0], suspended_account],
+        ):
+            response = TestClient(
+                app,
+                headers={"Authorization": "Bearer local-test-token"},
+            ).post(
+                "/me/active-account",
+                json={"platform_account_id": ACCOUNT_TWO_ID},
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"], "PLATFORM_ACCOUNT_UNAVAILABLE")
+
+    def test_revoked_selection_is_not_effective(self) -> None:
+        profile = UserProfileResponse(
+            user_id="usr-admin",
+            email="admin@stakes.example.com",
+            display_name="Admin Operator",
+            profile_type="admin",
+            status="active",
+            assigned_platform_account_id=None,
+            accessible_platform_account_ids=[ACCOUNT_ONE_ID],
+            allowed_actions=[],
+            restricted_actions=[],
+            last_login_at="2026-05-13T13:42:00Z",
+            active_platform_account_id=ACCOUNT_TWO_ID,
+        )
+        with (
+            patch("app.identity.current_user_profile", return_value=profile),
+            patch(
+                "app.identity.list_platform_accounts",
+                return_value=[PLATFORM_ACCOUNTS[0]],
+            ),
+        ):
+            response = current_me()
+
+        self.assertIsNone(response.active_platform_account_id)
+
+    def test_route_account_id_remains_authoritative_when_active_selection_differs(
+        self,
+    ) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        client.post(
+            "/me/active-account",
+            json={"platform_account_id": ACCOUNT_TWO_ID},
+        )
+
+        response = client.get(f"/accounts/{ACCOUNT_ONE_ID}/portfolio/current")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["platform_account_id"], ACCOUNT_ONE_ID)

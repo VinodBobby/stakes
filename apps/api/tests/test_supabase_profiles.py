@@ -8,6 +8,7 @@ from app.identity import PLATFORM_ACCOUNTS
 from app.supabase_profiles import (
     list_accessible_platform_accounts,
     list_account_membership_profiles,
+    persist_active_platform_account,
     resolve_or_create_profile,
     update_platform_account_kill_switch,
 )
@@ -156,6 +157,65 @@ class SupabaseProfileTests(unittest.TestCase):
         self.assertEqual(calls[0]["params"], {"id": f"eq.{PLATFORM_ACCOUNTS[0].id}"})
         self.assertEqual(calls[0]["json"], {"kill_switch": "armed"})
 
+    def test_persists_active_account_preference_for_user(self) -> None:
+        calls: list[dict[str, object]] = []
+
+        class ProfileClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "ProfileClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def patch(
+                self,
+                path: str,
+                *,
+                params: dict[str, str],
+                json: dict[str, str],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                calls.append(
+                    {
+                        "path": path,
+                        "params": params,
+                        "json": json,
+                        "headers": headers,
+                    }
+                )
+                return httpx.Response(
+                    204,
+                    request=httpx.Request(
+                        "PATCH",
+                        "https://project-ref.supabase.co",
+                    ),
+                )
+
+        with patch("app.supabase_profiles.httpx.Client", ProfileClientStub):
+            persist_active_platform_account(
+                auth_context(
+                    "00000000-0000-0000-0000-000000000001",
+                    "analyst@example.com",
+                ),
+                PLATFORM_ACCOUNTS[1].id,
+            )
+
+        self.assertEqual(calls[0]["path"], "/rest/v1/app_user_profiles")
+        self.assertEqual(
+            calls[0]["params"],
+            {
+                "supabase_user_id":
+                "eq.00000000-0000-0000-0000-000000000001"
+            },
+        )
+        self.assertEqual(
+            calls[0]["json"],
+            {"active_platform_account_id": PLATFORM_ACCOUNTS[1].id},
+        )
+
     def test_lists_account_users_from_memberships(self) -> None:
         class ProfileClientStub:
             def __init__(self, **kwargs: object) -> None:
@@ -267,6 +327,7 @@ def _profile_row(
     email: str = "analyst@example.com",
     display_name: str = "Analyst",
     assigned_platform_account_id: str | None = None,
+    active_platform_account_id: str | None = None,
 ) -> dict[str, object]:
     return {
         "supabase_user_id": supabase_user_id,
@@ -275,6 +336,7 @@ def _profile_row(
         "profile_type": "regular_user",
         "status": "active",
         "assigned_platform_account_id": assigned_platform_account_id,
+        "active_platform_account_id": active_platform_account_id,
         "updated_at": "2026-05-27T04:00:00Z",
         "created_at": "2026-05-27T04:00:00Z",
     }
