@@ -512,6 +512,45 @@ class AutomationExecutionTests(unittest.TestCase):
             "armed",
         )
 
+    def test_early_engine_blocks_preserve_known_kill_switch_evidence(self) -> None:
+        engine = PostgresPaperExecutionEngine("postgres://unused")
+        for payload, reason_code, kill_switch in (
+            (
+                {"environment": "live", "kill_switch": "armed"},
+                "PAPER_EXECUTION_REQUIRED",
+                "armed",
+            ),
+            (
+                {
+                    "environment": "paper",
+                    "kill_switch": "unknown",
+                    "automation_deployment_id": "deployment-1",
+                    "strategy_version_id": "strategy-v1",
+                },
+                "STRATEGY_POLICY_CONTEXT_REQUIRED",
+                "unknown",
+            ),
+        ):
+            with self.subTest(reason_code=reason_code):
+                envelope = replace(_envelope(), payload=payload)
+                with self.assertRaises(StrategyExecutionBlockedError) as context:
+                    engine.execute(envelope)
+
+                details = worker_job_failure_details(
+                    context.exception,
+                    retry_scheduled=False,
+                )
+                self.assertEqual(
+                    details["execution_policy"]["reason_code"],
+                    reason_code,
+                )
+                self.assertEqual(
+                    details["execution_policy"]["evaluated_inputs"][
+                        "kill_switch"
+                    ],
+                    kill_switch,
+                )
+
     def test_coordinated_orders_use_distinct_symbol_scoped_idempotency_keys(
         self,
     ) -> None:

@@ -97,6 +97,11 @@ class PostgresPaperExecutionEngine:
                 policy_decision=_context_blocked_policy_decision(
                     envelope,
                     "PAPER_EXECUTION_REQUIRED",
+                    kill_switch=(
+                        payload.get("kill_switch")
+                        if isinstance(payload.get("kill_switch"), str)
+                        else None
+                    ),
                     environment=(
                         payload.get("environment")
                         if isinstance(payload.get("environment"), str)
@@ -114,6 +119,11 @@ class PostgresPaperExecutionEngine:
                 policy_decision=_context_blocked_policy_decision(
                     envelope,
                     "STRATEGY_POLICY_CONTEXT_REQUIRED",
+                    kill_switch=(
+                        payload.get("kill_switch")
+                        if isinstance(payload.get("kill_switch"), str)
+                        else None
+                    ),
                     environment="paper",
                 ),
             )
