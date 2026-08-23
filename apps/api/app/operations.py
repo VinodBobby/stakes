@@ -735,6 +735,8 @@ def _active_store(store: OperationsRepository | None) -> OperationsRepository:
 
 def list_jobs(platform_account_id: str) -> list[JobResponse]:
     get_platform_account(platform_account_id)
+    if not is_demo_mode_enabled():
+        return []
     return [
         JobResponse(
             id=f"job-sync-{platform_account_id[:8]}",
@@ -1281,7 +1283,9 @@ def list_deployments(
 ) -> list[DeploymentResponse]:
     account = get_platform_account(platform_account_id)
     persisted = _active_store(store).list_deployments(platform_account_id)
-    deployments = persisted or [_default_deployment(platform_account_id)]
+    deployments = persisted or (
+        [_default_deployment(platform_account_id)] if is_demo_mode_enabled() else []
+    )
     return [
         _deployment_for_kill_switch(
             deployment,
