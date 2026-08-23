@@ -799,6 +799,14 @@ def build_automation_tick(
         "requested_by_user_id": requested_by_user_id,
         "trace_id": trace_id,
         "correlation_id": trace_id,
+        "environment": deployment.environment,
+        "context": {
+            "platform_account_id": deployment.platform_account_id,
+            "requested_by_user_id": requested_by_user_id,
+            "trace_id": trace_id,
+            "correlation_id": trace_id,
+            "environment": deployment.environment,
+        },
         "request_key": request_key,
         "payload": payload,
     }
@@ -955,6 +963,14 @@ def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
             "requested_by_user_id": row["supabase_user_id"] or "system",
             "trace_id": trace_id,
             "correlation_id": correlation_id,
+            "environment": "paper",
+            "context": {
+                "platform_account_id": row["platform_account_id"],
+                "requested_by_user_id": row["supabase_user_id"] or "system",
+                "trace_id": trace_id,
+                "correlation_id": correlation_id,
+                "environment": "paper",
+            },
             "request_key": event_payload["request_key"],
             "payload": {
                 key: value

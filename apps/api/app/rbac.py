@@ -3,9 +3,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from enum import StrEnum
 
-from fastapi import HTTPException, Path, status
+from fastapi import HTTPException, Path, Request, status
 
-from app.identity import current_user_profile
+from app.account_context import AccountContext
+from app.identity import current_user_profile, resolve_account_context
 from app.schemas import UserProfileResponse
 
 
@@ -47,24 +48,44 @@ def require_role(*allowed_roles: Role) -> Callable[[], UserProfileResponse]:
 
 
 def require_account_access(
+    request: Request,
     platform_account_id: str = Path(min_length=1),
-) -> UserProfileResponse:
-    profile = current_user_profile()
-    if platform_account_id not in profile.accessible_platform_account_ids:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="PLATFORM_ACCOUNT_NOT_ALLOWED",
-        )
-    return profile
+) -> AccountContext:
+    connected_financial_account_id = (
+        request.path_params.get("connected_financial_account_id")
+        or request.query_params.get("connected_financial_account_id")
+    )
+    request_id = getattr(request.state, "request_id", None) or request.headers.get(
+        "x-request-id"
+    ) or "account-request"
+    correlation_id = request.headers.get("x-correlation-id") or request_id
+    context = resolve_account_context(
+        platform_account_id,
+        connected_financial_account_id=connected_financial_account_id,
+        request_id=request_id,
+        correlation_id=correlation_id,
+        job_id=request.headers.get("x-job-id"),
+    )
+    request.state.account_context = context
+    return context
+
+
+def require_account_context(
+    request: Request,
+    platform_account_id: str = Path(min_length=1),
+) -> AccountContext:
+    return require_account_access(request, platform_account_id)
 
 
 def require_account_role(
     *allowed_roles: Role,
 ) -> Callable[[str], UserProfileResponse]:
     def dependency(
+        request: Request,
         platform_account_id: str = Path(min_length=1),
     ) -> UserProfileResponse:
-        profile = require_account_access(platform_account_id)
+        context = require_account_context(request, platform_account_id)
+        profile = context.profile
         _require_role(profile, set(allowed_roles))
         return profile
 

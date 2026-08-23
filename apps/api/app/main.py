@@ -7,6 +7,9 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.account_context import (
+    require_current_account_context,
+)
 from app.alpaca import (
     AlpacaPaperTradingGateway,
     StaticAlpacaPortfolioGateway,
@@ -100,6 +103,7 @@ from app.portfolio import (
     build_alpaca_portfolio_gateway,
     default_portfolio_snapshot_store,
     get_current_portfolio,
+    get_current_portfolio_for_context,
     list_portfolio_snapshots,
     refresh_alpaca_portfolio,
     refresh_broker_credential_portfolio,
@@ -137,7 +141,7 @@ from app.prediction_markets import (
 )
 from app.rbac import (
     Role,
-    require_account_access,
+    require_account_context,
     require_account_role,
     roles_for_profile,
 )
@@ -331,7 +335,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-ACCOUNT_READ_DEPENDENCIES = [Depends(require_account_access)]
+ACCOUNT_READ_DEPENDENCIES = [Depends(require_account_context)]
 ACCOUNT_ADMIN_DEPENDENCIES = [Depends(require_account_role(Role.ADMIN))]
 ACCOUNT_OPERATOR_DEPENDENCIES = [Depends(require_account_role(Role.OPERATOR))]
 ACCOUNT_REVIEWER_DEPENDENCIES = [Depends(require_account_role(Role.REVIEWER))]
@@ -352,6 +356,8 @@ async def log_api_request(
     call_next: Callable[[Request], Awaitable[Response]],
 ) -> Response:
     request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+    request.state.request_id = request_id
+    request.state.correlation_id = request.headers.get("x-correlation-id") or request_id
     started_at = time.perf_counter()
     try:
         response = await call_next(request)
@@ -1246,9 +1252,21 @@ def connected_account_positions(
 )
 def current_portfolio(
     platform_account_id: str,
+    request: Request,
     connected_financial_account_id: str | None = Query(default=None),
 ) -> PortfolioSnapshotResponse:
-    return get_current_portfolio(platform_account_id, connected_financial_account_id)
+    context = getattr(request.state, "account_context", None)
+    if context is None:
+        context = require_current_account_context()
+    context.require_platform_account(platform_account_id)
+    if connected_financial_account_id is not None:
+        context.require_connected_financial_account(connected_financial_account_id)
+    if connected_financial_account_id is None:
+        return get_current_portfolio_for_context(context)
+    return get_current_portfolio(
+        context.platform_account_id,
+        connected_financial_account_id,
+    )
 
 
 def _resolve_alpaca_paper_sync_context(
@@ -1466,9 +1484,14 @@ def backtests(platform_account_id: str) -> list[BacktestResultResponse]:
 )
 def create_account_trade_call(
     platform_account_id: str,
+    http_request: Request,
     request: CreateTradeCallRequest,
 ) -> TradeCallResponse | TradeCallQueuedResponse:
-    return create_trade_call_submission(platform_account_id, request)
+    return create_trade_call_submission(
+        platform_account_id,
+        request,
+        account_context=getattr(http_request.state, "account_context", None),
+    )
 
 
 @app.get(
