@@ -153,17 +153,22 @@ def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
         trace_id=_required_context_str(data, context, "trace_id"),
         request_key=_optional_str(data.get("request_key")),
         payload=payload,
-        attempts=int(data.get("attempts") or 0),
+        attempts=_attempts(data),
     )
 
 
 def parse_worker_job_payload(raw_payload: bytes | str) -> dict[str, Any]:
     if isinstance(raw_payload, bytes):
-        raw_payload = raw_payload.decode("utf-8")
+        try:
+            raw_payload = raw_payload.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise WorkerJobPayloadError(
+                "Worker job payload must be valid UTF-8"
+            ) from error
 
     try:
         data = json.loads(raw_payload)
-    except json.JSONDecodeError as error:
+    except (json.JSONDecodeError, TypeError) as error:
         raise WorkerJobPayloadError(
             "Worker job payload must be valid JSON"
         ) from error
@@ -191,7 +196,7 @@ def _required_str(
     if value is None and fallback_key is not None:
         value = data.get(fallback_key)
     if not isinstance(value, str) or not value:
-        raise ValueError(f"Worker job payload is missing {key}")
+        raise WorkerJobPayloadError(f"Worker job payload is missing {key}")
     return value
 
 
@@ -202,7 +207,18 @@ def _required_context_str(
 ) -> str:
     value = data.get(key) or context.get(key)
     if not isinstance(value, str) or not value:
-        raise ValueError(f"Worker job payload is missing {key}")
+        raise WorkerJobPayloadError(f"Worker job payload is missing {key}")
+    return value
+
+
+def _attempts(data: dict[str, Any]) -> int:
+    value = data.get("attempts", 0)
+    if value is None:
+        value = 0
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise WorkerJobPayloadError(
+            "Worker job payload attempts must be a non-negative integer"
+        )
     return value
 
 

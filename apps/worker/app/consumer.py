@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -70,6 +70,7 @@ class RedisQueueConsumer:
         automation_cycle_store: AutomationCycleStore | None = None,
         kill_switch_guard: KillSwitchGuard | None = None,
         strategy_execution_guard: StrategyExecutionGuard | None = None,
+        disabled_job_names: Collection[JobName] = (),
         dead_letter_queue: str = "stakes:dead_letter",
         logger: logging.Logger | None = None,
     ) -> None:
@@ -86,6 +87,7 @@ class RedisQueueConsumer:
         self.automation_cycle_store = automation_cycle_store
         self.kill_switch_guard = kill_switch_guard
         self.strategy_execution_guard = strategy_execution_guard
+        self.disabled_job_names = frozenset(disabled_job_names)
         self.dead_letter_queue = dead_letter_queue
         self.logger = logger or logging.getLogger(__name__)
 
@@ -164,6 +166,8 @@ class RedisQueueConsumer:
             handler = self.handlers.get(envelope.job_name)
             if handler is None:
                 raise JobNotImplementedError(envelope.job_name)
+            if envelope.job_name in self.disabled_job_names:
+                raise JobDisabledError(envelope.job_name)
             self.logger.info(
                 "worker job started job_id=%s job_name=%s queue=%s "
                 "trace_id=%s attempt=%s",
@@ -351,6 +355,7 @@ def default_job_handlers(
     logger: logging.Logger,
     *,
     paper_execution_engine: PaperExecutionEngine | None = None,
+    disabled_job_names: set[JobName] | None = None,
 ) -> dict[JobName, JobHandler]:
     def handle_strategy_validation(
         envelope: WorkerJobEnvelope,
@@ -389,6 +394,8 @@ def default_job_handlers(
         ),
         "strategy_validation": handle_strategy_validation,
     }
+    if paper_execution_engine is None and disabled_job_names is not None:
+        disabled_job_names.add("paper_execution")
     logger.info(
         "worker job handlers configured implemented=%s",
         ",".join(sorted(handlers)),
@@ -397,4 +404,6 @@ def default_job_handlers(
 
 
 def _decode(value: bytes | str) -> str:
-    return value.decode("utf-8") if isinstance(value, bytes) else value
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value

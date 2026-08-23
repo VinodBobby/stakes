@@ -157,6 +157,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
                 self.assertEqual(client.items, [])
 
     def test_default_paper_execution_without_engine_is_disabled(self) -> None:
+        disabled_job_names: set[str] = set()
         store = MemoryWorkerJobStore()
         client = FakeRedisClient(
             [("stakes:paper_execution", json.dumps(_job_payload("paper_execution")))]
@@ -164,11 +165,14 @@ class RedisQueueConsumerTests(unittest.TestCase):
         consumer = RedisQueueConsumer(
             client=client,
             queues=["stakes:paper_execution"],
-            handlers=default_job_handlers(test_logger()),
+            handlers=default_job_handlers(
+                test_logger(),
+                disabled_job_names=disabled_job_names,
+            ),
             poll_timeout_seconds=1,
             max_attempts=3,
             job_store=store,
-            strategy_execution_guard=MutableStrategyExecutionGuard(),
+            disabled_job_names=disabled_job_names,
             logger=test_logger(),
         )
 
@@ -178,6 +182,23 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(result["error_code"], "JOB_DISABLED")
         self.assertEqual(result["failure_category"], "disabled")
         self.assertEqual(client.items, [])
+
+    def test_invalid_utf8_payload_is_dead_lettered_as_malformed(self) -> None:
+        client = FakeRedisClient([("stakes:backtest", b"\xff")])
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": lambda _envelope: None},
+            poll_timeout_seconds=1,
+            job_store=MemoryWorkerJobStore(),
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        dead_letter = json.loads(client.dead_letters[0][1])
+        self.assertEqual(dead_letter["error_code"], "JOB_MALFORMED")
+        self.assertIn("�", dead_letter["raw_payload"])
 
     def test_unimplemented_strategy_validation_payload_fails_closed(self) -> None:
         store = MemoryWorkerJobStore()
