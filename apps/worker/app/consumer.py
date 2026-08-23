@@ -13,9 +13,12 @@ from app.automation.cycles import AutomationCycleStore
 from app.automation.execution import PaperExecutionEngine
 from app.job_store import WorkerJobStore
 from app.jobs import (
+    JobDisabledError,
     JobName,
+    JobNotImplementedError,
     WorkerJobEnvelope,
     parse_worker_job,
+    worker_job_failure_details,
     worker_job_retry_payload,
 )
 from app.kill_switch import KillSwitchActiveError, KillSwitchGuard
@@ -160,7 +163,7 @@ class RedisQueueConsumer:
 
             handler = self.handlers.get(envelope.job_name)
             if handler is None:
-                raise ValueError(f"No handler registered for {envelope.job_name}")
+                raise JobNotImplementedError(envelope.job_name)
             self.logger.info(
                 "worker job started job_id=%s job_name=%s queue=%s "
                 "trace_id=%s attempt=%s",
@@ -229,11 +232,12 @@ class RedisQueueConsumer:
     ) -> None:
         payload = {
             "queue_name": queue_name,
-            "error_type": error.__class__.__name__,
-            "error": str(error),
             "raw_payload": _decode(raw_payload),
             "failed_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         }
+        payload.update(
+            worker_job_failure_details(error, retry_scheduled=False)
+        )
         try:
             self.client.rpush(
                 self.dead_letter_queue,
@@ -274,6 +278,7 @@ class RedisQueueConsumer:
             isinstance(error, KillSwitchActiveError)
             or isinstance(error, StrategyExecutionBlockedError)
             or isinstance(error, VerifiedTradeCallPayloadError)
+            or getattr(error, "retryable", True) is False
             or attempts >= self.max_attempts
         )
         if self.job_store is not None:
@@ -347,20 +352,17 @@ def default_job_handlers(
     *,
     paper_execution_engine: PaperExecutionEngine | None = None,
 ) -> dict[JobName, JobHandler]:
-    def handle(envelope: WorkerJobEnvelope) -> dict[str, Any] | None:
-        logger.info(
-            "accepted worker job job_id=%s job_name=%s trace_id=%s",
-            envelope.job_id,
-            envelope.job_name,
-            envelope.trace_id,
-        )
-        return None
-
     def handle_strategy_validation(
         envelope: WorkerJobEnvelope,
     ) -> dict[str, Any] | None:
         if not is_verified_trade_call_job(envelope):
-            return handle(envelope)
+            raise JobNotImplementedError(
+                envelope.job_name,
+                detail=(
+                    "Only verified_trade_call strategy validation is "
+                    "implemented"
+                ),
+            )
 
         result = build_verified_trade_call_job_result(envelope)
         logger.info(
@@ -371,22 +373,27 @@ def default_job_handlers(
         )
         return result
 
-    return {
-        "account_sync": handle,
-        "ai_generation": handle,
-        "backtest": handle,
-        "connector_sandbox": handle,
-        "data_ingestion": handle,
-        "notification": handle,
-        "optimization": handle,
+    def handle_disabled_paper_execution(
+        envelope: WorkerJobEnvelope,
+    ) -> dict[str, Any] | None:
+        raise JobDisabledError(
+            envelope.job_name,
+            detail="Paper execution engine is not configured",
+        )
+
+    handlers: dict[JobName, JobHandler] = {
         "paper_execution": (
             paper_execution_engine.execute
             if paper_execution_engine is not None
-            else handle
+            else handle_disabled_paper_execution
         ),
-        "reconciliation": handle,
         "strategy_validation": handle_strategy_validation,
     }
+    logger.info(
+        "worker job handlers configured implemented=%s",
+        ",".join(sorted(handlers)),
+    )
+    return handlers
 
 
 def _decode(value: bytes | str) -> str:

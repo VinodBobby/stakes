@@ -5,7 +5,7 @@ import unittest
 from app.automation.cycles import MemoryAutomationCycleStore
 from app.consumer import RedisQueueConsumer, default_job_handlers
 from app.job_store import MemoryWorkerJobStore, WorkerJobRecord
-from app.jobs import WorkerJobEnvelope
+from app.jobs import SUPPORTED_JOB_NAMES, WorkerJobEnvelope
 from app.kill_switch import KillSwitchActiveError
 from app.strategy_execution_guard import StrategyExecutionBlockedError
 from redis.exceptions import TimeoutError as RedisTimeoutError
@@ -81,6 +81,135 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertIn("job_id=job-1", log_output)
         self.assertIn("job_name=backtest", log_output)
         self.assertIn("trace_id=trace-id", log_output)
+
+    def test_missing_handler_fails_closed_and_persists_reason(self) -> None:
+        job_store = MemoryWorkerJobStore()
+        cycle_store = MemoryAutomationCycleStore()
+        cycle_store.seed("cycle-1", status="queued", attempt=0)
+        payload = _job_payload(
+            "backtest",
+            request_key="request-key",
+            payload={"automation_cycle_id": "cycle-1"},
+        )
+        client = FakeRedisClient([("stakes:backtest", json.dumps(payload))])
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={},
+            poll_timeout_seconds=1,
+            max_attempts=3,
+            job_store=job_store,
+            automation_cycle_store=cycle_store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(job_store.records["request-key"].status, "failed")
+        self.assertEqual(
+            job_store.records["request-key"].result["error_code"],
+            "JOB_NOT_IMPLEMENTED",
+        )
+        self.assertEqual(
+            cycle_store.cycles["cycle-1"]["status"],
+            "failed",
+        )
+        self.assertEqual(
+            cycle_store.cycles["cycle-1"]["result"]["error_code"],
+            "JOB_NOT_IMPLEMENTED",
+        )
+        self.assertEqual(client.items, [])
+        self.assertEqual(
+            json.loads(client.dead_letters[0][1])["error_code"],
+            "JOB_NOT_IMPLEMENTED",
+        )
+
+    def test_default_handlers_fail_closed_for_each_unimplemented_job(self) -> None:
+        handlers = default_job_handlers(test_logger())
+        self.assertEqual(
+            set(handlers),
+            {"paper_execution", "strategy_validation"},
+        )
+
+        for job_name in sorted(SUPPORTED_JOB_NAMES - set(handlers)):
+            with self.subTest(job_name=job_name):
+                store = MemoryWorkerJobStore()
+                client = FakeRedisClient(
+                    [(f"stakes:{job_name}", json.dumps(_job_payload(job_name)))]
+                )
+                consumer = RedisQueueConsumer(
+                    client=client,
+                    queues=[f"stakes:{job_name}"],
+                    handlers=handlers,
+                    poll_timeout_seconds=1,
+                    max_attempts=3,
+                    job_store=store,
+                    logger=test_logger(),
+                )
+
+                self.assertTrue(consumer.poll_once())
+                record = store.records[f"job-{job_name}"]
+                self.assertEqual(record.status, "failed")
+                self.assertEqual(
+                    record.result["error_code"],
+                    "JOB_NOT_IMPLEMENTED",
+                )
+                self.assertEqual(client.items, [])
+
+    def test_default_paper_execution_without_engine_is_disabled(self) -> None:
+        store = MemoryWorkerJobStore()
+        client = FakeRedisClient(
+            [("stakes:paper_execution", json.dumps(_job_payload("paper_execution")))]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:paper_execution"],
+            handlers=default_job_handlers(test_logger()),
+            poll_timeout_seconds=1,
+            max_attempts=3,
+            job_store=store,
+            strategy_execution_guard=MutableStrategyExecutionGuard(),
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        result = store.records["job-paper_execution"].result
+        self.assertEqual(result["error_code"], "JOB_DISABLED")
+        self.assertEqual(result["failure_category"], "disabled")
+        self.assertEqual(client.items, [])
+
+    def test_unimplemented_strategy_validation_payload_fails_closed(self) -> None:
+        store = MemoryWorkerJobStore()
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:strategy_validation",
+                    json.dumps(
+                        _job_payload(
+                            "strategy_validation",
+                            payload={"kind": "strategy_schema"},
+                        )
+                    ),
+                )
+            ]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:strategy_validation"],
+            handlers=default_job_handlers(test_logger()),
+            poll_timeout_seconds=1,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(
+            store.records["job-strategy_validation"].result["error_code"],
+            "JOB_NOT_IMPLEMENTED",
+        )
+        self.assertEqual(client.items, [])
 
     def test_automation_cycle_records_completion_result(self) -> None:
         client = FakeRedisClient(
@@ -789,6 +918,23 @@ def enabled_test_logger() -> logging.Logger:
     logger = logging.getLogger("worker-consumer-log-tests")
     logger.disabled = False
     return logger
+
+
+def _job_payload(
+    job_name: str,
+    *,
+    request_key: str | None = None,
+    payload: dict[str, object] | None = None,
+) -> dict[str, object]:
+    return {
+        "id": f"job-{job_name}",
+        "job_name": job_name,
+        "request_key": request_key or f"job-{job_name}",
+        "platform_account_id": "platform-account-id",
+        "requested_by_user_id": "user-id",
+        "trace_id": "trace-id",
+        "payload": payload or {},
+    }
 
 
 class ArmedKillSwitchGuard:

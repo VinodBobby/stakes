@@ -8,6 +8,7 @@ from app.jobs import (
     OrderPreviewJob,
     PaperOrderReconcileJob,
     PaperOrderSubmitJob,
+    UnknownWorkerJobError,
     VerifiedTradeCallJob,
     parse_worker_job,
     supported_queue_names,
@@ -61,7 +62,7 @@ class JobContextTests(unittest.TestCase):
         self.assertEqual(envelope.attempts, 2)
 
     def test_parse_worker_job_rejects_unknown_job_name(self) -> None:
-        with self.assertRaises(ValueError):
+        with self.assertRaises(UnknownWorkerJobError) as context:
             parse_worker_job(
                 """
                 {
@@ -73,6 +74,7 @@ class JobContextTests(unittest.TestCase):
                 }
                 """
             )
+        self.assertEqual(context.exception.error_code, "JOB_UNKNOWN")
 
     def test_job_context_queue_name(self) -> None:
         context = JobContext(

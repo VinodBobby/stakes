@@ -18,6 +18,77 @@ JobName = Literal[
 SUPPORTED_JOB_NAMES = frozenset(get_args(JobName))
 
 
+class WorkerJobPayloadError(ValueError):
+    """A job envelope cannot be safely dispatched."""
+
+    error_code = "JOB_MALFORMED"
+    failure_category = "malformed"
+    retryable = False
+
+    def __init__(self, message: str) -> None:
+        self.public_message = message
+        super().__init__(message)
+
+
+class UnknownWorkerJobError(WorkerJobPayloadError):
+    """The envelope names a job type outside the worker contract."""
+
+    error_code = "JOB_UNKNOWN"
+    failure_category = "unknown"
+
+
+class JobNotImplementedError(RuntimeError):
+    """The worker contract names a job without an implemented handler."""
+
+    error_code = "JOB_NOT_IMPLEMENTED"
+    failure_category = "unsupported"
+    retryable = False
+
+    def __init__(self, job_name: str, *, detail: str | None = None) -> None:
+        message = detail or f"No handler is implemented for {job_name}"
+        self.job_name = job_name
+        self.public_message = f"{self.error_code}: {message}"
+        super().__init__(self.public_message)
+
+
+class JobDisabledError(RuntimeError):
+    """The worker knows a job but its required execution capability is disabled."""
+
+    error_code = "JOB_DISABLED"
+    failure_category = "disabled"
+    retryable = False
+
+    def __init__(self, job_name: str, *, detail: str | None = None) -> None:
+        message = detail or f"Execution for {job_name} is disabled"
+        self.job_name = job_name
+        self.public_message = f"{self.error_code}: {message}"
+        super().__init__(self.public_message)
+
+
+def worker_job_failure_details(
+    error: Exception,
+    *,
+    retry_scheduled: bool,
+) -> dict[str, Any]:
+    """Return stable, UI-safe failure metadata for job stores and dead letters."""
+
+    return {
+        "error_code": str(
+            getattr(error, "error_code", error.__class__.__name__)
+        ),
+        "failure_category": str(
+            getattr(
+                error,
+                "failure_category",
+                "retryable" if retry_scheduled else "terminal",
+            )
+        ),
+        "error_type": error.__class__.__name__,
+        "error": str(getattr(error, "public_message", error)),
+        "retry_scheduled": retry_scheduled,
+    }
+
+
 @dataclass(frozen=True)
 class JobContext:
     job_name: JobName
@@ -56,8 +127,14 @@ def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
     payload = data.get("payload") if isinstance(data.get("payload"), dict) else {}
     job_name = data.get("job_name") or data.get("type")
 
+    if not isinstance(job_name, str) or not job_name:
+        raise WorkerJobPayloadError(
+            "Worker job payload is missing job_name"
+        )
     if job_name not in SUPPORTED_JOB_NAMES:
-        raise ValueError("Worker job payload has an unsupported job_name")
+        raise UnknownWorkerJobError(
+            f"Worker job payload names unsupported job {job_name}"
+        )
 
     return WorkerJobEnvelope(
         job_id=_required_str(data, "job_id", fallback_key="id"),
@@ -87,10 +164,14 @@ def parse_worker_job_payload(raw_payload: bytes | str) -> dict[str, Any]:
     try:
         data = json.loads(raw_payload)
     except json.JSONDecodeError as error:
-        raise ValueError("Worker job payload must be valid JSON") from error
+        raise WorkerJobPayloadError(
+            "Worker job payload must be valid JSON"
+        ) from error
 
     if not isinstance(data, dict):
-        raise ValueError("Worker job payload must be a JSON object")
+        raise WorkerJobPayloadError(
+            "Worker job payload must be a JSON object"
+        )
     return data
 
 

@@ -7,7 +7,7 @@ from typing import Any, Protocol
 import psycopg
 from psycopg.types.json import Jsonb
 
-from app.jobs import WorkerJobEnvelope
+from app.jobs import WorkerJobEnvelope, worker_job_failure_details
 
 
 @dataclass
@@ -78,6 +78,10 @@ class MemoryWorkerJobStore:
         record = self.records[envelope.idempotency_key]
         record.status = "failed" if final else "queued"
         record.attempts = attempts
+        record.result = worker_job_failure_details(
+            error,
+            retry_scheduled=not final,
+        )
 
 
 class PostgresWorkerJobStore:
@@ -166,10 +170,14 @@ class PostgresWorkerJobStore:
     ) -> None:
         result = {
             "job_id": envelope.job_id,
-            "error_type": error.__class__.__name__,
-            "error": str(error),
             "failed_at": _timestamp(),
         }
+        result.update(
+            worker_job_failure_details(
+                error,
+                retry_scheduled=not final,
+            )
+        )
         status = "failed" if final else "queued"
         with self._connect() as connection:
             with connection.cursor() as cursor:
