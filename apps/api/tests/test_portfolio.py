@@ -4,6 +4,7 @@ from threading import Event, Thread
 from unittest.mock import patch
 
 from app.alpaca import (
+    AlpacaAccountActivityRecord,
     AlpacaAccountRecord,
     AlpacaOrderRecord,
     AlpacaPositionRecord,
@@ -62,7 +63,12 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(body["reconciliation_status"], "reconciled")
         self.assertEqual(
             [metadata["endpoint"] for metadata in body["request_metadata"]],
-            ["/v2/account", "/v2/positions", "/v2/orders"],
+            [
+                "/v2/account",
+                "/v2/positions",
+                "/v2/orders",
+                "/v2/account/activities",
+            ],
         )
         self.assertFalse(body["request_metadata"][0]["raw_payload_stored"])
         self.assertIn(
@@ -116,6 +122,7 @@ class PortfolioTests(unittest.TestCase):
                 "alpaca-account-paper-cfa-paper-lab",
                 "alpaca-positions-paper-cfa-paper-lab",
                 "alpaca-orders-paper-cfa-paper-lab",
+                "alpaca-activities-paper-cfa-paper-lab",
             ],
         )
         self.assertNotIn("secret", snapshot.model_dump_json().lower())
@@ -231,6 +238,17 @@ class PortfolioTests(unittest.TestCase):
                 )
             },
             orders={"cfa-durable": [order]},
+            activities={
+                "cfa-durable": [
+                    AlpacaAccountActivityRecord(
+                        source_id="fee-001",
+                        evidence_type="fee",
+                        provider_activity_type="FEE",
+                        source_timestamp="2026-08-18T15:00:03Z",
+                        amount=1.25,
+                    )
+                ]
+            },
         )
 
         first = refresh_alpaca_portfolio(
@@ -250,6 +268,9 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(len(store.list_snapshots(first.platform_account_id)), 1)
         self.assertEqual(second.orders[0].provider_order_id, "order-001")
         self.assertEqual(second.orders[0].filled.filled_quantity, 4)
+        self.assertEqual(first.transaction_evidence_status, "complete")
+        self.assertEqual(first.transaction_evidence[0].source_id, "fee-001")
+        self.assertEqual(first.transaction_evidence[0].amount, 1.25)
         account = store.list_connected_accounts(first.platform_account_id)[0]
         self.assertEqual(account.provider_account_id, "cfa-durable")
         self.assertIn("orders_read", account.capabilities)

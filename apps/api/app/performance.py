@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -15,6 +16,7 @@ from app.schemas import (
     PerformanceAuditCoverageResponse,
     PerformanceSourceResponse,
     PortfolioSnapshotResponse,
+    ProviderTransactionEvidenceResponse,
 )
 
 _FRESHNESS_RANK = {
@@ -43,7 +45,7 @@ def _row_status(status: str, *, limitations: list[str]) -> str:
     return "complete" if not limitations else "partial"
 
 
-def _unique(values: list[str]) -> list[str]:
+def _unique(values: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(values))
 
 
@@ -301,6 +303,119 @@ def _fees_for_orders(orders, snapshot) -> tuple[float | None, list[str]]:
     return round(sum(order.fees or 0 for order in filled_orders), 2), []
 
 
+def _snapshot_component(
+    snapshot: PortfolioSnapshotResponse,
+    evidence_type: str,
+    legacy_value: float | None,
+) -> tuple[float | None, list[str]]:
+    evidence = [
+        item
+        for item in snapshot.transaction_evidence
+        if item.evidence_type == evidence_type
+    ]
+    if snapshot.transaction_evidence_status == "complete":
+        if evidence:
+            if any(item.amount is None for item in evidence):
+                return None, ["PROVIDER_TRANSACTION_AMOUNT_UNAVAILABLE"]
+            return round(sum(item.amount or 0 for item in evidence), 2), []
+        return (legacy_value if legacy_value is not None else 0.0), []
+    if snapshot.transaction_evidence_status == "partial":
+        return None, ["PROVIDER_TRANSACTION_EVIDENCE_INCOMPLETE"]
+    if legacy_value is not None:
+        return legacy_value, []
+    return None, ["PROVIDER_TRANSACTION_EVIDENCE_UNAVAILABLE"]
+
+
+def _uses_provider_transaction_evidence(
+    snapshot: PortfolioSnapshotResponse,
+) -> bool:
+    return bool(snapshot.transaction_evidence) or (
+        snapshot.transaction_evidence_status == "complete"
+        and all(
+            value is None
+            for value in (
+                snapshot.performance.cash_flows,
+                snapshot.performance.fees,
+                snapshot.performance.other_adjustments,
+            )
+        )
+    )
+
+
+def _evidence_data_status(
+    snapshot: PortfolioSnapshotResponse,
+) -> str:
+    return {
+        "complete": "fresh",
+        "partial": "incomplete",
+        "unavailable": "missing",
+    }[snapshot.transaction_evidence_status]
+
+
+def _allocate_transaction_component(
+    entries: list[ProviderTransactionEvidenceResponse],
+    orders,
+    *,
+    symbols: set[str] | None = None,
+) -> tuple[float | None, list[str]]:
+    if not entries:
+        return 0.0, []
+    if any(entry.amount is None for entry in entries):
+        return None, ["PROVIDER_TRANSACTION_AMOUNT_UNAVAILABLE"]
+
+    order_ids = {
+        identifier
+        for order in orders
+        for identifier in (
+            getattr(order, "paper_order_id", None),
+            getattr(order, "provider_order_id", None),
+            getattr(order, "client_order_id", None),
+        )
+        if identifier
+    }
+    order_accounts = {
+        order.connected_financial_account_id for order in orders
+    }
+    order_symbols = {
+        order.symbol.upper() for order in orders if getattr(order, "symbol", None)
+    }
+    scope_symbols = symbols or order_symbols
+    for entry in entries:
+        owned_by_order = entry.order_id is not None and entry.order_id in order_ids
+        owned_by_symbol = (
+            entry.order_id is None
+            and entry.symbol is not None
+            and entry.symbol.upper() in scope_symbols
+            and len(scope_symbols) == 1
+            and len(order_accounts) == 1
+        )
+        if not owned_by_order and not owned_by_symbol:
+            return None, ["TRANSACTION_OWNERSHIP_UNAVAILABLE"]
+    return round(sum(entry.amount or 0 for entry in entries), 2), []
+
+
+def _provider_transaction_sources(
+    snapshot: PortfolioSnapshotResponse,
+    *,
+    account_id: str,
+    period: tuple[str | None, str | None],
+) -> list[PerformanceSourceResponse]:
+    return [
+        _source(
+            source_id=entry.source_id,
+            source_type="provider_transaction",
+            account_id=account_id,
+            recorded_at=entry.source_timestamp,
+            data_status=entry.data_status,
+            period=(
+                entry.evaluated_period_start or period[0],
+                entry.evaluated_period_end or period[1],
+            ),
+        )
+        for entry in snapshot.transaction_evidence
+    ]
+
+
 def _net_pnl(
     *,
     realized: float | None,
@@ -460,6 +575,25 @@ def _account_rows(
         source_orders = source_orders_by_account.get(account_id, [])
         period_start, period_end = periods_by_account[account_id]
         account_limitations: list[str] = []
+        account_cash_flows, cash_flow_limitations = _snapshot_component(
+            snapshot,
+            "cash_flow",
+            snapshot.performance.cash_flows,
+        )
+        account_fees, fee_limitations = _snapshot_component(
+            snapshot,
+            "fee",
+            snapshot.performance.fees,
+        )
+        account_other_adjustments, other_adjustment_limitations = _snapshot_component(
+            snapshot,
+            "other_adjustment",
+            snapshot.performance.other_adjustments,
+        )
+        account_limitations.extend(cash_flow_limitations)
+        account_limitations.extend(fee_limitations)
+        account_limitations.extend(other_adjustment_limitations)
+        account_limitations.extend(snapshot.transaction_evidence_limitations)
         if period_start is None or period_end is None:
             account_limitations.append("PERFORMANCE_PERIOD_UNAVAILABLE")
             account_limitations.append("ORDER_PERIOD_FILTER_UNAVAILABLE")
@@ -496,6 +630,9 @@ def _account_rows(
         for order in source_orders:
             account_source_ids.append(order.paper_order_id)
             account_source_times.append(_evaluation_timestamp(order))
+        for evidence in snapshot.transaction_evidence:
+            account_source_ids.append(evidence.source_id)
+            account_source_times.append(evidence.source_timestamp)
         sources.append(
             _source(
                 source_id=snapshot.id,
@@ -503,6 +640,13 @@ def _account_rows(
                 account_id=account_id,
                 recorded_at=snapshot.as_of,
                 data_status=snapshot.freshness_status,
+                period=(period_start, period_end),
+            )
+        )
+        sources.extend(
+            _provider_transaction_sources(
+                snapshot,
+                account_id=account_id,
                 period=(period_start, period_end),
             )
         )
@@ -559,13 +703,36 @@ def _account_rows(
                 realized = None
                 position_limitations.append("ORDER_FILL_TIME_UNAVAILABLE")
 
-            cash_flows = snapshot.performance.cash_flows
-            if cash_flows is None:
+            position_cash_flows = account_cash_flows
+            if position_cash_flows is None:
                 position_limitations.append("CASH_FLOW_LEDGER_NOT_AVAILABLE")
-            elif cash_flows != 0:
-                cash_flows = None
+            elif position_cash_flows != 0:
+                position_cash_flows = None
                 position_limitations.append("CASH_FLOW_ALLOCATION_UNAVAILABLE")
-            fees, fee_limitations = _fees_for_orders(position_orders, snapshot)
+            if snapshot.transaction_evidence_status == "partial":
+                fees, fee_limitations = _snapshot_component(
+                    snapshot,
+                    "fee",
+                    snapshot.performance.fees,
+                )
+            elif _uses_provider_transaction_evidence(snapshot):
+                fees, fee_limitations = _allocate_transaction_component(
+                    [
+                        entry
+                        for entry in snapshot.transaction_evidence
+                        if entry.evidence_type == "fee"
+                    ],
+                    position_orders,
+                    symbols={symbol},
+                )
+            elif snapshot.performance.fees is not None:
+                fees, fee_limitations = _fees_for_orders(position_orders, snapshot)
+            else:
+                fees, fee_limitations = _snapshot_component(
+                    snapshot,
+                    "fee",
+                    snapshot.performance.fees,
+                )
             if (
                 snapshot.performance.fees is not None
                 and (
@@ -577,13 +744,36 @@ def _account_rows(
                 fees = None
                 fee_limitations = ["FEES_ALLOCATION_UNAVAILABLE"]
             position_limitations.extend(fee_limitations)
-            position_limitations.append("OTHER_ADJUSTMENTS_ALLOCATION_UNAVAILABLE")
+            if snapshot.transaction_evidence_status == "partial":
+                other_adjustments, other_adjustment_limitations = _snapshot_component(
+                    snapshot,
+                    "other_adjustment",
+                    snapshot.performance.other_adjustments,
+                )
+            elif _uses_provider_transaction_evidence(snapshot):
+                other_adjustments, other_adjustment_limitations = (
+                    _allocate_transaction_component(
+                        [
+                            entry
+                            for entry in snapshot.transaction_evidence
+                            if entry.evidence_type == "other_adjustment"
+                        ],
+                        position_orders,
+                        symbols={symbol},
+                    )
+                )
+            else:
+                other_adjustments = None
+                other_adjustment_limitations = [
+                    "OTHER_ADJUSTMENTS_ALLOCATION_UNAVAILABLE"
+                ]
+            position_limitations.extend(other_adjustment_limitations)
             position_net, position_net_pct = _net_pnl(
                 realized=realized,
                 unrealized=unrealized_pnl,
-                cash_flows=cash_flows,
+                cash_flows=position_cash_flows,
                 fees=fees,
-                other_adjustments=None,
+                other_adjustments=other_adjustments,
                 baseline_equity=(
                     holding.market_value - unrealized_pnl
                     if unrealized_pnl is not None
@@ -622,7 +812,7 @@ def _account_rows(
                     ),
                     realized_pnl=realized,
                     unrealized_pnl=unrealized_pnl,
-                    cash_flows=cash_flows,
+                    cash_flows=position_cash_flows,
                     fees=fees,
                     net_pnl=position_net,
                     net_pnl_pct=position_net_pct,
@@ -659,10 +849,33 @@ def _account_rows(
             if (account_id, symbol) in ledger.incomplete_symbols:
                 realized = None
                 position_limitations.append("ORDER_FILL_TIME_UNAVAILABLE")
-            cash_flows = 0.0 if snapshot.performance.cash_flows == 0 else None
-            if cash_flows is None:
+            position_cash_flows = 0.0 if account_cash_flows == 0 else None
+            if position_cash_flows is None:
                 position_limitations.append("CASH_FLOW_ALLOCATION_UNAVAILABLE")
-            fees, fee_limitations = _fees_for_orders(position_orders, snapshot)
+            if snapshot.transaction_evidence_status == "partial":
+                fees, fee_limitations = _snapshot_component(
+                    snapshot,
+                    "fee",
+                    snapshot.performance.fees,
+                )
+            elif _uses_provider_transaction_evidence(snapshot):
+                fees, fee_limitations = _allocate_transaction_component(
+                    [
+                        entry
+                        for entry in snapshot.transaction_evidence
+                        if entry.evidence_type == "fee"
+                    ],
+                    position_orders,
+                    symbols={symbol},
+                )
+            elif snapshot.performance.fees is not None:
+                fees, fee_limitations = _fees_for_orders(position_orders, snapshot)
+            else:
+                fees, fee_limitations = _snapshot_component(
+                    snapshot,
+                    "fee",
+                    snapshot.performance.fees,
+                )
             if (
                 snapshot.performance.fees is not None
                 and (
@@ -674,7 +887,30 @@ def _account_rows(
                 fees = None
                 fee_limitations = ["FEES_ALLOCATION_UNAVAILABLE"]
             position_limitations.extend(fee_limitations)
-            position_limitations.append("OTHER_ADJUSTMENTS_ALLOCATION_UNAVAILABLE")
+            if snapshot.transaction_evidence_status == "partial":
+                other_adjustments, other_adjustment_limitations = _snapshot_component(
+                    snapshot,
+                    "other_adjustment",
+                    snapshot.performance.other_adjustments,
+                )
+            elif _uses_provider_transaction_evidence(snapshot):
+                other_adjustments, other_adjustment_limitations = (
+                    _allocate_transaction_component(
+                        [
+                            entry
+                            for entry in snapshot.transaction_evidence
+                            if entry.evidence_type == "other_adjustment"
+                        ],
+                        position_orders,
+                        symbols={symbol},
+                    )
+                )
+            else:
+                other_adjustments = None
+                other_adjustment_limitations = [
+                    "OTHER_ADJUSTMENTS_ALLOCATION_UNAVAILABLE"
+                ]
+            position_limitations.extend(other_adjustment_limitations)
             open_lots = ledger.open_lots.get((account_id, symbol), [])
             unrealized = 0.0
             if open_lots:
@@ -683,9 +919,9 @@ def _account_rows(
             position_net, position_net_pct = _net_pnl(
                 realized=realized,
                 unrealized=unrealized,
-                cash_flows=cash_flows,
+                cash_flows=position_cash_flows,
                 fees=fees,
-                other_adjustments=None,
+                other_adjustments=other_adjustments,
                 baseline_equity=None,
             )
             position_status = _worse_status(
@@ -709,7 +945,7 @@ def _account_rows(
                     ),
                     realized_pnl=realized,
                     unrealized_pnl=unrealized,
-                    cash_flows=cash_flows,
+                    cash_flows=position_cash_flows,
                     fees=fees,
                     net_pnl=position_net,
                     net_pnl_pct=position_net_pct,
@@ -755,26 +991,19 @@ def _account_rows(
         )
         if realized is None:
             account_limitations.append("REALIZED_PNL_REQUIRES_LOT_HISTORY")
-        cash_flows = snapshot.performance.cash_flows
-        if cash_flows is None:
-            account_limitations.append("CASH_FLOW_LEDGER_NOT_AVAILABLE")
-        other_adjustments = snapshot.performance.other_adjustments
-        if other_adjustments is None:
-            account_limitations.append("OTHER_ADJUSTMENTS_NOT_REPORTED")
-        fees, fee_limitations = _fees_for_orders(account_orders, snapshot)
-        account_limitations.extend(fee_limitations)
         net_pnl, net_pnl_pct = _net_pnl(
             realized=realized,
             unrealized=account_unrealized,
-            cash_flows=cash_flows,
-            fees=fees,
-            other_adjustments=other_adjustments,
+            cash_flows=account_cash_flows,
+            fees=account_fees,
+            other_adjustments=account_other_adjustments,
             baseline_equity=baseline_equity,
         )
         if net_pnl is None:
             account_limitations.append("NET_PNL_REQUIRES_COMPONENT_LEDGERS")
         account_status = _worse_status(
             snapshot.freshness_status,
+            _evidence_data_status(snapshot),
             *(_order_status(order) for order in source_orders),
         )
         account_rows.append(
@@ -791,9 +1020,9 @@ def _account_rows(
                 ),
                 realized_pnl=realized,
                 unrealized_pnl=account_unrealized,
-                cash_flows=cash_flows,
-                fees=fees,
-                other_adjustments=other_adjustments,
+                cash_flows=account_cash_flows,
+                fees=account_fees,
+                other_adjustments=account_other_adjustments,
                 net_pnl=net_pnl,
                 net_pnl_pct=net_pnl_pct,
                 observed_equity_change=observed_equity_change,
@@ -880,7 +1109,22 @@ def _strategy_rows(
             strategy_limitations.append("PERIOD_ALIGNMENT_UNAVAILABLE")
         if strategy_id in ledger.incomplete_strategies:
             strategy_limitations.append("ORDER_FILL_TIME_UNAVAILABLE")
-        strategy_limitations.append("OTHER_ADJUSTMENTS_ALLOCATION_UNAVAILABLE")
+        strategy_snapshots = [
+            latest_by_account[account_id][0]
+            for account_id in account_ids
+            if account_id in latest_by_account
+        ]
+        provider_evidence_mode = any(
+            snapshot.transaction_evidence_status == "partial"
+            or _uses_provider_transaction_evidence(snapshot)
+            for snapshot in strategy_snapshots
+        )
+        provider_evidence_complete = bool(strategy_snapshots) and all(
+            snapshot.transaction_evidence_status == "complete"
+            for snapshot in strategy_snapshots
+        )
+        for snapshot in strategy_snapshots:
+            strategy_limitations.extend(snapshot.transaction_evidence_limitations)
         realized = (
             round(ledger.realized_by_strategy.get(strategy_id, 0.0), 2)
             if period_available
@@ -952,48 +1196,104 @@ def _strategy_rows(
             unrealized_value = round(unrealized, 2)
             market_value_value = round(market_value, 2)
 
-        filled_strategy_orders = [
-            order for order in strategy_orders if _is_reconciled_fill(order)
-        ]
-        has_account_snapshot_fees = any(
-            latest_by_account[account_id][0].performance.fees is not None
-            for account_id in account_ids
-            if account_id in latest_by_account
-        )
-        if has_account_snapshot_fees:
-            fees = None
-            strategy_limitations.append("FEES_ALLOCATION_UNAVAILABLE")
-        elif not filled_strategy_orders or any(
-            order.fees is None for order in filled_strategy_orders
-        ):
-            fees = None
-            strategy_limitations.append("FEES_NOT_REPORTED")
-        else:
-            fees = round(sum(order.fees or 0 for order in filled_strategy_orders), 2)
-
         missing_snapshot_accounts = {
             account_id
             for account_id in account_ids
             if account_id not in latest_by_account
         }
-        account_cash_flows = [
-            latest_by_account[account_id][0].performance.cash_flows
-            for account_id in account_ids
-            if account_id in latest_by_account
-        ]
-        if missing_snapshot_accounts:
-            cash_flows = None
-            strategy_limitations.append("PORTFOLIO_SNAPSHOT_UNAVAILABLE")
-        elif all(value is not None for value in account_cash_flows):
-            if all(value == 0 for value in account_cash_flows):
-                cash_flows: float | None = 0.0
+        if provider_evidence_mode:
+            if not provider_evidence_complete:
+                fees = None
+                strategy_limitations.append("PROVIDER_TRANSACTION_EVIDENCE_INCOMPLETE")
+                other_adjustments = None
+                strategy_limitations.append(
+                    "PROVIDER_TRANSACTION_EVIDENCE_INCOMPLETE"
+                )
+            else:
+                fee_entries = [
+                    entry
+                    for snapshot in strategy_snapshots
+                    for entry in snapshot.transaction_evidence
+                    if entry.evidence_type == "fee"
+                ]
+                fees, fee_limitations = _allocate_transaction_component(
+                    fee_entries,
+                    source_orders,
+                )
+                strategy_limitations.extend(fee_limitations)
+                other_entries = [
+                    entry
+                    for snapshot in strategy_snapshots
+                    for entry in snapshot.transaction_evidence
+                    if entry.evidence_type == "other_adjustment"
+                ]
+                other_adjustments, other_adjustment_limitations = (
+                    _allocate_transaction_component(other_entries, source_orders)
+                )
+                strategy_limitations.extend(other_adjustment_limitations)
+
+            account_cash_flows = [
+                _snapshot_component(
+                    snapshot,
+                    "cash_flow",
+                    snapshot.performance.cash_flows,
+                )[0]
+                for snapshot in strategy_snapshots
+            ]
+            if missing_snapshot_accounts:
+                cash_flows = None
+                strategy_limitations.append("PORTFOLIO_SNAPSHOT_UNAVAILABLE")
+            elif all(value is not None for value in account_cash_flows):
+                if all(value == 0 for value in account_cash_flows):
+                    cash_flows = 0.0
+                else:
+                    cash_flows = None
+                    strategy_limitations.append("CASH_FLOW_ALLOCATION_UNAVAILABLE")
             else:
                 cash_flows = None
-                strategy_limitations.append("CASH_FLOW_ALLOCATION_UNAVAILABLE")
+                strategy_limitations.append("PROVIDER_TRANSACTION_EVIDENCE_INCOMPLETE")
         else:
-            cash_flows = None
-            strategy_limitations.append("CASH_FLOW_LEDGER_NOT_AVAILABLE")
-        other_adjustments = None
+            filled_strategy_orders = [
+                order for order in strategy_orders if _is_reconciled_fill(order)
+            ]
+            has_account_snapshot_fees = any(
+                latest_by_account[account_id][0].performance.fees is not None
+                for account_id in account_ids
+                if account_id in latest_by_account
+            )
+            if has_account_snapshot_fees:
+                fees = None
+                strategy_limitations.append("FEES_ALLOCATION_UNAVAILABLE")
+            elif not filled_strategy_orders or any(
+                order.fees is None for order in filled_strategy_orders
+            ):
+                fees = None
+                strategy_limitations.append("FEES_NOT_REPORTED")
+            else:
+                fees = round(
+                    sum(order.fees or 0 for order in filled_strategy_orders),
+                    2,
+                )
+
+            account_cash_flows = [
+                latest_by_account[account_id][0].performance.cash_flows
+                for account_id in account_ids
+                if account_id in latest_by_account
+            ]
+            if missing_snapshot_accounts:
+                cash_flows = None
+                strategy_limitations.append("PORTFOLIO_SNAPSHOT_UNAVAILABLE")
+            elif all(value is not None for value in account_cash_flows):
+                if all(value == 0 for value in account_cash_flows):
+                    cash_flows = 0.0
+                else:
+                    cash_flows = None
+                    strategy_limitations.append("CASH_FLOW_ALLOCATION_UNAVAILABLE")
+            else:
+                cash_flows = None
+                strategy_limitations.append("CASH_FLOW_LEDGER_NOT_AVAILABLE")
+            other_adjustments = None
+            strategy_limitations.append("OTHER_ADJUSTMENTS_ALLOCATION_UNAVAILABLE")
         if not strategy_period_aligned:
             cash_flows = None
             if "PERIOD_ALIGNMENT_UNAVAILABLE" not in strategy_limitations:
@@ -1003,6 +1303,9 @@ def _strategy_rows(
             for account_id in account_ids
             if account_id in latest_by_account
         ]
+        snapshot_statuses.extend(
+            _evidence_data_status(snapshot) for snapshot in strategy_snapshots
+        )
         order_statuses = [_order_status(order) for order in source_orders]
         data_status = (
             _worse_status(*(snapshot_statuses + order_statuses))
@@ -1030,8 +1333,15 @@ def _strategy_rows(
                    else [])
             )
         ]
+        transaction_sources = [
+            entry.source_id
+            for snapshot in strategy_snapshots
+            for entry in snapshot.transaction_evidence
+        ]
         source_ids = _unique(
-            snapshot_sources + [order.paper_order_id for order in source_orders]
+            snapshot_sources
+            + [order.paper_order_id for order in source_orders]
+            + transaction_sources
         )
         source_times = _unique(
             [
@@ -1046,6 +1356,11 @@ def _strategy_rows(
                 )
             ]
             + [_evaluation_timestamp(order) for order in source_orders]
+            + [
+                entry.source_timestamp
+                for snapshot in strategy_snapshots
+                for entry in snapshot.transaction_evidence
+            ]
         )
         rows.append(
             PerformanceAttributionRowResponse(
@@ -1277,6 +1592,23 @@ def get_performance_attribution(
         if account_rows
         else "missing"
     )
+    snapshot_evidence_statuses = [
+        snapshot.transaction_evidence_status
+        for snapshot, _ in latest_by_account.values()
+    ]
+    if not snapshot_evidence_statuses:
+        transaction_evidence_status = "unavailable"
+    elif all(status == "complete" for status in snapshot_evidence_statuses):
+        transaction_evidence_status = "complete"
+    else:
+        transaction_evidence_status = "partial"
+    transaction_evidence_limitations = _unique(
+        limitation
+        for snapshot, _ in latest_by_account.values()
+        for limitation in snapshot.transaction_evidence_limitations
+    )
+    if transaction_evidence_status == "partial":
+        limitations.extend(transaction_evidence_limitations)
     coverage = _audit_coverage(audits, period_orders)
     limitations.extend(
         f"AUDIT_{event_type.upper().replace(' ', '_')}_NOT_RECORDED"
@@ -1314,5 +1646,7 @@ def get_performance_attribution(
         source_data=sources,
         audit_coverage=coverage,
         audit_events=audits,
+        transaction_evidence_status=transaction_evidence_status,  # type: ignore[arg-type]
+        transaction_evidence_limitations=transaction_evidence_limitations,
         limitations=limitations,
     )

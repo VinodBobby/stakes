@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
 from app.alpaca import (
+    AlpacaAccountActivityRecord,
     AlpacaCredentials,
     AlpacaOrderRecord,
     AlpacaPaperTradingGateway,
@@ -27,6 +28,7 @@ from app.schemas import (
     PortfolioPerformanceResponse,
     PortfolioSnapshotResponse,
     ProviderRequestMetadataResponse,
+    ProviderTransactionEvidenceResponse,
     UserProfileResponse,
 )
 from app.schwab import (
@@ -549,6 +551,9 @@ def build_portfolio_snapshot(
     period_cash_flows: float | None = None,
     period_fees: float | None = None,
     period_other_adjustments: float | None = None,
+    transaction_evidence: list[ProviderTransactionEvidenceResponse] | None = None,
+    transaction_evidence_status: str | None = None,
+    transaction_evidence_limitations: list[str] | None = None,
 ) -> PortfolioSnapshotResponse:
     stock_market_value = round(sum(position.market_value for position in positions), 2)
     reconciled_total = round(stock_market_value + cash_balance, 2)
@@ -638,6 +643,21 @@ def build_portfolio_snapshot(
         fees=period_fees,
         other_adjustments=period_other_adjustments,
     )
+    resolved_transaction_evidence_status = transaction_evidence_status
+    if resolved_transaction_evidence_status is None:
+        resolved_transaction_evidence_status = (
+            "complete"
+            if transaction_evidence is not None
+            or all(
+                value is not None
+                for value in (
+                    period_cash_flows,
+                    period_fees,
+                    period_other_adjustments,
+                )
+            )
+            else "unavailable"
+        )
 
     return PortfolioSnapshotResponse(
         id=f"ps-{platform_account_id[:8]}-{connected_financial_account_id}",
@@ -670,6 +690,9 @@ def build_portfolio_snapshot(
         last_successful_refresh_at=last_successful_refresh_at,
         sync_errors=sync_errors or [],
         performance=performance,
+        transaction_evidence_status=resolved_transaction_evidence_status,  # type: ignore[arg-type]
+        transaction_evidence=transaction_evidence or [],
+        transaction_evidence_limitations=transaction_evidence_limitations or [],
     )
 
 
@@ -746,6 +769,32 @@ def _order_response(
         ),
         submitted_at=order.submitted_at,
         data_status=data_status,  # type: ignore[arg-type]
+    )
+
+
+def _transaction_evidence_response(
+    activity: AlpacaAccountActivityRecord,
+    *,
+    connected_financial_account_id: str,
+    period_start: str | None,
+    period_end: str | None,
+) -> ProviderTransactionEvidenceResponse:
+    return ProviderTransactionEvidenceResponse(
+        source_id=activity.source_id,
+        evidence_type=activity.evidence_type,
+        provider_activity_type=activity.provider_activity_type,
+        connected_financial_account_id=connected_financial_account_id,
+        source_timestamp=activity.source_timestamp,
+        evaluated_period_start=period_start,
+        evaluated_period_end=period_end,
+        data_status=activity.data_status,
+        symbol=activity.symbol,
+        side=activity.side,
+        quantity=activity.quantity,
+        unit_price=activity.unit_price,
+        amount=activity.amount,
+        order_id=activity.order_id,
+        limitations=list(activity.limitations),
     )
 
 
@@ -919,6 +968,63 @@ def refresh_alpaca_portfolio(
             sync_errors.append(_sync_error_code("orders", error))
             warnings.append(sync_errors[-1])
 
+    as_of = datetime.now(UTC)
+    transaction_evidence: list[ProviderTransactionEvidenceResponse] = []
+    transaction_evidence_status = "unavailable"
+    transaction_evidence_limitations: list[str] = []
+    fetch_activities = getattr(adapter, "fetch_activities", None)
+    if fetch_activities is None:
+        transaction_evidence_limitations.append("ALPACA_ACTIVITIES_NOT_SUPPORTED")
+    else:
+        try:
+            activities, activities_metadata = fetch_activities(
+                connected_financial_account_id,
+                after=previous.as_of if previous is not None else None,
+                until=as_of.isoformat().replace("+00:00", "Z"),
+            )
+            metadata_by_request_id[activities_metadata.request_id] = activities_metadata
+            transaction_evidence = [
+                _transaction_evidence_response(
+                    activity,
+                    connected_financial_account_id=connected_financial_account_id,
+                    period_start=previous.as_of if previous is not None else None,
+                    period_end=as_of.isoformat().replace("+00:00", "Z"),
+                )
+                for activity in activities
+            ]
+            transaction_evidence_limitations = sorted(
+                {
+                    limitation
+                    for activity in transaction_evidence
+                    for limitation in activity.limitations
+                }
+            )
+            transaction_evidence_limitations.extend(
+                f"PROVIDER_TRANSACTION_EVIDENCE_{activity.data_status.upper()}"
+                for activity in transaction_evidence
+                if activity.data_status != "fresh"
+            )
+            transaction_evidence_limitations = sorted(
+                set(transaction_evidence_limitations)
+            )
+            transaction_evidence_status = (
+                "partial"
+                if transaction_evidence_limitations
+                or any(
+                    activity.data_status != "fresh" for activity in transaction_evidence
+                )
+                else "complete"
+            )
+        except Exception as error:
+            transaction_evidence_limitations.append(
+                _sync_error_code("activities", error)
+            )
+            sync_errors.append(transaction_evidence_limitations[-1])
+            warnings.append(transaction_evidence_limitations[-1])
+            if previous is not None:
+                transaction_evidence = previous.transaction_evidence
+                transaction_evidence_status = "partial"
+
     if account is None:
         if previous is None:
             total_equity = 0
@@ -970,7 +1076,6 @@ def refresh_alpaca_portfolio(
     else:
         portfolio_orders = [_order_response(order) for order in orders]
 
-    as_of = datetime.now(UTC)
     last_successful_refresh_at = (
         as_of.isoformat().replace("+00:00", "Z")
         if not sync_errors
@@ -1002,6 +1107,9 @@ def refresh_alpaca_portfolio(
         ),
         last_successful_refresh_at=last_successful_refresh_at,
         sync_errors=sync_errors,
+        transaction_evidence=transaction_evidence,
+        transaction_evidence_status=transaction_evidence_status,
+        transaction_evidence_limitations=transaction_evidence_limitations,
         day_equity=account.last_equity if account is not None else None,
         period_baseline_equity=(
             previous.total_equity if account is not None and previous else None
