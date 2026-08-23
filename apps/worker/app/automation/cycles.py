@@ -24,6 +24,13 @@ CycleStartResult = int | Literal["not_applicable", "terminal", "missing"]
 class AutomationCycleStore(Protocol):
     def start(self, envelope: WorkerJobEnvelope) -> CycleStartResult: ...
 
+    def reconcile_terminal(
+        self,
+        envelope: WorkerJobEnvelope,
+        job_status: str,
+        result: dict[str, Any] | None,
+    ) -> None: ...
+
     def complete(
         self,
         envelope: WorkerJobEnvelope,
@@ -69,6 +76,28 @@ class MemoryAutomationCycleStore:
         cycle["attempt"] = claim_attempt
         cycle["started_at"] = _timestamp()
         return claim_attempt
+
+    def reconcile_terminal(
+        self,
+        envelope: WorkerJobEnvelope,
+        job_status: str,
+        result: dict[str, Any] | None,
+    ) -> None:
+        cycle = self._cycle(envelope)
+        if cycle is None or cycle.get("status") not in {"queued", "running"}:
+            return
+        persisted_result = result or {"status": job_status}
+        cycle["status"] = (
+            "failed"
+            if job_status == "failed"
+            else (
+                "skipped"
+                if persisted_result.get("status") == "skipped"
+                else "completed"
+            )
+        )
+        cycle["result"] = persisted_result
+        cycle["completed_at"] = _timestamp()
 
     def complete(
         self,
@@ -205,6 +234,46 @@ class PostgresAutomationCycleStore:
                 )
                 updated = cursor.fetchone()
                 return int(updated[0]) if updated is not None else "missing"
+
+    def reconcile_terminal(
+        self,
+        envelope: WorkerJobEnvelope,
+        job_status: str,
+        result: dict[str, Any] | None,
+    ) -> None:
+        cycle_id = _cycle_id(envelope)
+        if cycle_id is None:
+            return
+        persisted_result = result or {"status": job_status}
+        cycle_status = (
+            "failed"
+            if job_status == "failed"
+            else (
+                "skipped"
+                if persisted_result.get("status") == "skipped"
+                else "completed"
+            )
+        )
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update automation_cycles
+                    set status = %s,
+                        result = %s,
+                        completed_at = now(),
+                        updated_at = now()
+                    where id = %s
+                      and platform_account_id = %s
+                      and status in ('queued', 'running')
+                    """,
+                    (
+                        cycle_status,
+                        Jsonb(persisted_result),
+                        cycle_id,
+                        envelope.platform_account_id,
+                    ),
+                )
 
     def complete(
         self,

@@ -24,6 +24,11 @@ class WorkerJobRecord:
 class WorkerJobStore(Protocol):
     def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> int | None: ...
 
+    def terminal(
+        self,
+        envelope: WorkerJobEnvelope,
+    ) -> tuple[str, dict[str, Any] | None] | None: ...
+
     def succeed(
         self,
         envelope: WorkerJobEnvelope,
@@ -71,6 +76,20 @@ class MemoryWorkerJobStore:
             locked_by=worker_id,
         )
         return attempts
+
+    def terminal(
+        self,
+        envelope: WorkerJobEnvelope,
+    ) -> tuple[str, dict[str, Any] | None] | None:
+        record = self.records.get(envelope.idempotency_key)
+        if record is None or not _same_platform_account(
+            record.platform_account_id,
+            envelope,
+        ):
+            return None
+        if record.status not in {"succeeded", "failed", "canceled"}:
+            return None
+        return record.status, record.result
 
     def succeed(
         self,
@@ -164,6 +183,31 @@ class PostgresWorkerJobStore:
                 )
                 row = cursor.fetchone()
                 return int(row[0]) if row is not None else None
+
+    def terminal(
+        self,
+        envelope: WorkerJobEnvelope,
+    ) -> tuple[str, dict[str, Any] | None] | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select status, result
+                    from worker_jobs
+                    where request_key = %s
+                      and platform_account_id = %s
+                      and status in ('succeeded', 'failed', 'canceled')
+                    """,
+                    (
+                        envelope.idempotency_key,
+                        envelope.platform_account_id,
+                    ),
+                )
+                row = cursor.fetchone()
+        if row is None:
+            return None
+        result = row[1] if isinstance(row[1], dict) else None
+        return str(row[0]), result
 
     def succeed(
         self,

@@ -2,9 +2,9 @@
 
 Stakes uses versioned Redis Streams consumer groups for worker jobs. New API
 and scheduler messages use `stakes:stream:<job-name>` keys. During the cutover,
-the worker also drains the legacy `stakes:<job-name>` lists without creating a
-stream over an existing list key. New retries always go to the versioned
-stream. The API and the automation scheduler append an envelope to the stream.
+the worker atomically stages legacy `stakes:<job-name>` list entries and moves
+them into the versioned stream. New retries always go to the versioned stream.
+The API and the automation scheduler append an envelope to the stream.
 A worker reads the
 message into its consumer-group pending list, processes it, and acknowledges
 the message only after success, terminal failure, retry publication, or dead
@@ -28,11 +28,12 @@ deployment is no longer due. If Redis accepts a message but the database
 update fails, the retry may publish a duplicate; the request key and worker
 idempotency fences make that safe.
 
-Stream retention is bounded by `WORKER_STREAM_MAXLEN` and
-`STAKES_QUEUE_STREAM_MAXLEN`. Trimming checks the consumer group's oldest
-pending entry first and uses a safe minimum ID, so pending messages are not
-trimmed. A stream with a stuck pending entry can remain above the target until
-that entry is recovered.
+Stream retention uses the consumer group's last-delivered ID and oldest
+pending ID. It trims only with a safe `MINID`, so pending and undispatched
+messages are not trimmed. A stream with a stuck pending entry or a lagging
+consumer group can remain above the configured length target until delivery
+catches up. If the group does not exist yet, publication succeeds and trimming
+waits for a later worker acknowledgement.
 
 ## Recovery
 
@@ -43,7 +44,8 @@ that entry is recovered.
    if the consumer group has no active consumers.
 4. Inspect `worker_jobs` and the dead-letter stream for terminal failures.
 5. Investigate `automation_tick_enqueued` events with `published=false`; the
-   scheduler will republish them on its next scan.
+   scheduler will republish them on its next scan. Malformed events are marked
+   `quarantined=true` with a reason so they do not block valid outbox replay.
 
 No worker path performs live trades. Paper execution remains behind the
 existing strategy policy and kill-switch guards.

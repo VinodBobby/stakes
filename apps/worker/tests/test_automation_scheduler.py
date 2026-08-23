@@ -6,8 +6,10 @@ from app.automation.scheduler import (
     AutomationDeploymentRecord,
     AutomationScheduler,
     MemoryAutomationDeploymentRepository,
+    PostgresAutomationDeploymentRepository,
     build_automation_tick,
 )
+from redis.exceptions import ResponseError
 
 
 class AutomationSchedulerTests(unittest.TestCase):
@@ -217,6 +219,60 @@ class AutomationSchedulerTests(unittest.TestCase):
         self.assertEqual(cycle["decision"]["status"], "eligible")
         self.assertEqual(cycle["action"]["status"], "queued")
 
+    def test_failed_cycle_is_not_reopened_by_publication_replay(self) -> None:
+        repository = MemoryAutomationDeploymentRepository([_deployment()])
+        queue = FakeRedisPushClient()
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+        tick = next(iter(repository.events.values()))
+        repository.cycles[tick.cycle_id]["status"] = "failed"
+
+        repository.record_tick_enqueued(tick)
+
+        self.assertEqual(repository.cycles[tick.cycle_id]["status"], "failed")
+
+    def test_nogroup_after_publish_does_not_duplicate_tick(self) -> None:
+        repository = MemoryAutomationDeploymentRepository([_deployment()])
+        queue = NoGroupRedisPushClient()
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
+        self.assertEqual(len(queue.items), 1)
+
+    def test_malformed_outbox_row_is_quarantined_without_blocking_valid_rows(
+        self,
+    ) -> None:
+        tick = build_automation_tick(_deployment(), self.now)
+        connection = FakePostgresConnection(
+            [
+                {
+                    "id": tick.event_id,
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {**tick.event_payload, "job_payload": tick.job_payload},
+                },
+                {
+                    "id": "bad-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {"automation_cycle_id": "cycle-bad"},
+                },
+            ]
+        )
+        repository = FakePostgresRepository(connection)
+
+        ticks = repository.list_unpublished_ticks()
+
+        self.assertEqual([item.event_id for item in ticks], [tick.event_id])
+        self.assertEqual(len(connection.cursor_instance.executed), 2)
+        self.assertIn("quarantined", connection.cursor_instance.executed[1][0])
+
 
 class FakeRedisPushClient:
     def __init__(self) -> None:
@@ -251,6 +307,52 @@ class FailingOnceRedisPushClient(FakeRedisPushClient):
             self.failed = True
             raise RuntimeError("redis unavailable")
         return super().xadd(name, fields, id, maxlen, approximate)
+
+
+class NoGroupRedisPushClient(FakeRedisPushClient):
+    def xinfo_groups(self, _name: str) -> list[dict[str, object]]:
+        raise ResponseError("NOGROUP No such key 'stakes:stream:paper_execution'")
+
+
+class FakePostgresCursor:
+    def __init__(self, rows: list[dict[str, object]]) -> None:
+        self.rows = rows
+        self.executed: list[tuple[str, object | None]] = []
+
+    def __enter__(self) -> "FakePostgresCursor":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def execute(self, query: str, params: object | None = None) -> None:
+        self.executed.append((query, params))
+
+    def fetchall(self) -> list[dict[str, object]]:
+        return self.rows
+
+
+class FakePostgresConnection:
+    def __init__(self, rows: list[dict[str, object]]) -> None:
+        self.cursor_instance = FakePostgresCursor(rows)
+
+    def __enter__(self) -> "FakePostgresConnection":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def cursor(self, **_kwargs: object) -> FakePostgresCursor:
+        return self.cursor_instance
+
+
+class FakePostgresRepository(PostgresAutomationDeploymentRepository):
+    def __init__(self, connection: FakePostgresConnection) -> None:
+        super().__init__("postgres://unused")
+        self.connection = connection
+
+    def _connect(self) -> FakePostgresConnection:
+        return self.connection
 
 
 class AcceptedThenFailRedisPushClient(FakeRedisPushClient):

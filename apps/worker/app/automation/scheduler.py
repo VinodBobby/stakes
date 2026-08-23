@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
@@ -97,6 +98,8 @@ class RedisPushClient(Protocol):
 
     def xpending(self, name: str, groupname: str) -> object: ...
 
+    def xinfo_groups(self, name: str) -> list[Mapping[bytes | str, object]]: ...
+
     def xtrim(
         self,
         name: str,
@@ -163,7 +166,7 @@ class MemoryAutomationDeploymentRepository:
             action={"status": "queued", "type": "paper_execution"},
         )
         existing = self.cycles.get(tick.cycle_id)
-        if existing is None or existing["status"] in {"queued", "skipped", "failed"}:
+        if existing is None or existing["status"] in {"queued", "skipped"}:
             self.cycles[tick.cycle_id] = cycle
 
     def record_tick_published(self, tick: AutomationTick, claim_id: str) -> bool:
@@ -312,7 +315,10 @@ class PostgresAutomationDeploymentRepository:
                     from automation_events
                     where id = %s
                       and event_type = 'automation_tick_enqueued'
-                      and coalesce(payload->>'published', 'false') = 'true'
+                      and (
+                        coalesce(payload->>'published', 'false') = 'true'
+                        or coalesce(payload->>'quarantined', 'false') = 'true'
+                      )
                     limit 1
                     """,
                     (event_id,),
@@ -334,11 +340,18 @@ class PostgresAutomationDeploymentRepository:
                     from automation_events
                     where event_type = 'automation_tick_enqueued'
                       and coalesce(payload->>'published', 'false') <> 'true'
+                      and coalesce(payload->>'quarantined', 'false') <> 'true'
                     order by created_at, id
                     """
                 )
                 rows = cursor.fetchall()
-        return [_tick_from_event_row(row) for row in rows]
+                ticks: list[AutomationTick] = []
+                for row in rows:
+                    try:
+                        ticks.append(_tick_from_event_row(row))
+                    except (KeyError, TypeError, ValueError) as error:
+                        _quarantine_event_row(cursor, row, error)
+        return ticks
 
     def claim_tick_publication(self, tick: AutomationTick, claim_id: str) -> bool:
         with self._connect() as connection:
@@ -693,22 +706,17 @@ class AutomationScheduler:
             raise
 
     def _trim_stream(self, queue_name: str) -> None:
-        try:
-            pending = self.queue_client.xpending(queue_name, self.consumer_group)
-            if isinstance(pending, dict) and pending.get("min"):
-                self.queue_client.xtrim(
-                    queue_name,
-                    minid=str(pending["min"]),
-                    approximate=True,
-                )
-            else:
-                self.queue_client.xtrim(
-                    queue_name,
-                    maxlen=self.stream_maxlen,
-                    approximate=True,
-                )
-        except (AttributeError, NotImplementedError):
-            return
+        minimum = _safe_stream_trim_boundary(
+            self.queue_client,
+            queue_name,
+            self.consumer_group,
+        )
+        if minimum is not None:
+            self.queue_client.xtrim(
+                queue_name,
+                minid=minimum,
+                approximate=True,
+            )
 
 
 def build_automation_tick(
@@ -851,6 +859,32 @@ def _optional_str(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _quarantine_event_row(
+    cursor: object,
+    row: dict[str, object],
+    error: Exception,
+) -> None:
+    event_id = row.get("id")
+    if event_id is None:
+        return
+    cursor.execute(  # type: ignore[attr-defined]
+        """
+        update automation_events
+        set payload = coalesce(payload, '{}'::jsonb) || jsonb_build_object(
+          'quarantined', true,
+          'quarantine_reason', jsonb_build_object(
+            'error_type', %s,
+            'error', %s
+          )
+        )
+        where id = %s
+          and event_type = 'automation_tick_enqueued'
+          and coalesce(payload->>'published', 'false') <> 'true'
+        """,
+        (error.__class__.__name__, str(error), event_id),
+    )
+
+
 def _deployment_from_row(row: dict[str, object]) -> AutomationDeploymentRecord:
     return AutomationDeploymentRecord(
         id=str(row["id"]),
@@ -920,6 +954,62 @@ def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
         ),
         automation_deployment_id=str(row["automation_deployment_id"]),
     )
+
+
+def _safe_stream_trim_boundary(
+    client: RedisPushClient,
+    queue_name: str,
+    consumer_group: str,
+) -> str | None:
+    """Return a MINID that preserves pending and undispatched entries."""
+
+    try:
+        groups = client.xinfo_groups(queue_name)
+        group = next(
+            (
+                group
+                for group in groups
+                if _text_value(_mapping_value(group, "name")) == consumer_group
+            ),
+            None,
+        )
+        if group is None:
+            return None
+        last_delivered = _mapping_value(group, "last-delivered-id")
+        if last_delivered is None:
+            return None
+        boundaries = [_text_value(last_delivered)]
+        pending = client.xpending(queue_name, consumer_group)
+        if isinstance(pending, Mapping):
+            pending_min = pending.get("min") or pending.get(b"min")
+            if pending_min:
+                boundaries.append(_text_value(pending_min))
+        return min(boundaries, key=_stream_id_key)
+    except Exception:
+        # Retention is best effort. Inspection errors must not affect publish.
+        return None
+
+
+def _mapping_value(
+    mapping: Mapping[bytes | str, object],
+    key: str,
+) -> object | None:
+    return mapping.get(key) or mapping.get(key.encode())
+
+
+def _text_value(value: object | None) -> str:
+    if isinstance(value, bytes):
+        return value.decode()
+    if isinstance(value, str):
+        return value
+    raise ValueError("Redis response value is not text")
+
+
+def _stream_id_key(message_id: str) -> tuple[int, int]:
+    major, separator, minor = message_id.partition("-")
+    if not separator:
+        raise ValueError(f"Invalid Redis stream ID: {message_id}")
+    return int(major), int(minor)
 
 
 def _cycle_identity(
@@ -1007,7 +1097,7 @@ def _insert_cycle(
             result = excluded.result,
             completed_at = excluded.completed_at,
             updated_at = now()
-        where automation_cycles.status in ('queued', 'skipped', 'failed')
+        where automation_cycles.status in ('queued', 'skipped')
         """,
         (
             tick.cycle_id,

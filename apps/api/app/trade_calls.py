@@ -336,16 +336,72 @@ def _trim_queue_stream(
     maxlen: int,
 ) -> None:
     try:
-        pending = client.xpending(queue_name, settings.queue_consumer_group)
-        minimum = pending.get("min") if isinstance(pending, dict) else None
-        if minimum:
+        minimum = _safe_stream_trim_boundary(
+            client,
+            queue_name,
+            settings.queue_consumer_group,
+        )
+        if minimum is not None:
             client.xtrim(queue_name, minid=minimum, approximate=True)
-        else:
-            client.xtrim(queue_name, maxlen=maxlen, approximate=True)
     except redis.RedisError:
         # Publication already succeeded. Retention is best-effort and the
-        # worker performs the same pending-safe trim after acknowledgement.
+        # worker performs the same safe trim after acknowledgement.
         return
+
+
+def _safe_stream_trim_boundary(
+    client: redis.Redis,
+    queue_name: str,
+    consumer_group: str,
+) -> str | None:
+    """Return a MINID that preserves pending and undispatched entries."""
+
+    try:
+        groups = client.xinfo_groups(queue_name)
+        group = next(
+            (
+                group
+                for group in groups
+                if _text_value(_mapping_value(group, "name")) == consumer_group
+            ),
+            None,
+        )
+        if group is None:
+            return None
+        last_delivered = _mapping_value(group, "last-delivered-id")
+        if last_delivered is None:
+            return None
+        boundaries = [_text_value(last_delivered)]
+        pending = client.xpending(queue_name, consumer_group)
+        if isinstance(pending, dict):
+            pending_min = pending.get("min") or pending.get(b"min")
+            if pending_min:
+                boundaries.append(_text_value(pending_min))
+        return min(boundaries, key=_stream_id_key)
+    except redis.RedisError:
+        return None
+
+
+def _mapping_value(
+    mapping: dict[bytes | str, object],
+    key: str,
+) -> object | None:
+    return mapping.get(key) or mapping.get(key.encode())
+
+
+def _text_value(value: object | None) -> str:
+    if isinstance(value, bytes):
+        return value.decode()
+    if isinstance(value, str):
+        return value
+    raise ValueError("Redis response value is not text")
+
+
+def _stream_id_key(message_id: str) -> tuple[int, int]:
+    major, separator, minor = message_id.partition("-")
+    if not separator:
+        raise ValueError(f"Invalid Redis stream ID: {message_id}")
+    return int(major), int(minor)
 
 
 def default_trade_call_store() -> TradeCallRepository:

@@ -97,9 +97,9 @@ class RedisQueueClient(Protocol):
         approximate: bool = True,
     ) -> str: ...
 
-    def lpop(self, name: str) -> bytes | str | None: ...
-
     def xpending(self, name: str, groupname: str) -> object: ...
+
+    def xinfo_groups(self, name: str) -> list[Mapping[bytes | str, object]]: ...
 
     def xtrim(
         self,
@@ -182,6 +182,17 @@ class _LockLease:
 
 
 class RedisQueueConsumer:
+    _MIGRATE_LEGACY_SCRIPT = (
+        "local staged = redis.call('LINDEX', KEYS[2], 0) "
+        "if not staged then "
+        "staged = redis.call('RPOPLPUSH', KEYS[1], KEYS[2]) "
+        "end "
+        "if not staged then return 0 end "
+        "redis.call('XADD', KEYS[3], '*', 'payload', staged) "
+        "redis.call('LREM', KEYS[2], 1, staged) "
+        "return 1"
+    )
+
     def __init__(
         self,
         *,
@@ -279,6 +290,24 @@ class RedisQueueConsumer:
                     worker_attempt_id,
                 )
                 if persisted_attempt is None:
+                    terminal_reader = getattr(self.job_store, "terminal", None)
+                    terminal_state = (
+                        terminal_reader(envelope)
+                        if terminal_reader is not None
+                        else None
+                    )
+                    reconcile = getattr(
+                        self.automation_cycle_store,
+                        "reconcile_terminal",
+                        None,
+                    )
+                    if terminal_state is not None and reconcile is not None:
+                        terminal_status, terminal_result = terminal_state
+                        reconcile(
+                            envelope,
+                            terminal_status,
+                            terminal_result,
+                        )
                     self.logger.info(
                         "worker job skipped already_completed job_id=%s "
                         "job_name=%s queue=%s trace_id=%s request_key=%s",
@@ -686,11 +715,17 @@ class RedisQueueConsumer:
             _stream_payload(fields),
         )
 
-    def _read_legacy(self) -> tuple[str, None, bytes | str] | None:
+    def _read_legacy(self) -> tuple[str, str | None, bytes | str] | None:
         for queue_name in self.legacy_queues:
-            raw_payload = self.client.lpop(queue_name)
-            if raw_payload is not None:
-                return queue_name, None, raw_payload
+            migrated = self.client.eval(
+                self._MIGRATE_LEGACY_SCRIPT,
+                3,
+                queue_name,
+                f"{queue_name}:processing",
+                stream_queue_name(queue_name),
+            )
+            if migrated:
+                return self._read_new()
         return None
 
     def _lock_key(self, envelope: WorkerJobEnvelope) -> str:
@@ -731,22 +766,17 @@ class RedisQueueConsumer:
         )
 
     def _trim_stream(self, queue_name: str) -> None:
-        try:
-            pending = self.client.xpending(queue_name, self.consumer_group)
-            if isinstance(pending, dict) and pending.get("min"):
-                self.client.xtrim(
-                    queue_name,
-                    minid=_decode(pending["min"]),
-                    approximate=True,
-                )
-            else:
-                self.client.xtrim(
-                    queue_name,
-                    maxlen=self.stream_maxlen,
-                    approximate=True,
-                )
-        except (AttributeError, NotImplementedError):
-            return
+        minimum = _safe_stream_trim_boundary(
+            self.client,
+            queue_name,
+            self.consumer_group,
+        )
+        if minimum is not None:
+            self.client.xtrim(
+                queue_name,
+                minid=minimum,
+                approximate=True,
+            )
 
     def _enforce_kill_switch(self, envelope: WorkerJobEnvelope) -> None:
         if envelope.job_name != "paper_execution" or self.kill_switch_guard is None:
@@ -826,3 +856,59 @@ def _stream_payload(
         if _decode(key) == "payload":
             return value
     return ""
+
+
+def _safe_stream_trim_boundary(
+    client: RedisQueueClient,
+    queue_name: str,
+    consumer_group: str,
+) -> str | None:
+    """Return a MINID that preserves pending and undispatched entries."""
+
+    try:
+        groups = client.xinfo_groups(queue_name)
+        group = next(
+            (
+                group
+                for group in groups
+                if _text_value(_mapping_value(group, "name")) == consumer_group
+            ),
+            None,
+        )
+        if group is None:
+            return None
+        last_delivered = _mapping_value(group, "last-delivered-id")
+        if last_delivered is None:
+            return None
+        boundaries = [_text_value(last_delivered)]
+        pending = client.xpending(queue_name, consumer_group)
+        if isinstance(pending, Mapping):
+            pending_min = pending.get("min") or pending.get(b"min")
+            if pending_min:
+                boundaries.append(_text_value(pending_min))
+        return min(boundaries, key=_stream_id_key)
+    except Exception:
+        # Retention is best effort. Inspection errors must not affect an ack.
+        return None
+
+
+def _mapping_value(
+    mapping: Mapping[bytes | str, object],
+    key: str,
+) -> object | None:
+    return mapping.get(key) or mapping.get(key.encode())
+
+
+def _text_value(value: object | None) -> str:
+    if isinstance(value, bytes):
+        return value.decode()
+    if isinstance(value, str):
+        return value
+    raise ValueError("Redis response value is not text")
+
+
+def _stream_id_key(message_id: str) -> tuple[int, int]:
+    major, separator, minor = message_id.partition("-")
+    if not separator:
+        raise ValueError(f"Invalid Redis stream ID: {message_id}")
+    return int(major), int(minor)

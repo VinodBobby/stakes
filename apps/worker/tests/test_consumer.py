@@ -66,6 +66,64 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertTrue(consumer.poll_once())
         self.assertEqual(handled, ["job-backtest"])
         self.assertEqual(client.items, [])
+        self.assertEqual(client.acknowledged_ids, ["1-0"])
+
+    def test_legacy_list_is_reclaimed_after_handler_crash(self) -> None:
+        payload = json.dumps(_job_payload("backtest"))
+        client = FakeRedisClient([("stakes:backtest", payload)])
+        first = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:backtest"],
+            legacy_queues=["stakes:backtest"],
+            handlers={
+                "backtest": lambda _envelope: (_ for _ in ()).throw(
+                    KeyboardInterrupt()
+                )
+            },
+            poll_timeout_seconds=1,
+            visibility_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        with self.assertRaises(KeyboardInterrupt):
+            first.poll_once()
+
+        client.expire_pending()
+        handled: list[WorkerJobEnvelope] = []
+        second = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:backtest"],
+            legacy_queues=["stakes:backtest"],
+            handlers={"backtest": handled.append},
+            poll_timeout_seconds=1,
+            visibility_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(second.poll_once())
+        self.assertEqual([job.job_id for job in handled], ["job-backtest"])
+        self.assertEqual(client.items, [])
+
+    def test_stream_trim_preserves_undispatched_entries(self) -> None:
+        client = FakeRedisClient([])
+        client.group_last_delivered[
+            ("stakes:stream:backtest", "stakes-workers")
+        ] = "10-0"
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:backtest"],
+            handlers={},
+            poll_timeout_seconds=1,
+            stream_maxlen=1,
+            logger=test_logger(),
+        )
+
+        consumer._trim_stream("stakes:stream:backtest")
+
+        self.assertEqual(
+            client.trimmed_streams,
+            [("stakes:stream:backtest", None, "10-0")],
+        )
 
     def test_successful_job_logs_lifecycle(self) -> None:
         client = FakeRedisClient(
@@ -428,6 +486,55 @@ class RedisQueueConsumerTests(unittest.TestCase):
             "AUTOMATION_CYCLE_CORRELATION",
         )
         self.assertEqual(len(client.dead_letters), 1)
+
+    def test_terminal_job_redelivery_reconciles_cycle_after_partial_failure(
+        self,
+    ) -> None:
+        class FailOnceCycleStore(MemoryAutomationCycleStore):
+            failed = False
+
+            def fail(self, *args: object, **kwargs: object) -> None:
+                if not self.failed:
+                    self.failed = True
+                    raise RuntimeError("cycle update unavailable")
+                super().fail(*args, **kwargs)  # type: ignore[arg-type]
+
+        job_store = MemoryWorkerJobStore()
+        cycle_store = FailOnceCycleStore()
+        cycle_store.seed(
+            "cycle-1",
+            platform_account_id="platform-account-id",
+            status="queued",
+            attempt=0,
+        )
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps(_job_payload(
+                "backtest",
+                request_key="request-key",
+                payload={"automation_cycle_id": "cycle-1"},
+            )))]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={},
+            poll_timeout_seconds=1,
+            max_attempts=1,
+            visibility_timeout_seconds=1,
+            job_store=job_store,
+            automation_cycle_store=cycle_store,
+            logger=test_logger(),
+        )
+
+        with self.assertRaises(RuntimeError):
+            consumer.poll_once()
+
+        client.expire_pending()
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(job_store.records["request-key"].status, "failed")
+        self.assertEqual(cycle_store.cycles["cycle-1"]["status"], "failed")
+        self.assertEqual(client.pending, {})
 
     def test_job_without_cycle_correlation_remains_supported(self) -> None:
         handled: list[str] = []
@@ -1523,6 +1630,8 @@ class FakeRedisClient:
         self.expired_pending_ids: set[str] = set()
         self.acknowledged_ids: list[str] = []
         self.trimmed_streams: list[tuple[str, int | None, str | None]] = []
+        self.group_last_delivered: dict[tuple[str, str], str] = {}
+        self.legacy_staging: dict[str, list[bytes | str]] = {}
         self.next_message_id = 0
 
     def xgroup_create(
@@ -1532,11 +1641,15 @@ class FakeRedisClient:
         id: str = "$",
         mkstream: bool = False,
     ) -> bool:
+        self.group_last_delivered.setdefault(
+            (_decode(_name), _groupname),
+            "0-0",
+        )
         return True
 
     def xreadgroup(
         self,
-        _groupname: str,
+        groupname: str,
         _consumername: str,
         streams: dict[str, str],
         count: int | None = None,
@@ -1551,6 +1664,7 @@ class FakeRedisClient:
                 self.items.pop(index)
                 message_id = self._next_message_id()
                 self.pending[message_id] = (queue_name, raw_payload)
+                self.group_last_delivered[(queue_name, groupname)] = message_id
                 return [
                     (
                         queue_name,
@@ -1579,13 +1693,6 @@ class FakeRedisClient:
                 [],
             )
         return ("0-0", [], [])
-
-    def lpop(self, name: str) -> bytes | str | None:
-        for index, (item_queue, raw_payload) in enumerate(self.items):
-            if _decode(item_queue) == name:
-                self.items.pop(index)
-                return raw_payload
-        return None
 
     def xack(self, _name: str, _groupname: str, *ids: str) -> int:
         acknowledged = 0
@@ -1622,6 +1729,18 @@ class FakeRedisClient:
             "max": max(pending_ids) if pending_ids else None,
         }
 
+    def xinfo_groups(self, name: str) -> list[dict[str, object]]:
+        groups = [
+            (groupname, last_delivered)
+            for (queue_name, groupname), last_delivered
+            in self.group_last_delivered.items()
+            if queue_name == name
+        ]
+        return [
+            {"name": groupname, "last-delivered-id": last_delivered}
+            for groupname, last_delivered in groups
+        ]
+
     def xtrim(
         self,
         name: str,
@@ -1636,6 +1755,21 @@ class FakeRedisClient:
         return self.locks.get(name)
 
     def eval(self, script: str, _numkeys: int, *keys_and_args: str) -> int:
+        if "RPOPLPUSH" in script:
+            legacy_queue, staging_queue, stream_queue = keys_and_args[:3]
+            staged = self.legacy_staging.setdefault(staging_queue, [])
+            if not staged:
+                for index, (item_queue, raw_payload) in enumerate(self.items):
+                    if _decode(item_queue) == legacy_queue:
+                        self.items.pop(index)
+                        staged.append(raw_payload)
+                        break
+            if not staged:
+                return 0
+            self.items.append((stream_queue, staged.pop(0)))
+            if not staged:
+                self.legacy_staging.pop(staging_queue, None)
+            return 1
         key, token = keys_and_args[:2]
         if self.locks.get(key) != token:
             return 0
