@@ -56,7 +56,14 @@ class Settings:
         ).lower()
         self.trade_call_queue_name = os.getenv(
             "STAKES_TRADE_CALL_QUEUE_NAME",
-            "stakes:strategy_validation",
+            "stakes:stream:strategy_validation",
+        )
+        self.queue_stream_maxlen = int(
+            os.getenv("STAKES_QUEUE_STREAM_MAXLEN", "10000")
+        )
+        self.queue_consumer_group = os.getenv(
+            "WORKER_CONSUMER_GROUP",
+            "stakes-workers",
         )
         self.local_auth_token = os.getenv("STAKES_LOCAL_AUTH_TOKEN", "")
         self.local_auth_user_id = os.getenv("STAKES_LOCAL_AUTH_USER_ID", "usr-admin")

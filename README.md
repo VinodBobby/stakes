@@ -116,7 +116,7 @@ Doppler is the source of truth for secrets. Committed files should contain only 
 
 ### Deployment Flow
 
-The UI deploys to Vercel. The API and worker are built as Docker images and deployed to the separate server. The deployment script pulls the target API and worker images, starts Postgres and Redis, backs up Postgres, runs Alembic migrations through the API image, restarts the API and worker containers, and prunes old Docker images.
+The UI deploys to Vercel. The API and worker are built as Docker images and deployed to the separate server. The deployment script pulls both immutable images, waits for Postgres and Redis health, stops the API and worker, creates paired Postgres and Redis backups, runs Alembic migrations through the API image, restarts the API and worker containers, waits for health, and prunes old Docker images. Rollback restores the matching database dump and Redis RDB before starting the known-good image pair.
 
 Cloudflare routes the public frontend domain to Vercel and the public API domain to the server origin proxy. Postgres, Redis, and worker ports should not be exposed publicly.
 
@@ -179,7 +179,7 @@ make db-backup
 POSTGRES_RESTORE_CONFIRM=RESTORE make db-restore BACKUP_FILE=/path/to/stakes_backup.dump
 ```
 
-The production deploy flow backs up Postgres, runs migrations, then restarts the API and worker containers. See [docs/database-operations.md](/Users/vinod.valluri/Projects/stakes/docs/database-operations.md).
+The production deploy flow creates paired Postgres and Redis backups after data-service health checks, runs migrations, then restarts the API and worker containers. See [docs/database-operations.md](/Users/vinod.valluri/Projects/stakes/docs/database-operations.md) for the rollback command and recovery guarantees.
 
 ## Secrets
 

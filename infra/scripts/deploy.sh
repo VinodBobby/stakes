@@ -15,6 +15,7 @@ export API_IMAGE="${IMAGE_PREFIX}/api:${IMAGE_TAG}"
 export WORKER_IMAGE="${IMAGE_PREFIX}/worker:${IMAGE_TAG}"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-stakes}"
 export POSTGRES_BACKUP_DIR="${POSTGRES_BACKUP_DIR:-/var/backups/stakes/postgres}"
+export REDIS_BACKUP_DIR="${REDIS_BACKUP_DIR:-/var/backups/stakes/redis}"
 export DOPPLER_PROJECT="${DOPPLER_PROJECT:-stakes}"
 export DOPPLER_CONFIG="${DOPPLER_CONFIG:-prd}"
 export DEPLOY_SERVICES="${DEPLOY_SERVICES:-api worker}"
@@ -60,13 +61,17 @@ if ! command -v doppler >/dev/null 2>&1; then
   echo "doppler CLI not found; falling back to current process environment" >&2
 fi
 
-compose pull ${DEPLOY_SERVICES}
-compose up -d postgres redis
+# Both services restart after the migration, so pull the complete immutable
+# image pair before stopping either service. CI publishes both images for every
+# server release, including API-only and worker-only changes.
+compose pull api worker
+compose up -d --wait postgres redis
+compose stop api worker
+export BACKUP_TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 run_with_env bash ./infra/scripts/backup-postgres.sh
-if [[ "${deploy_api}" == "true" ]]; then
-  compose run --rm --no-deps api alembic upgrade head
-fi
-compose up -d ${DEPLOY_SERVICES}
+run_with_env bash ./infra/scripts/backup-redis.sh
+compose run --rm --no-deps api alembic upgrade head
+compose up -d --wait api worker
 if [[ "${deploy_api}" == "true" ]]; then
   API_BASE_URL="${API_BASE_URL:-http://localhost:8000}" bash ./infra/scripts/smoke-check.sh
 fi

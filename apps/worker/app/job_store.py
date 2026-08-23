@@ -22,7 +22,12 @@ class WorkerJobRecord:
 
 
 class WorkerJobStore(Protocol):
-    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> bool: ...
+    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> int | None: ...
+
+    def terminal(
+        self,
+        envelope: WorkerJobEnvelope,
+    ) -> tuple[str, dict[str, Any] | None] | None: ...
 
     def succeed(
         self,
@@ -43,26 +48,57 @@ class WorkerJobStore(Protocol):
     ) -> None: ...
 
 
+class _AccountScopedRecords(dict[tuple[str, str], WorkerJobRecord]):
+    """Keep the test store's records isolated by account and request key."""
+
+    def __getitem__(
+        self,
+        key: tuple[str, str] | str,
+    ) -> WorkerJobRecord:
+        if isinstance(key, tuple):
+            return super().__getitem__(key)
+        matches = [
+            record
+            for (_, request_key), record in self.items()
+            if request_key == key
+        ]
+        if len(matches) != 1:
+            raise KeyError(key)
+        return matches[0]
+
+    def __setitem__(
+        self,
+        key: tuple[str, str] | str,
+        value: WorkerJobRecord,
+    ) -> None:
+        if isinstance(key, str):
+            key = (value.platform_account_id, key)
+        super().__setitem__(key, value)
+
+
 class MemoryWorkerJobStore:
     def __init__(self) -> None:
-        self.records: dict[str, WorkerJobRecord] = {}
+        self.records = _AccountScopedRecords()
 
-    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> bool:
-        existing = self.records.get(envelope.idempotency_key)
+    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> int | None:
+        record_key = _record_key(envelope)
+        existing = self.records.get(record_key)
+        if existing is None and self.records.get(("", envelope.idempotency_key)):
+            return None
         if (
             existing is not None
             and not _same_platform_account(existing.platform_account_id, envelope)
         ):
-            return False
+            return None
         if existing is not None and existing.status in {
             "succeeded",
             "failed",
             "canceled",
         }:
-            return False
+            return None
 
         attempts = existing.attempts + 1 if existing is not None else 1
-        self.records[envelope.idempotency_key] = WorkerJobRecord(
+        self.records[record_key] = WorkerJobRecord(
             request_key=envelope.idempotency_key,
             status="running",
             attempts=attempts,
@@ -70,7 +106,21 @@ class MemoryWorkerJobStore:
             platform_account_id=envelope.platform_account_id,
             locked_by=worker_id,
         )
-        return True
+        return attempts
+
+    def terminal(
+        self,
+        envelope: WorkerJobEnvelope,
+    ) -> tuple[str, dict[str, Any] | None] | None:
+        record = self.records.get(_record_key(envelope))
+        if record is None or not _same_platform_account(
+            record.platform_account_id,
+            envelope,
+        ):
+            return None
+        if record.status not in {"succeeded", "failed", "canceled"}:
+            return None
+        return record.status, record.result
 
     def succeed(
         self,
@@ -79,7 +129,7 @@ class MemoryWorkerJobStore:
         worker_id: str,
         result: dict[str, Any] | None = None,
     ) -> None:
-        record = self.records[envelope.idempotency_key]
+        record = self.records[_record_key(envelope)]
         if (
             not _same_platform_account(record.platform_account_id, envelope)
             or record.status in {"succeeded", "failed", "canceled"}
@@ -99,7 +149,7 @@ class MemoryWorkerJobStore:
         attempts: int,
         final: bool,
     ) -> None:
-        record = self.records[envelope.idempotency_key]
+        record = self.records[_record_key(envelope)]
         if (
             not _same_platform_account(record.platform_account_id, envelope)
             or record.status in {"succeeded", "failed", "canceled"}
@@ -119,7 +169,7 @@ class PostgresWorkerJobStore:
     def __init__(self, database_url: str) -> None:
         self.database_url = database_url
 
-    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> bool:
+    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> int | None:
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -139,7 +189,7 @@ class PostgresWorkerJobStore:
                       locked_at
                     )
                     values (%s, %s, %s, %s, %s, %s, %s, 'running', %s, 1, %s, now())
-                    on conflict (request_key) do update
+                    on conflict (platform_account_id, request_key) do update
                     set status = 'running',
                         payload = excluded.payload,
                         attempts = worker_jobs.attempts + 1,
@@ -148,7 +198,7 @@ class PostgresWorkerJobStore:
                         updated_at = now()
                     where worker_jobs.status not in ('succeeded', 'failed', 'canceled')
                       and worker_jobs.platform_account_id = excluded.platform_account_id
-                    returning status
+                    returning attempts
                     """,
                     (
                         envelope.job_id,
@@ -162,7 +212,33 @@ class PostgresWorkerJobStore:
                         worker_id,
                     ),
                 )
-                return cursor.fetchone() is not None
+                row = cursor.fetchone()
+                return int(row[0]) if row is not None else None
+
+    def terminal(
+        self,
+        envelope: WorkerJobEnvelope,
+    ) -> tuple[str, dict[str, Any] | None] | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select status, result
+                    from worker_jobs
+                    where request_key = %s
+                      and platform_account_id = %s
+                      and status in ('succeeded', 'failed', 'canceled')
+                    """,
+                    (
+                        envelope.idempotency_key,
+                        envelope.platform_account_id,
+                    ),
+                )
+                row = cursor.fetchone()
+        if row is None:
+            return None
+        result = row[1] if isinstance(row[1], dict) else None
+        return str(row[0]), result
 
     def succeed(
         self,
@@ -255,6 +331,10 @@ class PostgresWorkerJobStore:
 
 def _timestamp() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _record_key(envelope: WorkerJobEnvelope) -> tuple[str, str]:
+    return envelope.platform_account_id, envelope.idempotency_key
 
 
 def _same_platform_account(

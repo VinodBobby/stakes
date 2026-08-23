@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
+import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
@@ -10,6 +13,10 @@ from typing import Protocol
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+
+from app.jobs import WorkerJobEnvelope, parse_worker_job, stream_queue_name
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -47,9 +54,15 @@ class AutomationDeploymentRepository(Protocol):
 
     def tick_was_enqueued(self, event_id: str) -> bool: ...
 
+    def list_unpublished_ticks(self) -> list[AutomationTick]: ...
+
+    def claim_tick_publication(self, tick: AutomationTick, claim_id: str) -> bool: ...
+
+    def release_tick_publication(self, tick: AutomationTick, claim_id: str) -> None: ...
+
     def record_tick_enqueued(self, tick: AutomationTick) -> None: ...
 
-    def record_tick_published(self, tick: AutomationTick) -> None: ...
+    def record_tick_published(self, tick: AutomationTick, claim_id: str) -> bool: ...
 
     def record_tick_enqueue_failed(
         self,
@@ -77,7 +90,26 @@ class AutomationDeploymentRepository(Protocol):
     ) -> tuple[bool, str]: ...
 
 class RedisPushClient(Protocol):
-    def rpush(self, name: str, value: str) -> object: ...
+    def xadd(
+        self,
+        name: str,
+        fields: dict[str, str],
+        id: str = "*",
+        maxlen: int | None = None,
+        approximate: bool = True,
+    ) -> str: ...
+
+    def xpending(self, name: str, groupname: str) -> object: ...
+
+    def xinfo_groups(self, name: str) -> list[Mapping[bytes | str, object]]: ...
+
+    def xtrim(
+        self,
+        name: str,
+        maxlen: int | None = None,
+        approximate: bool = True,
+        minid: str | None = None,
+    ) -> int: ...
 
 
 class MemoryAutomationDeploymentRepository:
@@ -91,6 +123,7 @@ class MemoryAutomationDeploymentRepository:
         self.skipped_events: list[dict[str, object]] = []
         self.cycles: dict[str, dict[str, object]] = {}
         self.published_event_ids: set[str] = set()
+        self.publication_claims: dict[str, str] = {}
 
     def list_due_deployments(
         self,
@@ -105,6 +138,25 @@ class MemoryAutomationDeploymentRepository:
     def tick_was_enqueued(self, event_id: str) -> bool:
         return event_id in self.published_event_ids
 
+    def list_unpublished_ticks(self) -> list[AutomationTick]:
+        return [
+            tick
+            for event_id, tick in self.events.items()
+            if event_id not in self.published_event_ids
+        ]
+
+    def claim_tick_publication(self, tick: AutomationTick, claim_id: str) -> bool:
+        if tick.event_id in self.published_event_ids:
+            return False
+        if tick.event_id in self.publication_claims:
+            return False
+        self.publication_claims[tick.event_id] = claim_id
+        return True
+
+    def release_tick_publication(self, tick: AutomationTick, claim_id: str) -> None:
+        if self.publication_claims.get(tick.event_id) == claim_id:
+            del self.publication_claims[tick.event_id]
+
     def record_tick_enqueued(self, tick: AutomationTick) -> None:
         self.events[tick.event_id] = tick
         cycle = _cycle_record(
@@ -117,11 +169,15 @@ class MemoryAutomationDeploymentRepository:
             action={"status": "queued", "type": "paper_execution"},
         )
         existing = self.cycles.get(tick.cycle_id)
-        if existing is None or existing["status"] in {"queued", "skipped", "failed"}:
+        if existing is None or existing["status"] in {"queued", "skipped"}:
             self.cycles[tick.cycle_id] = cycle
 
-    def record_tick_published(self, tick: AutomationTick) -> None:
+    def record_tick_published(self, tick: AutomationTick, claim_id: str) -> bool:
+        if self.publication_claims.get(tick.event_id) != claim_id:
+            return False
         self.published_event_ids.add(tick.event_id)
+        del self.publication_claims[tick.event_id]
+        return True
 
     def record_tick_enqueue_failed(
         self,
@@ -262,12 +318,83 @@ class PostgresAutomationDeploymentRepository:
                     from automation_events
                     where id = %s
                       and event_type = 'automation_tick_enqueued'
-                      and coalesce(payload->>'published', 'false') = 'true'
+                      and (
+                        coalesce(payload->>'published', 'false') = 'true'
+                        or coalesce(payload->>'quarantined', 'false') = 'true'
+                      )
                     limit 1
                     """,
                     (event_id,),
                 )
                 return cursor.fetchone() is not None
+
+    def list_unpublished_ticks(self) -> list[AutomationTick]:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    """
+                    select
+                      id,
+                      platform_account_id,
+                      supabase_user_id,
+                      supabase_profile_id,
+                      automation_deployment_id,
+                      payload
+                    from automation_events
+                    where event_type = 'automation_tick_enqueued'
+                      and coalesce(payload->>'published', 'false') <> 'true'
+                      and coalesce(payload->>'quarantined', 'false') <> 'true'
+                    order by created_at, id
+                    """
+                )
+                rows = cursor.fetchall()
+                ticks: list[AutomationTick] = []
+                for row in rows:
+                    try:
+                        ticks.append(_tick_from_event_row(row))
+                    except (KeyError, TypeError, ValueError) as error:
+                        _quarantine_event_row(cursor, row, error)
+        return ticks
+
+    def claim_tick_publication(self, tick: AutomationTick, claim_id: str) -> bool:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update automation_events
+                    set payload = payload || jsonb_build_object(
+                      'publication_claim', %s,
+                      'publication_claimed_at', now()
+                    )
+                    where id = %s
+                      and event_type = 'automation_tick_enqueued'
+                      and coalesce(payload->>'published', 'false') <> 'true'
+                      and (
+                        payload->>'publication_claim' is null
+                        or (
+                          payload->>'publication_claimed_at' is not null
+                          and (payload->>'publication_claimed_at')::timestamptz
+                            < now() - interval '5 minutes'
+                        )
+                      )
+                    """,
+                    (claim_id, tick.event_id),
+                )
+                return cursor.rowcount == 1
+
+    def release_tick_publication(self, tick: AutomationTick, claim_id: str) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update automation_events
+                    set payload = payload - 'publication_claim'
+                      - 'publication_claimed_at'
+                    where id = %s
+                      and payload->>'publication_claim' = %s
+                    """,
+                    (tick.event_id, claim_id),
+                )
 
     def record_tick_enqueued(self, tick: AutomationTick) -> None:
         with self._connect() as connection:
@@ -309,20 +436,24 @@ class PostgresAutomationDeploymentRepository:
                     ),
                 )
 
-    def record_tick_published(self, tick: AutomationTick) -> None:
+    def record_tick_published(self, tick: AutomationTick, claim_id: str) -> bool:
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
                     update automation_events
-                    set payload = payload || jsonb_build_object(
+                    set payload = (payload - 'publication_claim'
+                      - 'publication_claimed_at') || jsonb_build_object(
                       'published', true,
                       'published_at', now()
                     )
                     where id = %s
+                      and payload->>'publication_claim' = %s
+                      and coalesce(payload->>'published', 'false') <> 'true'
                     """,
-                    (tick.event_id,),
+                    (tick.event_id, claim_id),
                 )
+                return cursor.rowcount == 1
 
     def record_tick_enqueue_failed(
         self,
@@ -338,6 +469,7 @@ class PostgresAutomationDeploymentRepository:
                         result = %s,
                         updated_at = now()
                     where id = %s
+                      and platform_account_id = %s
                       and status in ('queued', 'running')
                     """,
                     (
@@ -348,6 +480,7 @@ class PostgresAutomationDeploymentRepository:
                             }
                         ),
                         tick.cycle_id,
+                        tick.platform_account_id,
                     ),
                 )
 
@@ -505,15 +638,19 @@ class AutomationScheduler:
         *,
         repository: AutomationDeploymentRepository,
         queue_client: RedisPushClient,
-        queue_name: str = "stakes:paper_execution",
+        queue_name: str = "stakes:stream:paper_execution",
+        stream_maxlen: int = 10_000,
+        consumer_group: str = "stakes-workers",
     ) -> None:
         self.repository = repository
         self.queue_client = queue_client
         self.queue_name = queue_name
+        self.stream_maxlen = stream_maxlen
+        self.consumer_group = consumer_group
 
     def enqueue_due_ticks(self, now: datetime | None = None) -> int:
         now = now or datetime.now(UTC)
-        enqueued = 0
+        enqueued = self.replay_unpublished_ticks()
         for deployment in self.repository.list_due_deployments(now):
             allowed, reason = self.repository.strategy_execution_allowed(deployment)
             if not allowed:
@@ -532,16 +669,68 @@ class AutomationScheduler:
 
             self.repository.record_tick_enqueued(tick)
             try:
-                self.queue_client.rpush(
-                    tick.queue_name,
-                    json.dumps(tick.job_payload, sort_keys=True),
-                )
-                self.repository.record_tick_published(tick)
+                published = self._publish_tick(tick)
+                if not published:
+                    continue
             except Exception as error:
                 self.repository.record_tick_enqueue_failed(tick, error)
                 continue
             enqueued += 1
         return enqueued
+
+    def replay_unpublished_ticks(self) -> int:
+        replayed = 0
+        for tick in self.repository.list_unpublished_ticks():
+            try:
+                published = self._publish_tick(tick)
+                if not published:
+                    continue
+            except Exception as error:
+                self.repository.record_tick_enqueue_failed(tick, error)
+                continue
+            replayed += 1
+        return replayed
+
+    def _publish_tick(self, tick: AutomationTick) -> bool:
+        claim_id = uuid.uuid4().hex
+        if not self.repository.claim_tick_publication(tick, claim_id):
+            return False
+        queue_name = stream_queue_name(tick.queue_name)
+        try:
+            self.queue_client.xadd(
+                queue_name,
+                {
+                    "event_id": tick.event_id,
+                    "payload": json.dumps(tick.job_payload, sort_keys=True),
+                },
+            )
+            published = self.repository.record_tick_published(tick, claim_id)
+            try:
+                self._trim_stream(queue_name)
+            except Exception:
+                # Retention is best effort. A trim failure must not replay a
+                # message that Redis already accepted.
+                logger.exception(
+                    "worker scheduler stream trim failed queue=%s",
+                    queue_name,
+                )
+            return published
+        except Exception:
+            self.repository.release_tick_publication(tick, claim_id)
+            raise
+
+    def _trim_stream(self, queue_name: str) -> None:
+        minimum = _safe_stream_trim_boundary(
+            self.queue_client,
+            queue_name,
+            self.consumer_group,
+        )
+        if minimum is not None:
+            self.queue_client.xtrim(
+                queue_name,
+                minid=minimum,
+                approximate=True,
+            )
 
 
 def build_automation_tick(
@@ -601,21 +790,27 @@ def build_automation_tick(
     if policy_version is not None:
         payload["strategy_policy_version"] = policy_version
     job_payload = {
+        "schema_version": 1,
+        "attempts": 0,
         "job_id": job_id,
         "job_name": "paper_execution",
         "queue_name": queue_name,
         "platform_account_id": deployment.platform_account_id,
         "requested_by_user_id": requested_by_user_id,
         "trace_id": trace_id,
+        "correlation_id": trace_id,
         "request_key": request_key,
         "payload": payload,
     }
     event_payload = {
         **payload,
+        "trace_id": trace_id,
+        "correlation_id": trace_id,
         "job_id": job_id,
         "queue_name": queue_name,
         "request_key": request_key,
         "enqueued_at": now.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+        "job_payload": job_payload,
     }
     return AutomationTick(
         cycle_id=cycle_id,
@@ -678,6 +873,33 @@ def _optional_str(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _quarantine_event_row(
+    cursor: object,
+    row: dict[str, object],
+    error: Exception,
+) -> None:
+    event_id = row.get("id")
+    if event_id is None:
+        return
+    cursor.execute(  # type: ignore[attr-defined]
+        """
+        update automation_events
+        set payload = jsonb_build_object(
+          'quarantined', true,
+          'quarantine_reason', jsonb_build_object(
+            'error_type', %s,
+            'error', %s
+          ),
+          'original_payload', payload
+        )
+        where id = %s
+          and event_type = 'automation_tick_enqueued'
+          and coalesce(payload->>'published', 'false') <> 'true'
+        """,
+        (error.__class__.__name__, str(error), event_id),
+    )
+
+
 def _deployment_from_row(row: dict[str, object]) -> AutomationDeploymentRecord:
     return AutomationDeploymentRecord(
         id=str(row["id"]),
@@ -691,6 +913,224 @@ def _deployment_from_row(row: dict[str, object]) -> AutomationDeploymentRecord:
         caps=dict(row["caps"] or {}),
         deployment_config=dict(row["deployment_config"] or {}),
     )
+
+
+def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
+    stored_event_payload = row["payload"]
+    if not isinstance(stored_event_payload, dict):
+        raise ValueError("Stored automation outbox payload must be an object")
+    event_payload = dict(stored_event_payload)
+    cycle_id = event_payload.get("automation_cycle_id")
+    if not isinstance(cycle_id, str) or not cycle_id.strip():
+        raise ValueError(
+            "Stored automation outbox automation_cycle_id must be a non-empty string"
+        )
+    if event_payload.get("environment") != "paper":
+        raise ValueError(
+            "Stored automation outbox environment must be paper"
+        )
+    queue_name = _automation_queue_name(event_payload.get("queue_name"))
+    if "job_payload" in event_payload:
+        stored_job_payload = event_payload["job_payload"]
+        if not isinstance(stored_job_payload, dict):
+            raise ValueError(
+                "Stored automation outbox job_payload must be an object"
+            )
+        job_payload = stored_job_payload
+    else:
+        trace_id = str(event_payload.get("trace_id") or row["id"])
+        correlation_id = str(event_payload.get("correlation_id") or trace_id)
+        event_payload = {
+            **event_payload,
+            "trace_id": trace_id,
+            "correlation_id": correlation_id,
+        }
+        job_payload = {
+            "schema_version": 1,
+            "attempts": 0,
+            "job_id": event_payload["job_id"],
+            "job_name": "paper_execution",
+            "queue_name": queue_name,
+            "platform_account_id": row["platform_account_id"],
+            "requested_by_user_id": row["supabase_user_id"] or "system",
+            "trace_id": trace_id,
+            "correlation_id": correlation_id,
+            "request_key": event_payload["request_key"],
+            "payload": {
+                key: value
+                for key, value in event_payload.items()
+                if key
+                not in {
+                    "job_id",
+                    "queue_name",
+                    "request_key",
+                    "enqueued_at",
+                    "published",
+                    "published_at",
+                    "trace_id",
+                    "correlation_id",
+                    "job_payload",
+                }
+            },
+        }
+    parsed_job = parse_worker_job(json.dumps(job_payload, sort_keys=True))
+    if parsed_job.platform_account_id != str(row["platform_account_id"]):
+        raise ValueError(
+            "Stored automation job account does not match its outbox row"
+        )
+    if parsed_job.job_name != "paper_execution":
+        raise ValueError("Stored automation outbox job must be paper_execution")
+    _validate_stored_job_identity(event_payload, row, parsed_job)
+    return AutomationTick(
+        cycle_id=cycle_id,
+        event_id=str(row["id"]),
+        queue_name=queue_name,
+        job_payload=job_payload,
+        event_payload=event_payload,
+        platform_account_id=str(row["platform_account_id"]),
+        supabase_user_id=(
+            str(row["supabase_user_id"])
+            if row["supabase_user_id"]
+            else None
+        ),
+        supabase_profile_id=(
+            str(row["supabase_profile_id"])
+            if row["supabase_profile_id"]
+            else None
+        ),
+        automation_deployment_id=str(row["automation_deployment_id"]),
+    )
+
+
+def _automation_queue_name(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("Stored automation outbox queue is missing")
+    queue_name = stream_queue_name(value)
+    if queue_name != stream_queue_name("stakes:paper_execution"):
+        raise ValueError(
+            "Stored automation outbox queue must be paper_execution"
+        )
+    return queue_name
+
+
+def _validate_stored_job_identity(
+    event_payload: dict[str, object],
+    row: dict[str, object],
+    parsed_job: WorkerJobEnvelope,
+) -> None:
+    """Ensure a nested outbox job still describes its enclosing event."""
+
+    if stream_queue_name(parsed_job.queue_name) != stream_queue_name(
+        str(event_payload["queue_name"])
+    ):
+        raise ValueError(
+            "Stored automation job queue does not match its outbox row"
+        )
+    if parsed_job.job_id != str(event_payload["job_id"]):
+        raise ValueError(
+            "Stored automation job ID does not match its outbox row"
+        )
+    if parsed_job.request_key != event_payload["request_key"]:
+        raise ValueError(
+            "Stored automation request key does not match its outbox row"
+        )
+    if parsed_job.trace_id != str(event_payload["trace_id"]):
+        raise ValueError(
+            "Stored automation trace does not match its outbox row"
+        )
+    if parsed_job.effective_correlation_id != str(
+        event_payload["correlation_id"]
+    ):
+        raise ValueError(
+            "Stored automation correlation does not match its outbox row"
+        )
+    if parsed_job.payload.get("automation_deployment_id") != str(
+        row["automation_deployment_id"]
+    ):
+        raise ValueError(
+            "Stored automation deployment does not match its outbox row"
+        )
+
+    event_metadata = {
+        "job_payload",
+        "job_id",
+        "queue_name",
+        "request_key",
+        "enqueued_at",
+        "published",
+        "published_at",
+        "publication_claim",
+        "publication_claimed_at",
+        "quarantined",
+        "quarantine_reason",
+        "trace_id",
+        "correlation_id",
+    }
+    expected_payload = {
+        key: value
+        for key, value in event_payload.items()
+        if key not in event_metadata
+    }
+    if parsed_job.payload != expected_payload:
+        raise ValueError(
+            "Stored automation job payload does not match its outbox row"
+        )
+
+
+def _safe_stream_trim_boundary(
+    client: RedisPushClient,
+    queue_name: str,
+    consumer_group: str,
+) -> str | None:
+    """Return a MINID that preserves pending and undispatched entries."""
+
+    try:
+        groups = client.xinfo_groups(queue_name)
+        group = next(
+            (
+                group
+                for group in groups
+                if _text_value(_mapping_value(group, "name")) == consumer_group
+            ),
+            None,
+        )
+        if group is None:
+            return None
+        last_delivered = _mapping_value(group, "last-delivered-id")
+        if last_delivered is None:
+            return None
+        boundaries = [_text_value(last_delivered)]
+        pending = client.xpending(queue_name, consumer_group)
+        if isinstance(pending, Mapping):
+            pending_min = pending.get("min") or pending.get(b"min")
+            if pending_min:
+                boundaries.append(_text_value(pending_min))
+        return min(boundaries, key=_stream_id_key)
+    except Exception:
+        # Retention is best effort. Inspection errors must not affect publish.
+        return None
+
+
+def _mapping_value(
+    mapping: Mapping[bytes | str, object],
+    key: str,
+) -> object | None:
+    return mapping.get(key) or mapping.get(key.encode())
+
+
+def _text_value(value: object | None) -> str:
+    if isinstance(value, bytes):
+        return value.decode()
+    if isinstance(value, str):
+        return value
+    raise ValueError("Redis response value is not text")
+
+
+def _stream_id_key(message_id: str) -> tuple[int, int]:
+    major, separator, minor = message_id.partition("-")
+    if not separator:
+        raise ValueError(f"Invalid Redis stream ID: {message_id}")
+    return int(major), int(minor)
 
 
 def _cycle_identity(
@@ -778,7 +1218,8 @@ def _insert_cycle(
             result = excluded.result,
             completed_at = excluded.completed_at,
             updated_at = now()
-        where automation_cycles.status in ('queued', 'skipped', 'failed')
+        where automation_cycles.status in ('queued', 'skipped')
+          and automation_cycles.platform_account_id = excluded.platform_account_id
         """,
         (
             tick.cycle_id,

@@ -1,0 +1,481 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import redis
+
+
+class DeploymentScriptTests(unittest.TestCase):
+    def test_api_only_deploy_uses_published_worker_image_and_restarts_worker(
+        self,
+    ) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+        workflow = (repo_root / ".github/workflows/ci.yml").read_text()
+        publish_step = workflow[workflow.index("docker/build-push-action") :]
+        self.assertIn(
+            "if: needs.changes.outputs.server == 'true'",
+            publish_step,
+        )
+        self.assertIn(
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command "
+            '\"([DateTime]::UtcNow).ToString(\'yyyyMMddTHHmmssZ\')\"',
+            workflow,
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            bin_dir = temp_root / "bin"
+            bin_dir.mkdir()
+            log_path = temp_root / "docker.log"
+
+            (bin_dir / "doppler").write_text(
+                "#!/usr/bin/env bash\n"
+                "while [[ \"$1\" != \"--\" ]]; do shift; done\n"
+                "shift\n"
+                "exec \"$@\"\n"
+            )
+            (bin_dir / "docker").write_text(
+                "#!/usr/bin/env bash\n"
+                "printf 'docker %s\\n' \"$*\" >> \"$DEPLOY_LOG\"\n"
+                "if [[ \"$*\" == *\"redis-cli --rdb -\"* ]]; then "
+                "printf 'redis-rdb-fixture'; fi\n"
+            )
+            (bin_dir / "curl").write_text("#!/usr/bin/env bash\nexit 0\n")
+            for executable in bin_dir.iterdir():
+                executable.chmod(0o755)
+
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "PATH": f"{bin_dir}:{environment['PATH']}",
+                    "DEPLOY_LOG": str(log_path),
+                    "DEPLOY_SERVICES": "api",
+                    "IMAGE_TAG": "api-only-test",
+                    "IMAGE_PREFIX": "ghcr.io/example/stakes",
+                    "DOPPLER_PROJECT": "stakes",
+                    "DOPPLER_CONFIG": "prd",
+                    "REQUIRE_DOPPLER": "true",
+                    "POSTGRES_BACKUP_DIR": str(temp_root / "backups"),
+                    "REDIS_BACKUP_DIR": str(temp_root / "redis-backups"),
+                    "SMOKE_CHECK_RETRIES": "1",
+                    "SMOKE_CHECK_INTERVAL_SECONDS": "0",
+                }
+            )
+
+            subprocess.run(
+                ["bash", "infra/scripts/deploy.sh"],
+                cwd=repo_root,
+                env=environment,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            commands = log_path.read_text().splitlines()
+            pull_index = commands.index(
+                "docker compose -f infra/docker-compose.yml pull api worker"
+            )
+            wait_index = commands.index(
+                "docker compose -f infra/docker-compose.yml up -d --wait postgres redis"
+            )
+            stop_index = commands.index(
+                "docker compose -f infra/docker-compose.yml stop api worker"
+            )
+            postgres_backup_index = commands.index(
+                "docker compose -f infra/docker-compose.yml "
+                "exec -T postgres sh -c pg_dump -U \"$POSTGRES_USER\" "
+                "-d \"$POSTGRES_DB\" --format=custom --no-owner "
+                "--no-privileges"
+            )
+            redis_backup_index = commands.index(
+                "docker compose -f infra/docker-compose.yml "
+                "exec -T redis redis-cli --rdb -"
+            )
+            migration_index = commands.index(
+                "docker compose -f infra/docker-compose.yml "
+                "run --rm --no-deps api alembic upgrade head"
+            )
+            start_index = commands.index(
+                "docker compose -f infra/docker-compose.yml up -d --wait api worker"
+            )
+            self.assertLess(wait_index, stop_index)
+            self.assertLess(stop_index, postgres_backup_index)
+            self.assertLess(postgres_backup_index, redis_backup_index)
+            self.assertLess(redis_backup_index, migration_index)
+            self.assertLess(migration_index, start_index)
+            self.assertLess(pull_index, stop_index)
+            self.assertIn(
+                "docker compose -f infra/docker-compose.yml stop api worker",
+                commands,
+            )
+            self.assertIn(
+                "docker compose -f infra/docker-compose.yml up -d --wait api worker",
+                commands,
+            )
+
+    def test_rollback_restores_pre_migration_backup_before_old_images_start(
+        self,
+    ) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            bin_dir = temp_root / "bin"
+            bin_dir.mkdir()
+            log_path = temp_root / "docker.log"
+            backup_path = temp_root / "stakes_20260823T131139Z.dump"
+            redis_backup_path = temp_root / "stakes_20260823T131139Z.rdb"
+            restored_redis_path = temp_root / "restored-redis.rdb"
+            redis_snapshot = {
+                "streams": {
+                    "stakes:stream:paper_execution": {
+                        "entries": [{"id": "1-0", "event_id": "evt-1"}],
+                        "pel": [{"id": "1-0", "consumer": "worker-1"}],
+                    }
+                },
+                "legacy_lists": {
+                    "stakes:backtest": ["legacy-job-1"],
+                },
+                "processing_lists": {
+                    "stakes:backtest:processing": ["processing-job-1"],
+                },
+            }
+            redis_snapshot_bytes = json.dumps(
+                redis_snapshot,
+                sort_keys=True,
+            ).encode()
+            backup_path.write_text("fixture")
+            redis_backup_path.write_bytes(redis_snapshot_bytes)
+
+            (bin_dir / "doppler").write_text(
+                "#!/usr/bin/env bash\n"
+                "while [[ \"$1\" != \"--\" ]]; do shift; done\n"
+                "shift\n"
+                "exec \"$@\"\n"
+            )
+            (bin_dir / "docker").write_text(
+                "#!/usr/bin/env bash\n"
+                "printf 'docker %s\\n' \"$*\" >> \"$DEPLOY_LOG\"\n"
+                "if [[ \"$*\" == *\"cp /backup/\"*\" /data/dump.rdb\"* ]]; then "
+                "cp \"$REDIS_BACKUP_SOURCE\" \"$REDIS_RESTORED_PATH\"; fi\n"
+            )
+            for executable in bin_dir.iterdir():
+                executable.chmod(0o755)
+
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "PATH": f"{bin_dir}:{environment['PATH']}",
+                    "DEPLOY_LOG": str(log_path),
+                    "IMAGE_TAG": "known-good-sha",
+                    "IMAGE_PREFIX": "ghcr.io/example/stakes",
+                    "DOPPLER_PROJECT": "stakes",
+                    "DOPPLER_CONFIG": "prd",
+                    "REQUIRE_DOPPLER": "true",
+                    "ROLLBACK_CONFIRM": "ROLLBACK",
+                    "POSTGRES_DB": "stakes",
+                    "POSTGRES_USER": "stakes",
+                    "REDIS_BACKUP_SOURCE": str(redis_backup_path),
+                    "REDIS_RESTORED_PATH": str(restored_redis_path),
+                }
+            )
+
+            subprocess.run(
+                [
+                    "bash",
+                    "infra/scripts/rollback.sh",
+                    str(backup_path),
+                    str(redis_backup_path),
+                ],
+                cwd=repo_root,
+                env=environment,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            commands = log_path.read_text().splitlines()
+            pull_index = commands.index(
+                "docker compose -f infra/docker-compose.yml pull api worker"
+            )
+            stop_index = commands.index(
+                "docker compose -f infra/docker-compose.yml stop api worker redis"
+            )
+            postgres_wait_index = commands.index(
+                "docker compose -f infra/docker-compose.yml up -d --wait postgres"
+            )
+            redis_restore_index = next(
+                index
+                for index, command in enumerate(commands)
+                if (
+                    "docker compose -f infra/docker-compose.yml "
+                    "run --rm --no-deps --entrypoint sh"
+                ) in command
+            )
+            redis_wait_index = commands.index(
+                "docker compose -f infra/docker-compose.yml up -d --wait redis"
+            )
+            restore_index = commands.index(
+                "docker compose -f infra/docker-compose.yml exec -T postgres "
+                "psql -U stakes -d postgres"
+            )
+            start_index = commands.index(
+                "docker compose -f infra/docker-compose.yml up -d --wait api worker"
+            )
+            self.assertLess(pull_index, stop_index)
+            self.assertLess(stop_index, postgres_wait_index)
+            self.assertLess(postgres_wait_index, redis_restore_index)
+            self.assertLess(redis_restore_index, redis_wait_index)
+            self.assertLess(redis_wait_index, restore_index)
+            self.assertLess(restore_index, start_index)
+            self.assertFalse(any("alembic" in command for command in commands))
+            self.assertEqual(
+                restored_redis_path.read_bytes(),
+                redis_snapshot_bytes,
+            )
+            self.assertEqual(
+                json.loads(restored_redis_path.read_text()),
+                redis_snapshot,
+            )
+
+    def test_rollback_rejects_mismatched_backup_pair(self) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            postgres_backup = temp_root / "stakes_20260823T131139Z.dump"
+            redis_backup = temp_root / "stakes_20260823T131140Z.rdb"
+            postgres_backup.write_text("fixture")
+            redis_backup.write_text("fixture")
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "IMAGE_TAG": "known-good-sha",
+                    "IMAGE_PREFIX": "ghcr.io/example/stakes",
+                    "ROLLBACK_CONFIRM": "ROLLBACK",
+                }
+            )
+
+            result = subprocess.run(
+                [
+                    "bash",
+                    "infra/scripts/rollback.sh",
+                    str(postgres_backup),
+                    str(redis_backup),
+                ],
+                cwd=repo_root,
+                env=environment,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(
+                "backup timestamps must match",
+                result.stderr,
+            )
+
+
+@unittest.skipUnless(
+    os.environ.get("STAKES_RUN_REDIS_INTEGRATION") == "1",
+    "set STAKES_RUN_REDIS_INTEGRATION=1 to run the Redis 7 RDB integration test",
+)
+class RedisRdbIntegrationTests(unittest.TestCase):
+    stream_name = "stakes:stream:paper_execution"
+    consumer_group = "stakes-workers"
+
+    def setUp(self) -> None:
+        if shutil.which("docker") is None:
+            self.skipTest("docker is required for Redis integration tests")
+        self.repo_root = Path(__file__).resolve().parents[3]
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_root = Path(self.temp_dir.name)
+        self.compose_file = self.temp_root / "compose.yml"
+        self.compose_file.write_text(
+            "services:\n"
+            "  redis:\n"
+            "    image: redis:7-alpine\n"
+            '    command: ["redis-server", "--appendonly", "yes"]\n'
+            "    ports:\n"
+            '      - "127.0.0.1::6379"\n'
+            "    volumes:\n"
+            "      - redis-data:/data\n"
+            "volumes:\n"
+            "  redis-data:\n"
+        )
+        self.compose_environment = os.environ.copy()
+        self.compose_environment["COMPOSE_PROJECT_NAME"] = (
+            f"stakes-redis-test-{os.getpid()}"
+        )
+        self.redis_client: redis.Redis[str] | None = None
+        self._compose("up", "-d", "--wait", "redis")
+        self._connect_redis()
+        self._wait_for_redis()
+
+    def tearDown(self) -> None:
+        if self.redis_client is not None:
+            self.redis_client.close()
+        self._compose("down", "--volumes", check=False)
+        self.temp_dir.cleanup()
+
+    def _compose(
+        self,
+        *args: str,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        result = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-f",
+                str(self.compose_file),
+                *args,
+            ],
+            cwd=self.repo_root,
+            env=self.compose_environment,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if check and result.returncode:
+            diagnostics = subprocess.run(
+                [
+                    "docker",
+                    "compose",
+                    "-f",
+                    str(self.compose_file),
+                    "logs",
+                    "redis",
+                ],
+                cwd=self.repo_root,
+                env=self.compose_environment,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            raise RuntimeError(
+                (result.stderr.strip() or result.stdout.strip())
+                + "\n"
+                + diagnostics.stdout
+                + diagnostics.stderr
+            )
+        return result
+
+    def _wait_for_redis(self) -> None:
+        assert self.redis_client is not None
+        for _ in range(60):
+            try:
+                if self.redis_client.ping():
+                    return
+            except redis.exceptions.ConnectionError:
+                time.sleep(0.1)
+        diagnostics = self._compose("logs", "redis", check=False)
+        self.fail(
+            "Redis 7 container did not become ready: "
+            f"{diagnostics.stdout} {diagnostics.stderr}"
+        )
+
+    def _connect_redis(self) -> None:
+        if self.redis_client is not None:
+            self.redis_client.close()
+        port = self._compose("port", "redis", "6379").stdout.strip()
+        self.redis_client = redis.Redis(
+            host="127.0.0.1",
+            port=int(port.rsplit(":", 1)[1]),
+            decode_responses=True,
+        )
+
+    def test_rdb_round_trip_preserves_stream_pel_and_legacy_lists(self) -> None:
+        assert self.redis_client is not None
+        self.assertEqual(
+            self.redis_client.config_get("appendonly")["appendonly"],
+            "yes",
+        )
+        self.redis_client.flushall()
+        stream_entry_id = self.redis_client.xadd(
+            self.stream_name,
+            {"payload": "paper-job"},
+        )
+        self.redis_client.xgroup_create(
+            self.stream_name,
+            self.consumer_group,
+            id="0-0",
+        )
+        self.redis_client.xreadgroup(
+            self.consumer_group,
+            "worker-1",
+            {self.stream_name: ">"},
+            count=1,
+        )
+        self.redis_client.rpush("stakes:backtest", "legacy-job")
+        self.redis_client.rpush(
+            "stakes:backtest:processing",
+            "processing-job",
+        )
+
+        backup_dir = self.temp_root / "backups"
+        backup_environment = self.compose_environment.copy()
+        backup_environment.update(
+            {
+                "DOCKER_COMPOSE_FILE": str(self.compose_file),
+                "REDIS_BACKUP_DIR": str(backup_dir),
+                "BACKUP_TIMESTAMP": "20260823T141200Z",
+            }
+        )
+        backup_result = subprocess.run(
+            ["bash", "infra/scripts/backup-redis.sh"],
+            cwd=self.repo_root,
+            env=backup_environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        backup_path = Path(backup_result.stdout.strip())
+        self.assertTrue(backup_path.is_file())
+
+        self.redis_client.flushall()
+        self._compose("stop", "redis")
+        restore_environment = self.compose_environment.copy()
+        restore_environment["DOCKER_COMPOSE_FILE"] = str(self.compose_file)
+        subprocess.run(
+            ["bash", "infra/scripts/restore-redis.sh", str(backup_path)],
+            cwd=self.repo_root,
+            env=restore_environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self._compose("up", "-d", "--wait", "redis")
+        self._connect_redis()
+        self._wait_for_redis()
+        assert self.redis_client is not None
+
+        self.assertEqual(
+            self.redis_client.xrange(self.stream_name),
+            [(stream_entry_id, {"payload": "paper-job"})],
+        )
+        pending = self.redis_client.xpending(
+            self.stream_name,
+            self.consumer_group,
+        )
+        self.assertEqual(pending["pending"], 1)
+        self.assertEqual(
+            self.redis_client.lrange("stakes:backtest", 0, -1),
+            ["legacy-job"],
+        )
+        self.assertEqual(
+            self.redis_client.lrange("stakes:backtest:processing", 0, -1),
+            ["processing-job"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

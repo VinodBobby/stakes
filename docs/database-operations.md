@@ -1,6 +1,6 @@
 # Database Operations
 
-Postgres is application state. Deployments may replace API and worker containers, but they must not replace the Postgres data volume.
+Postgres and Redis hold application state. Deployments may replace API and worker containers, but they must not replace either data volume.
 
 ## Production Rules
 
@@ -16,15 +16,33 @@ Postgres is application state. Deployments may replace API and worker containers
 The deploy script uses this order:
 
 1. Pull the new API and worker images.
-2. Start or keep `postgres` and `redis` running.
-3. Create a `pg_dump --format=custom` backup.
-4. Run `alembic upgrade head` in a one-off API container.
-5. Restart `api` and `worker`.
-6. Run the API smoke check against `/health/ready`.
+2. Start `postgres` and `redis` and wait for both health checks.
+3. Stop `api` and `worker` so no application process changes state during backup.
+4. Create paired `pg_dump --format=custom` and Redis RDB backups with the same UTC timestamp.
+5. Run `alembic upgrade head` in a one-off API container.
+6. Restart `api` and `worker`, wait for health, and run the API smoke check against `/health/ready`.
 
-This keeps the database available before the new application containers start and gives each deploy a point-in-time rollback artifact.
+This gives each deploy a point-in-time pair of rollback artifacts and prevents an unhealthy data service from being used for backup, migration, or restore.
 
 The Compose stack also defines container health checks and an `autoheal` service. `restart: unless-stopped` handles process crashes; `autoheal` watches Docker health status and restarts unhealthy containers. Use `docker compose -f infra/docker-compose.yml ps` and `bash infra/scripts/smoke-check.sh` to see container state plus the API readiness payload when something is not working.
+
+To roll back, keep the API and worker stopped, restore the paired Redis RDB and
+Postgres dump, wait for both data services to become healthy, then start the
+known-good API and worker image pair. Use the explicit guard and both backup
+paths:
+
+```sh
+ROLLBACK_CONFIRM=ROLLBACK IMAGE_TAG=<old-sha> IMAGE_PREFIX=<registry> \
+  infra/scripts/rollback.sh <postgres-backup.dump> <redis-backup.rdb>
+```
+
+Rollback accepts only a matching pair named
+`stakes_YYYYMMDDTHHMMSSZ.dump` and `stakes_YYYYMMDDTHHMMSSZ.rdb`. The UTC
+timestamp must be identical in both names.
+
+Redis restoration covers queued Streams, pending deliveries, legacy lists, and
+processing lists. Never start an older worker against a migrated database or a
+Redis instance that was not restored from the matching pre-migration snapshot.
 
 ## Migrations
 

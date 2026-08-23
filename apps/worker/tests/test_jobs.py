@@ -22,16 +22,16 @@ class JobContextTests(unittest.TestCase):
         self.assertEqual(
             supported_queue_names(),
             [
-                "stakes:account_sync",
-                "stakes:ai_generation",
-                "stakes:backtest",
-                "stakes:connector_sandbox",
-                "stakes:data_ingestion",
-                "stakes:notification",
-                "stakes:optimization",
-                "stakes:paper_execution",
-                "stakes:reconciliation",
-                "stakes:strategy_validation",
+                "stakes:stream:account_sync",
+                "stakes:stream:ai_generation",
+                "stakes:stream:backtest",
+                "stakes:stream:connector_sandbox",
+                "stakes:stream:data_ingestion",
+                "stakes:stream:notification",
+                "stakes:stream:optimization",
+                "stakes:stream:paper_execution",
+                "stakes:stream:reconciliation",
+                "stakes:stream:strategy_validation",
             ],
         )
 
@@ -62,6 +62,56 @@ class JobContextTests(unittest.TestCase):
         self.assertEqual(envelope.request_key, "request-key")
         self.assertEqual(envelope.payload, {"strategy_version_id": "version-id"})
         self.assertEqual(envelope.attempts, 2)
+
+    def test_parse_worker_job_preserves_delivery_metadata(self) -> None:
+        envelope = parse_worker_job(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "id": "job-1",
+                    "job_name": "backtest",
+                    "platform_account_id": "platform-account-id",
+                    "requested_by_user_id": "user-id",
+                    "trace_id": "trace-id",
+                    "correlation_id": "correlation-id",
+                }
+            )
+        )
+
+        self.assertEqual(envelope.schema_version, 1)
+        self.assertEqual(envelope.effective_correlation_id, "correlation-id")
+
+    def test_parse_worker_job_rejects_invalid_schema_version(self) -> None:
+        with self.assertRaises(WorkerJobPayloadError) as context:
+            parse_worker_job(
+                json.dumps(
+                    {
+                        "id": "job-1",
+                        "job_name": "backtest",
+                        "platform_account_id": "platform-account-id",
+                        "requested_by_user_id": "user-id",
+                        "trace_id": "trace-id",
+                        "schema_version": 0,
+                    }
+                )
+            )
+        self.assertEqual(context.exception.error_code, "JOB_MALFORMED")
+
+    def test_parse_worker_job_rejects_unsupported_schema_version(self) -> None:
+        with self.assertRaises(WorkerJobPayloadError) as context:
+            parse_worker_job(
+                json.dumps(
+                    {
+                        "id": "job-1",
+                        "job_name": "backtest",
+                        "platform_account_id": "platform-account-id",
+                        "requested_by_user_id": "user-id",
+                        "trace_id": "trace-id",
+                        "schema_version": 2,
+                    }
+                )
+            )
+        self.assertEqual(context.exception.error_code, "JOB_MALFORMED")
 
     def test_parse_worker_job_rejects_unknown_job_name(self) -> None:
         with self.assertRaises(UnknownWorkerJobError) as context:

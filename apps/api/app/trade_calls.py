@@ -302,17 +302,106 @@ class PostgresTradeCallStore:
 
 
 class RedisTradeCallQueueProducer:
-    def __init__(self, redis_url: str) -> None:
+    def __init__(self, redis_url: str, *, stream_maxlen: int = 10_000) -> None:
         self.redis_url = redis_url
+        self.stream_maxlen = stream_maxlen
 
     def enqueue(self, queue_name: str, envelope: dict[str, Any]) -> None:
         client = redis.Redis.from_url(self.redis_url, decode_responses=True)
-        client.rpush(queue_name, json.dumps(envelope, sort_keys=True))
+        stream_name = (
+            queue_name
+            if queue_name.startswith("stakes:stream:")
+            else queue_name.replace("stakes:", "stakes:stream:", 1)
+        )
+        client.xadd(
+            stream_name,
+            {"payload": json.dumps(envelope, sort_keys=True)},
+        )
+        _trim_queue_stream(
+            client,
+            stream_name,
+            maxlen=self.stream_maxlen,
+        )
 
 
 _memory_trade_call_store = MemoryTradeCallStore()
 _postgres_trade_call_store: PostgresTradeCallStore | None = None
 _redis_trade_call_queue_producer: RedisTradeCallQueueProducer | None = None
+
+
+def _trim_queue_stream(
+    client: redis.Redis,
+    queue_name: str,
+    *,
+    maxlen: int,
+) -> None:
+    try:
+        minimum = _safe_stream_trim_boundary(
+            client,
+            queue_name,
+            settings.queue_consumer_group,
+        )
+        if minimum is not None:
+            client.xtrim(queue_name, minid=minimum, approximate=True)
+    except redis.RedisError:
+        # Publication already succeeded. Retention is best-effort and the
+        # worker performs the same safe trim after acknowledgement.
+        return
+
+
+def _safe_stream_trim_boundary(
+    client: redis.Redis,
+    queue_name: str,
+    consumer_group: str,
+) -> str | None:
+    """Return a MINID that preserves pending and undispatched entries."""
+
+    try:
+        groups = client.xinfo_groups(queue_name)
+        group = next(
+            (
+                group
+                for group in groups
+                if _text_value(_mapping_value(group, "name")) == consumer_group
+            ),
+            None,
+        )
+        if group is None:
+            return None
+        last_delivered = _mapping_value(group, "last-delivered-id")
+        if last_delivered is None:
+            return None
+        boundaries = [_text_value(last_delivered)]
+        pending = client.xpending(queue_name, consumer_group)
+        if isinstance(pending, dict):
+            pending_min = pending.get("min") or pending.get(b"min")
+            if pending_min:
+                boundaries.append(_text_value(pending_min))
+        return min(boundaries, key=_stream_id_key)
+    except redis.RedisError:
+        return None
+
+
+def _mapping_value(
+    mapping: dict[bytes | str, object],
+    key: str,
+) -> object | None:
+    return mapping.get(key) or mapping.get(key.encode())
+
+
+def _text_value(value: object | None) -> str:
+    if isinstance(value, bytes):
+        return value.decode()
+    if isinstance(value, str):
+        return value
+    raise ValueError("Redis response value is not text")
+
+
+def _stream_id_key(message_id: str) -> tuple[int, int]:
+    major, separator, minor = message_id.partition("-")
+    if not separator:
+        raise ValueError(f"Invalid Redis stream ID: {message_id}")
+    return int(major), int(minor)
 
 
 def default_trade_call_store() -> TradeCallRepository:
@@ -332,6 +421,7 @@ def default_trade_call_queue_producer() -> TradeCallQueueProducer:
     if _redis_trade_call_queue_producer is None:
         _redis_trade_call_queue_producer = RedisTradeCallQueueProducer(
             settings.redis_url,
+            stream_maxlen=settings.queue_stream_maxlen,
         )
     return _redis_trade_call_queue_producer
 
@@ -404,6 +494,8 @@ def enqueue_trade_call(
     requested_by_user_id = auth_context.user_id if auth_context else "stakes-api"
 
     envelope = {
+        "schema_version": 1,
+        "attempts": 0,
         "id": job_id,
         "job_id": job_id,
         "job_name": "strategy_validation",
@@ -411,6 +503,7 @@ def enqueue_trade_call(
         "platform_account_id": platform_account_id,
         "requested_by_user_id": requested_by_user_id,
         "trace_id": trace_id,
+        "correlation_id": trace_id,
         "request_key": request_key,
         "payload": {
             "kind": "verified_trade_call",

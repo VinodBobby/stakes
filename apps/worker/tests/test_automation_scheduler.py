@@ -6,8 +6,10 @@ from app.automation.scheduler import (
     AutomationDeploymentRecord,
     AutomationScheduler,
     MemoryAutomationDeploymentRepository,
+    PostgresAutomationDeploymentRepository,
     build_automation_tick,
 )
+from redis.exceptions import ResponseError
 
 
 class AutomationSchedulerTests(unittest.TestCase):
@@ -25,10 +27,12 @@ class AutomationSchedulerTests(unittest.TestCase):
         self.assertEqual(len(queue.items), 1)
         queue_name, raw_payload = queue.items[0]
         payload = json.loads(raw_payload)
-        self.assertEqual(queue_name, "stakes:paper_execution")
+        self.assertEqual(queue_name, "stakes:stream:paper_execution")
         self.assertEqual(payload["job_name"], "paper_execution")
+        self.assertEqual(payload["schema_version"], 1)
         self.assertEqual(payload["platform_account_id"], "platform-account-id")
         self.assertEqual(payload["requested_by_user_id"], "usr-admin")
+        self.assertEqual(payload["correlation_id"], payload["trace_id"])
         self.assertTrue(payload["payload"]["automation_cycle_id"].startswith("cycle-"))
         self.assertEqual(
             payload["request_key"],
@@ -164,6 +168,17 @@ class AutomationSchedulerTests(unittest.TestCase):
         self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
         self.assertEqual(len(queue.items), 1)
 
+    def test_unpublished_outbox_replays_without_a_due_deployment(self) -> None:
+        repository = MemoryAutomationDeploymentRepository([_deployment()])
+        queue = FailingOnceRedisPushClient()
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
+        repository.deployments.clear()
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+        self.assertEqual(len(queue.items), 1)
+
     def test_accepted_enqueue_failure_does_not_reopen_completed_cycle(self) -> None:
         repository = MemoryAutomationDeploymentRepository([_deployment()])
         queue = AcceptedThenFailRedisPushClient()
@@ -204,13 +219,227 @@ class AutomationSchedulerTests(unittest.TestCase):
         self.assertEqual(cycle["decision"]["status"], "eligible")
         self.assertEqual(cycle["action"]["status"], "queued")
 
+    def test_failed_cycle_is_not_reopened_by_publication_replay(self) -> None:
+        repository = MemoryAutomationDeploymentRepository([_deployment()])
+        queue = FakeRedisPushClient()
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+        tick = next(iter(repository.events.values()))
+        repository.cycles[tick.cycle_id]["status"] = "failed"
+
+        repository.record_tick_enqueued(tick)
+
+        self.assertEqual(repository.cycles[tick.cycle_id]["status"], "failed")
+
+    def test_nogroup_after_publish_does_not_duplicate_tick(self) -> None:
+        repository = MemoryAutomationDeploymentRepository([_deployment()])
+        queue = NoGroupRedisPushClient()
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
+        self.assertEqual(len(queue.items), 1)
+
+    def test_stream_trim_failure_does_not_replay_published_tick(self) -> None:
+        repository = MemoryAutomationDeploymentRepository([_deployment()])
+        queue = TrimFailingRedisPushClient()
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        with self.assertLogs("app.automation.scheduler", level="ERROR") as logs:
+            self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
+        self.assertEqual(len(queue.items), 1)
+        self.assertTrue(
+            any(
+                "worker scheduler stream trim failed" in message
+                for message in logs.output
+            )
+        )
+
+    def test_malformed_outbox_row_is_quarantined_without_blocking_valid_rows(
+        self,
+    ) -> None:
+        tick = build_automation_tick(_deployment(), self.now)
+        connection = FakePostgresConnection(
+            [
+                {
+                    "id": tick.event_id,
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {**tick.event_payload, "job_payload": tick.job_payload},
+                },
+                {
+                    "id": "bad-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {"automation_cycle_id": "cycle-bad"},
+                },
+                {
+                    "id": "bad-cycle-type-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {**tick.event_payload, "automation_cycle_id": 7},
+                },
+                {
+                    "id": "bad-cycle-empty-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {**tick.event_payload, "automation_cycle_id": "  "},
+                },
+                {
+                    "id": "bad-live-environment-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {**tick.event_payload, "environment": "live"},
+                },
+                {
+                    "id": "bad-nested-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {
+                        **tick.event_payload,
+                        "job_payload": {
+                            "queue_name": "stakes:stream:paper_execution"
+                        },
+                    },
+                },
+                {
+                    "id": "bad-list-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {**tick.event_payload, "job_payload": []},
+                },
+                {
+                    "id": "bad-string-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {**tick.event_payload, "job_payload": "bad"},
+                },
+                {
+                    "id": "mismatched-nested-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {
+                        **tick.event_payload,
+                        "job_payload": {
+                            **tick.job_payload,
+                            "payload": {
+                                **tick.job_payload["payload"],
+                                "automation_cycle_id": "cycle-other",
+                            },
+                        },
+                    },
+                },
+                {
+                    "id": "unsupported-queue-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {
+                        key: value
+                        for key, value in tick.event_payload.items()
+                        if key != "job_payload"
+                    }
+                    | {"queue_name": "stakes:unknown"},
+                },
+                {
+                    "id": "top-level-pairs-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": list(tick.event_payload.items()),
+                },
+                {
+                    "id": "top-level-string-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": "not-an-object",
+                },
+                {
+                    "id": "legacy-invalid-request-key",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {
+                        key: value
+                        for key, value in tick.event_payload.items()
+                        if key != "job_payload"
+                    }
+                    | {"request_key": 42},
+                },
+            ]
+        )
+        repository = FakePostgresRepository(connection)
+
+        ticks = repository.list_unpublished_ticks()
+
+        self.assertEqual([item.event_id for item in ticks], [tick.event_id])
+        self.assertEqual(len(connection.cursor_instance.executed), 13)
+        for query, _params in connection.cursor_instance.executed[1:]:
+            self.assertIn("quarantined", query)
+
+    def test_postgres_enqueue_failure_is_account_fenced(self) -> None:
+        tick = build_automation_tick(_deployment(), self.now)
+        connection = FakePostgresConnection([])
+        repository = FakePostgresRepository(connection)
+
+        repository.record_tick_enqueue_failed(tick, RuntimeError("redis down"))
+
+        query, params = connection.cursor_instance.executed[0]
+        self.assertIn("platform_account_id = %s", query)
+        self.assertEqual(params[-1], tick.platform_account_id)
+
+    def test_postgres_cycle_upsert_is_account_fenced(self) -> None:
+        tick = build_automation_tick(_deployment(), self.now)
+        connection = FakePostgresConnection([])
+        repository = FakePostgresRepository(connection)
+
+        repository.record_tick_enqueued(tick)
+
+        query, _params = connection.cursor_instance.executed[0]
+        self.assertIn(
+            "automation_cycles.platform_account_id = excluded.platform_account_id",
+            query,
+        )
+
 
 class FakeRedisPushClient:
     def __init__(self) -> None:
         self.items: list[tuple[str, str]] = []
 
-    def rpush(self, name: str, value: str) -> int:
-        self.items.append((name, value))
+    def xadd(
+        self,
+        name: str,
+        fields: dict[str, str],
+        id: str = "*",
+        maxlen: int | None = None,
+        approximate: bool = True,
+    ) -> str:
+        self.items.append((name, fields["payload"]))
         return len(self.items)
 
 
@@ -219,16 +448,93 @@ class FailingOnceRedisPushClient(FakeRedisPushClient):
         super().__init__()
         self.failed = False
 
-    def rpush(self, name: str, value: str) -> int:
+    def xadd(
+        self,
+        name: str,
+        fields: dict[str, str],
+        id: str = "*",
+        maxlen: int | None = None,
+        approximate: bool = True,
+    ) -> str:
         if not self.failed:
             self.failed = True
             raise RuntimeError("redis unavailable")
-        return super().rpush(name, value)
+        return super().xadd(name, fields, id, maxlen, approximate)
+
+
+class NoGroupRedisPushClient(FakeRedisPushClient):
+    def xinfo_groups(self, _name: str) -> list[dict[str, object]]:
+        raise ResponseError("NOGROUP No such key 'stakes:stream:paper_execution'")
+
+
+class TrimFailingRedisPushClient(FakeRedisPushClient):
+    def xinfo_groups(self, _name: str) -> list[dict[str, object]]:
+        return [{"name": "stakes-workers", "last-delivered-id": "1-0"}]
+
+    def xpending(self, _name: str, _groupname: str) -> dict[str, str]:
+        return {"min": "1-0"}
+
+    def xtrim(
+        self,
+        _name: str,
+        maxlen: int | None = None,
+        approximate: bool = True,
+        minid: str | None = None,
+    ) -> int:
+        raise RuntimeError("trim unavailable")
+
+
+class FakePostgresCursor:
+    def __init__(self, rows: list[dict[str, object]]) -> None:
+        self.rows = rows
+        self.executed: list[tuple[str, object | None]] = []
+
+    def __enter__(self) -> "FakePostgresCursor":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def execute(self, query: str, params: object | None = None) -> None:
+        self.executed.append((query, params))
+
+    def fetchall(self) -> list[dict[str, object]]:
+        return self.rows
+
+
+class FakePostgresConnection:
+    def __init__(self, rows: list[dict[str, object]]) -> None:
+        self.cursor_instance = FakePostgresCursor(rows)
+
+    def __enter__(self) -> "FakePostgresConnection":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def cursor(self, **_kwargs: object) -> FakePostgresCursor:
+        return self.cursor_instance
+
+
+class FakePostgresRepository(PostgresAutomationDeploymentRepository):
+    def __init__(self, connection: FakePostgresConnection) -> None:
+        super().__init__("postgres://unused")
+        self.connection = connection
+
+    def _connect(self) -> FakePostgresConnection:
+        return self.connection
 
 
 class AcceptedThenFailRedisPushClient(FakeRedisPushClient):
-    def rpush(self, name: str, value: str) -> int:
-        super().rpush(name, value)
+    def xadd(
+        self,
+        name: str,
+        fields: dict[str, str],
+        id: str = "*",
+        maxlen: int | None = None,
+        approximate: bool = True,
+    ) -> str:
+        super().xadd(name, fields, id, maxlen, approximate)
         raise RuntimeError("redis acknowledgement unavailable")
 
 
