@@ -6187,6 +6187,14 @@ function UnifiedStockTradeDesk({
               </div>
               <div className="data-list wide">
                 <span>
+                  Provider evidence: {performanceAttribution.transactionEvidenceStatus}
+                </span>
+                {performanceAttribution.transactionEvidenceLimitations.map(
+                  (limitation) => (
+                    <span key={`provider-${limitation}`}>{limitation}</span>
+                  ),
+                )}
+                <span>
                   Audit coverage: {performanceAttribution.auditCoverage.approvalCount} approvals, {performanceAttribution.auditCoverage.fillCount} fills, {performanceAttribution.auditCoverage.riskDecisionCount} risk decisions, {performanceAttribution.auditCoverage.operatorActionCount} operator actions.
                 </span>
                 {performanceAttribution.limitations.map((limitation) => (

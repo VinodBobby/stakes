@@ -15,6 +15,7 @@ from app.schemas import (
     PaperOrderFillResponse,
     PaperOrderResponse,
     PortfolioSnapshotResponse,
+    ProviderTransactionEvidenceResponse,
 )
 from fastapi.testclient import TestClient
 
@@ -176,6 +177,520 @@ class PerformanceAttributionTests(unittest.TestCase):
         self.assertGreater(len(body["position_attributions"]), 0)
         self.assertTrue(body["source_data"][0]["source_id"])
         self.assertTrue(body["audit_coverage"]["append_only"])
+
+    def test_uses_provider_evidence_for_component_ledgers(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=102,
+            baseline_equity=71.5,
+            positions=[PortfolioPosition("AAPL", 1, 60, 50)],
+        ).model_copy(
+            update={
+                "transaction_evidence_status": "complete",
+                "transaction_evidence": [
+                    ProviderTransactionEvidenceResponse(
+                        source_id="fill-provider-sell-a",
+                        evidence_type="fill",
+                        provider_activity_type="FILL",
+                        connected_financial_account_id="cfa-paper-lab",
+                        source_timestamp="2026-08-20T14:00:45Z",
+                        symbol="AAPL",
+                        side="sell",
+                        quantity=1,
+                        unit_price=72,
+                        amount=72,
+                        order_id="provider-sell-a",
+                    ),
+                    ProviderTransactionEvidenceResponse(
+                        source_id="fee-provider-sell-a",
+                        evidence_type="fee",
+                        provider_activity_type="FEE",
+                        connected_financial_account_id="cfa-paper-lab",
+                        source_timestamp="2026-08-20T14:00:46Z",
+                        amount=1.5,
+                        order_id="provider-sell-a",
+                    ),
+                    ProviderTransactionEvidenceResponse(
+                        source_id="cash-provider-001",
+                        evidence_type="cash_flow",
+                        provider_activity_type="CSD",
+                        connected_financial_account_id="cfa-paper-lab",
+                        source_timestamp="2026-08-20T14:00:47Z",
+                        amount=2,
+                    ),
+                    ProviderTransactionEvidenceResponse(
+                        source_id="other-provider-001",
+                        evidence_type="other_adjustment",
+                        provider_activity_type="DIV",
+                        connected_financial_account_id="cfa-paper-lab",
+                        source_timestamp="2026-08-20T14:00:48Z",
+                        symbol="AAPL",
+                        amount=0,
+                        order_id="provider-sell-a",
+                    ),
+                ],
+            }
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "buy-a").model_copy(
+                update={
+                    "notional": 100,
+                    "submitted_at": "2026-08-19T13:59:00Z",
+                    "reconciled_at": "2026-08-19T14:00:00Z",
+                    "fees": 0.5,
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=2,
+                        average_fill_price=50,
+                        filled_at="2026-08-19T13:59:00Z",
+                    ),
+                }
+            )
+        )
+        orders.upsert(
+            _order("cfa-paper-lab", "sell-a").model_copy(
+                update={
+                    "side": "sell",
+                    "notional": 70,
+                    "submitted_at": "2026-08-20T14:00:45Z",
+                    "reconciled_at": "2026-08-20T14:01:00Z",
+                    "fees": 1.0,
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=1,
+                        average_fill_price=70,
+                        filled_at="2026-08-20T14:00:45Z",
+                    ),
+                }
+            )
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertEqual(result.transaction_evidence_status, "complete")
+        self.assertEqual(result.cash_flows, 2)
+        self.assertEqual(result.fees, 1.5)
+        self.assertEqual(result.other_adjustments, 0)
+        self.assertEqual(result.realized_pnl, 22)
+        self.assertEqual(result.net_pnl, 28.5)
+        self.assertEqual(result.account_attributions[0].net_pnl, 28.5)
+        self.assertEqual(result.strategy_attributions[0].fees, 1.5)
+        self.assertEqual(result.strategy_attributions[0].other_adjustments, 0)
+        self.assertEqual(result.position_attributions[0].fees, 1.5)
+        self.assertIn("CASH_FLOW_ALLOCATION_UNAVAILABLE", result.limitations)
+        self.assertIn("fee-provider-sell-a", {
+            source.source_id for source in result.source_data
+        })
+
+    def test_cumulative_provider_fills_preserve_historical_fifo_lots(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=90,
+            cash_flows=0,
+            fees=0,
+            positions=[PortfolioPosition("AAPL", 1, 60, 50)],
+        ).model_copy(
+            update={
+                "transaction_evidence_status": "complete",
+                "transaction_evidence": [
+                    ProviderTransactionEvidenceResponse(
+                        source_id="fill-provider-buy-historical",
+                        evidence_type="fill",
+                        provider_activity_type="FILL",
+                        connected_financial_account_id="cfa-paper-lab",
+                        source_timestamp="2026-08-18T14:01:00Z",
+                        symbol="AAPL",
+                        side="buy",
+                        quantity=2,
+                        unit_price=50,
+                        amount=100,
+                        order_id="provider-buy-historical",
+                    ),
+                    ProviderTransactionEvidenceResponse(
+                        source_id="fill-provider-sell-current",
+                        evidence_type="fill",
+                        provider_activity_type="FILL",
+                        connected_financial_account_id="cfa-paper-lab",
+                        source_timestamp="2026-08-20T14:01:00Z",
+                        symbol="AAPL",
+                        side="sell",
+                        quantity=1,
+                        unit_price=70,
+                        amount=70,
+                        order_id="provider-sell-current",
+                    ),
+                ],
+            }
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "buy-historical").model_copy(
+                update={
+                    "provider_order_id": "provider-buy-historical",
+                    "notional": 110,
+                    "submitted_at": "2026-08-18T14:00:00Z",
+                    "reconciled_at": "2026-08-18T14:01:00Z",
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=2,
+                        average_fill_price=55,
+                        filled_at="2026-08-18T14:01:00Z",
+                    ),
+                }
+            )
+        )
+        orders.upsert(
+            _order("cfa-paper-lab", "sell-current").model_copy(
+                update={
+                    "provider_order_id": "provider-sell-current",
+                    "side": "sell",
+                    "notional": 70,
+                    "submitted_at": "2026-08-20T14:00:00Z",
+                    "reconciled_at": "2026-08-20T14:01:00Z",
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=1,
+                        average_fill_price=70,
+                        filled_at="2026-08-20T14:01:00Z",
+                    ),
+                }
+            )
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertEqual(result.realized_pnl, 20)
+
+    def test_marks_provider_only_fill_unavailable_without_local_ownership(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=71.5,
+        ).model_copy(
+            update={
+                "transaction_evidence_status": "complete",
+                "transaction_evidence": [
+                    ProviderTransactionEvidenceResponse(
+                        source_id="provider-only-sell",
+                        evidence_type="fill",
+                        provider_activity_type="FILL",
+                        connected_financial_account_id="cfa-paper-lab",
+                        source_timestamp="2026-08-20T14:00:45Z",
+                        symbol="AAPL",
+                        side="sell",
+                        quantity=1,
+                        unit_price=70,
+                        amount=70,
+                        order_id="provider-order-not-local",
+                    )
+                ],
+            }
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "buy-a").model_copy(
+                update={
+                    "notional": 100,
+                    "submitted_at": "2026-08-19T13:59:00Z",
+                    "reconciled_at": "2026-08-19T14:00:00Z",
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=2,
+                        average_fill_price=50,
+                        filled_at="2026-08-19T13:59:00Z",
+                    ),
+                }
+            )
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertIsNone(result.realized_pnl)
+        self.assertIn(
+            "PROVIDER_FILL_OWNERSHIP_UNAVAILABLE",
+            result.account_attributions[0].limitations,
+        )
+
+    def test_marks_conflicting_provider_fill_unavailable(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=71.5,
+        ).model_copy(
+            update={
+                "transaction_evidence_status": "complete",
+                "transaction_evidence": [
+                    ProviderTransactionEvidenceResponse(
+                        source_id="conflicting-provider-sell",
+                        evidence_type="fill",
+                        provider_activity_type="FILL",
+                        connected_financial_account_id="cfa-paper-lab",
+                        source_timestamp="2026-08-20T14:00:45Z",
+                        symbol="MSFT",
+                        side="sell",
+                        quantity=1,
+                        unit_price=70,
+                        amount=70,
+                        order_id="provider-sell-a",
+                    )
+                ],
+            }
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+        orders = PaperOrderStore()
+        orders.upsert(
+            _order("cfa-paper-lab", "buy-a").model_copy(
+                update={
+                    "notional": 100,
+                    "submitted_at": "2026-08-19T13:59:00Z",
+                    "reconciled_at": "2026-08-19T14:00:00Z",
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=2,
+                        average_fill_price=50,
+                        filled_at="2026-08-19T13:59:00Z",
+                    ),
+                }
+            )
+        )
+        orders.upsert(
+            _order("cfa-paper-lab", "sell-a").model_copy(
+                update={
+                    "side": "sell",
+                    "filled": PaperOrderFillResponse(
+                        filled_quantity=1,
+                        average_fill_price=70,
+                        filled_at="2026-08-20T14:00:45Z",
+                    ),
+                    "reconciled_at": "2026-08-20T14:00:45Z",
+                }
+            )
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=orders,
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertIsNone(result.realized_pnl)
+        self.assertIn(
+            "PROVIDER_FILL_CONFLICT",
+            result.account_attributions[0].limitations,
+        )
+
+    def test_isolates_provider_evidence_to_snapshot_account(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=90,
+        ).model_copy(
+            update={
+                "transaction_evidence_status": "complete",
+                "transaction_evidence": [
+                    ProviderTransactionEvidenceResponse(
+                        source_id="foreign-fee",
+                        evidence_type="fee",
+                        provider_activity_type="FEE",
+                        connected_financial_account_id="cfa-other",
+                        source_timestamp="2026-08-20T14:00:46Z",
+                        amount=4,
+                    )
+                ],
+            }
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=PaperOrderStore(),
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertIsNone(result.fees)
+        self.assertIn(
+            "PROVIDER_TRANSACTION_ACCOUNT_MISMATCH",
+            result.account_attributions[0].limitations,
+        )
+
+    def test_marks_stale_provider_evidence_partial(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=90,
+        ).model_copy(
+            update={
+                "transaction_evidence_status": "partial",
+                "transaction_evidence": [
+                    ProviderTransactionEvidenceResponse(
+                        source_id="stale-fee",
+                        evidence_type="fee",
+                        provider_activity_type="FEE",
+                        connected_financial_account_id="cfa-paper-lab",
+                        source_timestamp="2026-08-20T14:00:46Z",
+                        data_status="stale",
+                        amount=1,
+                    )
+                ],
+                "transaction_evidence_limitations": [
+                    "PROVIDER_TRANSACTION_EVIDENCE_STALE"
+                ],
+            }
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=PaperOrderStore(),
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertIsNone(result.fees)
+        self.assertIn(
+            "PROVIDER_TRANSACTION_EVIDENCE_STALE",
+            result.limitations,
+        )
+
+    def test_marks_equity_change_reconciliation_mismatch(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=80,
+        ).model_copy(
+            update={
+                "transaction_evidence_status": "complete",
+                "transaction_evidence": [],
+            }
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=PaperOrderStore(),
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertIsNone(result.net_pnl)
+        self.assertIn(
+            "PROVIDER_EQUITY_RECONCILIATION_MISMATCH",
+            result.limitations,
+        )
+
+    def test_marks_incomplete_provider_evidence_unavailable(self) -> None:
+        snapshots = MemoryPortfolioSnapshotStore()
+        current = _snapshot(
+            "cfa-paper-lab",
+            equity=100,
+            baseline_equity=90,
+        ).model_copy(
+            update={
+                "transaction_evidence_status": "partial",
+                "transaction_evidence": [
+                    ProviderTransactionEvidenceResponse(
+                        source_id="fee-incomplete",
+                        evidence_type="fee",
+                        provider_activity_type="FEE",
+                        connected_financial_account_id="cfa-paper-lab",
+                        source_timestamp="2026-08-20T14:00:46Z",
+                        data_status="incomplete",
+                        limitations=["ALPACA_ACTIVITY_AMOUNT_MISSING"],
+                    )
+                ],
+                "transaction_evidence_limitations": [
+                    "ALPACA_ACTIVITY_AMOUNT_MISSING"
+                ],
+            }
+        )
+        snapshots.upsert(
+            current,
+            nickname="Paper A",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+
+        result = get_performance_attribution(
+            ACCOUNT_ID,
+            snapshot_store=snapshots,
+            order_store=PaperOrderStore(),
+            audit_store=MemoryAuditEventStore(),
+        )
+
+        self.assertEqual(result.transaction_evidence_status, "partial")
+        self.assertIsNone(result.fees)
+        self.assertIn("ALPACA_ACTIVITY_AMOUNT_MISSING", result.limitations)
+        self.assertIn(
+            "PROVIDER_TRANSACTION_EVIDENCE_INCOMPLETE",
+            result.account_attributions[0].limitations,
+        )
+        provider_source = next(
+            source
+            for source in result.source_data
+            if source.source_id == "fee-incomplete"
+        )
+        self.assertIn(
+            "ALPACA_ACTIVITY_AMOUNT_MISSING",
+            provider_source.limitations,
+        )
 
     def test_keeps_account_and_strategy_attribution_scoped(self) -> None:
         snapshots = MemoryPortfolioSnapshotStore()

@@ -1,9 +1,10 @@
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from threading import Event, Thread
 from unittest.mock import patch
 
 from app.alpaca import (
+    AlpacaAccountActivityRecord,
     AlpacaAccountRecord,
     AlpacaOrderRecord,
     AlpacaPositionRecord,
@@ -62,7 +63,12 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(body["reconciliation_status"], "reconciled")
         self.assertEqual(
             [metadata["endpoint"] for metadata in body["request_metadata"]],
-            ["/v2/account", "/v2/positions", "/v2/orders"],
+            [
+                "/v2/account",
+                "/v2/positions",
+                "/v2/orders",
+                "/v2/account/activities",
+            ],
         )
         self.assertFalse(body["request_metadata"][0]["raw_payload_stored"])
         self.assertIn(
@@ -116,6 +122,7 @@ class PortfolioTests(unittest.TestCase):
                 "alpaca-account-paper-cfa-paper-lab",
                 "alpaca-positions-paper-cfa-paper-lab",
                 "alpaca-orders-paper-cfa-paper-lab",
+                "alpaca-activities-paper-cfa-paper-lab",
             ],
         )
         self.assertNotIn("secret", snapshot.model_dump_json().lower())
@@ -231,6 +238,17 @@ class PortfolioTests(unittest.TestCase):
                 )
             },
             orders={"cfa-durable": [order]},
+            activities={
+                "cfa-durable": [
+                    AlpacaAccountActivityRecord(
+                        source_id="fee-001",
+                        evidence_type="fee",
+                        provider_activity_type="FEE",
+                        source_timestamp="2026-08-18T15:00:03Z",
+                        amount=1.25,
+                    )
+                ]
+            },
         )
 
         first = refresh_alpaca_portfolio(
@@ -250,10 +268,386 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(len(store.list_snapshots(first.platform_account_id)), 1)
         self.assertEqual(second.orders[0].provider_order_id, "order-001")
         self.assertEqual(second.orders[0].filled.filled_quantity, 4)
+        self.assertEqual(first.transaction_evidence_status, "complete")
+        self.assertEqual(first.transaction_evidence[0].source_id, "fee-001")
+        self.assertEqual(first.transaction_evidence[0].amount, 1.25)
         account = store.list_connected_accounts(first.platform_account_id)[0]
         self.assertEqual(account.provider_account_id, "cfa-durable")
         self.assertIn("orders_read", account.capabilities)
         self.assertIsNotNone(account.last_successful_refresh_at)
+
+    def test_refresh_reuses_last_successful_activity_watermark_after_failure(
+        self,
+    ) -> None:
+        class ActivityRecoveryGateway(StaticAlpacaPortfolioGateway):
+            def __init__(self) -> None:
+                super().__init__(
+                    accounts={
+                        "cfa-watermark": AlpacaAccountRecord(
+                            account_id="cfa-watermark",
+                            currency="USD",
+                            equity=100,
+                            cash=100,
+                            buying_power=100,
+                            status="ACTIVE",
+                        )
+                    },
+                    positions={"cfa-watermark": []},
+                    orders={"cfa-watermark": []},
+                    activities={"cfa-watermark": []},
+                )
+                self.activity_afters: list[str | None] = []
+                self.fail_activities = False
+
+            def fetch_activities(
+                self,
+                connected_financial_account_id: str,
+                *,
+                after: str | None = None,
+                until: str | None = None,
+                mode: str = "paper",
+            ):
+                self.activity_afters.append(after)
+                if self.fail_activities:
+                    raise RuntimeError("activity provider unavailable")
+                return super().fetch_activities(
+                    connected_financial_account_id,
+                    after=after,
+                    until=until,
+                    mode=mode,
+                )
+
+        store = MemoryPortfolioSnapshotStore()
+        gateway = ActivityRecoveryGateway()
+        first = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-watermark",
+            gateway=gateway,
+            store=store,
+        )
+        gateway.fail_activities = True
+        failed = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-watermark",
+            gateway=gateway,
+            store=store,
+        )
+        gateway.fail_activities = False
+        recovered = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-watermark",
+            gateway=gateway,
+            store=store,
+        )
+
+        self.assertEqual(gateway.activity_afters[0], None)
+        self.assertEqual(
+            datetime.fromisoformat(gateway.activity_afters[1].replace("Z", "+00:00")),
+            datetime.fromisoformat(
+                first.transaction_evidence_watermark.replace("Z", "+00:00")
+            ) - timedelta(days=1),
+        )
+        self.assertEqual(
+            failed.transaction_evidence_watermark,
+            first.transaction_evidence_watermark,
+        )
+        self.assertEqual(
+            datetime.fromisoformat(gateway.activity_afters[2].replace("Z", "+00:00")),
+            datetime.fromisoformat(
+                first.transaction_evidence_watermark.replace("Z", "+00:00")
+            ) - timedelta(days=1),
+        )
+        self.assertNotEqual(
+            recovered.transaction_evidence_watermark,
+            failed.transaction_evidence_watermark,
+        )
+
+    def test_refresh_merges_cumulative_provider_transaction_evidence(self) -> None:
+        first_activity = AlpacaAccountActivityRecord(
+            source_id="fill-cumulative-001",
+            evidence_type="fill",
+            provider_activity_type="FILL",
+            source_timestamp="2026-08-20T15:00:00Z",
+            symbol="SPY",
+            side="buy",
+            quantity=1,
+            unit_price=600,
+            order_id="provider-order-001",
+        )
+        second_activity = AlpacaAccountActivityRecord(
+            source_id="fill-cumulative-002",
+            evidence_type="fill",
+            provider_activity_type="FILL",
+            source_timestamp="2026-08-21T15:00:00Z",
+            symbol="SPY",
+            side="sell",
+            quantity=1,
+            unit_price=610,
+            order_id="provider-order-002",
+        )
+
+        class CumulativeActivityGateway(StaticAlpacaPortfolioGateway):
+            def __init__(self) -> None:
+                super().__init__(
+                    accounts={
+                        "cfa-cumulative": AlpacaAccountRecord(
+                            account_id="cfa-cumulative",
+                            currency="USD",
+                            equity=100,
+                            cash=100,
+                            buying_power=100,
+                            status="ACTIVE",
+                        )
+                    },
+                    positions={"cfa-cumulative": []},
+                    orders={"cfa-cumulative": []},
+                )
+                self.responses = [[first_activity], [second_activity]]
+                self.activity_afters: list[str | None] = []
+
+            def fetch_activities(
+                self,
+                connected_financial_account_id: str,
+                *,
+                after: str | None = None,
+                until: str | None = None,
+                mode: str = "paper",
+            ):
+                self.activity_afters.append(after)
+                _, metadata = super().fetch_activities(
+                    connected_financial_account_id,
+                    after=after,
+                    until=until,
+                    mode=mode,
+                )
+                return self.responses.pop(0), metadata
+
+        store = MemoryPortfolioSnapshotStore()
+        gateway = CumulativeActivityGateway()
+        first = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-cumulative",
+            gateway=gateway,
+            store=store,
+        )
+        second = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-cumulative",
+            gateway=gateway,
+            store=store,
+        )
+
+        self.assertEqual(gateway.activity_afters[0], None)
+        self.assertEqual(
+            datetime.fromisoformat(gateway.activity_afters[1].replace("Z", "+00:00")),
+            datetime.fromisoformat(
+                first.transaction_evidence_watermark.replace("Z", "+00:00")
+            ) - timedelta(days=1),
+        )
+        self.assertEqual(
+            [entry.source_id for entry in second.transaction_evidence],
+            ["fill-cumulative-001", "fill-cumulative-002"],
+        )
+        self.assertEqual(second.transaction_evidence_status, "complete")
+
+    def test_refresh_retries_incomplete_activity_before_advancing_watermark(
+        self,
+    ) -> None:
+        incomplete_activity = AlpacaAccountActivityRecord(
+            source_id="fee-retry-001",
+            evidence_type="fee",
+            provider_activity_type="FEE",
+            source_timestamp="2026-08-20T15:00:00Z",
+            amount=None,
+            data_status="incomplete",
+            limitations=("ALPACA_ACTIVITY_AMOUNT_MISSING",),
+        )
+        complete_activity = AlpacaAccountActivityRecord(
+            source_id="fee-retry-001",
+            evidence_type="fee",
+            provider_activity_type="FEE",
+            source_timestamp="2026-08-20T15:00:00Z",
+            amount=1.25,
+        )
+
+        class IncompleteActivityGateway(StaticAlpacaPortfolioGateway):
+            def __init__(self) -> None:
+                super().__init__(
+                    accounts={
+                        "cfa-retry": AlpacaAccountRecord(
+                            account_id="cfa-retry",
+                            currency="USD",
+                            equity=100,
+                            cash=100,
+                            buying_power=100,
+                            status="ACTIVE",
+                        )
+                    },
+                    positions={"cfa-retry": []},
+                    orders={"cfa-retry": []},
+                )
+                self.responses = [[incomplete_activity], [complete_activity]]
+                self.activity_afters: list[str | None] = []
+
+            def fetch_activities(
+                self,
+                connected_financial_account_id: str,
+                *,
+                after: str | None = None,
+                until: str | None = None,
+                mode: str = "paper",
+            ):
+                self.activity_afters.append(after)
+                _, metadata = super().fetch_activities(
+                    connected_financial_account_id,
+                    after=after,
+                    until=until,
+                    mode=mode,
+                )
+                return self.responses.pop(0), metadata
+
+        store = MemoryPortfolioSnapshotStore()
+        gateway = IncompleteActivityGateway()
+        first = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-retry",
+            gateway=gateway,
+            store=store,
+        )
+        second = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-retry",
+            gateway=gateway,
+            store=store,
+        )
+
+        self.assertIsNone(first.transaction_evidence_watermark)
+        self.assertEqual(first.transaction_evidence_status, "partial")
+        self.assertEqual(gateway.activity_afters, [None, None])
+        self.assertEqual(second.transaction_evidence_status, "complete")
+        self.assertEqual(second.transaction_evidence[0].amount, 1.25)
+        self.assertIsNotNone(second.transaction_evidence_watermark)
+
+    def test_refresh_marks_late_activity_for_historical_recomputation(self) -> None:
+        late_activity = AlpacaAccountActivityRecord(
+            source_id="late-activity-001",
+            evidence_type="cash_flow",
+            provider_activity_type="JNLC",
+            source_timestamp="2026-08-01T00:00:00Z",
+            provider_created_at="2099-01-01T00:00:00Z",
+            amount=250,
+        )
+
+        class LateActivityGateway(StaticAlpacaPortfolioGateway):
+            def __init__(self) -> None:
+                super().__init__(
+                    accounts={
+                        "cfa-late": AlpacaAccountRecord(
+                            account_id="cfa-late",
+                            currency="USD",
+                            equity=100,
+                            cash=100,
+                            buying_power=100,
+                            status="ACTIVE",
+                        )
+                    },
+                    positions={"cfa-late": []},
+                    orders={"cfa-late": []},
+                )
+                self.responses = [[], [late_activity]]
+
+            def fetch_activities(
+                self,
+                connected_financial_account_id: str,
+                *,
+                after: str | None = None,
+                until: str | None = None,
+                mode: str = "paper",
+            ):
+                _, metadata = super().fetch_activities(
+                    connected_financial_account_id,
+                    after=after,
+                    until=until,
+                    mode=mode,
+                )
+                return self.responses.pop(0), metadata
+
+        store = MemoryPortfolioSnapshotStore()
+        gateway = LateActivityGateway()
+        refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-late",
+            gateway=gateway,
+            store=store,
+        )
+        second = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-late",
+            gateway=gateway,
+            store=store,
+        )
+
+        self.assertEqual(second.transaction_evidence[0].source_id, "late-activity-001")
+        self.assertIn(
+            "PROVIDER_TRANSACTION_LATE_ACTIVITY_REQUIRES_RECOMPUTATION",
+            second.transaction_evidence_limitations,
+        )
+        self.assertEqual(second.transaction_evidence_status, "partial")
+
+    def test_refresh_preserves_evidence_when_activities_are_unsupported(self) -> None:
+        fee = AlpacaAccountActivityRecord(
+            source_id="fee-unsupported-001",
+            evidence_type="fee",
+            provider_activity_type="FEE",
+            source_timestamp="2026-08-20T15:00:00Z",
+            amount=1.25,
+        )
+        seed_gateway = StaticAlpacaPortfolioGateway(
+            accounts={
+                "cfa-unsupported": AlpacaAccountRecord(
+                    account_id="cfa-unsupported",
+                    currency="USD",
+                    equity=100,
+                    cash=100,
+                    buying_power=100,
+                    status="ACTIVE",
+                )
+            },
+            positions={"cfa-unsupported": []},
+            orders={"cfa-unsupported": []},
+            activities={"cfa-unsupported": [fee]},
+        )
+        store = MemoryPortfolioSnapshotStore()
+        refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-unsupported",
+            gateway=seed_gateway,
+            store=store,
+        )
+
+        class UnsupportedActivityGateway(StaticAlpacaPortfolioGateway):
+            fetch_activities = None
+
+        snapshot = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-unsupported",
+            gateway=UnsupportedActivityGateway(
+                accounts=seed_gateway.accounts,
+                positions=seed_gateway.positions,
+                orders=seed_gateway.orders,
+            ),
+            store=store,
+        )
+
+        self.assertEqual(
+            [entry.source_id for entry in snapshot.transaction_evidence],
+            ["fee-unsupported-001"],
+        )
+        self.assertEqual(snapshot.transaction_evidence_status, "partial")
+        self.assertIn(
+            "ALPACA_ACTIVITIES_NOT_SUPPORTED",
+            snapshot.transaction_evidence_limitations,
+        )
 
     def test_refresh_reports_day_and_period_performance(self) -> None:
         store = MemoryPortfolioSnapshotStore()

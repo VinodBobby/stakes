@@ -177,6 +177,23 @@ class AlpacaOrderRecord:
     provider_status: str | None = None
 
 
+@dataclass(frozen=True)
+class AlpacaAccountActivityRecord:
+    source_id: str
+    evidence_type: Literal["fill", "fee", "cash_flow", "other_adjustment"]
+    provider_activity_type: str
+    source_timestamp: str
+    provider_created_at: str | None = None
+    symbol: str | None = None
+    side: Literal["buy", "sell"] | None = None
+    quantity: float | None = None
+    unit_price: float | None = None
+    amount: float | None = None
+    order_id: str | None = None
+    data_status: Literal["fresh", "stale", "incomplete", "missing"] = "fresh"
+    limitations: tuple[str, ...] = ()
+
+
 class AlpacaRequestError(Exception):
     def __init__(
         self,
@@ -405,6 +422,155 @@ def _required_order_timestamp(payload: dict[str, Any], key: str) -> str:
             detail={"code": "ALPACA_ORDER_RECORD_INVALID", "field": key},
         )
     return value
+
+
+def _activity_timestamp(payload: dict[str, Any]) -> str:
+    value = payload.get("transaction_time") or payload.get("date")
+    if not isinstance(value, str) or not value.strip():
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "ALPACA_ACTIVITY_TIMESTAMP_MISSING"},
+        )
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "ALPACA_ACTIVITY_TIMESTAMP_INVALID"},
+        ) from error
+    if parsed.tzinfo is None:
+        if "T" in value:
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "ALPACA_ACTIVITY_TIMESTAMP_INVALID"},
+            )
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _activity_created_at(source_id: str, payload: dict[str, Any]) -> str | None:
+    value = payload.get("created_at") or payload.get("created_at_timestamp")
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            return parsed.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+    timestamp_prefix = source_id.split("::", 1)[0]
+    if len(timestamp_prefix) != 17 or not timestamp_prefix.isdigit():
+        return None
+    try:
+        parsed = datetime.strptime(timestamp_prefix, "%Y%m%d%H%M%S%f")
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z")
+
+
+def _activity_from_payload(payload: dict[str, Any]) -> AlpacaAccountActivityRecord:
+    activity_type = payload.get("activity_type")
+    source_id = payload.get("id")
+    if (
+        not isinstance(activity_type, str)
+        or not activity_type.strip()
+        or not isinstance(source_id, str)
+        or not source_id.strip()
+    ):
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "ALPACA_ACTIVITY_RECORD_INVALID"},
+        )
+
+    normalized_type = activity_type.upper()
+    if normalized_type == "FILL":
+        evidence_type: Literal[
+            "fill", "fee", "cash_flow", "other_adjustment"
+        ] = "fill"
+    elif normalized_type in {"FEE", "CFEE", "DIVFEE", "PTC"}:
+        evidence_type = "fee"
+    elif normalized_type in {
+        "TRANS",
+        "ACATC",
+        "ACATS",
+        "CSD",
+        "CSW",
+        "JNLC",
+        "MEM",
+    }:
+        evidence_type = "cash_flow"
+    else:
+        evidence_type = "other_adjustment"
+
+    source_timestamp = _activity_timestamp(payload)
+    provider_created_at = _activity_created_at(source_id, payload)
+    if evidence_type == "fill":
+        side = payload.get("side")
+        symbol = payload.get("symbol")
+        quantity = _to_optional_float(payload.get("qty"))
+        unit_price = _to_optional_float(payload.get("price"))
+        order_id = payload.get("order_id")
+        if (
+            side not in {"buy", "sell"}
+            or not isinstance(symbol, str)
+            or not symbol.strip()
+            or quantity is None
+            or quantity <= 0
+        ):
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "ALPACA_ACTIVITY_RECORD_INVALID"},
+            )
+        if unit_price is None or unit_price <= 0:
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "ALPACA_ACTIVITY_RECORD_INVALID"},
+            )
+        if not isinstance(order_id, str) or not order_id.strip():
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "ALPACA_ACTIVITY_RECORD_INVALID"},
+            )
+        return AlpacaAccountActivityRecord(
+            source_id=source_id,
+            evidence_type=evidence_type,
+            provider_activity_type=normalized_type,
+            source_timestamp=source_timestamp,
+            provider_created_at=provider_created_at,
+            symbol=symbol.upper(),
+            side=side,
+            quantity=quantity,
+            unit_price=unit_price,
+            amount=round(
+                quantity * unit_price * (1 if side == "sell" else -1),
+                2,
+            ),
+            order_id=order_id,
+        )
+
+    raw_amount = payload.get("net_amount")
+    amount = _to_optional_float(raw_amount)
+    limitations: tuple[str, ...] = ()
+    data_status: Literal["fresh", "stale", "incomplete", "missing"] = "fresh"
+    if amount is None:
+        data_status = "incomplete"
+        limitations = ("ALPACA_ACTIVITY_AMOUNT_MISSING",)
+    elif evidence_type == "fee":
+        amount = abs(amount)
+    return AlpacaAccountActivityRecord(
+        source_id=source_id,
+        evidence_type=evidence_type,
+        provider_activity_type=normalized_type,
+        source_timestamp=source_timestamp,
+        provider_created_at=provider_created_at,
+        symbol=str(payload.get("symbol") or "").upper() or None,
+        quantity=_to_optional_float(payload.get("qty")),
+        amount=amount,
+        data_status=data_status,
+        limitations=limitations,
+    )
 
 
 def _bar_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaBarRecord:
@@ -944,6 +1110,81 @@ class AlpacaPaperTradingGateway:
             ),
         )
 
+    def fetch_activities(
+        self,
+        connected_financial_account_id: str,
+        *,
+        after: str | None = None,
+        until: str | None = None,
+        mode: AlpacaMode = "paper",
+    ) -> tuple[list[AlpacaAccountActivityRecord], AlpacaRequestMetadataResponse]:
+        if mode != "paper":
+            raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
+
+        requested_at = _now_timestamp()
+        credentials = self._credentials()
+        page_token: str | None = None
+        seen_page_tokens: set[str] = set()
+        activities: list[AlpacaAccountActivityRecord] = []
+        for _ in range(100):
+            query = {
+                "direction": "asc",
+                "page_size": "100",
+            }
+            if after is not None:
+                query["after"] = after
+            if until is not None:
+                query["until"] = until
+            if page_token is not None:
+                query["page_token"] = page_token
+            try:
+                payload = _alpaca_http_json(
+                    credentials,
+                    method="GET",
+                    path="/v2/account/activities",
+                    query=query,
+                )
+            except AlpacaRequestError as error:
+                raise _provider_error(error) from error
+            if not isinstance(payload, list) or not all(
+                isinstance(activity, dict) for activity in payload
+            ):
+                raise HTTPException(
+                    status_code=502,
+                    detail={"code": "ALPACA_ACTIVITY_RESPONSE_INVALID"},
+                )
+            page_records = [_activity_from_payload(activity) for activity in payload]
+            activities.extend(page_records)
+            if len(page_records) < 100:
+                break
+            next_page_token = page_records[-1].source_id
+            if next_page_token in seen_page_tokens:
+                raise HTTPException(
+                    status_code=502,
+                    detail={"code": "ALPACA_ACTIVITY_PAGINATION_INVALID"},
+                )
+            seen_page_tokens.add(next_page_token)
+            page_token = next_page_token
+        else:
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "ALPACA_ACTIVITY_PAGINATION_LIMIT"},
+            )
+
+        if len({activity.source_id for activity in activities}) != len(activities):
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "ALPACA_ACTIVITY_DUPLICATE"},
+            )
+        return (
+            activities,
+            _activities_request_metadata(
+                connected_financial_account_id,
+                mode,
+                requested_at=requested_at,
+            ),
+        )
+
     def fetch_bars(
         self,
         *,
@@ -1404,12 +1645,14 @@ class StaticAlpacaPortfolioGateway:
         accounts: dict[str, AlpacaAccountRecord] | None = None,
         positions: dict[str, list[AlpacaPositionRecord]] | None = None,
         orders: dict[str, list[AlpacaOrderRecord]] | None = None,
+        activities: dict[str, list[AlpacaAccountActivityRecord]] | None = None,
     ) -> None:
         self.accounts = accounts if accounts is not None else SAMPLE_ALPACA_ACCOUNTS
         self.positions = (
             positions if positions is not None else SAMPLE_ALPACA_POSITIONS
         )
         self.orders = orders if orders is not None else SAMPLE_ALPACA_ORDERS
+        self.activities = activities if activities is not None else {}
 
     def fetch_account(
         self,
@@ -1448,6 +1691,45 @@ class StaticAlpacaPortfolioGateway:
         return (
             self.orders.get(connected_financial_account_id, []),
             _orders_list_request_metadata(connected_financial_account_id, mode),
+        )
+
+    def fetch_activities(
+        self,
+        connected_financial_account_id: str,
+        *,
+        after: str | None = None,
+        until: str | None = None,
+        mode: AlpacaMode = "paper",
+    ) -> tuple[list[AlpacaAccountActivityRecord], AlpacaRequestMetadataResponse]:
+        if mode != "paper":
+            raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
+        activities = list(self.activities.get(connected_financial_account_id, []))
+        if after is not None:
+            after_time = datetime.fromisoformat(after.replace("Z", "+00:00"))
+            activities = [
+                activity
+                for activity in activities
+                if datetime.fromisoformat(
+                    activity.source_timestamp.replace("Z", "+00:00")
+                )
+                > after_time
+            ]
+        if until is not None:
+            until_time = datetime.fromisoformat(until.replace("Z", "+00:00"))
+            activities = [
+                activity
+                for activity in activities
+                if datetime.fromisoformat(
+                    activity.source_timestamp.replace("Z", "+00:00")
+                ) < until_time
+            ]
+        return (
+            activities,
+            _activities_request_metadata(
+                connected_financial_account_id,
+                mode,
+                source="static_fixture",
+            ),
         )
 
 
@@ -1787,6 +2069,24 @@ def _orders_list_request_metadata(
         endpoint="/v2/orders",
         requested_at=requested_at or _timestamp(),
         raw_payload_stored=False,
+    )
+
+
+def _activities_request_metadata(
+    connected_financial_account_id: str,
+    mode: AlpacaMode,
+    *,
+    requested_at: str | None = None,
+    source: Literal["provider", "static_fixture"] = "provider",
+) -> AlpacaRequestMetadataResponse:
+    return AlpacaRequestMetadataResponse(
+        provider="ALPACA",
+        provider_environment=mode,
+        request_id=f"alpaca-activities-{mode}-{connected_financial_account_id}",
+        endpoint="/v2/account/activities",
+        requested_at=requested_at or _timestamp(),
+        raw_payload_stored=False,
+        source=source,
     )
 
 

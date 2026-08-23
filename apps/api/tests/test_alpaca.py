@@ -305,6 +305,137 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(orders[-1].provider_order_id, "order-page-2")
         self.assertEqual(requests[1]["before_order_id"], "order-page-1-499")
 
+    def test_live_gateway_normalizes_account_activity_evidence(self) -> None:
+        requests = []
+
+        def fake_request_json(credentials, *, method, path, body=None, query=None):
+            requests.append(query)
+            return [
+                {
+                    "activity_type": "FILL",
+                    "id": "fill-001",
+                    "qty": "2",
+                    "price": "50.25",
+                    "side": "buy",
+                    "symbol": "aapl",
+                    "transaction_time": "2026-08-20T14:01:00Z",
+                    "order_id": "provider-order-001",
+                },
+                {
+                    "activity_type": "FEE",
+                    "id": "fee-001",
+                    "date": "2026-08-20",
+                    "net_amount": "-1.25",
+                },
+                {
+                    "activity_type": "CSD",
+                    "id": "cash-001",
+                    "date": "2026-08-20",
+                    "net_amount": "100.00",
+                },
+                {
+                    "activity_type": "JNLC",
+                    "id": "20260820120000000::journal-001",
+                    "date": "2026-08-20",
+                    "net_amount": "250.00",
+                },
+                {
+                    "activity_type": "MEM",
+                    "id": "mem-001",
+                    "date": "2026-08-20",
+                    "net_amount": "-35.50",
+                },
+            ]
+
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+            },
+            clear=True,
+        ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
+            activities, metadata = AlpacaPaperTradingGateway().fetch_activities(
+                "cfa-paper-lab",
+                after="2026-08-19T14:00:00Z",
+                until="2026-08-21T14:00:00Z",
+            )
+
+        self.assertEqual(
+            requests,
+            [
+                {
+                    "direction": "asc",
+                    "page_size": "100",
+                    "after": "2026-08-19T14:00:00Z",
+                    "until": "2026-08-21T14:00:00Z",
+                }
+            ],
+        )
+        self.assertEqual(metadata.endpoint, "/v2/account/activities")
+        self.assertEqual(activities[0].evidence_type, "fill")
+        self.assertEqual(activities[0].symbol, "AAPL")
+        self.assertEqual(activities[0].amount, -100.5)
+        self.assertEqual(activities[0].order_id, "provider-order-001")
+        self.assertIsNone(activities[0].provider_created_at)
+        self.assertEqual(activities[1].evidence_type, "fee")
+        self.assertEqual(activities[1].amount, 1.25)
+        self.assertEqual(activities[2].evidence_type, "cash_flow")
+        self.assertEqual(activities[2].source_timestamp, "2026-08-20T00:00:00Z")
+        self.assertEqual(activities[3].evidence_type, "cash_flow")
+        self.assertEqual(activities[3].amount, 250)
+        self.assertEqual(
+            activities[3].provider_created_at,
+            "2026-08-20T12:00:00Z",
+        )
+        self.assertEqual(activities[4].evidence_type, "cash_flow")
+        self.assertEqual(activities[4].amount, -35.5)
+
+    def test_live_gateway_paginates_account_activity_pages(self) -> None:
+        requests = []
+
+        def fake_request_json(credentials, *, method, path, body=None, query=None):
+            requests.append(query)
+            if len(requests) == 1:
+                return [
+                    {
+                        "activity_type": "FILL",
+                        "id": f"activity-{index}",
+                        "qty": "1",
+                        "price": "10",
+                        "side": "buy",
+                        "symbol": "SPY",
+                        "transaction_time": "2026-08-20T14:01:00Z",
+                        "order_id": f"order-{index}",
+                    }
+                    for index in range(100)
+                ]
+            return [
+                {
+                    "activity_type": "DIV",
+                    "id": "activity-100",
+                    "date": "2026-08-20",
+                    "net_amount": "2.50",
+                    "symbol": "SPY",
+                }
+            ]
+
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+            },
+            clear=True,
+        ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
+            activities, _metadata = AlpacaPaperTradingGateway().fetch_activities(
+                "cfa-paper-lab"
+            )
+
+        self.assertEqual(len(activities), 101)
+        self.assertEqual(requests[1]["page_token"], "activity-99")
+        self.assertEqual(activities[-1].evidence_type, "other_adjustment")
+
     def test_live_gateway_rejects_malformed_order_record(self) -> None:
         with patch.dict(
             os.environ,

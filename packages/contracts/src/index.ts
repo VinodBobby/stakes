@@ -75,6 +75,28 @@ export const PortfolioPerformanceSchema = z.object({
 });
 export type PortfolioPerformance = z.infer<typeof PortfolioPerformanceSchema>;
 
+export const ProviderTransactionEvidenceSchema = z.object({
+  sourceId: z.string().min(1),
+  evidenceType: z.enum(["fill", "fee", "cash_flow", "other_adjustment"]),
+  providerActivityType: z.string().min(1),
+  connectedFinancialAccountId: z.string().min(1),
+  sourceTimestamp: z.string().datetime(),
+  providerCreatedAt: z.string().datetime().nullable().default(null),
+  evaluatedPeriodStart: z.string().datetime().nullable().default(null),
+  evaluatedPeriodEnd: z.string().datetime().nullable().default(null),
+  dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]).default("fresh"),
+  symbol: z.string().nullable().default(null),
+  side: z.enum(["buy", "sell"]).nullable().default(null),
+  quantity: z.number().nonnegative().nullable().default(null),
+  unitPrice: z.number().nonnegative().nullable().default(null),
+  amount: z.number().nullable().default(null),
+  orderId: z.string().nullable().default(null),
+  limitations: z.array(z.string()).default([]),
+});
+export type ProviderTransactionEvidence = z.infer<
+  typeof ProviderTransactionEvidenceSchema
+>;
+
 export const ProviderRequestMetadataSchema = z.object({
   provider: z.enum(["ALPACA", "SCHWAB", "ROBINHOOD", "POLYMARKET"]),
   providerEnvironment: z.enum(["paper", "live", "real"]),
@@ -158,6 +180,12 @@ export const PortfolioSnapshotSchema = z.object({
   syncStatus: z.enum(["succeeded", "partial", "failed"]).default("succeeded"),
   lastSuccessfulRefreshAt: z.string().datetime().nullable().default(null),
   syncErrors: z.array(z.string()).default([]),
+  transactionEvidenceStatus: z
+    .enum(["complete", "partial", "unavailable"])
+    .default("unavailable"),
+  transactionEvidence: z.array(ProviderTransactionEvidenceSchema).default([]),
+  transactionEvidenceLimitations: z.array(z.string()).default([]),
+  transactionEvidenceWatermark: z.string().datetime().nullable().default(null),
 });
 export type PortfolioSnapshot = z.infer<typeof PortfolioSnapshotSchema>;
 
@@ -3322,7 +3350,11 @@ export type AuditEvent = z.infer<typeof AuditEventSchema>;
 
 export const PerformanceSourceSchema = z.object({
   sourceId: z.string().min(1),
-  sourceType: z.enum(["portfolio_snapshot", "paper_order"]),
+  sourceType: z.enum([
+    "portfolio_snapshot",
+    "paper_order",
+    "provider_transaction",
+  ]),
   connectedFinancialAccountId: z.string().nullable().default(null),
   recordedAt: z.string().datetime(),
   dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
@@ -3406,6 +3438,10 @@ export const PerformanceAttributionSchema = z.object({
   sourceData: z.array(PerformanceSourceSchema),
   auditCoverage: PerformanceAuditCoverageSchema,
   auditEvents: z.array(AuditEventSchema).default([]),
+  transactionEvidenceStatus: z
+    .enum(["complete", "partial", "unavailable"])
+    .default("unavailable"),
+  transactionEvidenceLimitations: z.array(z.string()).default([]),
   limitations: z.array(z.string()).default([]),
 });
 export type PerformanceAttribution = z.infer<typeof PerformanceAttributionSchema>;

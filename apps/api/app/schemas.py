@@ -1344,9 +1344,28 @@ class PortfolioPerformanceResponse(BaseModel):
     other_adjustments: float | None = None
 
 
+class ProviderTransactionEvidenceResponse(BaseModel):
+    source_id: str
+    evidence_type: Literal["fill", "fee", "cash_flow", "other_adjustment"]
+    provider_activity_type: str
+    connected_financial_account_id: str
+    source_timestamp: str
+    provider_created_at: str | None = None
+    evaluated_period_start: str | None = None
+    evaluated_period_end: str | None = None
+    data_status: Literal["fresh", "stale", "incomplete", "missing"] = "fresh"
+    symbol: str | None = None
+    side: Literal["buy", "sell"] | None = None
+    quantity: float | None = None
+    unit_price: float | None = None
+    amount: float | None = None
+    order_id: str | None = None
+    limitations: list[str] = Field(default_factory=list)
+
+
 class PerformanceSourceResponse(BaseModel):
     source_id: str
-    source_type: Literal["portfolio_snapshot", "paper_order"]
+    source_type: Literal["portfolio_snapshot", "paper_order", "provider_transaction"]
     connected_financial_account_id: str | None = None
     recorded_at: str
     data_status: Literal["fresh", "stale", "incomplete", "missing"]
@@ -1423,6 +1442,10 @@ class PerformanceAttributionResponse(BaseModel):
     source_data: list[PerformanceSourceResponse]
     audit_coverage: PerformanceAuditCoverageResponse
     audit_events: list[AuditEventResponse] = Field(default_factory=list)
+    transaction_evidence_status: Literal["complete", "partial", "unavailable"] = (
+        "unavailable"
+    )
+    transaction_evidence_limitations: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
 
 
@@ -1460,6 +1483,14 @@ class PortfolioSnapshotResponse(BaseModel):
     sync_status: Literal["succeeded", "partial", "failed"] = "succeeded"
     last_successful_refresh_at: str | None = None
     sync_errors: list[str] = Field(default_factory=list)
+    transaction_evidence_status: Literal["complete", "partial", "unavailable"] = (
+        "unavailable"
+    )
+    transaction_evidence: list[ProviderTransactionEvidenceResponse] = Field(
+        default_factory=list
+    )
+    transaction_evidence_limitations: list[str] = Field(default_factory=list)
+    transaction_evidence_watermark: str | None = None
 
 
 StrategyLifecycleStatus = Literal[
