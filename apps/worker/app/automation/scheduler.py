@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import uuid
 from collections.abc import Mapping
@@ -14,6 +15,8 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app.jobs import WorkerJobEnvelope, parse_worker_job, stream_queue_name
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -707,7 +710,10 @@ class AutomationScheduler:
             except Exception:
                 # Retention is best effort. A trim failure must not replay a
                 # message that Redis already accepted.
-                pass
+                logger.exception(
+                    "worker scheduler stream trim failed queue=%s",
+                    queue_name,
+                )
             return published
         except Exception:
             self.repository.release_tick_publication(tick, claim_id)

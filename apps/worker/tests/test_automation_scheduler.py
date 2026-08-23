@@ -246,9 +246,16 @@ class AutomationSchedulerTests(unittest.TestCase):
         queue = TrimFailingRedisPushClient()
         scheduler = AutomationScheduler(repository=repository, queue_client=queue)
 
-        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+        with self.assertLogs("app.automation.scheduler", level="ERROR") as logs:
+            self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
         self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
         self.assertEqual(len(queue.items), 1)
+        self.assertTrue(
+            any(
+                "worker scheduler stream trim failed" in message
+                for message in logs.output
+            )
+        )
 
     def test_malformed_outbox_row_is_quarantined_without_blocking_valid_rows(
         self,

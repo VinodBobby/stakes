@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 1 ]]; then
-  echo "Usage: ROLLBACK_CONFIRM=ROLLBACK IMAGE_TAG=<old-sha> IMAGE_PREFIX=<registry> $0 /path/to/pre-migration-backup.dump" >&2
+if [[ $# -ne 2 ]]; then
+  echo "Usage: ROLLBACK_CONFIRM=ROLLBACK IMAGE_TAG=<old-sha> IMAGE_PREFIX=<registry> $0 /path/to/pre-migration-backup.dump /path/to/pre-migration-redis.rdb" >&2
   exit 1
 fi
 
@@ -22,8 +22,13 @@ if [[ "${ROLLBACK_CONFIRM:-}" != "ROLLBACK" ]]; then
 fi
 
 backup_file="$1"
+redis_backup_file="$2"
 if [[ ! -f "${backup_file}" ]]; then
   echo "Backup file not found: ${backup_file}" >&2
+  exit 1
+fi
+if [[ ! -f "${redis_backup_file}" ]]; then
+  echo "Redis backup file not found: ${redis_backup_file}" >&2
   exit 1
 fi
 
@@ -50,12 +55,15 @@ compose() {
 }
 
 # Pull the old pair before stopping services. Restore the exact pre-migration
-# schema and data; do not run an Alembic downgrade against account-scoped rows.
+# schema, data, and Redis queue state; do not run an Alembic downgrade against
+# account-scoped rows.
 compose pull api worker
-compose stop api worker
-compose up -d postgres redis
+compose stop api worker redis
+compose up -d --wait postgres
+run_with_env bash ./infra/scripts/restore-redis.sh "${redis_backup_file}"
+compose up -d --wait redis
 run_with_env bash ./infra/scripts/restore-postgres.sh "${backup_file}"
-compose up -d api worker
+compose up -d --wait api worker
 
 if [[ -n "${API_BASE_URL:-}" ]]; then
   API_BASE_URL="${API_BASE_URL}" bash ./infra/scripts/smoke-check.sh

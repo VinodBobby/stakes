@@ -60,7 +60,7 @@ jobs:
           if changed_any \
             '^apps/api/' \
             '^infra/docker-compose\.yml$' \
-            '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres)\.sh$' \
+            '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres|backup-redis|restore-redis)\.sh$' \
             '^\.github/workflows/ci\.yml$'; then
             api=true
           fi
@@ -68,7 +68,7 @@ jobs:
           if changed_any \
             '^apps/worker/' \
             '^infra/docker-compose\.yml$' \
-            '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres)\.sh$' \
+            '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres|backup-redis|restore-redis)\.sh$' \
             '^\.github/workflows/ci\.yml$'; then
             worker=true
           fi
@@ -289,27 +289,23 @@ jobs:
             )
           )
           if "%POSTGRES_BACKUP_DIR%"=="" set "POSTGRES_BACKUP_DIR=C:\stakes\backups\postgres"
+          if "%REDIS_BACKUP_DIR%"=="" set "REDIS_BACKUP_DIR=C:\stakes\backups\redis"
           if not exist "%POSTGRES_BACKUP_DIR%" mkdir "%POSTGRES_BACKUP_DIR%"
+          if not exist "%REDIS_BACKUP_DIR%" mkdir "%REDIS_BACKUP_DIR%"
           for /f %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Date -Format yyyyMMddTHHmmss"') do set "POSTGRES_BACKUP_STAMP=%%i"
           if "%POSTGRES_BACKUP_STAMP%"=="" exit /b 1
           set "POSTGRES_BACKUP_FILE=%POSTGRES_BACKUP_DIR%\stakes_%POSTGRES_BACKUP_STAMP%.dump"
+          set "REDIS_BACKUP_FILE=%REDIS_BACKUP_DIR%\stakes_%POSTGRES_BACKUP_STAMP%.rdb"
           rem Both services restart after the migration. Pull the complete
           rem immutable image pair before stopping either service.
           set "PULL_SERVICES=api worker"
           %COMPOSE% pull %PULL_SERVICES% || exit /b 1
-          %COMPOSE% up -d postgres redis || exit /b 1
-          %COMPOSE% stop worker || exit /b 1
+          %COMPOSE% up -d --wait postgres redis || exit /b 1
+          %COMPOSE% stop api worker || exit /b 1
           %COMPOSE% exec -T postgres sh -c "pg_dump -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --format=custom --no-owner --no-privileges" > "%POSTGRES_BACKUP_FILE%" || exit /b 1
-          if "%DEPLOY_API%"=="true" (
-            %COMPOSE% run --rm --no-deps api alembic upgrade head || exit /b 1
-          ) else if "%DEPLOY_WORKER%"=="true" (
-            %COMPOSE% run --rm --no-deps api alembic upgrade head || exit /b 1
-          )
-          if "%DEPLOY_WORKER%"=="true" (
-            %COMPOSE% up -d --force-recreate %DEPLOY_SERVICES% || exit /b 1
-          ) else (
-            %COMPOSE% up -d --force-recreate api worker || exit /b 1
-          )
+          %COMPOSE% exec -T redis redis-cli --rdb - > "%REDIS_BACKUP_FILE%" || exit /b 1
+          %COMPOSE% run --rm --no-deps api alembic upgrade head || exit /b 1
+          %COMPOSE% up -d --wait --force-recreate api worker || exit /b 1
           docker builder prune -af
           docker image prune -af
           docker system df

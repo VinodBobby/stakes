@@ -37,9 +37,11 @@ waits for a later worker acknowledgement.
 
 Every server release publishes and pulls both the API and worker images before
 either service stops. The worker and API share the application schema.
-Deployment stops the worker before running Alembic, then starts it again after
-the migration. This prevents an API-only or worker-only cutover from starting a
-service from an unpublished image.
+Deployment waits for Postgres and Redis health, stops both application
+services, and takes paired Postgres and Redis backups before running Alembic.
+It starts both services only after the migration and waits for their health.
+This prevents an API-only or worker-only cutover from starting a service from
+an unpublished image or changing queue state during the backup.
 
 The `202608230001` request-key migration is not rolled back with `alembic
 downgrade` in production. A downgrade can only rebuild the global request-key
@@ -49,9 +51,12 @@ backup immediately before every migration. To roll back to an older image:
 1. Identify the backup created immediately before the failed migration.
 2. Pull the known-good API and worker image pair before stopping services.
 3. Run `ROLLBACK_CONFIRM=ROLLBACK IMAGE_TAG=<old-sha>
-   IMAGE_PREFIX=<registry> infra/scripts/rollback.sh <backup.dump>`.
-4. The script stops API and worker, restores the pre-migration database, and
-   starts the old pair without running a migration.
+   IMAGE_PREFIX=<registry> infra/scripts/rollback.sh <backup.dump>
+   <redis-backup.rdb>`.
+4. The script stops API, worker, and Redis, waits for Postgres health, restores
+   the paired Redis RDB and Postgres backup, and starts the old pair only after
+   both data stores are ready. Redis restoration preserves queued Streams,
+   pending deliveries, legacy lists, and processing lists for the old worker.
 
 If the pre-migration backup is missing, do not start an older image against the
 account-scoped schema. Keep the current release running and resolve the

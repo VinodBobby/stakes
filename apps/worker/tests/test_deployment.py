@@ -34,6 +34,8 @@ class DeploymentScriptTests(unittest.TestCase):
             (bin_dir / "docker").write_text(
                 "#!/usr/bin/env bash\n"
                 "printf 'docker %s\\n' \"$*\" >> \"$DEPLOY_LOG\"\n"
+                "if [[ \"$*\" == *\"redis-cli --rdb -\"* ]]; then "
+                "printf 'redis-rdb-fixture'; fi\n"
             )
             (bin_dir / "curl").write_text("#!/usr/bin/env bash\nexit 0\n")
             for executable in bin_dir.iterdir():
@@ -51,6 +53,7 @@ class DeploymentScriptTests(unittest.TestCase):
                     "DOPPLER_CONFIG": "prd",
                     "REQUIRE_DOPPLER": "true",
                     "POSTGRES_BACKUP_DIR": str(temp_root / "backups"),
+                    "REDIS_BACKUP_DIR": str(temp_root / "redis-backups"),
                     "SMOKE_CHECK_RETRIES": "1",
                     "SMOKE_CHECK_INTERVAL_SECONDS": "0",
                 }
@@ -69,16 +72,41 @@ class DeploymentScriptTests(unittest.TestCase):
             pull_index = commands.index(
                 "docker compose -f infra/docker-compose.yml pull api worker"
             )
-            stop_index = commands.index(
-                "docker compose -f infra/docker-compose.yml stop worker"
+            wait_index = commands.index(
+                "docker compose -f infra/docker-compose.yml up -d --wait postgres redis"
             )
+            stop_index = commands.index(
+                "docker compose -f infra/docker-compose.yml stop api worker"
+            )
+            postgres_backup_index = commands.index(
+                "docker compose -f infra/docker-compose.yml "
+                "exec -T postgres sh -c pg_dump -U \"$POSTGRES_USER\" "
+                "-d \"$POSTGRES_DB\" --format=custom --no-owner "
+                "--no-privileges"
+            )
+            redis_backup_index = commands.index(
+                "docker compose -f infra/docker-compose.yml "
+                "exec -T redis redis-cli --rdb -"
+            )
+            migration_index = commands.index(
+                "docker compose -f infra/docker-compose.yml "
+                "run --rm --no-deps api alembic upgrade head"
+            )
+            start_index = commands.index(
+                "docker compose -f infra/docker-compose.yml up -d --wait api worker"
+            )
+            self.assertLess(wait_index, stop_index)
+            self.assertLess(stop_index, postgres_backup_index)
+            self.assertLess(postgres_backup_index, redis_backup_index)
+            self.assertLess(redis_backup_index, migration_index)
+            self.assertLess(migration_index, start_index)
             self.assertLess(pull_index, stop_index)
             self.assertIn(
-                "docker compose -f infra/docker-compose.yml stop worker",
+                "docker compose -f infra/docker-compose.yml stop api worker",
                 commands,
             )
             self.assertIn(
-                "docker compose -f infra/docker-compose.yml up -d api worker",
+                "docker compose -f infra/docker-compose.yml up -d --wait api worker",
                 commands,
             )
 
@@ -93,7 +121,9 @@ class DeploymentScriptTests(unittest.TestCase):
             bin_dir.mkdir()
             log_path = temp_root / "docker.log"
             backup_path = temp_root / "pre-migration.dump"
+            redis_backup_path = temp_root / "stakes_20260823T131139Z.rdb"
             backup_path.write_text("fixture")
+            redis_backup_path.write_text("fixture")
 
             (bin_dir / "doppler").write_text(
                 "#!/usr/bin/env bash\n"
@@ -125,7 +155,12 @@ class DeploymentScriptTests(unittest.TestCase):
             )
 
             subprocess.run(
-                ["bash", "infra/scripts/rollback.sh", str(backup_path)],
+                [
+                    "bash",
+                    "infra/scripts/rollback.sh",
+                    str(backup_path),
+                    str(redis_backup_path),
+                ],
                 cwd=repo_root,
                 env=environment,
                 check=True,
@@ -138,17 +173,34 @@ class DeploymentScriptTests(unittest.TestCase):
                 "docker compose -f infra/docker-compose.yml pull api worker"
             )
             stop_index = commands.index(
-                "docker compose -f infra/docker-compose.yml stop api worker"
+                "docker compose -f infra/docker-compose.yml stop api worker redis"
+            )
+            postgres_wait_index = commands.index(
+                "docker compose -f infra/docker-compose.yml up -d --wait postgres"
+            )
+            redis_restore_index = next(
+                index
+                for index, command in enumerate(commands)
+                if (
+                    "docker compose -f infra/docker-compose.yml "
+                    "run --rm --no-deps --entrypoint sh"
+                ) in command
+            )
+            redis_wait_index = commands.index(
+                "docker compose -f infra/docker-compose.yml up -d --wait redis"
             )
             restore_index = commands.index(
                 "docker compose -f infra/docker-compose.yml exec -T postgres "
                 "psql -U stakes -d postgres"
             )
             start_index = commands.index(
-                "docker compose -f infra/docker-compose.yml up -d api worker"
+                "docker compose -f infra/docker-compose.yml up -d --wait api worker"
             )
             self.assertLess(pull_index, stop_index)
-            self.assertLess(stop_index, restore_index)
+            self.assertLess(stop_index, postgres_wait_index)
+            self.assertLess(postgres_wait_index, redis_restore_index)
+            self.assertLess(redis_restore_index, redis_wait_index)
+            self.assertLess(redis_wait_index, restore_index)
             self.assertLess(restore_index, start_index)
             self.assertFalse(any("alembic" in command for command in commands))
 
