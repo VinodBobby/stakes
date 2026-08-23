@@ -295,64 +295,110 @@ class RedisRdbIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
         if shutil.which("docker") is None:
             self.skipTest("docker is required for Redis integration tests")
-        self.container_id: str | None = None
+        self.repo_root = Path(__file__).resolve().parents[3]
+        self.temp_dir = tempfile.TemporaryDirectory(dir="/private/tmp")
+        self.temp_root = Path(self.temp_dir.name)
+        self.compose_file = self.temp_root / "compose.yml"
+        self.compose_file.write_text(
+            "services:\n"
+            "  redis:\n"
+            "    image: redis:7-alpine\n"
+            '    command: ["redis-server", "--appendonly", "yes"]\n'
+            "    ports:\n"
+            '      - "127.0.0.1::6379"\n'
+            "    volumes:\n"
+            "      - redis-data:/data\n"
+            "volumes:\n"
+            "  redis-data:\n"
+        )
+        self.compose_environment = os.environ.copy()
+        self.compose_environment["COMPOSE_PROJECT_NAME"] = (
+            f"stakes-redis-test-{os.getpid()}"
+        )
         self.redis_client: redis.Redis[str] | None = None
-        self._start_redis()
+        self._compose("up", "-d", "--wait", "redis")
+        self._connect_redis()
+        self._wait_for_redis()
 
     def tearDown(self) -> None:
         if self.redis_client is not None:
             self.redis_client.close()
-        if self.container_id is not None:
-            subprocess.run(
-                ["docker", "rm", "--force", self.container_id],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+        self._compose("down", "--volumes", check=False)
+        self.temp_dir.cleanup()
 
-    def _start_redis(self, data_dir: Path | None = None) -> None:
-        command = [
-            "docker",
-            "run",
-            "--detach",
-            "--publish",
-            "127.0.0.1::6379",
-        ]
-        if data_dir is not None:
-            command.extend(["--volume", f"{data_dir}:/data"])
-        command.extend(["redis:7-alpine"])
-        if data_dir is not None:
-            command.extend(
-                [
-                    "redis-server",
-                    "--appendonly",
-                    "no",
-                    "--dir",
-                    "/data",
-                    "--dbfilename",
-                    "dump.rdb",
-                ]
-            )
-        self.container_id = subprocess.check_output(command, text=True).strip()
-        port = subprocess.check_output(
-            ["docker", "port", self.container_id, "6379/tcp"],
+    def _compose(
+        self,
+        *args: str,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        result = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-f",
+                str(self.compose_file),
+                *args,
+            ],
+            cwd=self.repo_root,
+            env=self.compose_environment,
+            check=False,
+            capture_output=True,
             text=True,
-        ).strip()
-        self.redis_client = redis.Redis(
-            host="127.0.0.1",
-            port=int(port.rsplit(":", 1)[1]),
-            decode_responses=True,
         )
+        if check and result.returncode:
+            diagnostics = subprocess.run(
+                [
+                    "docker",
+                    "compose",
+                    "-f",
+                    str(self.compose_file),
+                    "logs",
+                    "redis",
+                ],
+                cwd=self.repo_root,
+                env=self.compose_environment,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            raise RuntimeError(
+                (result.stderr.strip() or result.stdout.strip())
+                + "\n"
+                + diagnostics.stdout
+                + diagnostics.stderr
+            )
+        return result
+
+    def _wait_for_redis(self) -> None:
+        assert self.redis_client is not None
         for _ in range(60):
             try:
                 if self.redis_client.ping():
                     return
             except redis.exceptions.ConnectionError:
                 time.sleep(0.1)
-        self.fail("Redis 7 container did not become ready")
+        diagnostics = self._compose("logs", "redis", check=False)
+        self.fail(
+            "Redis 7 container did not become ready: "
+            f"{diagnostics.stdout} {diagnostics.stderr}"
+        )
+
+    def _connect_redis(self) -> None:
+        if self.redis_client is not None:
+            self.redis_client.close()
+        port = self._compose("port", "redis", "6379").stdout.strip()
+        self.redis_client = redis.Redis(
+            host="127.0.0.1",
+            port=int(port.rsplit(":", 1)[1]),
+            decode_responses=True,
+        )
 
     def test_rdb_round_trip_preserves_stream_pel_and_legacy_lists(self) -> None:
         assert self.redis_client is not None
+        self.assertEqual(
+            self.redis_client.config_get("appendonly")["appendonly"],
+            "yes",
+        )
         self.redis_client.flushall()
         stream_entry_id = self.redis_client.xadd(
             self.stream_name,
@@ -375,51 +421,60 @@ class RedisRdbIntegrationTests(unittest.TestCase):
             "processing-job",
         )
 
-        with tempfile.TemporaryDirectory() as temp_dir:
-            temp_root = Path(temp_dir)
-            backup_path = temp_root / "stakes_20260823T141200Z.rdb"
-            with backup_path.open("wb") as backup_file:
-                subprocess.run(
-                    [
-                        "docker",
-                        "exec",
-                        self.container_id,
-                        "redis-cli",
-                        "--rdb",
-                        "-",
-                    ],
-                    check=True,
-                    stdout=backup_file,
-                    stderr=subprocess.PIPE,
-                )
+        backup_dir = self.temp_root / "backups"
+        backup_environment = self.compose_environment.copy()
+        backup_environment.update(
+            {
+                "DOCKER_COMPOSE_FILE": str(self.compose_file),
+                "REDIS_BACKUP_DIR": str(backup_dir),
+                "BACKUP_TIMESTAMP": "20260823T141200Z",
+            }
+        )
+        backup_result = subprocess.run(
+            ["bash", "infra/scripts/backup-redis.sh"],
+            cwd=self.repo_root,
+            env=backup_environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        backup_path = Path(backup_result.stdout.strip())
+        self.assertTrue(backup_path.is_file())
 
-            subprocess.run(
-                ["docker", "rm", "--force", self.container_id],
-                check=True,
-                stdout=subprocess.DEVNULL,
-            )
-            self.container_id = None
-            shutil.copy2(backup_path, temp_root / "dump.rdb")
-            self._start_redis(temp_root)
-            assert self.redis_client is not None
+        self.redis_client.flushall()
+        self._compose("stop", "redis")
+        restore_environment = self.compose_environment.copy()
+        restore_environment["DOCKER_COMPOSE_FILE"] = str(self.compose_file)
+        subprocess.run(
+            ["bash", "infra/scripts/restore-redis.sh", str(backup_path)],
+            cwd=self.repo_root,
+            env=restore_environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self._compose("up", "-d", "--wait", "redis")
+        self._connect_redis()
+        self._wait_for_redis()
+        assert self.redis_client is not None
 
-            self.assertEqual(
-                self.redis_client.xrange(self.stream_name),
-                [(stream_entry_id, {"payload": "paper-job"})],
-            )
-            pending = self.redis_client.xpending(
-                self.stream_name,
-                self.consumer_group,
-            )
-            self.assertEqual(pending["pending"], 1)
-            self.assertEqual(
-                self.redis_client.lrange("stakes:backtest", 0, -1),
-                ["legacy-job"],
-            )
-            self.assertEqual(
-                self.redis_client.lrange("stakes:backtest:processing", 0, -1),
-                ["processing-job"],
-            )
+        self.assertEqual(
+            self.redis_client.xrange(self.stream_name),
+            [(stream_entry_id, {"payload": "paper-job"})],
+        )
+        pending = self.redis_client.xpending(
+            self.stream_name,
+            self.consumer_group,
+        )
+        self.assertEqual(pending["pending"], 1)
+        self.assertEqual(
+            self.redis_client.lrange("stakes:backtest", 0, -1),
+            ["legacy-job"],
+        )
+        self.assertEqual(
+            self.redis_client.lrange("stakes:backtest:processing", 0, -1),
+            ["processing-job"],
+        )
 
 
 if __name__ == "__main__":

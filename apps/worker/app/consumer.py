@@ -182,6 +182,9 @@ class _LockLease:
 
 
 class RedisQueueConsumer:
+    _TAKEOVER_LOCK_SCRIPT = (
+        "redis.call('set', KEYS[1], ARGV[1], 'EX', ARGV[2]) return 1"
+    )
     _MIGRATE_LEGACY_SCRIPT = (
         "local staged = redis.call('LINDEX', KEYS[2], 0) "
         "if not staged then "
@@ -202,7 +205,7 @@ class RedisQueueConsumer:
         poll_timeout_seconds: float,
         worker_id: str = "stakes-worker",
         max_attempts: int = 3,
-        lock_ttl_seconds: int = 900,
+        lock_ttl_seconds: int = 240,
         visibility_timeout_seconds: float = 300,
         consumer_group: str = "stakes-workers",
         legacy_queues: Sequence[str] = (),
@@ -251,7 +254,7 @@ class RedisQueueConsumer:
         if item is None:
             return False
 
-        queue_name, message_id, raw_payload = item
+        queue_name, message_id, raw_payload, reclaimed = item
         envelope: WorkerJobEnvelope | None = None
         lock_key: str | None = None
         lock_acquired = False
@@ -265,7 +268,11 @@ class RedisQueueConsumer:
             envelope = parse_worker_job(raw_payload)
             attempt = envelope.attempts + 1
             lock_key = self._lock_key(envelope)
-            if not self._acquire_lock(lock_key, worker_attempt_id):
+            if not self._acquire_lock(
+                lock_key,
+                worker_attempt_id,
+                takeover=reclaimed,
+            ):
                 self.logger.info(
                     "worker job skipped lock_held job_id=%s job_name=%s "
                     "queue=%s trace_id=%s request_key=%s",
@@ -405,7 +412,11 @@ class RedisQueueConsumer:
                 if failure_envelope is not None:
                     if not lock_acquired:
                         lock_key = self._lock_key(failure_envelope)
-                        if not self._acquire_lock(lock_key, worker_attempt_id):
+                        if not self._acquire_lock(
+                            lock_key,
+                            worker_attempt_id,
+                            takeover=reclaimed,
+                        ):
                             return True
                         lock_acquired = True
                         lock_lease = _LockLease(
@@ -423,7 +434,11 @@ class RedisQueueConsumer:
                         return True
                 else:
                     lock_key = self._raw_payload_lock_key(queue_name, raw_payload)
-                    if not self._acquire_lock(lock_key, worker_attempt_id):
+                    if not self._acquire_lock(
+                        lock_key,
+                        worker_attempt_id,
+                        takeover=reclaimed,
+                    ):
                         return True
                     lock_acquired = True
                     lock_lease = _LockLease(
@@ -686,7 +701,9 @@ class RedisQueueConsumer:
                     raise
         self._consumer_groups_ready = True
 
-    def _claim_expired(self) -> tuple[str, str | None, bytes | str] | None:
+    def _claim_expired(
+        self,
+    ) -> tuple[str, str | None, bytes | str, bool] | None:
         min_idle_time = max(1, int(self.visibility_timeout_seconds * 1000))
         for queue_name in self.queues:
             _next_id, messages, _deleted_ids = self.client.xautoclaim(
@@ -703,10 +720,11 @@ class RedisQueueConsumer:
                     _decode(queue_name),
                     _decode(message_id),
                     _stream_payload(fields),
+                    True,
                 )
         return None
 
-    def _read_new(self) -> tuple[str, str | None, bytes | str] | None:
+    def _read_new(self) -> tuple[str, str | None, bytes | str, bool] | None:
         response = self.client.xreadgroup(
             self.consumer_group,
             self.worker_id,
@@ -724,9 +742,10 @@ class RedisQueueConsumer:
             _decode(queue_name),
             _decode(message_id),
             _stream_payload(fields),
+            False,
         )
 
-    def _read_legacy(self) -> tuple[str, str | None, bytes | str] | None:
+    def _read_legacy(self) -> tuple[str, str | None, bytes | str, bool] | None:
         for queue_name in self.legacy_queues:
             migrated = self.client.eval(
                 self._MIGRATE_LEGACY_SCRIPT,
@@ -760,7 +779,23 @@ class RedisQueueConsumer:
         ).hexdigest()
         return f"stakes:lock:malformed:{digest}"
 
-    def _acquire_lock(self, lock_key: str, owner_token: str) -> bool:
+    def _acquire_lock(
+        self,
+        lock_key: str,
+        owner_token: str,
+        *,
+        takeover: bool = False,
+    ) -> bool:
+        if takeover:
+            return bool(
+                self.client.eval(
+                    self._TAKEOVER_LOCK_SCRIPT,
+                    1,
+                    lock_key,
+                    owner_token,
+                    str(self.lock_ttl_seconds),
+                )
+            )
         return bool(
             self.client.set(
                 lock_key,

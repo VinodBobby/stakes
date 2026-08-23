@@ -12,10 +12,12 @@ letter publication has been accepted.
 
 Delivery is at least once. A worker crash before acknowledgement leaves the
 message pending. After `WORKER_VISIBILITY_TIMEOUT_SECONDS`, another worker can
-claim it with `XAUTOCLAIM` and run the idempotent job again. Redis lock leases
-are renewed and fenced with a per-delivery token; `WORKER_LOCK_TTL_SECONDS`
-must exceed the visibility timeout. Redis locks and the account-scoped request
-key reduce concurrent duplicate execution. Handlers must remain idempotent.
+claim it with `XAUTOCLAIM` and run the idempotent job again. A reclaimed message
+may atomically take over its stale Redis lock. Redis lock leases are renewed
+and fenced with a per-delivery token, and `WORKER_LOCK_TTL_SECONDS` must not
+exceed the visibility timeout so a crashed worker cannot hold the lock past
+the recovery window. Redis locks and the account-scoped request key reduce
+concurrent duplicate execution. Handlers must remain idempotent.
 The envelope includes a supported schema version, account context,
 idempotency key, explicit attempt count, and correlation ID. Unsupported schema
 versions fail closed.

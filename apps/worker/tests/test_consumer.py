@@ -944,6 +944,43 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual([job.job_id for job in handled], ["job-backtest"])
         self.assertEqual(client.pending, {})
 
+    def test_reclaimed_delivery_takes_over_stale_account_lock(self) -> None:
+        payload = _job_payload("backtest", request_key="stale-lock-request")
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps(payload))],
+        )
+        first = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={
+                "backtest": lambda _envelope: (_ for _ in ()).throw(
+                    KeyboardInterrupt()
+                )
+            },
+            poll_timeout_seconds=1,
+            visibility_timeout_seconds=1,
+            logger=test_logger(),
+        )
+        with self.assertRaises(KeyboardInterrupt):
+            first.poll_once()
+        lock_key = "stakes:lock:platform-account-id:stale-lock-request"
+        client.locks[lock_key] = "terminated-worker"
+        client.expire_pending()
+
+        handled: list[WorkerJobEnvelope] = []
+        second = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": handled.append},
+            poll_timeout_seconds=1,
+            visibility_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(second.poll_once())
+        self.assertEqual([job.job_id for job in handled], ["job-backtest"])
+        self.assertEqual(client.pending, {})
+
     def test_crash_before_job_start_is_reclaimed(self) -> None:
         class CrashBeforeStartStore:
             def start(self, _envelope: WorkerJobEnvelope, _worker_id: str) -> bool:
@@ -1878,6 +1915,10 @@ class FakeRedisClient:
         return self.locks.get(name)
 
     def eval(self, script: str, _numkeys: int, *keys_and_args: str) -> int:
+        if "'EX'" in script and "redis.call('set'" in script:
+            key, token = keys_and_args[:2]
+            self.locks[key] = token
+            return 1
         if "LMOVE" in script:
             legacy_queue, staging_queue, stream_queue = keys_and_args[:3]
             staged = self.legacy_staging.setdefault(staging_queue, [])
