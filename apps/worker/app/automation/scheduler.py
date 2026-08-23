@@ -13,7 +13,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from app.jobs import parse_worker_job, stream_queue_name
+from app.jobs import WorkerJobEnvelope, parse_worker_job, stream_queue_name
 
 
 @dataclass(frozen=True)
@@ -902,8 +902,12 @@ def _deployment_from_row(row: dict[str, object]) -> AutomationDeploymentRecord:
 
 def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
     event_payload = dict(row["payload"] or {})
-    stored_job_payload = event_payload.get("job_payload")
-    if isinstance(stored_job_payload, dict):
+    if "job_payload" in event_payload:
+        stored_job_payload = event_payload["job_payload"]
+        if not isinstance(stored_job_payload, dict):
+            raise ValueError(
+                "Stored automation outbox job_payload must be an object"
+            )
         parsed_job = parse_worker_job(
             json.dumps(stored_job_payload, sort_keys=True)
         )
@@ -915,6 +919,11 @@ def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
             raise ValueError(
                 "Stored automation outbox job must be paper_execution"
             )
+        _validate_stored_job_identity(
+            event_payload,
+            row,
+            parsed_job,
+        )
         job_payload = stored_job_payload
     else:
         trace_id = str(event_payload.get("trace_id") or row["id"])
@@ -965,6 +974,70 @@ def _tick_from_event_row(row: dict[str, object]) -> AutomationTick:
         ),
         automation_deployment_id=str(row["automation_deployment_id"]),
     )
+
+
+def _validate_stored_job_identity(
+    event_payload: dict[str, object],
+    row: dict[str, object],
+    parsed_job: WorkerJobEnvelope,
+) -> None:
+    """Ensure a nested outbox job still describes its enclosing event."""
+
+    if stream_queue_name(parsed_job.queue_name) != stream_queue_name(
+        str(event_payload["queue_name"])
+    ):
+        raise ValueError(
+            "Stored automation job queue does not match its outbox row"
+        )
+    if parsed_job.job_id != str(event_payload["job_id"]):
+        raise ValueError(
+            "Stored automation job ID does not match its outbox row"
+        )
+    if parsed_job.request_key != event_payload["request_key"]:
+        raise ValueError(
+            "Stored automation request key does not match its outbox row"
+        )
+    if parsed_job.trace_id != str(event_payload["trace_id"]):
+        raise ValueError(
+            "Stored automation trace does not match its outbox row"
+        )
+    if parsed_job.effective_correlation_id != str(
+        event_payload["correlation_id"]
+    ):
+        raise ValueError(
+            "Stored automation correlation does not match its outbox row"
+        )
+    if parsed_job.payload.get("automation_deployment_id") != str(
+        row["automation_deployment_id"]
+    ):
+        raise ValueError(
+            "Stored automation deployment does not match its outbox row"
+        )
+
+    event_metadata = {
+        "job_payload",
+        "job_id",
+        "queue_name",
+        "request_key",
+        "enqueued_at",
+        "published",
+        "published_at",
+        "publication_claim",
+        "publication_claimed_at",
+        "quarantined",
+        "quarantine_reason",
+        "trace_id",
+        "correlation_id",
+    }
+    expected_payload = {
+        key: value
+        for key, value in event_payload.items()
+        if key not in event_metadata
+    }
+    if parsed_job.payload != expected_payload:
+        raise ValueError(
+            "Stored automation job payload does not match its outbox row"
+        )
 
 
 def _safe_stream_trim_boundary(

@@ -452,6 +452,40 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(handled, [])
         self.assertEqual(store.records["request-key"].platform_account_id, "")
 
+    def test_same_request_key_is_independent_per_account(self) -> None:
+        store = MemoryWorkerJobStore()
+        first = WorkerJobEnvelope(
+            job_id="job-first",
+            job_name="backtest",
+            queue_name="stakes:backtest",
+            platform_account_id="platform-account-one",
+            requested_by_user_id="user-one",
+            trace_id="trace-one",
+            request_key="shared-request-key",
+            payload={},
+        )
+        second = WorkerJobEnvelope(
+            job_id="job-second",
+            job_name="backtest",
+            queue_name="stakes:backtest",
+            platform_account_id="platform-account-two",
+            requested_by_user_id="user-two",
+            trace_id="trace-two",
+            request_key="shared-request-key",
+            payload={},
+        )
+
+        self.assertEqual(store.start(first, "worker-one"), 1)
+        self.assertEqual(store.start(second, "worker-two"), 1)
+        self.assertEqual(
+            store.records[("platform-account-one", "shared-request-key")].job_id,
+            "job-first",
+        )
+        self.assertEqual(
+            store.records[("platform-account-two", "shared-request-key")].job_id,
+            "job-second",
+        )
+
     def test_cycle_only_terminal_failure_is_dead_lettered(self) -> None:
         payload = _job_payload(
             "backtest",

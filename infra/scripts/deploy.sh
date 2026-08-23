@@ -61,9 +61,13 @@ if ! command -v doppler >/dev/null 2>&1; then
 fi
 
 compose pull ${DEPLOY_SERVICES}
+if [[ "${deploy_worker}" == "true" && "${deploy_api}" != "true" ]]; then
+  # Worker releases can depend on new application schema constraints.
+  compose pull api
+fi
 compose up -d postgres redis
 run_with_env bash ./infra/scripts/backup-postgres.sh
-if [[ "${deploy_api}" == "true" ]]; then
+if [[ "${deploy_api}" == "true" || "${deploy_worker}" == "true" ]]; then
   compose run --rm --no-deps api alembic upgrade head
 fi
 compose up -d ${DEPLOY_SERVICES}

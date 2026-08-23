@@ -48,12 +48,43 @@ class WorkerJobStore(Protocol):
     ) -> None: ...
 
 
+class _AccountScopedRecords(dict[tuple[str, str], WorkerJobRecord]):
+    """Keep the test store's records isolated by account and request key."""
+
+    def __getitem__(
+        self,
+        key: tuple[str, str] | str,
+    ) -> WorkerJobRecord:
+        if isinstance(key, tuple):
+            return super().__getitem__(key)
+        matches = [
+            record
+            for (_, request_key), record in self.items()
+            if request_key == key
+        ]
+        if len(matches) != 1:
+            raise KeyError(key)
+        return matches[0]
+
+    def __setitem__(
+        self,
+        key: tuple[str, str] | str,
+        value: WorkerJobRecord,
+    ) -> None:
+        if isinstance(key, str):
+            key = (value.platform_account_id, key)
+        super().__setitem__(key, value)
+
+
 class MemoryWorkerJobStore:
     def __init__(self) -> None:
-        self.records: dict[str, WorkerJobRecord] = {}
+        self.records = _AccountScopedRecords()
 
     def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> int | None:
-        existing = self.records.get(envelope.idempotency_key)
+        record_key = _record_key(envelope)
+        existing = self.records.get(record_key)
+        if existing is None and self.records.get(("", envelope.idempotency_key)):
+            return None
         if (
             existing is not None
             and not _same_platform_account(existing.platform_account_id, envelope)
@@ -67,7 +98,7 @@ class MemoryWorkerJobStore:
             return None
 
         attempts = existing.attempts + 1 if existing is not None else 1
-        self.records[envelope.idempotency_key] = WorkerJobRecord(
+        self.records[record_key] = WorkerJobRecord(
             request_key=envelope.idempotency_key,
             status="running",
             attempts=attempts,
@@ -81,7 +112,7 @@ class MemoryWorkerJobStore:
         self,
         envelope: WorkerJobEnvelope,
     ) -> tuple[str, dict[str, Any] | None] | None:
-        record = self.records.get(envelope.idempotency_key)
+        record = self.records.get(_record_key(envelope))
         if record is None or not _same_platform_account(
             record.platform_account_id,
             envelope,
@@ -98,7 +129,7 @@ class MemoryWorkerJobStore:
         worker_id: str,
         result: dict[str, Any] | None = None,
     ) -> None:
-        record = self.records[envelope.idempotency_key]
+        record = self.records[_record_key(envelope)]
         if (
             not _same_platform_account(record.platform_account_id, envelope)
             or record.status in {"succeeded", "failed", "canceled"}
@@ -118,7 +149,7 @@ class MemoryWorkerJobStore:
         attempts: int,
         final: bool,
     ) -> None:
-        record = self.records[envelope.idempotency_key]
+        record = self.records[_record_key(envelope)]
         if (
             not _same_platform_account(record.platform_account_id, envelope)
             or record.status in {"succeeded", "failed", "canceled"}
@@ -300,6 +331,10 @@ class PostgresWorkerJobStore:
 
 def _timestamp() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _record_key(envelope: WorkerJobEnvelope) -> tuple[str, str]:
+    return envelope.platform_account_id, envelope.idempotency_key
 
 
 def _same_platform_account(

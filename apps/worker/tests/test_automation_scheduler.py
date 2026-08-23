@@ -276,6 +276,39 @@ class AutomationSchedulerTests(unittest.TestCase):
                         },
                     },
                 },
+                {
+                    "id": "bad-list-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {**tick.event_payload, "job_payload": []},
+                },
+                {
+                    "id": "bad-string-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {**tick.event_payload, "job_payload": "bad"},
+                },
+                {
+                    "id": "mismatched-nested-event",
+                    "platform_account_id": tick.platform_account_id,
+                    "supabase_user_id": tick.supabase_user_id,
+                    "supabase_profile_id": tick.supabase_profile_id,
+                    "automation_deployment_id": tick.automation_deployment_id,
+                    "payload": {
+                        **tick.event_payload,
+                        "job_payload": {
+                            **tick.job_payload,
+                            "payload": {
+                                **tick.job_payload["payload"],
+                                "automation_cycle_id": "cycle-other",
+                            },
+                        },
+                    },
+                },
             ]
         )
         repository = FakePostgresRepository(connection)
@@ -283,9 +316,9 @@ class AutomationSchedulerTests(unittest.TestCase):
         ticks = repository.list_unpublished_ticks()
 
         self.assertEqual([item.event_id for item in ticks], [tick.event_id])
-        self.assertEqual(len(connection.cursor_instance.executed), 3)
-        self.assertIn("quarantined", connection.cursor_instance.executed[1][0])
-        self.assertIn("quarantined", connection.cursor_instance.executed[2][0])
+        self.assertEqual(len(connection.cursor_instance.executed), 6)
+        for query, _params in connection.cursor_instance.executed[1:]:
+            self.assertIn("quarantined", query)
 
 
 class FakeRedisPushClient:
