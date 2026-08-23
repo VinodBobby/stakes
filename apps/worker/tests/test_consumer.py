@@ -1669,7 +1669,16 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(store.records["request-key"].attempts, 1)
         self.assertEqual(len(client.dead_letters), 1)
         dead_letter = json.loads(client.dead_letters[0][1])
-        self.assertEqual(dead_letter["error_type"], "KillSwitchActiveError")
+        self.assertEqual(dead_letter["error_type"], "StrategyExecutionBlockedError")
+        self.assertEqual(dead_letter["error_code"], "StrategyExecutionBlockedError")
+        self.assertEqual(
+            dead_letter["execution_policy"]["reason_code"],
+            "KILL_SWITCH_ACTIVE",
+        )
+        self.assertEqual(
+            dead_letter["execution_policy"]["evaluated_inputs"]["kill_switch"],
+            "armed",
+        )
 
     def test_queued_paper_tick_is_revalidated_after_policy_revocation(self) -> None:
         handled: list[str] = []
@@ -1792,6 +1801,9 @@ def _job_payload(
 
 
 class ArmedKillSwitchGuard:
+    def read_state(self, _platform_account_id: str) -> str:
+        return "armed"
+
     def ensure_not_armed(self, platform_account_id: str) -> None:
         raise KillSwitchActiveError(platform_account_id)
 

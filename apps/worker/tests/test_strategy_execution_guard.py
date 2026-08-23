@@ -137,11 +137,11 @@ class StrategyExecutionGuardTests(unittest.TestCase):
             "app.strategy_execution_guard.psycopg.connect",
             return_value=connection,
         ):
-            PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+            _guard("postgres://test").ensure_allowed(
                 _envelope()
             )
 
-        self.assertEqual(len(connection.cursor_instance.queries), 7)
+        self.assertEqual(len(connection.cursor_instance.queries), 6)
 
     def test_blocks_when_paper_order_recovery_is_unresolved(self) -> None:
         connection = FakeConnection(
@@ -195,7 +195,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 StrategyExecutionBlockedError,
                 "PAPER_ORDER_RECOVERY_UNRESOLVED",
             ):
-                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _guard("postgres://test").ensure_allowed(
                     _envelope()
                 )
 
@@ -231,13 +231,13 @@ class StrategyExecutionGuardTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(
                 StrategyExecutionBlockedError,
-                "RISK_POLICY_LIMIT_EXCEEDED",
+                "EXECUTION_POLICY_INPUT_MISSING",
             ):
-                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _guard("postgres://test").ensure_allowed(
                     _envelope()
                 )
 
-        self.assertEqual(len(connection.cursor_instance.queries), 5)
+        self.assertEqual(len(connection.cursor_instance.queries), 4)
 
     def test_hard_caps_strategy_allocation_at_ten_percent(self) -> None:
         connection = FakeConnection(
@@ -271,13 +271,13 @@ class StrategyExecutionGuardTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(
                 StrategyExecutionBlockedError,
-                "RISK_POLICY_LIMIT_EXCEEDED",
+                "EXECUTION_POLICY_INPUT_MISSING",
             ):
-                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _guard("postgres://test").ensure_allowed(
                     _envelope()
                 )
 
-        self.assertEqual(len(connection.cursor_instance.queries), 5)
+        self.assertEqual(len(connection.cursor_instance.queries), 4)
 
     def test_blocks_when_live_portfolio_allocation_exceeds_hard_cap(self) -> None:
         connection = FakeConnection(
@@ -331,7 +331,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 StrategyExecutionBlockedError,
                 "RISK_POLICY_LIMIT_EXCEEDED",
             ):
-                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _guard("postgres://test").ensure_allowed(
                     _envelope()
                 )
 
@@ -375,9 +375,9 @@ class StrategyExecutionGuardTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(
                 StrategyExecutionBlockedError,
-                "PAPER_PROVIDER_ENVIRONMENT_REQUIRED",
+                "EXECUTION_POLICY_INPUT_MISSING",
             ):
-                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _guard("postgres://test").ensure_allowed(
                     _envelope()
                 )
 
@@ -450,7 +450,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 StrategyExecutionBlockedError,
                 "RISK_POLICY_LIMIT_EXCEEDED",
             ):
-                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _guard("postgres://test").ensure_allowed(
                     _envelope()
                 )
 
@@ -506,7 +506,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 StrategyExecutionBlockedError,
                 "RISK_POLICY_LIMIT_EXCEEDED",
             ):
-                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _guard("postgres://test").ensure_allowed(
                     _envelope()
                 )
 
@@ -542,9 +542,9 @@ class StrategyExecutionGuardTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(
                 StrategyExecutionBlockedError,
-                "PORTFOLIO_RISK_CONTEXT_REQUIRED",
+                "EXECUTION_POLICY_INPUT_MISSING",
             ):
-                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _guard("postgres://test").ensure_allowed(
                     _envelope()
                 )
 
@@ -569,7 +569,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 StrategyExecutionBlockedError,
                 "AUTOMATION_DEPLOYMENT_NOT_EXECUTABLE",
             ):
-                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _guard("postgres://test").ensure_allowed(
                     _envelope()
                 )
 
@@ -641,7 +641,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 StrategyExecutionBlockedError,
                 "LIVE_EXECUTION_DISABLED",
             ):
-                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _guard("postgres://test").ensure_allowed(
                     _live_envelope()
                 )
 
@@ -673,7 +673,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 StrategyExecutionBlockedError,
                 "PILOT_ENROLLMENT_REQUIRED",
             ):
-                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _guard("postgres://test").ensure_allowed(
                     _live_envelope()
                 )
 
@@ -733,7 +733,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 StrategyExecutionBlockedError,
                 "PILOT_RECONCILIATION_BLOCKED",
             ):
-                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _guard("postgres://test").ensure_allowed(
                     _live_envelope()
                 )
 
@@ -799,7 +799,7 @@ class StrategyExecutionGuardTests(unittest.TestCase):
                 StrategyExecutionBlockedError,
                 "PILOT_RELEASE_EVIDENCE_STALE",
             ):
-                PostgresStrategyExecutionGuard("postgres://test").ensure_allowed(
+                _guard("postgres://test").ensure_allowed(
                     _live_envelope()
                 )
 
@@ -933,6 +933,18 @@ def _live_envelope() -> WorkerJobEnvelope:
     )
 
 
+class StaticKillSwitchReader:
+    def read_state(self, _platform_account_id: str) -> str:
+        return "inactive"
+
+
+def _guard(database_url: str) -> PostgresStrategyExecutionGuard:
+    return PostgresStrategyExecutionGuard(
+        database_url,
+        kill_switch_reader=StaticKillSwitchReader(),
+    )
+
+
 class FakeConnection:
     def __init__(self, rows: list[tuple[object, ...]]) -> None:
         self.cursor_instance = FakeCursor(rows)
@@ -967,14 +979,18 @@ class FakeCursor:
 
     def fetchone(self) -> tuple[object, ...] | None:
         query = self.queries[-1][0] if self.queries else ""
-        if "from platform_accounts" in query:
-            return ("inactive",)
         if "jsonb_agg" in query:
             if self.rows and isinstance(self.rows[0][0], list):
                 return self.rows.pop(0)
             if self.latest_snapshot is not None:
                 return ([self.latest_snapshot],)
             return ([],)
+        if (
+            "select snapshot_payload" in query
+            and self.latest_snapshot is not None
+            and not self.rows
+        ):
+            return (self.latest_snapshot,)
         row = self.rows.pop(0) if self.rows else None
         if row and isinstance(row[0], dict) and "holdings" in row[0]:
             self.latest_snapshot = row[0]

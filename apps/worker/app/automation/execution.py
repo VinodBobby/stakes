@@ -16,7 +16,12 @@ from stakes_execution_policy import (
 )
 
 from app.jobs import WorkerJobEnvelope
-from app.kill_switch import KillSwitchActiveError, KillSwitchUnavailableError
+from app.kill_switch import (
+    KillSwitchActiveError,
+    KillSwitchStateReader,
+    KillSwitchUnavailableError,
+    evaluate_kill_switch_policy,
+)
 from app.strategy_execution_guard import (
     StrategyExecutionBlockedError,
     _ensure_current_risk_limits,
@@ -30,8 +35,14 @@ class PaperExecutionEngine(Protocol):
 class PostgresPaperExecutionEngine:
     """Evaluate and submit only deterministic paper-simulator orders."""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self,
+        database_url: str,
+        *,
+        kill_switch_reader: KillSwitchStateReader | None = None,
+    ) -> None:
         self.database_url = database_url
+        self.kill_switch_reader = kill_switch_reader
 
     def execute(self, envelope: WorkerJobEnvelope) -> dict[str, Any]:
         payload = envelope.payload
@@ -62,6 +73,7 @@ class PostgresPaperExecutionEngine:
                         deployment_id,
                         strategy_version_id,
                         policy_version,
+                        kill_switch_reader=self.kill_switch_reader,
                     )
                 )
                 if not policy_decision.allowed:
@@ -418,6 +430,8 @@ def _load_cycle_context(
     deployment_id: str,
     strategy_version_id: str,
     policy_version: int,
+    *,
+    kill_switch_reader: KillSwitchStateReader | None,
 ) -> tuple[
     str,
     str,
@@ -428,7 +442,14 @@ def _load_cycle_context(
     ExecutionPolicyDecision,
 ]:
     strategy_id = _strategy_id_from_version_id(strategy_version_id)
-    kill_switch = _read_kill_switch_state(cursor, envelope.platform_account_id)
+    kill_switch_error: str | None = None
+    try:
+        if kill_switch_reader is None:
+            raise KillSwitchUnavailableError("WORKER_KILL_SWITCH_READER_REQUIRED")
+        kill_switch = kill_switch_reader.read_state(envelope.platform_account_id)
+    except KillSwitchUnavailableError as error:
+        kill_switch = "unknown"
+        kill_switch_error = str(error)
     cursor.execute(
         "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
         (
@@ -575,6 +596,11 @@ def _load_cycle_context(
             audit_context={
                 "automation_deployment_id": deployment_id,
                 "strategy_version_id": strategy_version_id,
+                **(
+                    {"kill_switch_error": kill_switch_error}
+                    if kill_switch_error is not None
+                    else {}
+                ),
             },
         )
     )
@@ -598,34 +624,22 @@ def _capabilities(value: object) -> tuple[str, ...] | None:
     return tuple(value)
 
 
-def _read_kill_switch_state(cursor: Any, platform_account_id: str) -> str | None:
-    cursor.execute(
-        "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
-        (platform_account_id,),
+def _ensure_kill_switch_inactive(
+    kill_switch: str | None,
+    platform_account_id: str,
+) -> None:
+    decision = evaluate_kill_switch_policy(kill_switch, platform_account_id)
+    if decision.allowed:
+        return
+    if kill_switch == "armed":
+        raise KillSwitchActiveError(
+            platform_account_id,
+            policy_decision=decision,
+        )
+    raise KillSwitchUnavailableError(
+        "KILL_SWITCH_UNAVAILABLE",
+        policy_decision=decision,
     )
-    cursor.execute(
-        """
-        select kill_switch
-        from platform_accounts
-        where id = %s
-        for update
-        """,
-        (platform_account_id,),
-    )
-    account_row = cursor.fetchone()
-    return (
-        account_row[0]
-        if account_row is not None and isinstance(account_row[0], str)
-        else None
-    )
-
-
-def _ensure_kill_switch_inactive(cursor: Any, platform_account_id: str) -> None:
-    kill_switch = _read_kill_switch_state(cursor, platform_account_id)
-    if kill_switch != "inactive":
-        if kill_switch == "armed":
-            raise KillSwitchActiveError(platform_account_id)
-        raise KillSwitchUnavailableError("KILL_SWITCH_UNAVAILABLE")
 
 
 def _upsert_paper_order(

@@ -29,7 +29,6 @@ from app.identity import (
     list_connected_accounts,
     set_platform_account_kill_switch,
 )
-from app.kill_switch import require_kill_switch_inactive
 from app.operations import get_risk_policy
 from app.paper_orders import (
     PaperOrderRecoveryRepository,
@@ -77,6 +76,56 @@ def _unique(values: list[str]) -> list[str]:
 def _manual_client_order_id(platform_account_id: str, idempotency_key: str) -> str:
     digest = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()[:16]
     return f"manual-{platform_account_id[:8]}-{digest}"
+
+
+def _enforce_manual_kill_switch(
+    platform_account_id: str,
+    *,
+    idempotency_key: str,
+) -> None:
+    decision = evaluate_execution_policy(
+        ExecutionPolicyContext(
+            action="manual_order",
+            platform_account_id=platform_account_id,
+            kill_switch=get_platform_account(platform_account_id).kill_switch,
+            permission_granted=True,
+            environment="paper",
+            risk_allowed=True,
+            require_strategy_lifecycle=False,
+            require_freshness=False,
+            require_execution_mode=False,
+        )
+    )
+    if decision.allowed:
+        return
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        action="paper_order.submitted",
+        object_type="paper_order",
+        object_id=f"manual-action-{idempotency_key}",
+        outcome="blocked",
+        reason_codes=list(decision.reason_codes),
+        evidence_fingerprint=decision.audit_evidence_fingerprint,
+        policy_version=decision.policy_version,
+        policy_evaluated_inputs=decision.evaluated_inputs,
+        policy_audit_evidence=decision.audit_evidence,
+    )
+    raise HTTPException(
+        status_code=(
+            423
+            if decision.reason_code
+            in {"KILL_SWITCH_ACTIVE", "KILL_SWITCH_STATE_INVALID"}
+            else status.HTTP_409_CONFLICT
+        ),
+        detail={
+            "code": decision.reason_code,
+            "reason_codes": list(decision.reason_codes),
+            "policy_version": decision.policy_version,
+            "evaluated_inputs": dict(decision.evaluated_inputs),
+            "audit_evidence": [dict(item) for item in decision.audit_evidence],
+            "audit_evidence_fingerprint": decision.audit_evidence_fingerprint,
+        },
+    )
 
 
 def _gates() -> list[OrderPreviewGateResponse]:
@@ -723,21 +772,18 @@ def _validate_manual_risk(
         )
     )
     if not policy_decision.allowed:
-        try:
-            record_audit_event(
-                platform_account_id=platform_account_id,
-                action="paper_order.submitted",
-                object_type="paper_order",
-                object_id=f"manual-action-{request.idempotency_key}",
-                outcome="blocked",
-                reason_codes=list(policy_decision.reason_codes),
-                evidence_fingerprint=policy_decision.audit_evidence_fingerprint,
-                policy_version=policy_decision.policy_version,
-                policy_evaluated_inputs=policy_decision.evaluated_inputs,
-                policy_audit_evidence=policy_decision.audit_evidence,
-            )
-        except Exception:
-            pass
+        record_audit_event(
+            platform_account_id=platform_account_id,
+            action="paper_order.submitted",
+            object_type="paper_order",
+            object_id=f"manual-action-{request.idempotency_key}",
+            outcome="blocked",
+            reason_codes=list(policy_decision.reason_codes),
+            evidence_fingerprint=policy_decision.audit_evidence_fingerprint,
+            policy_version=policy_decision.policy_version,
+            policy_evaluated_inputs=policy_decision.evaluated_inputs,
+            policy_audit_evidence=policy_decision.audit_evidence,
+        )
         raise HTTPException(
             status_code=(
                 422
@@ -750,10 +796,10 @@ def _validate_manual_risk(
                 else status.HTTP_409_CONFLICT
             ),
             detail={
-                "code": legacy_failure_code or policy_decision.reason_code,
-                "reason_codes": (
-                    legacy_reason_codes or list(policy_decision.reason_codes)
-                ),
+                "code": policy_decision.reason_code,
+                "reason_codes": list(policy_decision.reason_codes),
+                "legacy_code": legacy_failure_code,
+                "legacy_reason_codes": legacy_reason_codes or [],
                 "policy_version": policy_decision.policy_version,
                 "evaluated_inputs": dict(policy_decision.evaluated_inputs),
                 "audit_evidence": [
@@ -787,9 +833,9 @@ def create_manual_paper_order(
     active_store = store or default_paper_order_store()
     active_recovery_store = recovery_store or default_paper_order_recovery_store()
     with _account_lock(active_store, platform_account_id):
-        require_kill_switch_inactive(
+        _enforce_manual_kill_switch(
             platform_account_id,
-            blocked_action="manual_paper_order.submit",
+            idempotency_key=request.idempotency_key,
         )
         client_order_id = _manual_client_order_id(
             platform_account_id,
@@ -1099,9 +1145,9 @@ def replace_paper_order(
                         "status": order.status,
                     },
                 )
-            require_kill_switch_inactive(
+            _enforce_manual_kill_switch(
                 platform_account_id,
-                blocked_action="paper_order.replace",
+                idempotency_key=request.idempotency_key,
             )
             manual_request = ManualPaperOrderRequest(
                 connected_financial_account_id=order.connected_financial_account_id,
@@ -1180,9 +1226,9 @@ def replace_paper_order(
                 raise
         replacement_submission_metadata = None
         if replacement_record is None:
-            require_kill_switch_inactive(
+            _enforce_manual_kill_switch(
                 platform_account_id,
-                blocked_action="paper_order.replace",
+                idempotency_key=action_record.idempotency_key,
             )
             manual_request = ManualPaperOrderRequest(
                 connected_financial_account_id=order.connected_financial_account_id,

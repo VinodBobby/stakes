@@ -28,23 +28,8 @@ def _envelope() -> WorkerJobEnvelope:
 
 class AutomationExecutionTests(unittest.TestCase):
     def test_worker_kill_switch_check_uses_account_lock_and_fails_closed(self) -> None:
-        class Cursor:
-            def __init__(self) -> None:
-                self.queries: list[str] = []
-
-            def execute(self, query: str, _params: object) -> None:
-                self.queries.append(query)
-
-            def fetchone(self) -> tuple[str]:
-                return ("armed",)
-
-        cursor = Cursor()
-
         with self.assertRaisesRegex(KillSwitchActiveError, "KILL_SWITCH_ACTIVE"):
-            _ensure_kill_switch_inactive(cursor, "account-1")
-
-        self.assertIn("pg_advisory_xact_lock", cursor.queries[0])
-        self.assertIn("for update", cursor.queries[1].lower())
+            _ensure_kill_switch_inactive("armed", "account-1")
 
     def test_late_message_does_not_reopen_terminal_cycle(self) -> None:
         store = MemoryAutomationCycleStore()

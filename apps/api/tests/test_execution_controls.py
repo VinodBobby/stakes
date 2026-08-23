@@ -467,7 +467,7 @@ class ExecutionControlsTests(unittest.TestCase):
         self.assertEqual(context.exception.status_code, 422)
         self.assertEqual(
             context.exception.detail["code"],
-            "MANUAL_BUY_EXCEEDS_POSITION_LIMIT",
+            "MAX_SINGLE_POSITION_LIMIT",
         )
 
     def test_manual_order_blocks_provider_account_safety_warning(self) -> None:
@@ -492,10 +492,18 @@ class ExecutionControlsTests(unittest.TestCase):
         self.assertEqual(context.exception.status_code, 409)
         self.assertEqual(
             context.exception.detail["code"],
-            "PAPER_ACCOUNT_NOT_READY_FOR_MANUAL_ACTION",
+            "EXECUTION_PERMISSION_DENIED",
         )
         self.assertEqual(
             context.exception.detail["reason_codes"],
+            ["EXECUTION_PERMISSION_DENIED"],
+        )
+        self.assertEqual(
+            context.exception.detail["legacy_code"],
+            "PAPER_ACCOUNT_NOT_READY_FOR_MANUAL_ACTION",
+        )
+        self.assertEqual(
+            context.exception.detail["legacy_reason_codes"],
             ["ALPACA_TRADING_BLOCKED"],
         )
 

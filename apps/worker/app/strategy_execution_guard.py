@@ -17,6 +17,7 @@ from stakes_execution_policy import (
 )
 
 from app.jobs import WorkerJobEnvelope
+from app.kill_switch import KillSwitchStateReader, KillSwitchUnavailableError
 
 MAX_STRATEGY_ALLOCATION_PCT = 10.0
 MAX_STRATEGY_DRAWDOWN_PCT = 30.0
@@ -58,8 +59,14 @@ class _Cursor(Protocol):
 
 
 class PostgresStrategyExecutionGuard:
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self,
+        database_url: str,
+        *,
+        kill_switch_reader: KillSwitchStateReader | None = None,
+    ) -> None:
         self.database_url = database_url
+        self.kill_switch_reader = kill_switch_reader
 
     def ensure_allowed(self, envelope: WorkerJobEnvelope) -> None:
         if envelope.job_name != "paper_execution":
@@ -136,10 +143,18 @@ class PostgresStrategyExecutionGuard:
                     strategy_version_id,
                     policy_version,
                 )
-                kill_switch = _read_kill_switch_state(
-                    cursor,
-                    envelope.platform_account_id,
-                )
+                kill_switch_error: str | None = None
+                try:
+                    if self.kill_switch_reader is None:
+                        raise KillSwitchUnavailableError(
+                            "WORKER_KILL_SWITCH_READER_REQUIRED"
+                        )
+                    kill_switch = self.kill_switch_reader.read_state(
+                        envelope.platform_account_id
+                    )
+                except KillSwitchUnavailableError as error:
+                    kill_switch = "unknown"
+                    kill_switch_error = str(error)
                 risk_failure_code: str | None = None
                 try:
                     risk_context = _ensure_current_risk_limits(
@@ -196,11 +211,27 @@ class PostgresStrategyExecutionGuard:
                         ),
                         require_execution_mode=True,
                         freshness_reason_code="PORTFOLIO_RISK_DATA_NOT_ELIGIBLE",
+                        environment_reason_code="PAPER_PROVIDER_ENVIRONMENT_REQUIRED",
+                        audit_context=(
+                            {
+                                **(
+                                    {"kill_switch_error": kill_switch_error}
+                                    if kill_switch_error is not None
+                                    else {}
+                                ),
+                                **(
+                                    {"risk_failure_code": risk_failure_code}
+                                    if risk_failure_code is not None
+                                    else {}
+                                ),
+                            }
+                            or None
+                        ),
                     )
                 )
                 if not policy_decision.allowed:
                     raise StrategyExecutionBlockedError(
-                        risk_failure_code or policy_decision.reason_code,
+                        policy_decision.reason_code,
                         policy_decision=policy_decision,
                     )
 
@@ -212,23 +243,6 @@ def _capabilities(value: object) -> tuple[str, ...] | None:
     ):
         return None
     return tuple(value)
-
-
-def _read_kill_switch_state(
-    cursor: _Cursor,
-    platform_account_id: str,
-) -> str | None:
-    cursor.execute(
-        """
-        select kill_switch
-        from platform_accounts
-        where id = %s
-        limit 1
-        """,
-        (platform_account_id,),
-    )
-    row = cursor.fetchone()
-    return row[0] if row is not None and isinstance(row[0], str) else None
 
 
 def _latest_risk_snapshot(
