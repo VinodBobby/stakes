@@ -48,11 +48,14 @@ class MemoryWorkerJobStore:
         existing = self.records.get(envelope.idempotency_key)
         if (
             existing is not None
-            and existing.platform_account_id
-            and existing.platform_account_id != envelope.platform_account_id
+            and not _same_platform_account(existing.platform_account_id, envelope)
         ):
             return False
-        if existing is not None and existing.status in {"succeeded", "canceled"}:
+        if existing is not None and existing.status in {
+            "succeeded",
+            "failed",
+            "canceled",
+        }:
             return False
 
         attempts = existing.attempts + 1 if existing is not None else 1
@@ -72,10 +75,7 @@ class MemoryWorkerJobStore:
         result: dict[str, Any] | None = None,
     ) -> None:
         record = self.records[envelope.idempotency_key]
-        if (
-            record.platform_account_id
-            and record.platform_account_id != envelope.platform_account_id
-        ):
+        if not _same_platform_account(record.platform_account_id, envelope):
             return
         record.status = "succeeded"
         record.result = result
@@ -89,10 +89,7 @@ class MemoryWorkerJobStore:
         final: bool,
     ) -> None:
         record = self.records[envelope.idempotency_key]
-        if (
-            record.platform_account_id
-            and record.platform_account_id != envelope.platform_account_id
-        ):
+        if not _same_platform_account(record.platform_account_id, envelope):
             return
         record.status = "failed" if final else "queued"
         record.attempts = attempts
@@ -133,7 +130,7 @@ class PostgresWorkerJobStore:
                         locked_by = excluded.locked_by,
                         locked_at = now(),
                         updated_at = now()
-                    where worker_jobs.status not in ('succeeded', 'canceled')
+                    where worker_jobs.status not in ('succeeded', 'failed', 'canceled')
                       and worker_jobs.platform_account_id = excluded.platform_account_id
                     returning status
                     """,
@@ -234,3 +231,12 @@ class PostgresWorkerJobStore:
 
 def _timestamp() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _same_platform_account(
+    stored_platform_account_id: str,
+    envelope: WorkerJobEnvelope,
+) -> bool:
+    return bool(stored_platform_account_id) and bool(
+        envelope.platform_account_id
+    ) and stored_platform_account_id == envelope.platform_account_id

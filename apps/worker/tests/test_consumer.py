@@ -85,7 +85,12 @@ class RedisQueueConsumerTests(unittest.TestCase):
     def test_missing_handler_fails_closed_and_persists_reason(self) -> None:
         job_store = MemoryWorkerJobStore()
         cycle_store = MemoryAutomationCycleStore()
-        cycle_store.seed("cycle-1", status="queued", attempt=0)
+        cycle_store.seed(
+            "cycle-1",
+            platform_account_id="platform-account-id",
+            status="queued",
+            attempt=0,
+        )
         payload = _job_payload(
             "backtest",
             request_key="request-key",
@@ -236,7 +241,12 @@ class RedisQueueConsumerTests(unittest.TestCase):
         )
         store = MemoryWorkerJobStore()
         cycle_store = MemoryAutomationCycleStore()
-        cycle_store.seed("unknown-cycle", status="queued", attempt=0)
+        cycle_store.seed(
+            "unknown-cycle",
+            platform_account_id="platform-account-id",
+            status="queued",
+            attempt=0,
+        )
         client = FakeRedisClient([("stakes:unknown_job", json.dumps(payload))])
         consumer = RedisQueueConsumer(
             client=client,
@@ -262,6 +272,79 @@ class RedisQueueConsumerTests(unittest.TestCase):
         )
         dead_letter = json.loads(client.dead_letters[0][1])
         self.assertNotIn("unknown_job", dead_letter["error"])
+
+    def test_duplicate_terminal_failures_are_dead_lettered_once_without_store(
+        self,
+    ) -> None:
+        payload = json.dumps(_job_payload("unknown_job"))
+        client = FakeRedisClient(
+            [
+                ("stakes:unknown_job", payload),
+                ("stakes:unknown_job", payload),
+            ]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:unknown_job"],
+            handlers={},
+            poll_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(len(client.dead_letters), 1)
+
+    def test_duplicate_malformed_failures_are_dead_lettered_once(self) -> None:
+        client = FakeRedisClient(
+            [("stakes:backtest", b"\xff"), ("stakes:backtest", b"\xff")]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={},
+            poll_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(len(client.dead_letters), 1)
+
+    def test_missing_job_account_does_not_match_another_account(self) -> None:
+        handled: list[str] = []
+        store = MemoryWorkerJobStore()
+        store.records["request-key"] = WorkerJobRecord(
+            request_key="request-key",
+            status="running",
+            attempts=1,
+            job_id="job-1",
+        )
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:backtest",
+                    json.dumps(
+                        _job_payload("backtest", request_key="request-key")
+                    ),
+                )
+            ]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={"backtest": lambda envelope: handled.append(envelope.job_id)},
+            poll_timeout_seconds=1,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(handled, [])
+        self.assertEqual(store.records["request-key"].platform_account_id, "")
 
     def test_unknown_job_cannot_fail_another_account_cycle(self) -> None:
         payload = _job_payload(
@@ -296,6 +379,36 @@ class RedisQueueConsumerTests(unittest.TestCase):
         )
         self.assertEqual(
             store.records["cross-account-request-key"].status,
+            "failed",
+        )
+
+    def test_duplicate_unknown_job_is_dead_lettered_once(self) -> None:
+        payload = _job_payload(
+            "unknown_job",
+            request_key="duplicate-unknown-request-key",
+        )
+        store = MemoryWorkerJobStore()
+        client = FakeRedisClient(
+            [
+                ("stakes:unknown_job", json.dumps(payload)),
+                ("stakes:unknown_job", json.dumps(payload)),
+            ]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:unknown_job"],
+            handlers={},
+            poll_timeout_seconds=1,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(len(client.dead_letters), 1)
+        self.assertEqual(
+            store.records["duplicate-unknown-request-key"].status,
             "failed",
         )
 
@@ -351,7 +464,12 @@ class RedisQueueConsumerTests(unittest.TestCase):
             ]
         )
         cycle_store = MemoryAutomationCycleStore()
-        cycle_store.seed("cycle-1", status="queued", attempt=0)
+        cycle_store.seed(
+            "cycle-1",
+            platform_account_id="platform-account-id",
+            status="queued",
+            attempt=0,
+        )
         consumer = RedisQueueConsumer(
             client=client,
             queues=["stakes:paper_execution"],
@@ -388,7 +506,12 @@ class RedisQueueConsumerTests(unittest.TestCase):
             ]
         )
         cycle_store = MemoryAutomationCycleStore()
-        cycle_store.seed("cycle-terminal-1", status="failed", attempt=3)
+        cycle_store.seed(
+            "cycle-terminal-1",
+            platform_account_id="platform-account-id",
+            status="failed",
+            attempt=3,
+        )
         job_store = MemoryWorkerJobStore()
         consumer = RedisQueueConsumer(
             client=client,
@@ -604,7 +727,9 @@ class RedisQueueConsumerTests(unittest.TestCase):
             status="succeeded",
             attempts=1,
             job_id="job-1",
+            platform_account_id="platform-account-id",
         )
+
         consumer = RedisQueueConsumer(
             client=client,
             queues=["stakes:backtest"],

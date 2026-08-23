@@ -102,10 +102,11 @@ class MemoryAutomationCycleStore:
         if cycle is None:
             return None
         cycle_account_id = cycle.get("platform_account_id")
+        if not isinstance(cycle_account_id, str) or not cycle_account_id:
+            return None
         if (
-            isinstance(cycle_account_id, str)
-            and cycle_account_id
-            and cycle_account_id != envelope.platform_account_id
+            not envelope.platform_account_id
+            or cycle_account_id != envelope.platform_account_id
         ):
             return None
         return cycle

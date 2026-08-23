@@ -48,7 +48,12 @@ class AutomationExecutionTests(unittest.TestCase):
 
     def test_late_message_does_not_reopen_terminal_cycle(self) -> None:
         store = MemoryAutomationCycleStore()
-        store.seed("cycle-1", status="failed", attempt=3)
+        store.seed(
+            "cycle-1",
+            platform_account_id="account-1",
+            status="failed",
+            attempt=3,
+        )
         envelope = _envelope()
         envelope.payload["automation_cycle_id"] = "cycle-1"
 
@@ -58,7 +63,12 @@ class AutomationExecutionTests(unittest.TestCase):
 
     def test_terminal_cycle_cannot_be_completed_or_failed(self) -> None:
         store = MemoryAutomationCycleStore()
-        store.seed("cycle-1", status="skipped", result={"status": "skipped"})
+        store.seed(
+            "cycle-1",
+            platform_account_id="account-1",
+            status="skipped",
+            result={"status": "skipped"},
+        )
         envelope = _envelope()
         envelope.payload["automation_cycle_id"] = "cycle-1"
 
@@ -67,6 +77,15 @@ class AutomationExecutionTests(unittest.TestCase):
 
         self.assertEqual(store.cycles["cycle-1"]["status"], "skipped")
         self.assertEqual(store.cycles["cycle-1"]["result"], {"status": "skipped"})
+
+    def test_cycle_without_account_does_not_match_another_account(self) -> None:
+        store = MemoryAutomationCycleStore()
+        store.seed("cycle-1", status="queued")
+        envelope = _envelope()
+        envelope.payload["automation_cycle_id"] = "cycle-1"
+
+        self.assertIsNone(store.start(envelope))
+        self.assertEqual(store.cycles["cycle-1"]["status"], "queued")
 
     def test_evaluates_fresh_account_data_into_paper_buy_action(self) -> None:
         result = evaluate_paper_cycle(

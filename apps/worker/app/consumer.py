@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
@@ -110,6 +111,7 @@ class RedisQueueConsumer:
         envelope: WorkerJobEnvelope | None = None
         lock_key: str | None = None
         lock_acquired = False
+        release_lock = True
         try:
             envelope = parse_worker_job(raw_payload)
             attempt = envelope.attempts + 1
@@ -201,12 +203,21 @@ class RedisQueueConsumer:
                     raw_payload,
                     queue_name,
                 )
-                if failure_envelope is not None and not self._start_failure(
-                    failure_envelope
-                ):
-                    failure_envelope = None
+                if failure_envelope is not None:
+                    if not lock_acquired:
+                        lock_key = self._lock_key(failure_envelope)
+                        if not self._acquire_lock(lock_key):
+                            return True
+                        lock_acquired = True
+                    if not self._start_failure(failure_envelope):
+                        return True
+                else:
+                    lock_key = self._raw_payload_lock_key(queue_name, raw_payload)
+                    if not self._acquire_lock(lock_key):
+                        return True
+                    lock_acquired = True
             try:
-                self._retry_or_dead_letter(
+                release_lock = self._retry_or_dead_letter(
                     queue_name,
                     raw_payload,
                     error,
@@ -220,7 +231,7 @@ class RedisQueueConsumer:
                 )
                 raise
         finally:
-            if lock_acquired and lock_key is not None:
+            if lock_acquired and lock_key is not None and release_lock:
                 self.client.delete(lock_key)
         return True
 
@@ -232,7 +243,9 @@ class RedisQueueConsumer:
             return False
         if self.automation_cycle_store is None:
             return True
-        self.automation_cycle_store.start(envelope)
+        cycle_started = self.automation_cycle_store.start(envelope)
+        if cycle_started is False and self.job_store is None:
+            return False
         return True
 
     def run_forever(
@@ -286,7 +299,7 @@ class RedisQueueConsumer:
         error: Exception,
         *,
         envelope: WorkerJobEnvelope | None = None,
-    ) -> None:
+    ) -> bool:
         if envelope is None:
             try:
                 envelope = parse_worker_job(raw_payload)
@@ -297,7 +310,7 @@ class RedisQueueConsumer:
                     error.__class__.__name__,
                 )
                 self._dead_letter(queue_name, raw_payload, error)
-                return
+                return False
 
         attempts = envelope.attempts + 1
         final = (
@@ -330,7 +343,7 @@ class RedisQueueConsumer:
                 error.__class__.__name__,
             )
             self._dead_letter(queue_name, raw_payload, error)
-            return
+            return False
 
         retry_payload = worker_job_retry_payload(raw_payload, attempts)
         self.client.rpush(queue_name, retry_payload)
@@ -346,9 +359,25 @@ class RedisQueueConsumer:
             self.max_attempts,
             error.__class__.__name__,
         )
+        return True
 
     def _lock_key(self, envelope: WorkerJobEnvelope) -> str:
         return f"stakes:lock:{envelope.idempotency_key}"
+
+    def _raw_payload_lock_key(
+        self,
+        queue_name: str,
+        raw_payload: bytes | str,
+    ) -> str:
+        payload_bytes = (
+            raw_payload
+            if isinstance(raw_payload, bytes)
+            else raw_payload.encode("utf-8")
+        )
+        digest = hashlib.sha256(
+            queue_name.encode("utf-8") + b"\0" + payload_bytes
+        ).hexdigest()
+        return f"stakes:lock:malformed:{digest}"
 
     def _acquire_lock(self, lock_key: str) -> bool:
         return bool(
