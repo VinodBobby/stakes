@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  AuditEventSchema,
   PaperOrderPreviewSchema,
   PilotEnrollmentSchema,
   ReleaseGateReadinessResponseSchema,
@@ -115,6 +116,25 @@ test("paper order previews retain structured policy evidence", () => {
     policyEvidenceFingerprint: "a".repeat(64),
     submitted: false,
     createdAt: "2026-08-22T20:00:00.000Z",
+  });
+
+  assert.equal(result.success, true);
+});
+
+test("audit contracts accept persisted account-context events", () => {
+  const result = AuditEventSchema.safeParse({
+    auditEventId: "aud-account-context-row-1",
+    platformAccountId: "platform-account-id",
+    actorType: "user",
+    actorId: "supabase-user-id",
+    action: "account.context_switched",
+    objectType: "platform_account",
+    objectId: "platform-account-id",
+    outcome: "succeeded",
+    reasonCodes: ["ACTIVE_PLATFORM_ACCOUNT_SELECTED"],
+    requestMetadata: null,
+    idempotencyKey: "audit:account-context-row-1",
+    occurredAt: "2026-08-23T23:00:00.000Z",
   });
 
   assert.equal(result.success, true);

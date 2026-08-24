@@ -102,6 +102,14 @@ import {
   automationCycleHistoryStatus,
 } from "../lib/automationCycleHistory";
 import {
+  invalidateActiveAccountSwitches,
+  isCurrentAuthSessionGeneration,
+  isResolvedActiveAccountContext,
+  mayStartAuthSessionHydration,
+  resolveActiveAccountId,
+  shouldApplyActiveAccountSwitchResponse,
+} from "../lib/activeAccountContext";
+import {
   WorkflowReadinessStepper,
   type WorkflowReadinessStepperItem,
 } from "../components/WorkflowReadinessStepper";
@@ -720,6 +728,7 @@ const profiles: Record<ProfileType, UserProfile> = {
     allowedActions: ["Switch account context", "Manage settings"],
     restrictedActions: ["Submit live-money orders"],
     lastLoginAt: "2026-05-10T13:42:00.000Z",
+    activePlatformAccountId: null,
   },
   regular_user: {
     userId: "usr-analyst",
@@ -732,6 +741,7 @@ const profiles: Record<ProfileType, UserProfile> = {
     allowedActions: ["View assigned account", "Run backtests"],
     restrictedActions: ["Switch account context", "Manage settings"],
     lastLoginAt: "2026-05-10T12:05:00.000Z",
+    activePlatformAccountId: platformAccounts[0]?.id ?? null,
   },
 };
 
@@ -2918,12 +2928,17 @@ export default function Home() {
   const [accountRows, setAccountRows] = useState<PlatformAccountView[]>([]);
   const [activeAccountState, setActiveAccountState] =
     useState<PlatformAccountView | null>(null);
+  const [isActiveAccountContextReady, setIsActiveAccountContextReady] =
+    useState(false);
   const [accountUsers, setAccountUsers] = useState<UserProfile[]>([]);
   const [accountConnectedAccountsState, setAccountConnectedAccountsState] =
     useState<ConnectedAccount[]>([]);
   const [accountBrokerCredentialsState, setAccountBrokerCredentialsState] =
     useState<BrokerCredential[]>([]);
   const accountLoadRequestRef = useRef(0);
+  const authSessionGenerationRef = useRef(0);
+  const authSessionTokenRef = useRef<string | null>(null);
+  const activeAccountSwitchRequestRef = useRef(0);
   const [validatingBrokerCredentialIds, setValidatingBrokerCredentialIds] =
     useState<Set<string>>(new Set());
   const [syncingBrokerCredentialIds, setSyncingBrokerCredentialIds] =
@@ -3030,9 +3045,6 @@ export default function Home() {
   const [isAccountDataLoading, setIsAccountDataLoading] = useState(true);
   const [dataError, setDataError] = useState("");
   const [profileType, setProfileType] = useState<ProfileType>("admin");
-  const [selectedAdminAccountId, setSelectedAdminAccountId] = useState(
-    platformAccounts[0]?.id ?? "",
-  );
   const [activeScreenId, setActiveScreenId] =
     useState<ScreenId>("account-dashboard");
   const [expandedNavigationGroup, setExpandedNavigationGroup] =
@@ -3042,6 +3054,14 @@ export default function Home() {
 
   async function loadAccountResources(accountId: string, token?: string | null) {
     const requestId = ++accountLoadRequestRef.current;
+    const sessionGeneration = authSessionGenerationRef.current;
+    const isCurrentRequest = () =>
+      requestId === accountLoadRequestRef.current &&
+      isCurrentAuthSessionGeneration(
+        sessionGeneration,
+        authSessionGenerationRef.current,
+      );
+    setIsActiveAccountContextReady(false);
     setIsAccountDataLoading(true);
     setDataError("");
     try {
@@ -3197,7 +3217,7 @@ export default function Home() {
         releaseGateRequest,
       ]);
 
-      if (requestId !== accountLoadRequestRef.current) {
+      if (!isCurrentRequest()) {
         return;
       }
 
@@ -3239,7 +3259,7 @@ export default function Home() {
             .catch(() => null),
         ),
       );
-      if (requestId !== accountLoadRequestRef.current) {
+      if (!isCurrentRequest()) {
         return;
       }
       setStrategyPolicies(
@@ -3271,8 +3291,11 @@ export default function Home() {
       setAccountExecutionControlsState(executionControls);
       setAccountPerformanceAttributionState(performanceAttribution);
       setAccountReleaseGateState(releaseGateReadiness);
+      setIsActiveAccountContextReady(
+        isResolvedActiveAccountContext(account.id, account.id, false),
+      );
     } catch (error) {
-      if (requestId !== accountLoadRequestRef.current) {
+      if (!isCurrentRequest()) {
         return;
       }
       setDataError(
@@ -3323,22 +3346,24 @@ export default function Home() {
       setAccountExecutionControlsState(null);
       setAccountPerformanceAttributionState(null);
       setAccountReleaseGateState(null);
+      setIsActiveAccountContextReady(false);
     } finally {
-      if (requestId === accountLoadRequestRef.current) {
+      if (isCurrentRequest()) {
         setIsAccountDataLoading(false);
       }
     }
   }
 
   async function handleManualPaperOrder(request: ManualPaperOrderRequest) {
-    if (!activeAccountState) return false;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return false;
     try {
       await stakesApi.manualPaperOrder(
-        activeAccountState.id,
+        mutationAccount.id,
         request,
         sessionToken,
       );
-      await loadAccountResources(activeAccountState.id, sessionToken);
+      await loadAccountResources(mutationAccount.id, sessionToken);
       return true;
     } catch (error) {
       setDataError(
@@ -3357,6 +3382,13 @@ export default function Home() {
       return;
     }
     const requestId = accountLoadRequestRef.current;
+    const sessionGeneration = authSessionGenerationRef.current;
+    const isCurrentRequest = () =>
+      requestId === accountLoadRequestRef.current &&
+      isCurrentAuthSessionGeneration(
+        sessionGeneration,
+        authSessionGenerationRef.current,
+      );
     const accountId = activeAccountState.id;
     setIsLoadingMoreAutomationCycles(true);
     try {
@@ -3365,7 +3397,7 @@ export default function Home() {
         { cursor: accountAutomationCycleCursorState },
         sessionToken,
       );
-      if (requestId !== accountLoadRequestRef.current) {
+      if (!isCurrentRequest()) {
         return;
       }
       setAccountAutomationCyclesState((current) =>
@@ -3374,27 +3406,31 @@ export default function Home() {
       setAccountAutomationCycleCursorState(page.nextCursor);
       setAccountAutomationCyclesHasMore(page.hasMore);
     } catch (error) {
+      if (!isCurrentRequest()) {
+        return;
+      }
       setDataError(
         error instanceof Error
           ? error.message
           : "Unable to load older automation cycles.",
       );
     } finally {
-      if (requestId === accountLoadRequestRef.current) {
+      if (isCurrentRequest()) {
         setIsLoadingMoreAutomationCycles(false);
       }
     }
   }
 
   async function handleEmergencyStop(request: EmergencyStopRequest) {
-    if (!activeAccountState) return false;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return false;
     try {
       await stakesApi.updateEmergencyStop(
-        activeAccountState.id,
+        mutationAccount.id,
         request,
         sessionToken,
       );
-      await loadAccountResources(activeAccountState.id, sessionToken);
+      await loadAccountResources(mutationAccount.id, sessionToken);
       return true;
     } catch (error) {
       setDataError(
@@ -3405,21 +3441,22 @@ export default function Home() {
   }
 
   async function handleReleaseGateSignoff(reason: string) {
-    if (!activeAccountState) return;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return;
     try {
       const readiness = await stakesApi.signOffReleaseGates(
-        activeAccountState.id,
+        mutationAccount.id,
         { confirmed: true, reason },
         sessionToken,
       );
       setAccountReleaseGateState(readiness);
-      await loadAccountResources(activeAccountState.id, sessionToken);
+      await loadAccountResources(mutationAccount.id, sessionToken);
     } catch (error) {
       const message =
         error instanceof Error
           ? error.message
           : "Release-gate sign-off failed.";
-      await loadAccountResources(activeAccountState.id, sessionToken);
+      await loadAccountResources(mutationAccount.id, sessionToken);
       setDataError(message);
       throw error;
     }
@@ -3429,15 +3466,16 @@ export default function Home() {
     paperOrderId: string,
     request: PaperOrderActionRequest,
   ) {
-    if (!activeAccountState) return false;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return false;
     try {
       await stakesApi.cancelPaperOrder(
-        activeAccountState.id,
+        mutationAccount.id,
         paperOrderId,
         request,
         sessionToken,
       );
-      await loadAccountResources(activeAccountState.id, sessionToken);
+      await loadAccountResources(mutationAccount.id, sessionToken);
       return true;
     } catch (error) {
       setDataError(
@@ -3452,7 +3490,8 @@ export default function Home() {
     action: "retry" | "confirm" | "cancel" | "resolve",
     request: PaperOrderActionRequest,
   ) {
-    if (!activeAccountState) return false;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return false;
     try {
       const recoveryRequest = {
         retry: stakesApi.retryPaperOrderRecovery,
@@ -3461,12 +3500,12 @@ export default function Home() {
         resolve: stakesApi.resolvePaperOrderRecovery,
       }[action];
       await recoveryRequest(
-        activeAccountState.id,
+        mutationAccount.id,
         recoveryId,
         request,
         sessionToken,
       );
-      await loadAccountResources(activeAccountState.id, sessionToken);
+      await loadAccountResources(mutationAccount.id, sessionToken);
       return true;
     } catch (error) {
       setDataError(
@@ -3482,15 +3521,16 @@ export default function Home() {
     paperOrderId: string,
     request: PaperOrderReplaceRequest,
   ) {
-    if (!activeAccountState) return false;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return false;
     try {
       await stakesApi.replacePaperOrder(
-        activeAccountState.id,
+        mutationAccount.id,
         paperOrderId,
         request,
         sessionToken,
       );
-      await loadAccountResources(activeAccountState.id, sessionToken);
+      await loadAccountResources(mutationAccount.id, sessionToken);
       return true;
     } catch (error) {
       setDataError(
@@ -3501,23 +3541,33 @@ export default function Home() {
   }
 
   async function loadAuthenticatedUser(token: string | null) {
+    const sessionGeneration = ++authSessionGenerationRef.current;
+    activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
+      activeAccountSwitchRequestRef.current,
+    );
+    setIsActiveAccountContextReady(false);
     const [me, nextProfile, nextAccounts] = await Promise.all([
       stakesApi.me(token),
       stakesApi.profile(token),
       stakesApi.accounts(token),
     ]);
-    const nextAccountId =
-      me.activePlatformAccountId ??
-      nextProfile.assignedPlatformAccountId ??
-      nextAccounts[0]?.id ??
-      "";
-
+    if (
+      !isCurrentAuthSessionGeneration(
+        sessionGeneration,
+        authSessionGenerationRef.current,
+      ) || authSessionTokenRef.current !== token
+    ) {
+      return;
+    }
     setSessionToken(token);
-    setProfile(nextProfile);
+    setProfile({
+      ...nextProfile,
+      activePlatformAccountId: me.activePlatformAccountId,
+    });
     setProfileType(nextProfile.profileType);
     setAccountRows(nextAccounts);
     setIsAccountDataLoading(true);
-    setSelectedAdminAccountId(nextAccountId);
+    setActiveAccountState(null);
     setIsLoggedIn(true);
     setActiveScreenId("account-dashboard");
     setExpandedNavigationGroup("Portfolio");
@@ -3543,6 +3593,7 @@ export default function Home() {
       }
     }
 
+    authSessionTokenRef.current = token;
     await loadAuthenticatedUser(token);
   }
 
@@ -3565,6 +3616,7 @@ export default function Home() {
 
     const token = data.session?.access_token ?? null;
     if (token) {
+      authSessionTokenRef.current = token;
       await loadAuthenticatedUser(token);
       return undefined;
     }
@@ -3597,6 +3649,7 @@ export default function Home() {
     }
 
     let isCurrent = true;
+    const initialSessionGeneration = authSessionGenerationRef.current;
 
     supabase.auth
       .getSession()
@@ -3610,6 +3663,19 @@ export default function Home() {
         }
         const token = data.session?.access_token ?? null;
         if (token) {
+          if (
+            !isCurrentAuthSessionGeneration(
+              initialSessionGeneration,
+              authSessionGenerationRef.current,
+            ) ||
+            !mayStartAuthSessionHydration(token, authSessionTokenRef.current)
+          ) {
+            if (isCurrent) {
+              setIsRestoringSession(false);
+            }
+            return;
+          }
+          authSessionTokenRef.current = token;
           await loadAuthenticatedUser(token);
         }
         if (isCurrent) {
@@ -3626,10 +3692,16 @@ export default function Home() {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "SIGNED_OUT") {
+        authSessionGenerationRef.current += 1;
+        authSessionTokenRef.current = null;
+        activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
+          activeAccountSwitchRequestRef.current,
+        );
         setIsLoggedIn(false);
         setSessionToken(null);
         setProfile(null);
         setIsAccountDataLoading(false);
+        setIsActiveAccountContextReady(false);
         setStrategies([]);
         setAccountBrokerCredentialsState([]);
         setIsPollingProgress(false);
@@ -3640,6 +3712,7 @@ export default function Home() {
 
       const token = session?.access_token ?? null;
       if (event === "SIGNED_IN" && token) {
+        authSessionTokenRef.current = token;
         void loadAuthenticatedUser(token);
       }
     });
@@ -3657,27 +3730,23 @@ export default function Home() {
       return;
     }
 
-    const accountId =
-      profile.profileType === "admin"
-        ? selectedAdminAccountId
-        : profile.assignedPlatformAccountId;
+    const accountId = resolveActiveAccountId(profile.activePlatformAccountId);
 
     if (accountId) {
       void loadAccountResources(accountId, sessionToken);
     } else {
+      setActiveAccountState(null);
+      setIsActiveAccountContextReady(false);
       setIsAccountDataLoading(false);
     }
-  }, [isLoggedIn, profile, selectedAdminAccountId, sessionToken]);
+  }, [isLoggedIn, profile, sessionToken]);
 
   useEffect(() => {
     if (!isLoggedIn || !profile) {
       return;
     }
 
-    const accountId =
-      profile.profileType === "admin"
-        ? selectedAdminAccountId
-        : profile.assignedPlatformAccountId;
+    const accountId = resolveActiveAccountId(profile.activePlatformAccountId);
 
     if (!accountId) {
       setIsPollingProgress(false);
@@ -3722,7 +3791,7 @@ export default function Home() {
       isCurrent = false;
       window.clearInterval(intervalId);
     };
-  }, [isLoggedIn, profile, selectedAdminAccountId, sessionToken]);
+  }, [isLoggedIn, profile, sessionToken]);
 
   // Show login screen if not logged in
   if (isRestoringSession) {
@@ -3752,15 +3821,20 @@ export default function Home() {
     );
   }
 
-  const platformAccountRows = accountRows.length > 0 ? accountRows : platformAccounts;
-  const activeAccountId =
-    profileType === "admin"
-      ? selectedAdminAccountId
-      : profile.assignedPlatformAccountId;
+  const platformAccountRows = accountRows;
+  const activeAccountId = resolveActiveAccountId(profile.activePlatformAccountId);
   const activeAccount =
-    activeAccountState ??
-    platformAccountRows.find((account) => account.id === activeAccountId) ??
-    platformAccountRows[0];
+    (activeAccountState?.id === activeAccountId
+      ? activeAccountState
+      : undefined);
+
+  function getActiveAccountForMutation(): PlatformAccountView | null {
+    if (!isActiveAccountContextReady || !activeAccountState || !activeAccountId) {
+      return null;
+    }
+    return activeAccountState.id === activeAccountId ? activeAccountState : null;
+  }
+
   const contextKillSwitch = activeAccount?.killSwitch ?? "unknown";
   const contextKillSwitchTone =
     activeAccount?.killSwitch === "inactive" ? "good" : "warn";
@@ -3854,7 +3928,7 @@ export default function Home() {
   );
   const confidenceThreshold =
     accountRiskPolicyState?.platformAccountId === activeAccount?.id
-      ? accountRiskPolicyState.confidenceThreshold
+      ? accountRiskPolicyState?.confidenceThreshold ?? 40
       : 40;
   const hasConfidenceThreshold = accountStrategies.some(
     (strategy) => strategy.latestConfidence.score >= confidenceThreshold,
@@ -4079,11 +4153,45 @@ export default function Home() {
   }
 
   async function changeActiveAccount(accountId: string) {
-    setSelectedAdminAccountId(accountId);
+    const requestId = ++activeAccountSwitchRequestRef.current;
+    const previousAccountId = profile?.activePlatformAccountId ?? null;
+    setActiveAccountState(null);
+    setIsActiveAccountContextReady(false);
+    setIsAccountDataLoading(true);
     setDataError("");
     try {
-      await stakesApi.setActiveAccount(accountId, sessionToken);
+      const me = await stakesApi.setActiveAccount(accountId, sessionToken);
+      if (
+        !shouldApplyActiveAccountSwitchResponse(
+          requestId,
+          activeAccountSwitchRequestRef.current,
+        )
+      ) {
+        return;
+      }
+      const effectiveAccountId = me.activePlatformAccountId ?? "";
+      setProfile((current) =>
+        current
+          ? { ...current, activePlatformAccountId: effectiveAccountId || null }
+          : current,
+      );
     } catch (error) {
+      if (
+        !shouldApplyActiveAccountSwitchResponse(
+          requestId,
+          activeAccountSwitchRequestRef.current,
+        )
+      ) {
+        return;
+      }
+      setProfile((current) =>
+        current
+          ? { ...current, activePlatformAccountId: previousAccountId }
+          : current,
+      );
+      if (!previousAccountId) {
+        setIsAccountDataLoading(false);
+      }
       setDataError(
         error instanceof Error
           ? error.message
@@ -4111,10 +4219,17 @@ export default function Home() {
   }
 
   async function handleSignOut() {
+    authSessionGenerationRef.current += 1;
+    authSessionTokenRef.current = null;
+    activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
+      activeAccountSwitchRequestRef.current,
+    );
     await getSupabaseClient()?.auth.signOut({ scope: "local" });
     setIsLoggedIn(false);
     setSessionToken(null);
     setProfile(null);
+    setIsAccountDataLoading(false);
+    setIsActiveAccountContextReady(false);
     setStrategies([]);
     setAccountTradeCallsState([]);
     setAccountBrokerCredentialsState([]);
@@ -4148,9 +4263,10 @@ export default function Home() {
   }
 
   async function createPredictionMarketMetadataSyncGate(marketId: string) {
-    if (!activeAccount) return null;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return null;
     return stakesApi.createPredictionMarketMetadataSyncGate(
-      activeAccount.id,
+      mutationAccount.id,
       marketId,
       sessionToken,
     );
@@ -4167,9 +4283,10 @@ export default function Home() {
   }
 
   async function createPredictionMarketOrderbookSyncGate(marketId: string) {
-    if (!activeAccount) return null;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return null;
     return stakesApi.createPredictionMarketOrderbookSyncGate(
-      activeAccount.id,
+      mutationAccount.id,
       marketId,
       sessionToken,
     );
@@ -4178,9 +4295,10 @@ export default function Home() {
   async function createPredictionMarketSimulatedOrderPreview(
     body: CreatePredictionMarketSimulatedOrderPreviewRequest,
   ) {
-    if (!activeAccount) return;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return;
     const response = await stakesApi.createPredictionMarketSimulatedOrderPreview(
-      activeAccount.id,
+      mutationAccount.id,
       body,
       sessionToken,
     );
@@ -4190,26 +4308,29 @@ export default function Home() {
   async function createPredictionMarketRiskEvaluation(
     body: CreatePredictionMarketRiskEvaluationRequest,
   ) {
-    if (!activeAccount) return null;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return null;
     return stakesApi.createPredictionMarketRiskEvaluation(
-      activeAccount.id,
+      mutationAccount.id,
       body,
       sessionToken,
     );
   }
 
   async function createPredictionMarketPositionSyncGate() {
-    if (!activeAccount) return null;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return null;
     return stakesApi.createPredictionMarketPositionSyncGate(
-      activeAccount.id,
+      mutationAccount.id,
       sessionToken,
     );
   }
 
   async function createPredictionMarketResolutionSyncGate() {
-    if (!activeAccount) return null;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return null;
     return stakesApi.createPredictionMarketResolutionSyncGate(
-      activeAccount.id,
+      mutationAccount.id,
       sessionToken,
     );
   }
@@ -4217,9 +4338,10 @@ export default function Home() {
   async function createPredictionMarketRealOrderPreviewGate(
     body: CreatePredictionMarketRealOrderPreviewRequest,
   ) {
-    if (!activeAccount) return null;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return null;
     return stakesApi.createPredictionMarketRealOrderPreviewGate(
-      activeAccount.id,
+      mutationAccount.id,
       body,
       sessionToken,
     );
@@ -4228,35 +4350,39 @@ export default function Home() {
   async function createPredictionMarketRealOrderSubmitGate(
     body: CreatePredictionMarketRealOrderSubmitRequest,
   ) {
-    if (!activeAccount) return null;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return null;
     return stakesApi.createPredictionMarketRealOrderSubmitGate(
-      activeAccount.id,
+      mutationAccount.id,
       body,
       sessionToken,
     );
   }
 
   async function createPredictionMarketRealOrderCancelGate(orderId: string) {
-    if (!activeAccount) return null;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return null;
     return stakesApi.createPredictionMarketRealOrderCancelGate(
-      activeAccount.id,
+      mutationAccount.id,
       orderId,
       sessionToken,
     );
   }
 
   async function createPredictionMarketRealOrderReconciliationGate() {
-    if (!activeAccount) return null;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return null;
     return stakesApi.createPredictionMarketRealOrderReconciliationGate(
-      activeAccount.id,
+      mutationAccount.id,
       sessionToken,
     );
   }
 
   async function addPredictionMarketWatchlistItem(marketId: string) {
-    if (!activeAccount) return;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return;
     const response = await stakesApi.addPredictionMarketWatchlistItem(
-      activeAccount.id,
+      mutationAccount.id,
       { marketId },
       sessionToken,
     );
@@ -4264,9 +4390,10 @@ export default function Home() {
   }
 
   async function removePredictionMarketWatchlistItem(marketId: string) {
-    if (!activeAccount) return;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return;
     const response = await stakesApi.removePredictionMarketWatchlistItem(
-      activeAccount.id,
+      mutationAccount.id,
       marketId,
       sessionToken,
     );
@@ -4277,9 +4404,10 @@ export default function Home() {
     marketId: string,
     body: UpdatePredictionMarketWatchlistItemRequest,
   ) {
-    if (!activeAccount) return;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return;
     const response = await stakesApi.updatePredictionMarketWatchlistItem(
-      activeAccount.id,
+      mutationAccount.id,
       marketId,
       body,
       sessionToken,
@@ -4288,10 +4416,11 @@ export default function Home() {
   }
 
   async function createSingleStockStrategy(input: SingleStockBuilderInput) {
-    if (!activeAccount) return;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return;
     try {
       const created = await stakesApi.createStrategy(
-        activeAccount.id,
+        mutationAccount.id,
         {
           name: input.name,
           symbol: input.symbol.trim().toUpperCase(),
@@ -4325,10 +4454,11 @@ export default function Home() {
   }
 
   async function createTwoStockStrategy(input: TwoStockBuilderInput) {
-    if (!activeAccount) return;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return;
     try {
       const created = await stakesApi.createStrategy(
-        activeAccount.id,
+        mutationAccount.id,
         {
           name: input.name,
           symbols: [
@@ -4372,10 +4502,11 @@ export default function Home() {
     strategyId: string,
     lifecycle: StrategyLifecycleStatus,
   ) {
-    if (!activeAccount) return;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return;
     try {
       const updated = await stakesApi.updateStrategyLifecycle(
-        activeAccount.id,
+        mutationAccount.id,
         strategyId,
         {
           lifecycle,
@@ -4397,11 +4528,12 @@ export default function Home() {
   }
 
   async function updateSupportedStrategySymbols(symbols: string[]) {
-    if (!activeAccount) return;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return;
     setDataError("");
     try {
       const updated = await stakesApi.updateSupportedStrategySymbols(
-        activeAccount.id,
+        mutationAccount.id,
         { symbols },
         sessionToken,
       );
@@ -4427,10 +4559,11 @@ export default function Home() {
   async function connectAlpacaBrokerCredential(
     input: AlpacaBrokerCredentialInput,
   ) {
-    if (!activeAccount) return;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return;
     try {
       const credential = await stakesApi.connectAlpacaBrokerCredential(
-        activeAccount.id,
+        mutationAccount.id,
         {
           environment: input.environment,
           nickname: input.nickname,
@@ -4446,7 +4579,7 @@ export default function Home() {
           (currentCredential) => currentCredential.id !== credential.id,
         ),
       ]);
-      void loadAccountResources(activeAccount.id, sessionToken);
+      void loadAccountResources(mutationAccount.id, sessionToken);
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -4460,12 +4593,13 @@ export default function Home() {
   async function startSchwabOAuth(
     input: SchwabOAuthStartInput,
   ): Promise<SchwabOAuthStartResponse> {
-    if (!activeAccount) {
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) {
       throw new Error("No active account selected.");
     }
     try {
       return await stakesApi.startSchwabOAuth(
-        activeAccount.id,
+        mutationAccount.id,
         {
           environment: "live",
           appKey: input.appKey,
@@ -4486,12 +4620,13 @@ export default function Home() {
   async function discoverSchwabOAuthAccounts(
     input: SchwabOAuthDiscoveryInput,
   ): Promise<SchwabOAuthAccountDiscoveryResponse> {
-    if (!activeAccount) {
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) {
       throw new Error("No active account selected.");
     }
     try {
       return await stakesApi.discoverSchwabOAuthAccounts(
-        activeAccount.id,
+        mutationAccount.id,
         {
           environment: "live",
           appKey: input.appKey,
@@ -4515,12 +4650,13 @@ export default function Home() {
   async function connectDiscoveredSchwabAccounts(
     input: SchwabOAuthConnectDiscoveredInput,
   ) {
-    if (!activeAccount) {
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) {
       throw new Error("No active account selected.");
     }
     try {
       const credentials = await stakesApi.connectDiscoveredSchwabOAuthAccounts(
-        activeAccount.id,
+        mutationAccount.id,
         {
           environment: "live",
           nickname: input.nickname,
@@ -4537,7 +4673,7 @@ export default function Home() {
           (currentCredential) => !credentialIds.has(currentCredential.id),
         ),
       ]);
-      void loadAccountResources(activeAccount.id, sessionToken);
+      void loadAccountResources(mutationAccount.id, sessionToken);
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -4551,12 +4687,13 @@ export default function Home() {
   async function discoverRobinhoodCryptoAccounts(
     input: RobinhoodCryptoDiscoveryInput,
   ): Promise<RobinhoodCryptoAccountDiscoveryResponse> {
-    if (!activeAccount) {
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) {
       throw new Error("No active account selected.");
     }
     try {
       return await stakesApi.discoverRobinhoodCryptoAccounts(
-        activeAccount.id,
+        mutationAccount.id,
         {
           environment: "live",
           apiKey: input.apiKey,
@@ -4577,12 +4714,13 @@ export default function Home() {
   async function connectDiscoveredRobinhoodAccounts(
     input: RobinhoodCryptoConnectDiscoveredInput,
   ) {
-    if (!activeAccount) {
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) {
       throw new Error("No active account selected.");
     }
     try {
       const credentials = await stakesApi.connectRobinhoodBrokerCredentials(
-        activeAccount.id,
+        mutationAccount.id,
         {
           environment: "live",
           nickname: input.nickname,
@@ -4601,7 +4739,7 @@ export default function Home() {
           (currentCredential) => !credentialIds.has(currentCredential.id),
         ),
       ]);
-      void loadAccountResources(activeAccount.id, sessionToken);
+      void loadAccountResources(mutationAccount.id, sessionToken);
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -4615,10 +4753,11 @@ export default function Home() {
   async function connectRobinhoodBrokerCredential(
     input: RobinhoodBrokerCredentialInput,
   ) {
-    if (!activeAccount) return;
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) return;
     try {
       const credential = await stakesApi.connectRobinhoodBrokerCredential(
-        activeAccount.id,
+        mutationAccount.id,
         {
           environment: "live",
           nickname: input.nickname,
@@ -4636,7 +4775,7 @@ export default function Home() {
           (currentCredential) => currentCredential.id !== credential.id,
         ),
       ]);
-      void loadAccountResources(activeAccount.id, sessionToken);
+      void loadAccountResources(mutationAccount.id, sessionToken);
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -4648,7 +4787,8 @@ export default function Home() {
   }
 
   async function validateStoredBrokerCredential(credential: BrokerCredential) {
-    if (!activeAccount) {
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) {
       throw new Error("No active account selected.");
     }
     setValidatingBrokerCredentialIds((currentIds) => {
@@ -4658,7 +4798,7 @@ export default function Home() {
     });
     try {
       const validation = await stakesApi.validateBrokerCredential(
-        activeAccount.id,
+        mutationAccount.id,
         credential.id,
         sessionToken,
       );
@@ -4687,7 +4827,8 @@ export default function Home() {
   }
 
   async function syncStoredBrokerCredential(credential: BrokerCredential) {
-    if (!activeAccount) {
+    const mutationAccount = getActiveAccountForMutation();
+    if (!mutationAccount) {
       throw new Error("No active account selected.");
     }
     setSyncingBrokerCredentialIds((currentIds) => {
@@ -4697,7 +4838,7 @@ export default function Home() {
     });
     try {
       const snapshot = await stakesApi.syncBrokerCredential(
-        activeAccount.id,
+        mutationAccount.id,
         credential.id,
         sessionToken,
       );
@@ -4761,11 +4902,11 @@ export default function Home() {
           <label className="account-select">
             <span>Platform Account</span>
             <select
-              disabled={profileType === "regular_user"}
+              disabled={profileType === "regular_user" || isAccountDataLoading}
               onChange={(event) =>
                 void changeActiveAccount(event.target.value)
               }
-              value={activeAccount?.id}
+              value={activeAccount?.id ?? ""}
             >
               {platformAccountRows
                 .filter((account) =>

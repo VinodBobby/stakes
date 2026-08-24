@@ -7,7 +7,9 @@ from app.config import settings
 from app.identity import PLATFORM_ACCOUNTS
 from app.supabase_profiles import (
     list_accessible_platform_accounts,
+    list_account_context_audit_events,
     list_account_membership_profiles,
+    persist_active_platform_account,
     resolve_or_create_profile,
     update_platform_account_kill_switch,
 )
@@ -156,6 +158,152 @@ class SupabaseProfileTests(unittest.TestCase):
         self.assertEqual(calls[0]["params"], {"id": f"eq.{PLATFORM_ACCOUNTS[0].id}"})
         self.assertEqual(calls[0]["json"], {"kill_switch": "armed"})
 
+    def test_persists_active_account_preference_for_user(self) -> None:
+        calls: list[dict[str, object]] = []
+
+        class ProfileClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "ProfileClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                *,
+                json: dict[str, str],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                calls.append(
+                    {
+                        "path": path,
+                        "params": {},
+                        "json": json,
+                        "headers": headers,
+                    }
+                )
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "active_platform_account_id": PLATFORM_ACCOUNTS[1].id,
+                        }
+                    ],
+                    request=httpx.Request(
+                        "POST",
+                        "https://project-ref.supabase.co",
+                    ),
+                )
+
+        with patch("app.supabase_profiles.httpx.Client", ProfileClientStub):
+            persist_active_platform_account(
+                auth_context(
+                    "00000000-0000-0000-0000-000000000001",
+                    "analyst@example.com",
+                ),
+                PLATFORM_ACCOUNTS[1].id,
+            )
+
+        self.assertEqual(calls[0]["path"], "/rest/v1/rpc/set_active_platform_account")
+        self.assertEqual(calls[0]["params"], {})
+        self.assertEqual(
+            calls[0]["json"],
+            {
+                "p_supabase_user_id":
+                "00000000-0000-0000-0000-000000000001",
+                "p_platform_account_id": PLATFORM_ACCOUNTS[1].id,
+            },
+        )
+        self.assertEqual(calls[0]["headers"], {"Prefer": "return=representation"})
+
+    def test_atomic_active_account_switch_surfaces_transaction_failure(self) -> None:
+        class ProfileClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "ProfileClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                *,
+                json: dict[str, str],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    500,
+                    json={"message": "audit insert failed"},
+                    request=httpx.Request(
+                        "POST",
+                        "https://project-ref.supabase.co",
+                    ),
+                )
+
+        with (
+            patch("app.supabase_profiles.httpx.Client", ProfileClientStub),
+            self.assertRaises(HTTPException) as error,
+        ):
+            persist_active_platform_account(
+                auth_context(
+                    "00000000-0000-0000-0000-000000000001",
+                    "analyst@example.com",
+                ),
+                PLATFORM_ACCOUNTS[1].id,
+            )
+
+        self.assertEqual(error.exception.status_code, 503)
+
+    def test_lists_account_context_audits_in_canonical_shape(self) -> None:
+        class ProfileClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "ProfileClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                path: str,
+                params: dict[str, str],
+            ) -> httpx.Response:
+                self.params = params
+                if path == "/rest/v1/account_context_audit_events":
+                    return _response(
+                        path,
+                        [
+                            {
+                                "id": "audit-row-1",
+                                "supabase_user_id": (
+                                    "00000000-0000-0000-0000-000000000001"
+                                ),
+                                "platform_account_id": PLATFORM_ACCOUNTS[0].id,
+                                "event_type": "active_account_selected",
+                                "created_at": "2026-08-23T23:00:00Z",
+                            }
+                        ],
+                    )
+                return _response(path, [])
+
+        with patch("app.supabase_profiles.httpx.Client", ProfileClientStub):
+            events = list_account_context_audit_events(PLATFORM_ACCOUNTS[0].id)
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].action, "account.context_switched")
+        self.assertEqual(events[0].object_type, "platform_account")
+        self.assertEqual(events[0].actor_type, "user")
+        self.assertEqual(events[0].idempotency_key, "audit:account-context-audit-row-1")
+
     def test_lists_account_users_from_memberships(self) -> None:
         class ProfileClientStub:
             def __init__(self, **kwargs: object) -> None:
@@ -267,6 +415,7 @@ def _profile_row(
     email: str = "analyst@example.com",
     display_name: str = "Analyst",
     assigned_platform_account_id: str | None = None,
+    active_platform_account_id: str | None = None,
 ) -> dict[str, object]:
     return {
         "supabase_user_id": supabase_user_id,
@@ -275,6 +424,7 @@ def _profile_row(
         "profile_type": "regular_user",
         "status": "active",
         "assigned_platform_account_id": assigned_platform_account_id,
+        "active_platform_account_id": active_platform_account_id,
         "updated_at": "2026-05-27T04:00:00Z",
         "created_at": "2026-05-27T04:00:00Z",
     }

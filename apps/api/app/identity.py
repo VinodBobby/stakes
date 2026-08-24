@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import HTTPException, status
@@ -9,6 +10,7 @@ from app.account_context import (
     role_names_for_profile,
     set_current_account_context,
 )
+from app.audit_events import record_audit_event
 from app.auth import get_current_auth_context
 from app.config import settings
 from app.demo import is_demo_mode_enabled
@@ -21,6 +23,7 @@ from app.schemas import (
 from app.supabase_profiles import (
     list_accessible_platform_accounts,
     list_account_membership_profiles,
+    persist_active_platform_account,
     resolve_or_create_profile,
     update_platform_account_kill_switch,
 )
@@ -61,6 +64,7 @@ PLATFORM_ACCOUNTS = [
 ]
 
 _KILL_SWITCH_OVERRIDES: dict[str, Literal["inactive", "armed"]] = {}
+_LOCAL_ACTIVE_ACCOUNT_PREFERENCES: dict[str, str] = {}
 
 USER_PROFILES = [
     UserProfileResponse(
@@ -81,6 +85,7 @@ USER_PROFILES = [
         ],
         restricted_actions=["Submit live-money orders"],
         last_login_at="2026-05-13T13:42:00Z",
+        active_platform_account_id=None,
     ),
     UserProfileResponse(
         user_id="usr-analyst",
@@ -103,6 +108,7 @@ USER_PROFILES = [
             "Submit live-money orders",
         ],
         last_login_at="2026-05-13T12:05:00Z",
+        active_platform_account_id=PLATFORM_ACCOUNTS[0].id,
     ),
 ]
 
@@ -126,10 +132,15 @@ def current_user_profile() -> UserProfileResponse:
                 profile.user_id == auth_context.user_id
                 or profile.email == auth_context.email
             ):
+                active_account_id = _LOCAL_ACTIVE_ACCOUNT_PREFERENCES.get(
+                    auth_context.user_id,
+                    profile.active_platform_account_id,
+                )
                 return profile.model_copy(
                     update={
                         "user_id": auth_context.user_id,
                         "email": auth_context.email,
+                        "active_platform_account_id": active_account_id,
                     }
                 )
 
@@ -153,6 +164,9 @@ def current_user_profile() -> UserProfileResponse:
             "Submit live-money orders",
         ],
         last_login_at="2026-05-13T12:05:00Z",
+        active_platform_account_id=_LOCAL_ACTIVE_ACCOUNT_PREFERENCES.get(
+            auth_context.user_id
+        ),
     )
 
 
@@ -193,6 +207,11 @@ def resolve_account_context(
         raise HTTPException(
             status_code=404,
             detail="PLATFORM_ACCOUNT_NOT_FOUND",
+        )
+    if platform_account.status != "active":
+        raise HTTPException(
+            status_code=409,
+            detail="PLATFORM_ACCOUNT_UNAVAILABLE",
         )
 
     connected_account = None
@@ -246,28 +265,70 @@ def _display_name_from_email(email: str) -> str:
 
 def current_me() -> MeResponse:
     profile = current_user_profile()
+    accounts = list_platform_accounts()
     return MeResponse(
         user_id=profile.user_id,
         email=profile.email,
         profile_type=profile.profile_type,
-        active_platform_account_id=profile.accessible_platform_account_ids[0]
-        if profile.accessible_platform_account_ids
-        else None,
+        active_platform_account_id=_effective_active_platform_account_id(
+            profile,
+            accounts,
+        ),
         accessible_platform_account_ids=profile.accessible_platform_account_ids,
     )
 
 
 def set_active_platform_account(platform_account_id: str) -> MeResponse:
+    auth_context = get_current_auth_context()
+    if auth_context is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="AUTHENTICATION_REQUIRED",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     profile = current_user_profile()
     if platform_account_id not in profile.accessible_platform_account_ids:
         raise HTTPException(status_code=403, detail="PLATFORM_ACCOUNT_NOT_ALLOWED")
-    return MeResponse(
-        user_id=profile.user_id,
-        email=profile.email,
-        profile_type=profile.profile_type,
-        active_platform_account_id=platform_account_id,
-        accessible_platform_account_ids=profile.accessible_platform_account_ids,
+    account = next(
+        (
+            account
+            for account in list_platform_accounts()
+            if account.id == platform_account_id
+        ),
+        None,
     )
+    if account is None:
+        raise HTTPException(status_code=404, detail="PLATFORM_ACCOUNT_NOT_FOUND")
+    if account.status != "active":
+        raise HTTPException(status_code=409, detail="PLATFORM_ACCOUNT_UNAVAILABLE")
+
+    if settings.auth_mode == "supabase":
+        persist_active_platform_account(auth_context, platform_account_id)
+    else:
+        previous_account_id = _LOCAL_ACTIVE_ACCOUNT_PREFERENCES.get(
+            auth_context.user_id
+        )
+        _LOCAL_ACTIVE_ACCOUNT_PREFERENCES[auth_context.user_id] = platform_account_id
+        try:
+            record_audit_event(
+                platform_account_id=platform_account_id,
+                actor_type="user",
+                actor_id=auth_context.user_id,
+                action="account.context_switched",
+                object_type="platform_account",
+                object_id=platform_account_id,
+                reason_codes=["ACTIVE_PLATFORM_ACCOUNT_SELECTED"],
+                occurred_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            )
+        except Exception:
+            if previous_account_id is None:
+                _LOCAL_ACTIVE_ACCOUNT_PREFERENCES.pop(auth_context.user_id, None)
+            else:
+                _LOCAL_ACTIVE_ACCOUNT_PREFERENCES[
+                    auth_context.user_id
+                ] = previous_account_id
+            raise
+    return current_me()
 
 
 def list_platform_accounts() -> list[PlatformAccountResponse]:
@@ -317,6 +378,23 @@ def set_platform_account_kill_switch(
 
 def reset_platform_account_kill_switch_overrides() -> None:
     _KILL_SWITCH_OVERRIDES.clear()
+
+
+def reset_active_platform_account_preferences() -> None:
+    _LOCAL_ACTIVE_ACCOUNT_PREFERENCES.clear()
+
+
+def _effective_active_platform_account_id(
+    profile: UserProfileResponse,
+    accounts: list[PlatformAccountResponse],
+) -> str | None:
+    account_id = profile.active_platform_account_id
+    if account_id is None or account_id not in profile.accessible_platform_account_ids:
+        return None
+    account = next((account for account in accounts if account.id == account_id), None)
+    if account is None or account.status != "active":
+        return None
+    return account_id
 
 
 def list_platform_account_users(platform_account_id: str) -> list[UserProfileResponse]:

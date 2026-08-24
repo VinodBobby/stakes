@@ -8,16 +8,23 @@ from fastapi import HTTPException
 
 from app.auth import AuthContext
 from app.config import settings
-from app.schemas import PlatformAccountResponse, UserProfileResponse
+from app.schemas import (
+    AuditEventResponse,
+    PlatformAccountResponse,
+    UserProfileResponse,
+)
 
 PROFILE_COLUMNS = (
     "supabase_user_id,email,display_name,profile_type,status,"
-    "assigned_platform_account_id,updated_at,created_at"
+    "assigned_platform_account_id,active_platform_account_id,updated_at,created_at"
 )
 MEMBERSHIP_COLUMNS = "supabase_user_id,platform_account_id,role,status,created_at"
 PLATFORM_ACCOUNT_COLUMNS = (
     "id,name,status,default_currency,created_at,allowed_asset_classes,"
     "feature_flags,risk_limits,kill_switch"
+)
+ACCOUNT_CONTEXT_AUDIT_COLUMNS = (
+    "id,supabase_user_id,platform_account_id,event_type,created_at"
 )
 
 
@@ -28,6 +35,61 @@ def resolve_or_create_profile(auth_context: AuthContext) -> UserProfileResponse:
         row = _create_profile(auth_context)
     memberships = _get_active_memberships(auth_context.user_id)
     return _profile_from_row(row, memberships)
+
+
+def persist_active_platform_account(
+    auth_context: AuthContext,
+    platform_account_id: str,
+) -> None:
+    """Persist and audit a context switch in one Supabase transaction."""
+
+    _require_profile_store()
+    with _client() as client:
+        response = client.post(
+            "/rest/v1/rpc/set_active_platform_account",
+            json={
+                "p_supabase_user_id": auth_context.user_id,
+                "p_platform_account_id": platform_account_id,
+            },
+            headers={"Prefer": "return=representation"},
+        )
+    _raise_profile_store_error(response)
+
+
+def list_account_context_audit_events(
+    platform_account_id: str,
+) -> list[AuditEventResponse]:
+    """Read persisted account switches into the canonical audit shape."""
+
+    _require_profile_store()
+    with _client() as client:
+        response = client.get(
+            "/rest/v1/account_context_audit_events",
+            params={
+                "platform_account_id": f"eq.{platform_account_id}",
+                "event_type": "eq.active_account_selected",
+                "select": ACCOUNT_CONTEXT_AUDIT_COLUMNS,
+                "order": "created_at.asc,id.asc",
+            },
+        )
+    _raise_profile_store_error(response)
+    return [
+        AuditEventResponse(
+            audit_event_id=f"aud-account-context-{row['id']}",
+            platform_account_id=row["platform_account_id"],
+            actor_type="user",
+            actor_id=row["supabase_user_id"],
+            action="account.context_switched",
+            object_type="platform_account",
+            object_id=row["platform_account_id"],
+            outcome="succeeded",
+            reason_codes=["ACTIVE_PLATFORM_ACCOUNT_SELECTED"],
+            request_metadata=None,
+            idempotency_key=f"audit:account-context-{row['id']}",
+            occurred_at=row["created_at"],
+        )
+        for row in response.json()
+    ]
 
 
 def list_accessible_platform_accounts(
@@ -245,6 +307,7 @@ def _profile_from_row(
         allowed_actions=allowed_actions,
         restricted_actions=_restricted_actions(allowed_actions),
         last_login_at=row.get("updated_at") or row.get("created_at") or _now_iso(),
+        active_platform_account_id=row.get("active_platform_account_id"),
     )
 
 
@@ -354,4 +417,16 @@ def _require_profile_store() -> None:
 def _raise_profile_store_error(response: httpx.Response) -> None:
     if response.is_success:
         return
+    try:
+        payload = response.json()
+        detail = payload.get("message") if isinstance(payload, dict) else None
+    except (AttributeError, TypeError, ValueError):
+        detail = None
+    status_code = {
+        "PLATFORM_ACCOUNT_NOT_ALLOWED": 403,
+        "PLATFORM_ACCOUNT_NOT_FOUND": 404,
+        "PLATFORM_ACCOUNT_UNAVAILABLE": 409,
+    }.get(detail, 503)
+    if status_code != 503:
+        raise HTTPException(status_code=status_code, detail=detail)
     raise HTTPException(status_code=503, detail="SUPABASE_PROFILE_STORE_UNAVAILABLE")

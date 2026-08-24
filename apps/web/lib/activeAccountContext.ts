@@ -1,0 +1,44 @@
+export function resolveActiveAccountId(
+  effectiveAccountId: string | null,
+): string | null {
+  return effectiveAccountId;
+}
+
+export function isResolvedActiveAccountContext(
+  effectiveAccountId: string | null,
+  loadedAccountId: string | null,
+  isLoading: boolean,
+): boolean {
+  return (
+    !isLoading &&
+    effectiveAccountId !== null &&
+    effectiveAccountId === loadedAccountId
+  );
+}
+
+export function shouldApplyActiveAccountSwitchResponse(
+  requestId: number,
+  latestRequestId: number,
+): boolean {
+  return requestId === latestRequestId;
+}
+
+export function invalidateActiveAccountSwitches(currentRequestId: number): number {
+  return currentRequestId + 1;
+}
+
+export function isCurrentAuthSessionGeneration(
+  sessionGeneration: number,
+  currentSessionGeneration: number,
+): boolean {
+  return sessionGeneration === currentSessionGeneration;
+}
+
+export function mayStartAuthSessionHydration(
+  candidateSessionToken: string | null,
+  currentSessionToken: string | null,
+): boolean {
+  return (
+    currentSessionToken === null || candidateSessionToken === currentSessionToken
+  );
+}

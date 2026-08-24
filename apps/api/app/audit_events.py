@@ -17,6 +17,7 @@ from app.schemas import (
 )
 
 AuditAction = Literal[
+    "account.context_switched",
     "strategy.created",
     "strategy.validation_completed",
     "strategy.lifecycle_changed",
@@ -57,6 +58,7 @@ AuditAction = Literal[
     "pilot.enrollment_renewed",
 ]
 AuditObjectType = Literal[
+    "platform_account",
     "strategy",
     "validation",
     "decision",

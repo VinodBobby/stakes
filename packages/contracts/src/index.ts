@@ -3267,6 +3267,7 @@ export type PilotEnrollmentRenewRequest = z.infer<
 >;
 
 export const AuditEventActionSchema = z.enum([
+  "account.context_switched",
   "strategy.created",
   "strategy.validation_completed",
   "strategy.lifecycle_changed",
@@ -3309,6 +3310,7 @@ export const AuditEventActionSchema = z.enum([
 export type AuditEventAction = z.infer<typeof AuditEventActionSchema>;
 
 export const AuditEventObjectTypeSchema = z.enum([
+  "platform_account",
   "strategy",
   "validation",
   "decision",
