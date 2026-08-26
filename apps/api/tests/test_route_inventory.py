@@ -951,8 +951,11 @@ class RouteInventoryTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[3]
         api_root = repo_root / "apps" / "api"
         execution_policy_root = repo_root / "packages" / "execution-policy"
+        runtime_config_root = repo_root / "packages" / "runtime-config"
         env = os.environ.copy()
-        env["PYTHONPATH"] = os.pathsep.join((str(api_root), str(execution_policy_root)))
+        env["PYTHONPATH"] = os.pathsep.join(
+            (str(api_root), str(execution_policy_root), str(runtime_config_root))
+        )
         module_imports = "; ".join(
             f"import app.routes.{module}" for module in DOMAIN_MODULES
         )

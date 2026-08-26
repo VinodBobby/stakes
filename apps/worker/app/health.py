@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 
 import redis
+from stakes_runtime.errors import StakesError
 
 from app.alpaca import load_alpaca_settings
 from app.config import settings
@@ -18,6 +19,11 @@ def _static_alpaca_enabled() -> bool:
 
 def check_worker_readiness() -> tuple[bool, list[str]]:
     failures: list[str] = []
+
+    try:
+        settings.validate_startup()
+    except StakesError as error:
+        failures.append(f"config:{error.error_code}")
 
     try:
         client = redis.Redis.from_url(

@@ -1,5 +1,27 @@
 import { z } from "zod";
 
+export const ErrorCategorySchema = z.enum([
+  "auth",
+  "tenancy",
+  "validation",
+  "provider",
+  "queue",
+  "persistence",
+  "safety",
+  "contract",
+  "configuration",
+]);
+export type ErrorCategory = z.infer<typeof ErrorCategorySchema>;
+
+export const ErrorEnvelopeSchema = z.object({
+  code: z.string().min(1),
+  category: ErrorCategorySchema,
+  message: z.string().min(1),
+  retryable: z.boolean(),
+  details: z.record(z.string(), z.unknown()).default({}),
+});
+export type ErrorEnvelope = z.infer<typeof ErrorEnvelopeSchema>;
+
 export const ProfileTypeSchema = z.enum(["admin", "regular_user"]);
 export type ProfileType = z.infer<typeof ProfileTypeSchema>;
 

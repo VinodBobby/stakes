@@ -30,6 +30,8 @@ def main() -> None:
             logger.error("worker healthcheck failed: %s", ",".join(failures))
         raise SystemExit(0 if is_ready else 1)
 
+    settings.validate_startup()
+
     client = redis.Redis.from_url(
         settings.redis_url,
         socket_connect_timeout=2,

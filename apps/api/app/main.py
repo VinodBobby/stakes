@@ -10,6 +10,8 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from stakes_runtime.errors import StakesError
 
 from app.account_context import (
     require_current_account_context,
@@ -334,6 +336,21 @@ app = FastAPI(
     version=settings.app_version,
     dependencies=[Depends(require_authenticated_request)],
 )
+
+
+@app.on_event("startup")
+async def validate_runtime_configuration() -> None:
+    settings.validate_startup()
+
+
+@app.exception_handler(StakesError)
+async def handle_stakes_error(_request: Request, error: StakesError) -> JSONResponse:
+    return JSONResponse(
+        status_code=error.descriptor.http_status,
+        content={"detail": error.http_detail()},
+    )
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[

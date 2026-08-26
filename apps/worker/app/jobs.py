@@ -2,6 +2,8 @@ import json
 from dataclasses import dataclass
 from typing import Any, Literal, cast, get_args
 
+from stakes_runtime.errors import StakesError
+
 JobName = Literal[
     "account_sync",
     "ai_generation",
@@ -77,6 +79,9 @@ def worker_job_failure_details(
     retry_scheduled: bool,
 ) -> dict[str, Any]:
     """Return stable, UI-safe failure metadata for job stores and dead letters."""
+
+    if isinstance(error, StakesError):
+        return error.job_details(retry_scheduled=retry_scheduled)
 
     details: dict[str, Any] = {
         "error_code": str(
