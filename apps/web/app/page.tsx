@@ -102,12 +102,16 @@ import {
   automationCycleHistoryStatus,
 } from "../lib/automationCycleHistory";
 import {
+  createAuthSessionHydrationCoordinator,
   invalidateActiveAccountSwitches,
   isCurrentAuthSessionGeneration,
   isResolvedActiveAccountContext,
   mayStartAuthSessionHydration,
   resolveActiveAccountId,
+  shouldEndAuthSessionRestore,
+  shouldHydrateAuthSessionEvent,
   shouldApplyActiveAccountSwitchResponse,
+  type AuthSessionHydrationCoordinator,
 } from "../lib/activeAccountContext";
 import {
   WorkflowReadinessStepper,
@@ -2938,6 +2942,12 @@ export default function Home() {
   const accountLoadRequestRef = useRef(0);
   const authSessionGenerationRef = useRef(0);
   const authSessionTokenRef = useRef<string | null>(null);
+  const authHydrationRef = useRef<AuthSessionHydrationCoordinator<void> | null>(
+    null,
+  );
+  const authHydration =
+    authHydrationRef.current ??
+    (authHydrationRef.current = createAuthSessionHydrationCoordinator<void>());
   const activeAccountSwitchRequestRef = useRef(0);
   const [validatingBrokerCredentialIds, setValidatingBrokerCredentialIds] =
     useState<Set<string>>(new Set());
@@ -3044,6 +3054,7 @@ export default function Home() {
     useState<ExecutionControls | null>(null);
   const [isAccountDataLoading, setIsAccountDataLoading] = useState(true);
   const [dataError, setDataError] = useState("");
+  const [authError, setAuthError] = useState("");
   const [profileType, setProfileType] = useState<ProfileType>("admin");
   const [activeScreenId, setActiveScreenId] =
     useState<ScreenId>("account-dashboard");
@@ -3540,40 +3551,43 @@ export default function Home() {
     }
   }
 
-  async function loadAuthenticatedUser(token: string | null) {
-    const sessionGeneration = ++authSessionGenerationRef.current;
-    activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
-      activeAccountSwitchRequestRef.current,
-    );
-    setIsActiveAccountContextReady(false);
-    const [me, nextProfile, nextAccounts] = await Promise.all([
-      stakesApi.me(token),
-      stakesApi.profile(token),
-      stakesApi.accounts(token),
-    ]);
-    if (
-      !isCurrentAuthSessionGeneration(
-        sessionGeneration,
-        authSessionGenerationRef.current,
-      ) || authSessionTokenRef.current !== token
-    ) {
-      return;
-    }
-    setSessionToken(token);
-    setProfile({
-      ...nextProfile,
-      activePlatformAccountId: me.activePlatformAccountId,
+  function loadAuthenticatedUser(token: string | null): Promise<void> {
+    return authHydration.run(token, async () => {
+      const sessionGeneration = ++authSessionGenerationRef.current;
+      activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
+        activeAccountSwitchRequestRef.current,
+      );
+      setIsActiveAccountContextReady(false);
+      const [me, nextProfile, nextAccounts] = await Promise.all([
+        stakesApi.me(token),
+        stakesApi.profile(token),
+        stakesApi.accounts(token),
+      ]);
+      if (
+        !isCurrentAuthSessionGeneration(
+          sessionGeneration,
+          authSessionGenerationRef.current,
+        ) || authSessionTokenRef.current !== token
+      ) {
+        return;
+      }
+      setSessionToken(token);
+      setProfile({
+        ...nextProfile,
+        activePlatformAccountId: me.activePlatformAccountId,
+      });
+      setProfileType(nextProfile.profileType);
+      setAccountRows(nextAccounts);
+      setIsAccountDataLoading(true);
+      setActiveAccountState(null);
+      setIsLoggedIn(true);
+      setActiveScreenId("account-dashboard");
+      setExpandedNavigationGroup("Portfolio");
     });
-    setProfileType(nextProfile.profileType);
-    setAccountRows(nextAccounts);
-    setIsAccountDataLoading(true);
-    setActiveAccountState(null);
-    setIsLoggedIn(true);
-    setActiveScreenId("account-dashboard");
-    setExpandedNavigationGroup("Portfolio");
   }
 
   async function handleLogin(email: string, password: string) {
+    setAuthError("");
     const supabase = getSupabaseClient();
     let token: string | null = null;
 
@@ -3598,6 +3612,7 @@ export default function Home() {
   }
 
   async function handleCreateAccount(email: string, password: string) {
+    setAuthError("");
     const supabase = getSupabaseClient();
     if (!supabase) {
       throw new Error("Supabase Auth is required to create accounts.");
@@ -3625,6 +3640,7 @@ export default function Home() {
   }
 
   async function handleGoogleLogin() {
+    setAuthError("");
     const supabase = getSupabaseClient();
     if (!supabase) {
       throw new Error("Supabase Auth is required for Google login.");
@@ -3650,6 +3666,7 @@ export default function Home() {
 
     let isCurrent = true;
     const initialSessionGeneration = authSessionGenerationRef.current;
+    let restoredSessionToken: string | null | undefined;
 
     supabase.auth
       .getSession()
@@ -3658,10 +3675,20 @@ export default function Home() {
           return;
         }
         if (error) {
+          if (
+            initialSessionGeneration === authSessionGenerationRef.current
+          ) {
+            setAuthError(
+              error instanceof Error
+                ? error.message
+                : "Unable to restore your session.",
+            );
+          }
           setIsRestoringSession(false);
           return;
         }
         const token = data.session?.access_token ?? null;
+        restoredSessionToken = token;
         if (token) {
           if (
             !isCurrentAuthSessionGeneration(
@@ -3682,8 +3709,17 @@ export default function Home() {
           setIsRestoringSession(false);
         }
       })
-      .catch(() => {
-        if (isCurrent) {
+      .catch((error) => {
+        const isCurrentSession =
+          restoredSessionToken === undefined
+            ? initialSessionGeneration === authSessionGenerationRef.current
+            : authSessionTokenRef.current === restoredSessionToken;
+        if (isCurrent && isCurrentSession) {
+          setAuthError(
+            error instanceof Error
+              ? error.message
+              : "Unable to restore your session.",
+          );
           setIsRestoringSession(false);
         }
       });
@@ -3694,6 +3730,8 @@ export default function Home() {
       if (event === "SIGNED_OUT") {
         authSessionGenerationRef.current += 1;
         authSessionTokenRef.current = null;
+        authHydration.reset();
+        setAuthError("");
         activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
           activeAccountSwitchRequestRef.current,
         );
@@ -3711,9 +3749,40 @@ export default function Home() {
       }
 
       const token = session?.access_token ?? null;
+      if (event === "TOKEN_REFRESHED" && token) {
+        authSessionTokenRef.current = token;
+        setSessionToken(token);
+        if (
+          shouldHydrateAuthSessionEvent(event, authHydration.hasInFlight())
+        ) {
+          void loadAuthenticatedUser(token).catch((error) => {
+            if (
+              isCurrent &&
+              shouldEndAuthSessionRestore(token, authSessionTokenRef.current)
+            ) {
+              setAuthError(
+                error instanceof Error
+                  ? error.message
+                  : "Unable to load your account after token refresh.",
+              );
+              setIsRestoringSession(false);
+            }
+          });
+        }
+        return;
+      }
+
       if (event === "SIGNED_IN" && token) {
         authSessionTokenRef.current = token;
-        void loadAuthenticatedUser(token);
+        void loadAuthenticatedUser(token).catch((error) => {
+          if (isCurrent && authSessionTokenRef.current === token) {
+            setAuthError(
+              error instanceof Error
+                ? error.message
+                : "Unable to load your account after sign in.",
+            );
+          }
+        });
       }
     });
 
@@ -3813,6 +3882,7 @@ export default function Home() {
   if (!isLoggedIn || !profile) {
     return (
       <LoginScreen
+        authError={authError}
         isSupabaseConfigured={getSupabaseClient() !== null}
         onCreateAccount={handleCreateAccount}
         onGoogleLogin={handleGoogleLogin}
@@ -4221,6 +4291,7 @@ export default function Home() {
   async function handleSignOut() {
     authSessionGenerationRef.current += 1;
     authSessionTokenRef.current = null;
+    authHydration.reset();
     activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
       activeAccountSwitchRequestRef.current,
     );

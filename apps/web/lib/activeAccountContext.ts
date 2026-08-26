@@ -34,6 +34,75 @@ export function isCurrentAuthSessionGeneration(
   return sessionGeneration === currentSessionGeneration;
 }
 
+export function isSameAuthSessionToken(
+  candidateSessionToken: string | null,
+  inFlightSessionToken: string | null | undefined,
+): boolean {
+  return (
+    inFlightSessionToken !== undefined &&
+    candidateSessionToken === inFlightSessionToken
+  );
+}
+
+export function shouldHydrateAuthSessionEvent(
+  event: string,
+  hasInFlightHydration: boolean,
+): boolean {
+  return (
+    event === "SIGNED_IN" ||
+    (event === "TOKEN_REFRESHED" && hasInFlightHydration)
+  );
+}
+
+export function shouldEndAuthSessionRestore(
+  expectedSessionToken: string,
+  currentSessionToken: string | null,
+): boolean {
+  return expectedSessionToken === currentSessionToken;
+}
+
+export type AuthSessionHydrationCoordinator<T> = {
+  run(
+    sessionToken: string | null,
+    hydrate: (sessionToken: string | null) => Promise<T>,
+  ): Promise<T>;
+  hasInFlight(): boolean;
+  reset(): void;
+};
+
+export function createAuthSessionHydrationCoordinator<T>(): AuthSessionHydrationCoordinator<T> {
+  let inFlight:
+    | { sessionToken: string | null; promise: Promise<T> }
+    | undefined;
+
+  return {
+    run(sessionToken, hydrate) {
+      if (
+        inFlight &&
+        isSameAuthSessionToken(sessionToken, inFlight.sessionToken)
+      ) {
+        return inFlight.promise;
+      }
+
+      const promise = Promise.resolve().then(() => hydrate(sessionToken));
+      inFlight = { sessionToken, promise };
+      const clear = () => {
+        if (inFlight?.promise === promise) {
+          inFlight = undefined;
+        }
+      };
+      promise.then(clear, clear);
+      return promise;
+    },
+    hasInFlight() {
+      return inFlight !== undefined;
+    },
+    reset() {
+      inFlight = undefined;
+    },
+  };
+}
+
 export function mayStartAuthSessionHydration(
   candidateSessionToken: string | null,
   currentSessionToken: string | null,
