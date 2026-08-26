@@ -108,6 +108,7 @@ import {
   isResolvedActiveAccountContext,
   mayStartAuthSessionHydration,
   resolveActiveAccountId,
+  shouldHydrateAuthSessionEvent,
   shouldApplyActiveAccountSwitchResponse,
   type AuthSessionHydrationCoordinator,
 } from "../lib/activeAccountContext";
@@ -3750,7 +3751,9 @@ export default function Home() {
       if (event === "TOKEN_REFRESHED" && token) {
         authSessionTokenRef.current = token;
         setSessionToken(token);
-        if (authHydration.hasInFlight()) {
+        if (
+          shouldHydrateAuthSessionEvent(event, authHydration.hasInFlight())
+        ) {
           void loadAuthenticatedUser(token).catch((error) => {
             if (
               isCurrent &&

@@ -9,6 +9,7 @@ import {
   createAuthSessionHydrationCoordinator,
   mayStartAuthSessionHydration,
   resolveActiveAccountId,
+  shouldHydrateAuthSessionEvent,
   shouldApplyActiveAccountSwitchResponse,
 } from "./activeAccountContext.ts";
 
@@ -111,13 +112,51 @@ test("a new token supersedes hydration and sign-out resets it", async () => {
   const second = coordinator.run("session-b", hydrate);
   assert.notStrictEqual(first, second);
   assert.equal(await second, "session-b");
+  releaseFirst?.();
+  assert.equal(await first, "session-a");
+  assert.equal(calls, 2);
+});
+
+test("reset clears pending hydration before a same-token retry", async () => {
+  const coordinator = createAuthSessionHydrationCoordinator<string>();
+  let calls = 0;
+  let releaseFirst: (() => void) | undefined;
+  const hydrate = async (token: string | null) => {
+    calls += 1;
+    if (calls === 1) {
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+    }
+    return token ?? "signed-out";
+  };
+
+  const first = coordinator.run("session-a", hydrate);
+  await Promise.resolve();
+  assert.equal(coordinator.hasInFlight(), true);
 
   coordinator.reset();
+  assert.equal(coordinator.hasInFlight(), false);
   const afterSignOut = coordinator.run("session-a", hydrate);
   assert.notStrictEqual(first, afterSignOut);
   releaseFirst?.();
   assert.equal(await first, "session-a");
   assert.equal(await afterSignOut, "session-a");
-  assert.equal(calls, 3);
+  assert.equal(calls, 2);
   assert.equal(isSameAuthSessionToken("session-a", undefined), false);
+});
+
+test("token refresh restarts hydration only when one is pending", async () => {
+  const coordinator = createAuthSessionHydrationCoordinator<string>();
+  const pending = coordinator.run("session-a", async () => "session-a");
+  assert.equal(
+    shouldHydrateAuthSessionEvent("TOKEN_REFRESHED", coordinator.hasInFlight()),
+    true,
+  );
+  await pending;
+  assert.equal(
+    shouldHydrateAuthSessionEvent("TOKEN_REFRESHED", coordinator.hasInFlight()),
+    false,
+  );
+  assert.equal(shouldHydrateAuthSessionEvent("SIGNED_IN", false), true);
 });

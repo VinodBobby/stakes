@@ -44,6 +44,13 @@ export function isSameAuthSessionToken(
   );
 }
 
+export function shouldHydrateAuthSessionEvent(
+  event: string,
+  hasInFlightHydration: boolean,
+): boolean {
+  return event === "SIGNED_IN" || (event === "TOKEN_REFRESHED" && hasInFlightHydration);
+}
+
 export type AuthSessionHydrationCoordinator<T> = {
   run(
     sessionToken: string | null,
