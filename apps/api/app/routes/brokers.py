@@ -1,10 +1,29 @@
+from collections.abc import Callable
+
 from fastapi import APIRouter, HTTPException
 
-from app import main as main_module
-from app.main import (
+from app.broker_integrations import (
+    list_broker_integration_setups as _list_broker_integration_setups,
+)
+from app.identity import (
+    current_user_profile as _current_user_profile,
+)
+from app.identity import (
+    list_connected_accounts as _list_connected_accounts,
+)
+from app.portfolio import (
+    refresh_broker_credential_portfolio as _refresh_broker_credential_portfolio,
+)
+from app.robinhood_crypto import (
+    discover_robinhood_crypto_accounts as _discover_robinhood_crypto_accounts,
+)
+from app.route_compat import resolve_service
+from app.routes.dependencies import (
     ACCOUNT_ADMIN_DEPENDENCIES,
     ACCOUNT_OPERATOR_DEPENDENCIES,
     ACCOUNT_READ_DEPENDENCIES,
+)
+from app.schemas import (
     BrokerCredentialResolutionRequest,
     BrokerCredentialResolutionResponse,
     BrokerCredentialResponse,
@@ -29,43 +48,126 @@ from app.main import (
     UpdateBrokerFallbackPolicyRequest,
     ValidateAlpacaBrokerCredentialRequest,
 )
+from app.schwab import (
+    build_schwab_oauth_start as _build_schwab_oauth_start,
+)
+from app.schwab import (
+    consume_schwab_oauth_exchange as _consume_schwab_oauth_exchange,
+)
+from app.schwab import (
+    create_schwab_oauth_exchange as _create_schwab_oauth_exchange,
+)
+from app.schwab import (
+    exchange_schwab_authorization_code as _exchange_schwab_authorization_code,
+)
+from app.schwab import (
+    fetch_schwab_account_numbers as _fetch_schwab_account_numbers,
+)
+from app.schwab import (
+    verify_schwab_oauth_state as _verify_schwab_oauth_state,
+)
+from app.supabase_broker_credentials import (
+    create_alpaca_broker_credential as _create_alpaca_broker_credential,
+)
+from app.supabase_broker_credentials import (
+    create_robinhood_broker_credential as _create_robinhood_broker_credential,
+)
+from app.supabase_broker_credentials import (
+    create_robinhood_broker_credentials as _create_robinhood_broker_credentials,
+)
+from app.supabase_broker_credentials import (
+    create_schwab_broker_credential as _create_schwab_broker_credential,
+)
+from app.supabase_broker_credentials import (
+    create_schwab_broker_credentials as _create_schwab_broker_credentials,
+)
+from app.supabase_broker_credentials import (
+    list_broker_credentials as _list_broker_credentials,
+)
+from app.supabase_broker_credentials import (
+    validate_alpaca_broker_credential as _validate_alpaca_broker_credential,
+)
+from app.supabase_broker_credentials import (
+    validate_broker_credential as _validate_broker_credential,
+)
+from app.supabase_fallback_policies import (
+    get_broker_fallback_policy as _get_broker_fallback_policy,
+)
+from app.supabase_fallback_policies import (
+    resolve_broker_credential_source as _resolve_broker_credential_source,
+)
+from app.supabase_fallback_policies import (
+    update_broker_fallback_policy as _update_broker_fallback_policy,
+)
 
 router = APIRouter()
 
 
-def _call_main(name: str, *args: object, **kwargs: object) -> object:
-    return getattr(main_module, name)(*args, **kwargs)
-
-
-def _proxy(name: str):
+def _proxy(name: str, fallback: Callable[..., object]) -> Callable[..., object]:
     def call(*args: object, **kwargs: object) -> object:
-        return _call_main(name, *args, **kwargs)
+        return resolve_service(name, fallback)(*args, **kwargs)
 
     return call
 
 
-build_schwab_oauth_start = _proxy("build_schwab_oauth_start")
-consume_schwab_oauth_exchange = _proxy("consume_schwab_oauth_exchange")
-create_alpaca_broker_credential = _proxy("create_alpaca_broker_credential")
-create_robinhood_broker_credential = _proxy("create_robinhood_broker_credential")
-create_robinhood_broker_credentials = _proxy("create_robinhood_broker_credentials")
-create_schwab_broker_credential = _proxy("create_schwab_broker_credential")
-create_schwab_broker_credentials = _proxy("create_schwab_broker_credentials")
-create_schwab_oauth_exchange = _proxy("create_schwab_oauth_exchange")
-current_user_profile = _proxy("current_user_profile")
-discover_robinhood_crypto_accounts = _proxy("discover_robinhood_crypto_accounts")
-exchange_schwab_authorization_code = _proxy("exchange_schwab_authorization_code")
-fetch_schwab_account_numbers = _proxy("fetch_schwab_account_numbers")
-get_broker_fallback_policy = _proxy("get_broker_fallback_policy")
-list_broker_credentials = _proxy("list_broker_credentials")
-list_broker_integration_setups = _proxy("list_broker_integration_setups")
-list_connected_accounts = _proxy("list_connected_accounts")
-refresh_broker_credential_portfolio = _proxy("refresh_broker_credential_portfolio")
-resolve_broker_credential_source = _proxy("resolve_broker_credential_source")
-update_broker_fallback_policy = _proxy("update_broker_fallback_policy")
-validate_alpaca_broker_credential = _proxy("validate_alpaca_broker_credential")
-validate_broker_credential = _proxy("validate_broker_credential")
-verify_schwab_oauth_state = _proxy("verify_schwab_oauth_state")
+build_schwab_oauth_start = _proxy("build_schwab_oauth_start", _build_schwab_oauth_start)
+consume_schwab_oauth_exchange = _proxy(
+    "consume_schwab_oauth_exchange", _consume_schwab_oauth_exchange
+)
+create_alpaca_broker_credential = _proxy(
+    "create_alpaca_broker_credential", _create_alpaca_broker_credential
+)
+create_robinhood_broker_credential = _proxy(
+    "create_robinhood_broker_credential", _create_robinhood_broker_credential
+)
+create_robinhood_broker_credentials = _proxy(
+    "create_robinhood_broker_credentials", _create_robinhood_broker_credentials
+)
+create_schwab_broker_credential = _proxy(
+    "create_schwab_broker_credential", _create_schwab_broker_credential
+)
+create_schwab_broker_credentials = _proxy(
+    "create_schwab_broker_credentials", _create_schwab_broker_credentials
+)
+create_schwab_oauth_exchange = _proxy(
+    "create_schwab_oauth_exchange", _create_schwab_oauth_exchange
+)
+current_user_profile = _proxy("current_user_profile", _current_user_profile)
+discover_robinhood_crypto_accounts = _proxy(
+    "discover_robinhood_crypto_accounts", _discover_robinhood_crypto_accounts
+)
+exchange_schwab_authorization_code = _proxy(
+    "exchange_schwab_authorization_code", _exchange_schwab_authorization_code
+)
+fetch_schwab_account_numbers = _proxy(
+    "fetch_schwab_account_numbers", _fetch_schwab_account_numbers
+)
+get_broker_fallback_policy = _proxy(
+    "get_broker_fallback_policy", _get_broker_fallback_policy
+)
+list_broker_credentials = _proxy("list_broker_credentials", _list_broker_credentials)
+list_broker_integration_setups = _proxy(
+    "list_broker_integration_setups", _list_broker_integration_setups
+)
+list_connected_accounts = _proxy("list_connected_accounts", _list_connected_accounts)
+refresh_broker_credential_portfolio = _proxy(
+    "refresh_broker_credential_portfolio", _refresh_broker_credential_portfolio
+)
+resolve_broker_credential_source = _proxy(
+    "resolve_broker_credential_source", _resolve_broker_credential_source
+)
+update_broker_fallback_policy = _proxy(
+    "update_broker_fallback_policy", _update_broker_fallback_policy
+)
+validate_alpaca_broker_credential = _proxy(
+    "validate_alpaca_broker_credential", _validate_alpaca_broker_credential
+)
+validate_broker_credential = _proxy(
+    "validate_broker_credential", _validate_broker_credential
+)
+verify_schwab_oauth_state = _proxy(
+    "verify_schwab_oauth_state", _verify_schwab_oauth_state
+)
 
 
 @router.get(

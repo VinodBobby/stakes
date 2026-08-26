@@ -1,9 +1,31 @@
+from collections.abc import Callable
+
 from fastapi import APIRouter
 
-from app import main as main_module
-from app.main import (
+from app.identity import (
+    current_me as _current_me,
+)
+from app.identity import (
+    current_user_profile as _current_user_profile,
+)
+from app.identity import (
+    get_platform_account as _get_platform_account,
+)
+from app.identity import (
+    list_platform_account_users as _list_platform_account_users,
+)
+from app.identity import (
+    list_platform_accounts as _list_platform_accounts,
+)
+from app.identity import (
+    set_active_platform_account as _set_active_platform_account,
+)
+from app.route_compat import resolve_service
+from app.routes.dependencies import (
     ACCOUNT_ADMIN_DEPENDENCIES,
     ACCOUNT_READ_DEPENDENCIES,
+)
+from app.schemas import (
     ActiveAccountRequest,
     MeResponse,
     PlatformAccountResponse,
@@ -13,23 +35,23 @@ from app.main import (
 router = APIRouter()
 
 
-def _call_main(name: str, *args: object, **kwargs: object) -> object:
-    return getattr(main_module, name)(*args, **kwargs)
-
-
-def _proxy(name: str):
+def _proxy(name: str, fallback: Callable[..., object]) -> Callable[..., object]:
     def call(*args: object, **kwargs: object) -> object:
-        return _call_main(name, *args, **kwargs)
+        return resolve_service(name, fallback)(*args, **kwargs)
 
     return call
 
 
-current_me = _proxy("current_me")
-current_user_profile = _proxy("current_user_profile")
-get_platform_account = _proxy("get_platform_account")
-list_platform_account_users = _proxy("list_platform_account_users")
-list_platform_accounts = _proxy("list_platform_accounts")
-set_active_platform_account = _proxy("set_active_platform_account")
+current_me = _proxy("current_me", _current_me)
+current_user_profile = _proxy("current_user_profile", _current_user_profile)
+get_platform_account = _proxy("get_platform_account", _get_platform_account)
+list_platform_account_users = _proxy(
+    "list_platform_account_users", _list_platform_account_users
+)
+list_platform_accounts = _proxy("list_platform_accounts", _list_platform_accounts)
+set_active_platform_account = _proxy(
+    "set_active_platform_account", _set_active_platform_account
+)
 
 
 @router.get("/me", response_model=MeResponse)

@@ -1,4 +1,8 @@
+import os
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 from app.main import app
 from fastapi.routing import APIRoute
@@ -251,6 +255,18 @@ EXPECTED_ROUTES = frozenset(
         ("GET", "/accounts/{platform_account_id}/performance/attribution"),
         ("GET", "/accounts/{platform_account_id}/audit-events"),
     }
+)
+
+DOMAIN_MODULES = (
+    "backtests",
+    "brokers",
+    "execution",
+    "identity",
+    "operations",
+    "portfolio",
+    "prediction_markets",
+    "release_controls",
+    "strategies",
 )
 
 EXPECTED_ROUTE_MODULES = {
@@ -931,6 +947,26 @@ def _route_policy(route: APIRoute) -> str | None:
 
 
 class RouteInventoryTests(unittest.TestCase):
+    def test_domain_routers_import_without_app_main(self) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+        api_root = repo_root / "apps" / "api"
+        execution_policy_root = repo_root / "packages" / "execution-policy"
+        env = os.environ.copy()
+        env["PYTHONPATH"] = os.pathsep.join((str(api_root), str(execution_policy_root)))
+        module_imports = "; ".join(
+            f"import app.routes.{module}" for module in DOMAIN_MODULES
+        )
+
+        result = subprocess.run(
+            [sys.executable, "-c", module_imports],
+            cwd=api_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_route_inventory_matches_immutable_manifest(self) -> None:
         routes = _api_routes()
 

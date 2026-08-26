@@ -1,9 +1,40 @@
+from collections.abc import Callable
+
 from fastapi import APIRouter
 
-from app import main as main_module
-from app.main import (
+from app.identity import (
+    current_user_profile as _current_user_profile,
+)
+from app.pilot_enrollment import (
+    activate_pilot_enrollment as _activate_pilot_enrollment,
+)
+from app.pilot_enrollment import (
+    deactivate_pilot_enrollment as _deactivate_pilot_enrollment,
+)
+from app.pilot_enrollment import (
+    expire_pilot_enrollment as _expire_pilot_enrollment,
+)
+from app.pilot_enrollment import (
+    get_pilot_enrollment as _get_pilot_enrollment,
+)
+from app.pilot_enrollment import (
+    list_pilot_enrollments as _list_pilot_enrollments,
+)
+from app.pilot_enrollment import (
+    renew_pilot_enrollment as _renew_pilot_enrollment,
+)
+from app.release_gates import (
+    get_release_gate_readiness as _get_release_gate_readiness,
+)
+from app.release_gates import (
+    sign_off_release_gates as _sign_off_release_gates,
+)
+from app.route_compat import resolve_service
+from app.routes.dependencies import (
     ACCOUNT_ADMIN_DEPENDENCIES,
     ACCOUNT_READ_DEPENDENCIES,
+)
+from app.schemas import (
     PilotEnrollmentActivateRequest,
     PilotEnrollmentDeactivateRequest,
     PilotEnrollmentRenewRequest,
@@ -15,26 +46,28 @@ from app.main import (
 router = APIRouter()
 
 
-def _call_main(name: str, *args: object, **kwargs: object) -> object:
-    return getattr(main_module, name)(*args, **kwargs)
-
-
-def _proxy(name: str):
+def _proxy(name: str, fallback: Callable[..., object]) -> Callable[..., object]:
     def call(*args: object, **kwargs: object) -> object:
-        return _call_main(name, *args, **kwargs)
+        return resolve_service(name, fallback)(*args, **kwargs)
 
     return call
 
 
-activate_pilot_enrollment = _proxy("activate_pilot_enrollment")
-current_user_profile = _proxy("current_user_profile")
-deactivate_pilot_enrollment = _proxy("deactivate_pilot_enrollment")
-expire_pilot_enrollment = _proxy("expire_pilot_enrollment")
-get_pilot_enrollment = _proxy("get_pilot_enrollment")
-get_release_gate_readiness = _proxy("get_release_gate_readiness")
-list_pilot_enrollments = _proxy("list_pilot_enrollments")
-renew_pilot_enrollment = _proxy("renew_pilot_enrollment")
-sign_off_release_gates = _proxy("sign_off_release_gates")
+activate_pilot_enrollment = _proxy(
+    "activate_pilot_enrollment", _activate_pilot_enrollment
+)
+current_user_profile = _proxy("current_user_profile", _current_user_profile)
+deactivate_pilot_enrollment = _proxy(
+    "deactivate_pilot_enrollment", _deactivate_pilot_enrollment
+)
+expire_pilot_enrollment = _proxy("expire_pilot_enrollment", _expire_pilot_enrollment)
+get_pilot_enrollment = _proxy("get_pilot_enrollment", _get_pilot_enrollment)
+get_release_gate_readiness = _proxy(
+    "get_release_gate_readiness", _get_release_gate_readiness
+)
+list_pilot_enrollments = _proxy("list_pilot_enrollments", _list_pilot_enrollments)
+renew_pilot_enrollment = _proxy("renew_pilot_enrollment", _renew_pilot_enrollment)
+sign_off_release_gates = _proxy("sign_off_release_gates", _sign_off_release_gates)
 
 
 @router.get(

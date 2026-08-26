@@ -1,37 +1,69 @@
+from collections.abc import Callable
+
 from fastapi import APIRouter
 
-from app import main as main_module
-from app.main import (
+from app.backtests import (
+    get_backtest_equity_curve as _get_backtest_equity_curve,
+)
+from app.backtests import (
+    get_backtest_result as _get_backtest_result,
+)
+from app.backtests import (
+    get_backtest_trades as _get_backtest_trades,
+)
+from app.backtests import (
+    list_backtest_results as _list_backtest_results,
+)
+from app.backtests import (
+    persist_backtest_result as _persist_backtest_result,
+)
+from app.backtests import (
+    run_single_stock_backtest as _run_single_stock_backtest,
+)
+from app.route_compat import resolve_service
+from app.routes.dependencies import (
     ACCOUNT_READ_DEPENDENCIES,
     ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
+)
+from app.schemas import (
     BacktestEquityCurvePointResponse,
     BacktestResultResponse,
     BacktestTradeResponse,
     CreateBacktestRequest,
 )
+from app.strategy_lifecycle import (
+    backtest_strategy_definition as _backtest_strategy_definition,
+)
+from app.strategy_lifecycle import (
+    validate_backtest_strategy as _validate_backtest_strategy,
+)
 
 router = APIRouter()
 
 
-def _call_main(name: str, *args: object, **kwargs: object) -> object:
-    return getattr(main_module, name)(*args, **kwargs)
-
-
-def _proxy(name: str):
+def _proxy(name: str, fallback: Callable[..., object]) -> Callable[..., object]:
     def call(*args: object, **kwargs: object) -> object:
-        return _call_main(name, *args, **kwargs)
+        return resolve_service(name, fallback)(*args, **kwargs)
 
     return call
 
 
-backtest_strategy_definition = _proxy("backtest_strategy_definition")
-get_backtest_equity_curve = _proxy("get_backtest_equity_curve")
-get_backtest_result = _proxy("get_backtest_result")
-get_backtest_trades = _proxy("get_backtest_trades")
-list_backtest_results = _proxy("list_backtest_results")
-persist_backtest_result = _proxy("persist_backtest_result")
-run_single_stock_backtest = _proxy("run_single_stock_backtest")
-validate_backtest_strategy = _proxy("validate_backtest_strategy")
+backtest_strategy_definition = _proxy(
+    "backtest_strategy_definition", _backtest_strategy_definition
+)
+get_backtest_equity_curve = _proxy(
+    "get_backtest_equity_curve", _get_backtest_equity_curve
+)
+get_backtest_result = _proxy("get_backtest_result", _get_backtest_result)
+get_backtest_trades = _proxy("get_backtest_trades", _get_backtest_trades)
+list_backtest_results = _proxy("list_backtest_results", _list_backtest_results)
+persist_backtest_result = _proxy("persist_backtest_result", _persist_backtest_result)
+run_single_stock_backtest = _proxy(
+    "run_single_stock_backtest", _run_single_stock_backtest
+)
+validate_backtest_strategy = _proxy(
+    "validate_backtest_strategy", _validate_backtest_strategy
+)
 
 
 @router.post(

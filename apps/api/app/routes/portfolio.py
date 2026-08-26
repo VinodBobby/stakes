@@ -1,40 +1,90 @@
+from collections.abc import Callable
+
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app import main as main_module
+from app.account_context import (
+    require_current_account_context as _require_current_account_context,
+)
 from app.alpaca import AlpacaPaperTradingGateway, StaticAlpacaPortfolioGateway
-from app.main import (
+from app.alpaca import (
+    default_alpaca_portfolio_gateway as _default_alpaca_portfolio_gateway,
+)
+from app.demo import (
+    is_demo_mode_enabled as _is_demo_mode_enabled,
+)
+from app.identity import (
+    current_user_profile as _current_user_profile,
+)
+from app.operations import (
+    list_connected_account_positions as _list_connected_account_positions,
+)
+from app.portfolio import (
+    build_alpaca_portfolio_gateway as _build_alpaca_portfolio_gateway,
+)
+from app.portfolio import (
+    default_portfolio_snapshot_store as _default_portfolio_snapshot_store,
+)
+from app.portfolio import (
+    get_current_portfolio as _get_current_portfolio,
+)
+from app.portfolio import (
+    get_current_portfolio_for_context as _get_current_portfolio_for_context,
+)
+from app.portfolio import (
+    list_portfolio_snapshots as _list_portfolio_snapshots,
+)
+from app.portfolio import (
+    refresh_alpaca_portfolio as _refresh_alpaca_portfolio,
+)
+from app.route_compat import resolve_service
+from app.routes.dependencies import (
     ACCOUNT_OPERATOR_DEPENDENCIES,
     ACCOUNT_READ_DEPENDENCIES,
+)
+from app.schemas import (
     ConnectedAccountPositionResponse,
     PortfolioSnapshotResponse,
+)
+from app.supabase_broker_credentials import (
+    get_broker_credential_secret_material as _get_broker_credential_secret_material,
 )
 
 router = APIRouter()
 
 
-def _call_main(name: str, *args: object, **kwargs: object) -> object:
-    return getattr(main_module, name)(*args, **kwargs)
-
-
-def _proxy(name: str):
+def _proxy(name: str, fallback: Callable[..., object]) -> Callable[..., object]:
     def call(*args: object, **kwargs: object) -> object:
-        return _call_main(name, *args, **kwargs)
+        return resolve_service(name, fallback)(*args, **kwargs)
 
     return call
 
 
-build_alpaca_portfolio_gateway = _proxy("build_alpaca_portfolio_gateway")
-current_user_profile = _proxy("current_user_profile")
-default_alpaca_portfolio_gateway = _proxy("default_alpaca_portfolio_gateway")
-default_portfolio_snapshot_store = _proxy("default_portfolio_snapshot_store")
-get_broker_credential_secret_material = _proxy("get_broker_credential_secret_material")
-get_current_portfolio = _proxy("get_current_portfolio")
-get_current_portfolio_for_context = _proxy("get_current_portfolio_for_context")
-is_demo_mode_enabled = _proxy("is_demo_mode_enabled")
-list_connected_account_positions = _proxy("list_connected_account_positions")
-list_portfolio_snapshots = _proxy("list_portfolio_snapshots")
-refresh_alpaca_portfolio = _proxy("refresh_alpaca_portfolio")
-require_current_account_context = _proxy("require_current_account_context")
+build_alpaca_portfolio_gateway = _proxy(
+    "build_alpaca_portfolio_gateway", _build_alpaca_portfolio_gateway
+)
+current_user_profile = _proxy("current_user_profile", _current_user_profile)
+default_alpaca_portfolio_gateway = _proxy(
+    "default_alpaca_portfolio_gateway", _default_alpaca_portfolio_gateway
+)
+default_portfolio_snapshot_store = _proxy(
+    "default_portfolio_snapshot_store", _default_portfolio_snapshot_store
+)
+get_broker_credential_secret_material = _proxy(
+    "get_broker_credential_secret_material", _get_broker_credential_secret_material
+)
+get_current_portfolio = _proxy("get_current_portfolio", _get_current_portfolio)
+get_current_portfolio_for_context = _proxy(
+    "get_current_portfolio_for_context", _get_current_portfolio_for_context
+)
+is_demo_mode_enabled = _proxy("is_demo_mode_enabled", _is_demo_mode_enabled)
+list_connected_account_positions = _proxy(
+    "list_connected_account_positions", _list_connected_account_positions
+)
+list_portfolio_snapshots = _proxy("list_portfolio_snapshots", _list_portfolio_snapshots)
+refresh_alpaca_portfolio = _proxy("refresh_alpaca_portfolio", _refresh_alpaca_portfolio)
+require_current_account_context = _proxy(
+    "require_current_account_context", _require_current_account_context
+)
 
 
 @router.get(

@@ -1,13 +1,97 @@
+from collections.abc import Callable
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 
-from app import main as main_module
-from app.main import (
+from app.prediction_market_integrations import (
+    list_prediction_market_integration_setups as _list_prediction_market_integration_setups,  # noqa: E501
+)
+from app.prediction_markets import (
+    add_prediction_market_watchlist_item as _add_prediction_market_watchlist_item,
+)
+from app.prediction_markets import (
+    create_prediction_market_metadata_sync_gate as _create_prediction_market_metadata_sync_gate,  # noqa: E501
+)
+from app.prediction_markets import (
+    create_prediction_market_orderbook_sync_gate as _create_prediction_market_orderbook_sync_gate,  # noqa: E501
+)
+from app.prediction_markets import (
+    create_prediction_market_position_sync_gate as _create_prediction_market_position_sync_gate,  # noqa: E501
+)
+from app.prediction_markets import (
+    create_prediction_market_real_order_cancel_gate as _create_prediction_market_real_order_cancel_gate,  # noqa: E501
+)
+from app.prediction_markets import (
+    create_prediction_market_real_order_preview_gate as _create_prediction_market_real_order_preview_gate,  # noqa: E501
+)
+from app.prediction_markets import (
+    create_prediction_market_real_order_reconciliation_gate as _create_prediction_market_real_order_reconciliation_gate,  # noqa: E501
+)
+from app.prediction_markets import (
+    create_prediction_market_real_order_submit_gate as _create_prediction_market_real_order_submit_gate,  # noqa: E501
+)
+from app.prediction_markets import (
+    create_prediction_market_resolution_sync_gate as _create_prediction_market_resolution_sync_gate,  # noqa: E501
+)
+from app.prediction_markets import (
+    create_prediction_market_simulated_order_preview as _create_prediction_market_simulated_order_preview,  # noqa: E501
+)
+from app.prediction_markets import (
+    evaluate_prediction_market_risk as _evaluate_prediction_market_risk,
+)
+from app.prediction_markets import (
+    get_prediction_market_compliance_gate as _get_prediction_market_compliance_gate,
+)
+from app.prediction_markets import (
+    get_prediction_market_credential_readiness as _get_prediction_market_credential_readiness,  # noqa: E501
+)
+from app.prediction_markets import (
+    get_prediction_market_detail as _get_prediction_market_detail,
+)
+from app.prediction_markets import (
+    get_prediction_market_operations_readiness as _get_prediction_market_operations_readiness,  # noqa: E501
+)
+from app.prediction_markets import (
+    get_prediction_market_orderbook as _get_prediction_market_orderbook,
+)
+from app.prediction_markets import (
+    get_prediction_market_redemption_gate as _get_prediction_market_redemption_gate,
+)
+from app.prediction_markets import (
+    get_prediction_market_risk_policy as _get_prediction_market_risk_policy,
+)
+from app.prediction_markets import (
+    list_prediction_market_positions as _list_prediction_market_positions,
+)
+from app.prediction_markets import (
+    list_prediction_market_real_orders as _list_prediction_market_real_orders,
+)
+from app.prediction_markets import (
+    list_prediction_market_simulated_order_previews as _list_prediction_market_simulated_order_previews,  # noqa: E501
+)
+from app.prediction_markets import (
+    list_prediction_market_strategy_ideas as _list_prediction_market_strategy_ideas,
+)
+from app.prediction_markets import (
+    list_prediction_market_watchlist as _list_prediction_market_watchlist,
+)
+from app.prediction_markets import (
+    remove_prediction_market_watchlist_item as _remove_prediction_market_watchlist_item,
+)
+from app.prediction_markets import (
+    search_prediction_markets as _search_prediction_markets,
+)
+from app.prediction_markets import (
+    update_prediction_market_watchlist_item as _update_prediction_market_watchlist_item,
+)
+from app.route_compat import resolve_service
+from app.routes.dependencies import (
     ACCOUNT_READ_DEPENDENCIES,
     ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
     PREDICTION_MARKET_POSITION_STATUS_QUERY,
     PREDICTION_MARKET_REAL_ORDER_STATUS_QUERY,
+)
+from app.schemas import (
     CreatePredictionMarketRealOrderPreviewRequest,
     CreatePredictionMarketRealOrderSubmitRequest,
     CreatePredictionMarketRiskEvaluationRequest,
@@ -44,73 +128,106 @@ from app.main import (
 router = APIRouter()
 
 
-def _call_main(name: str, *args: object, **kwargs: object) -> object:
-    return getattr(main_module, name)(*args, **kwargs)
-
-
-def _proxy(name: str):
+def _proxy(name: str, fallback: Callable[..., object]) -> Callable[..., object]:
     def call(*args: object, **kwargs: object) -> object:
-        return _call_main(name, *args, **kwargs)
+        return resolve_service(name, fallback)(*args, **kwargs)
 
     return call
 
 
-add_prediction_market_watchlist_item = _proxy("add_prediction_market_watchlist_item")
+add_prediction_market_watchlist_item = _proxy(
+    "add_prediction_market_watchlist_item", _add_prediction_market_watchlist_item
+)
 create_prediction_market_metadata_sync_gate = _proxy(
-    "create_prediction_market_metadata_sync_gate"
+    "create_prediction_market_metadata_sync_gate",
+    _create_prediction_market_metadata_sync_gate,
 )
 create_prediction_market_orderbook_sync_gate = _proxy(
-    "create_prediction_market_orderbook_sync_gate"
+    "create_prediction_market_orderbook_sync_gate",
+    _create_prediction_market_orderbook_sync_gate,
 )
 create_prediction_market_position_sync_gate = _proxy(
-    "create_prediction_market_position_sync_gate"
+    "create_prediction_market_position_sync_gate",
+    _create_prediction_market_position_sync_gate,
 )
 create_prediction_market_real_order_cancel_gate = _proxy(
-    "create_prediction_market_real_order_cancel_gate"
+    "create_prediction_market_real_order_cancel_gate",
+    _create_prediction_market_real_order_cancel_gate,
 )
 create_prediction_market_real_order_preview_gate = _proxy(
-    "create_prediction_market_real_order_preview_gate"
+    "create_prediction_market_real_order_preview_gate",
+    _create_prediction_market_real_order_preview_gate,
 )
 create_prediction_market_real_order_reconciliation_gate = _proxy(
-    "create_prediction_market_real_order_reconciliation_gate"
+    "create_prediction_market_real_order_reconciliation_gate",
+    _create_prediction_market_real_order_reconciliation_gate,
 )
 create_prediction_market_real_order_submit_gate = _proxy(
-    "create_prediction_market_real_order_submit_gate"
+    "create_prediction_market_real_order_submit_gate",
+    _create_prediction_market_real_order_submit_gate,
 )
 create_prediction_market_resolution_sync_gate = _proxy(
-    "create_prediction_market_resolution_sync_gate"
+    "create_prediction_market_resolution_sync_gate",
+    _create_prediction_market_resolution_sync_gate,
 )
 create_prediction_market_simulated_order_preview = _proxy(
-    "create_prediction_market_simulated_order_preview"
+    "create_prediction_market_simulated_order_preview",
+    _create_prediction_market_simulated_order_preview,
 )
-evaluate_prediction_market_risk = _proxy("evaluate_prediction_market_risk")
-get_prediction_market_compliance_gate = _proxy("get_prediction_market_compliance_gate")
+evaluate_prediction_market_risk = _proxy(
+    "evaluate_prediction_market_risk", _evaluate_prediction_market_risk
+)
+get_prediction_market_compliance_gate = _proxy(
+    "get_prediction_market_compliance_gate", _get_prediction_market_compliance_gate
+)
 get_prediction_market_credential_readiness = _proxy(
-    "get_prediction_market_credential_readiness"
+    "get_prediction_market_credential_readiness",
+    _get_prediction_market_credential_readiness,
 )
-get_prediction_market_detail = _proxy("get_prediction_market_detail")
+get_prediction_market_detail = _proxy(
+    "get_prediction_market_detail", _get_prediction_market_detail
+)
 get_prediction_market_operations_readiness = _proxy(
-    "get_prediction_market_operations_readiness"
+    "get_prediction_market_operations_readiness",
+    _get_prediction_market_operations_readiness,
 )
-get_prediction_market_orderbook = _proxy("get_prediction_market_orderbook")
-get_prediction_market_redemption_gate = _proxy("get_prediction_market_redemption_gate")
-get_prediction_market_risk_policy = _proxy("get_prediction_market_risk_policy")
+get_prediction_market_orderbook = _proxy(
+    "get_prediction_market_orderbook", _get_prediction_market_orderbook
+)
+get_prediction_market_redemption_gate = _proxy(
+    "get_prediction_market_redemption_gate", _get_prediction_market_redemption_gate
+)
+get_prediction_market_risk_policy = _proxy(
+    "get_prediction_market_risk_policy", _get_prediction_market_risk_policy
+)
 list_prediction_market_integration_setups = _proxy(
-    "list_prediction_market_integration_setups"
+    "list_prediction_market_integration_setups",
+    _list_prediction_market_integration_setups,
 )
-list_prediction_market_positions = _proxy("list_prediction_market_positions")
-list_prediction_market_real_orders = _proxy("list_prediction_market_real_orders")
+list_prediction_market_positions = _proxy(
+    "list_prediction_market_positions", _list_prediction_market_positions
+)
+list_prediction_market_real_orders = _proxy(
+    "list_prediction_market_real_orders", _list_prediction_market_real_orders
+)
 list_prediction_market_simulated_order_previews = _proxy(
-    "list_prediction_market_simulated_order_previews"
+    "list_prediction_market_simulated_order_previews",
+    _list_prediction_market_simulated_order_previews,
 )
-list_prediction_market_strategy_ideas = _proxy("list_prediction_market_strategy_ideas")
-list_prediction_market_watchlist = _proxy("list_prediction_market_watchlist")
+list_prediction_market_strategy_ideas = _proxy(
+    "list_prediction_market_strategy_ideas", _list_prediction_market_strategy_ideas
+)
+list_prediction_market_watchlist = _proxy(
+    "list_prediction_market_watchlist", _list_prediction_market_watchlist
+)
 remove_prediction_market_watchlist_item = _proxy(
-    "remove_prediction_market_watchlist_item"
+    "remove_prediction_market_watchlist_item", _remove_prediction_market_watchlist_item
 )
-search_prediction_markets = _proxy("search_prediction_markets")
+search_prediction_markets = _proxy(
+    "search_prediction_markets", _search_prediction_markets
+)
 update_prediction_market_watchlist_item = _proxy(
-    "update_prediction_market_watchlist_item"
+    "update_prediction_market_watchlist_item", _update_prediction_market_watchlist_item
 )
 
 

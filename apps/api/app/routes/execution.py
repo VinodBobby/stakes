@@ -1,11 +1,60 @@
+from collections.abc import Callable
+
 from fastapi import APIRouter, Query, Request
 
-from app import main as main_module
-from app.main import (
+from app.execution_controls import (
+    cancel_paper_order as _cancel_paper_order,
+)
+from app.execution_controls import (
+    create_manual_paper_order as _create_manual_paper_order,
+)
+from app.execution_controls import (
+    get_execution_controls as _get_execution_controls,
+)
+from app.execution_controls import (
+    replace_paper_order as _replace_paper_order,
+)
+from app.execution_controls import (
+    update_emergency_stop as _update_emergency_stop,
+)
+from app.identity import (
+    current_user_profile as _current_user_profile,
+)
+from app.paper_orders import (
+    cancel_paper_order_recovery as _cancel_paper_order_recovery,
+)
+from app.paper_orders import (
+    confirm_paper_order_recovery as _confirm_paper_order_recovery,
+)
+from app.paper_orders import (
+    get_paper_order as _get_paper_order,
+)
+from app.paper_orders import (
+    get_paper_order_recovery as _get_paper_order_recovery,
+)
+from app.paper_orders import (
+    list_paper_order_recoveries as _list_paper_order_recoveries,
+)
+from app.paper_orders import (
+    list_paper_orders as _list_paper_orders,
+)
+from app.paper_orders import (
+    reconcile_paper_order as _reconcile_paper_order,
+)
+from app.paper_orders import (
+    resolve_paper_order_recovery as _resolve_paper_order_recovery,
+)
+from app.paper_orders import (
+    retry_paper_order_recovery as _retry_paper_order_recovery,
+)
+from app.route_compat import resolve_service
+from app.routes.dependencies import (
     ACCOUNT_OPERATOR_DEPENDENCIES,
     ACCOUNT_READ_DEPENDENCIES,
     ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
     ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+)
+from app.schemas import (
     CreateTradeCallRequest,
     EmergencyStopRequest,
     ExecutionControlsResponse,
@@ -18,40 +67,64 @@ from app.main import (
     TradeCallQueuedResponse,
     TradeCallResponse,
 )
+from app.trade_calls import (
+    create_trade_call_paper_preview as _create_trade_call_paper_preview,
+)
+from app.trade_calls import (
+    create_trade_call_submission as _create_trade_call_submission,
+)
+from app.trade_calls import (
+    get_trade_call as _get_trade_call,
+)
+from app.trade_calls import (
+    list_trade_calls as _list_trade_calls,
+)
 
 router = APIRouter()
 
 
-def _call_main(name: str, *args: object, **kwargs: object) -> object:
-    return getattr(main_module, name)(*args, **kwargs)
-
-
-def _proxy(name: str):
+def _proxy(name: str, fallback: Callable[..., object]) -> Callable[..., object]:
     def call(*args: object, **kwargs: object) -> object:
-        return _call_main(name, *args, **kwargs)
+        return resolve_service(name, fallback)(*args, **kwargs)
 
     return call
 
 
-cancel_paper_order = _proxy("cancel_paper_order")
-cancel_paper_order_recovery = _proxy("cancel_paper_order_recovery")
-confirm_paper_order_recovery = _proxy("confirm_paper_order_recovery")
-create_manual_paper_order = _proxy("create_manual_paper_order")
-create_trade_call_paper_preview = _proxy("create_trade_call_paper_preview")
-create_trade_call_submission = _proxy("create_trade_call_submission")
-current_user_profile = _proxy("current_user_profile")
-get_execution_controls = _proxy("get_execution_controls")
-get_paper_order = _proxy("get_paper_order")
-get_paper_order_recovery = _proxy("get_paper_order_recovery")
-get_trade_call = _proxy("get_trade_call")
-list_paper_order_recoveries = _proxy("list_paper_order_recoveries")
-list_paper_orders = _proxy("list_paper_orders")
-list_trade_calls = _proxy("list_trade_calls")
-reconcile_paper_order = _proxy("reconcile_paper_order")
-replace_paper_order = _proxy("replace_paper_order")
-resolve_paper_order_recovery = _proxy("resolve_paper_order_recovery")
-retry_paper_order_recovery = _proxy("retry_paper_order_recovery")
-update_emergency_stop = _proxy("update_emergency_stop")
+cancel_paper_order = _proxy("cancel_paper_order", _cancel_paper_order)
+cancel_paper_order_recovery = _proxy(
+    "cancel_paper_order_recovery", _cancel_paper_order_recovery
+)
+confirm_paper_order_recovery = _proxy(
+    "confirm_paper_order_recovery", _confirm_paper_order_recovery
+)
+create_manual_paper_order = _proxy(
+    "create_manual_paper_order", _create_manual_paper_order
+)
+create_trade_call_paper_preview = _proxy(
+    "create_trade_call_paper_preview", _create_trade_call_paper_preview
+)
+create_trade_call_submission = _proxy(
+    "create_trade_call_submission", _create_trade_call_submission
+)
+current_user_profile = _proxy("current_user_profile", _current_user_profile)
+get_execution_controls = _proxy("get_execution_controls", _get_execution_controls)
+get_paper_order = _proxy("get_paper_order", _get_paper_order)
+get_paper_order_recovery = _proxy("get_paper_order_recovery", _get_paper_order_recovery)
+get_trade_call = _proxy("get_trade_call", _get_trade_call)
+list_paper_order_recoveries = _proxy(
+    "list_paper_order_recoveries", _list_paper_order_recoveries
+)
+list_paper_orders = _proxy("list_paper_orders", _list_paper_orders)
+list_trade_calls = _proxy("list_trade_calls", _list_trade_calls)
+reconcile_paper_order = _proxy("reconcile_paper_order", _reconcile_paper_order)
+replace_paper_order = _proxy("replace_paper_order", _replace_paper_order)
+resolve_paper_order_recovery = _proxy(
+    "resolve_paper_order_recovery", _resolve_paper_order_recovery
+)
+retry_paper_order_recovery = _proxy(
+    "retry_paper_order_recovery", _retry_paper_order_recovery
+)
+update_emergency_stop = _proxy("update_emergency_stop", _update_emergency_stop)
 
 
 @router.post(

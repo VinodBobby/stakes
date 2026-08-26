@@ -1,13 +1,53 @@
+from collections.abc import Callable
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 
-from app import main as main_module
-from app.main import (
+from app.audit_events import (
+    record_audit_event as _record_audit_event,
+)
+from app.comparisons import (
+    compare_strategies as _compare_strategies,
+)
+from app.confidence import (
+    sample_strategy_confidence_history as _sample_strategy_confidence_history,
+)
+from app.decisions import (
+    sample_strategy_decision as _sample_strategy_decision,
+)
+from app.evaluations import (
+    create_evaluation_scorecard as _create_evaluation_scorecard,
+)
+from app.identity import (
+    current_user_profile as _current_user_profile,
+)
+from app.market_data import (
+    get_price_history as _get_price_history,
+)
+from app.order_previews import (
+    evaluate_order_preview_precondition_policy as _evaluate_order_preview_precondition_policy,  # noqa: E501
+)
+from app.order_previews import (
+    record_order_preview_policy_audit as _record_order_preview_policy_audit,
+)
+from app.order_previews import (
+    sample_paper_order_preview as _sample_paper_order_preview,
+)
+from app.paper_orders import (
+    submit_paper_order as _submit_paper_order,
+)
+from app.rbac import Role
+from app.rbac import (
+    roles_for_profile as _roles_for_profile,
+)
+from app.route_compat import resolve_service
+from app.routes.dependencies import (
     ACCOUNT_READ_DEPENDENCIES,
     ACCOUNT_REVIEWER_DEPENDENCIES,
     ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
     ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+)
+from app.schemas import (
     AssetValidationResponse,
     CreateEvaluationScorecardRequest,
     CreateStrategyRequest,
@@ -26,44 +66,76 @@ from app.main import (
     StrategyVersionResponse,
     ValidateAlpacaAssetsRequest,
 )
-from app.rbac import Role
+from app.strategies import (
+    build_strategy_version as _build_strategy_version,
+)
+from app.strategies import (
+    validate_strategy_assets as _validate_strategy_assets,
+)
+from app.strategy_lifecycle import (
+    get_strategy_policy as _get_strategy_policy,
+)
+from app.strategy_lifecycle import (
+    list_strategy_policy_events as _list_strategy_policy_events,
+)
+from app.strategy_lifecycle import (
+    list_strategy_versions as _list_strategy_versions,
+)
+from app.strategy_lifecycle import (
+    register_strategy_policy as _register_strategy_policy,
+)
+from app.strategy_lifecycle import (
+    revise_strategy_policy as _revise_strategy_policy,
+)
+from app.strategy_lifecycle import (
+    transition_strategy_lifecycle as _transition_strategy_lifecycle,
+)
 
 router = APIRouter()
 
 
-def _call_main(name: str, *args: object, **kwargs: object) -> object:
-    return getattr(main_module, name)(*args, **kwargs)
-
-
-def _proxy(name: str):
+def _proxy(name: str, fallback: Callable[..., object]) -> Callable[..., object]:
     def call(*args: object, **kwargs: object) -> object:
-        return _call_main(name, *args, **kwargs)
+        return resolve_service(name, fallback)(*args, **kwargs)
 
     return call
 
 
-build_strategy_version = _proxy("build_strategy_version")
-compare_strategies = _proxy("compare_strategies")
-create_evaluation_scorecard = _proxy("create_evaluation_scorecard")
-current_user_profile = _proxy("current_user_profile")
-evaluate_order_preview_precondition_policy = _proxy(
-    "evaluate_order_preview_precondition_policy"
+build_strategy_version = _proxy("build_strategy_version", _build_strategy_version)
+compare_strategies = _proxy("compare_strategies", _compare_strategies)
+create_evaluation_scorecard = _proxy(
+    "create_evaluation_scorecard", _create_evaluation_scorecard
 )
-get_price_history = _proxy("get_price_history")
-get_strategy_policy = _proxy("get_strategy_policy")
-list_strategy_policy_events = _proxy("list_strategy_policy_events")
-list_strategy_versions = _proxy("list_strategy_versions")
-record_audit_event = _proxy("record_audit_event")
-record_order_preview_policy_audit = _proxy("record_order_preview_policy_audit")
-register_strategy_policy = _proxy("register_strategy_policy")
-revise_strategy_policy = _proxy("revise_strategy_policy")
-roles_for_profile = _proxy("roles_for_profile")
-sample_paper_order_preview = _proxy("sample_paper_order_preview")
-sample_strategy_confidence_history = _proxy("sample_strategy_confidence_history")
-sample_strategy_decision = _proxy("sample_strategy_decision")
-submit_paper_order = _proxy("submit_paper_order")
-transition_strategy_lifecycle = _proxy("transition_strategy_lifecycle")
-validate_strategy_assets = _proxy("validate_strategy_assets")
+current_user_profile = _proxy("current_user_profile", _current_user_profile)
+evaluate_order_preview_precondition_policy = _proxy(
+    "evaluate_order_preview_precondition_policy",
+    _evaluate_order_preview_precondition_policy,
+)
+get_price_history = _proxy("get_price_history", _get_price_history)
+get_strategy_policy = _proxy("get_strategy_policy", _get_strategy_policy)
+list_strategy_policy_events = _proxy(
+    "list_strategy_policy_events", _list_strategy_policy_events
+)
+list_strategy_versions = _proxy("list_strategy_versions", _list_strategy_versions)
+record_audit_event = _proxy("record_audit_event", _record_audit_event)
+record_order_preview_policy_audit = _proxy(
+    "record_order_preview_policy_audit", _record_order_preview_policy_audit
+)
+register_strategy_policy = _proxy("register_strategy_policy", _register_strategy_policy)
+revise_strategy_policy = _proxy("revise_strategy_policy", _revise_strategy_policy)
+roles_for_profile = _proxy("roles_for_profile", _roles_for_profile)
+sample_paper_order_preview = _proxy(
+    "sample_paper_order_preview", _sample_paper_order_preview
+)
+sample_strategy_confidence_history = _proxy(
+    "sample_strategy_confidence_history", _sample_strategy_confidence_history
+)
+sample_strategy_decision = _proxy("sample_strategy_decision", _sample_strategy_decision)
+submit_paper_order = _proxy("submit_paper_order", _submit_paper_order)
+transition_strategy_lifecycle = _proxy(
+    "transition_strategy_lifecycle", _transition_strategy_lifecycle
+)
+validate_strategy_assets = _proxy("validate_strategy_assets", _validate_strategy_assets)
 
 
 @router.get(

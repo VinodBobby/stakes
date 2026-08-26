@@ -148,14 +148,19 @@ from app.prediction_markets import (
     search_prediction_markets,
     update_prediction_market_watchlist_item,
 )
-from app.rbac import (
-    Role,
-    require_account_context,
-    require_account_role,
-    roles_for_profile,
-)
 from app.release_gates import get_release_gate_readiness, sign_off_release_gates
 from app.robinhood_crypto import discover_robinhood_crypto_accounts
+from app.routes.dependencies import (
+    ACCOUNT_ADMIN_DEPENDENCIES,
+    ACCOUNT_AUDITOR_DEPENDENCIES,
+    ACCOUNT_OPERATOR_DEPENDENCIES,
+    ACCOUNT_READ_DEPENDENCIES,
+    ACCOUNT_REVIEWER_DEPENDENCIES,
+    ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
+    ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+    PREDICTION_MARKET_POSITION_STATUS_QUERY,
+    PREDICTION_MARKET_REAL_ORDER_STATUS_QUERY,
+)
 from app.schemas import (
     AccountSettingsResponse,
     AccountSettingsUpdateRequest,
@@ -344,20 +349,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-ACCOUNT_READ_DEPENDENCIES = [Depends(require_account_context)]
-ACCOUNT_ADMIN_DEPENDENCIES = [Depends(require_account_role(Role.ADMIN))]
-ACCOUNT_OPERATOR_DEPENDENCIES = [Depends(require_account_role(Role.OPERATOR))]
-ACCOUNT_REVIEWER_DEPENDENCIES = [Depends(require_account_role(Role.REVIEWER))]
-ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES = [
-    Depends(require_account_role(Role.STRATEGY_AUTHOR))
-]
-ACCOUNT_TRADER_APPROVER_DEPENDENCIES = [
-    Depends(require_account_role(Role.TRADER_APPROVER))
-]
-ACCOUNT_AUDITOR_DEPENDENCIES = [Depends(require_account_role(Role.AUDITOR))]
-PREDICTION_MARKET_REAL_ORDER_STATUS_QUERY = Query(default=None, alias="status")
-PREDICTION_MARKET_POSITION_STATUS_QUERY = Query(default=None, alias="status")
 
 
 @app.middleware("http")

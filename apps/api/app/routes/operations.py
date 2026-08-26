@@ -1,13 +1,79 @@
+from collections.abc import Callable
 from typing import Literal
 
 from fastapi import APIRouter, Query, Request, status
 
-from app import main as main_module
-from app.main import (
+from app.audit_events import (
+    list_audit_events as _list_audit_events,
+)
+from app.config import (
+    settings,
+)
+from app.evaluations import (
+    get_evaluation_scorecard as _get_evaluation_scorecard,
+)
+from app.identity import (
+    current_user_profile as _current_user_profile,
+)
+from app.operations import (
+    active_risk_overrides as _active_risk_overrides,
+)
+from app.operations import (
+    create_automation_deployment as _create_automation_deployment,
+)
+from app.operations import (
+    create_risk_override as _create_risk_override,
+)
+from app.operations import (
+    get_account_settings as _get_account_settings,
+)
+from app.operations import (
+    get_retention_policy as _get_retention_policy,
+)
+from app.operations import (
+    get_risk_policy as _get_risk_policy,
+)
+from app.operations import (
+    get_supported_strategy_symbols as _get_supported_strategy_symbols,
+)
+from app.operations import (
+    list_alerts as _list_alerts,
+)
+from app.operations import (
+    list_automation_cycles as _list_automation_cycles,
+)
+from app.operations import (
+    list_deployments as _list_deployments,
+)
+from app.operations import (
+    list_jobs as _list_jobs,
+)
+from app.operations import (
+    list_provider_requests as _list_provider_requests,
+)
+from app.operations import (
+    list_risk_checks as _list_risk_checks,
+)
+from app.operations import (
+    update_account_settings as _persist_account_settings,
+)
+from app.operations import (
+    update_retention_policy as _persist_retention_policy,
+)
+from app.operations import (
+    update_supported_strategy_symbols as _persist_supported_strategy_symbols,
+)
+from app.performance import (
+    get_performance_attribution as _get_performance_attribution,
+)
+from app.route_compat import resolve_service
+from app.routes.dependencies import (
     ACCOUNT_ADMIN_DEPENDENCIES,
     ACCOUNT_AUDITOR_DEPENDENCIES,
     ACCOUNT_READ_DEPENDENCIES,
     ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
+)
+from app.schemas import (
     AccountSettingsResponse,
     AccountSettingsUpdateRequest,
     AlertResponse,
@@ -28,44 +94,52 @@ from app.main import (
     RiskPolicyResponse,
     SupportedStrategySymbolsResponse,
     SupportedStrategySymbolsUpdateRequest,
-    settings,
+)
+from app.supabase_profiles import (
+    list_account_context_audit_events as _list_account_context_audit_events,
 )
 
 router = APIRouter()
 
 
-def _call_main(name: str, *args: object, **kwargs: object) -> object:
-    return getattr(main_module, name)(*args, **kwargs)
-
-
-def _proxy(name: str):
+def _proxy(name: str, fallback: Callable[..., object]) -> Callable[..., object]:
     def call(*args: object, **kwargs: object) -> object:
-        return _call_main(name, *args, **kwargs)
+        return resolve_service(name, fallback)(*args, **kwargs)
 
     return call
 
 
-active_risk_overrides = _proxy("active_risk_overrides")
-create_automation_deployment = _proxy("create_automation_deployment")
-create_risk_override = _proxy("create_risk_override")
-current_user_profile = _proxy("current_user_profile")
-get_account_settings = _proxy("get_account_settings")
-get_evaluation_scorecard = _proxy("get_evaluation_scorecard")
-get_performance_attribution = _proxy("get_performance_attribution")
-get_retention_policy = _proxy("get_retention_policy")
-get_risk_policy = _proxy("get_risk_policy")
-get_supported_strategy_symbols = _proxy("get_supported_strategy_symbols")
-list_account_context_audit_events = _proxy("list_account_context_audit_events")
-list_alerts = _proxy("list_alerts")
-list_audit_events = _proxy("list_audit_events")
-list_automation_cycles = _proxy("list_automation_cycles")
-list_deployments = _proxy("list_deployments")
-list_jobs = _proxy("list_jobs")
-list_provider_requests = _proxy("list_provider_requests")
-list_risk_checks = _proxy("list_risk_checks")
-persist_account_settings = _proxy("persist_account_settings")
-persist_retention_policy = _proxy("persist_retention_policy")
-persist_supported_strategy_symbols = _proxy("persist_supported_strategy_symbols")
+active_risk_overrides = _proxy("active_risk_overrides", _active_risk_overrides)
+create_automation_deployment = _proxy(
+    "create_automation_deployment", _create_automation_deployment
+)
+create_risk_override = _proxy("create_risk_override", _create_risk_override)
+current_user_profile = _proxy("current_user_profile", _current_user_profile)
+get_account_settings = _proxy("get_account_settings", _get_account_settings)
+get_evaluation_scorecard = _proxy("get_evaluation_scorecard", _get_evaluation_scorecard)
+get_performance_attribution = _proxy(
+    "get_performance_attribution", _get_performance_attribution
+)
+get_retention_policy = _proxy("get_retention_policy", _get_retention_policy)
+get_risk_policy = _proxy("get_risk_policy", _get_risk_policy)
+get_supported_strategy_symbols = _proxy(
+    "get_supported_strategy_symbols", _get_supported_strategy_symbols
+)
+list_account_context_audit_events = _proxy(
+    "list_account_context_audit_events", _list_account_context_audit_events
+)
+list_alerts = _proxy("list_alerts", _list_alerts)
+list_audit_events = _proxy("list_audit_events", _list_audit_events)
+list_automation_cycles = _proxy("list_automation_cycles", _list_automation_cycles)
+list_deployments = _proxy("list_deployments", _list_deployments)
+list_jobs = _proxy("list_jobs", _list_jobs)
+list_provider_requests = _proxy("list_provider_requests", _list_provider_requests)
+list_risk_checks = _proxy("list_risk_checks", _list_risk_checks)
+persist_account_settings = _proxy("persist_account_settings", _persist_account_settings)
+persist_retention_policy = _proxy("persist_retention_policy", _persist_retention_policy)
+persist_supported_strategy_symbols = _proxy(
+    "persist_supported_strategy_symbols", _persist_supported_strategy_symbols
+)
 
 
 @router.get(
