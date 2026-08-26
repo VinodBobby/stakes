@@ -271,6 +271,10 @@ class DeploymentScriptTests(unittest.TestCase):
                     "ROLLBACK_CONFIRM": "ROLLBACK",
                     "VERIFY_IMAGE_SIGNATURES": "false",
                     "STAKES_ENVIRONMENT": "test",
+                    "POSTGRES_APP_USER": "stakes-app",
+                    "POSTGRES_MIGRATION_USER": "stakes",
+                    "DOCKER_DATABASE_URL": "postgresql://stakes-app:app-secret@postgres:5432/stakes",
+                    "DOCKER_DATABASE_MIGRATION_URL": "postgresql://stakes:secret@postgres:5432/stakes",
                     "API_IMAGE_DIGEST": "sha256:" + "a" * 64,
                     "WORKER_IMAGE_DIGEST": "sha256:" + "b" * 64,
                 }
@@ -342,6 +346,9 @@ class DeploymentScriptTests(unittest.TestCase):
                 "if [[ \"$*\" == *\"cp /backup/\"*\" /data/dump.rdb\"* ]]; then "
                 "cp \"$REDIS_BACKUP_SOURCE\" \"$REDIS_RESTORED_PATH\"; fi\n"
             )
+            (bin_dir / "curl").write_text(
+                "#!/usr/bin/env bash\nprintf '200\\n'\nexit 0\n"
+            )
             for executable in bin_dir.iterdir():
                 executable.chmod(0o755)
 
@@ -362,6 +369,10 @@ class DeploymentScriptTests(unittest.TestCase):
                     "WORKER_IMAGE_DIGEST": "sha256:" + "b" * 64,
                     "POSTGRES_DB": "stakes",
                     "POSTGRES_USER": "stakes",
+                    "POSTGRES_APP_USER": "stakes-app",
+                    "POSTGRES_MIGRATION_USER": "stakes",
+                    "DOCKER_DATABASE_URL": "postgresql://stakes-app:app-secret@postgres:5432/stakes",
+                    "DOCKER_DATABASE_MIGRATION_URL": "postgresql://stakes:secret@postgres:5432/stakes",
                     "REDIS_BACKUP_SOURCE": str(redis_backup_path),
                     "REDIS_RESTORED_PATH": str(restored_redis_path),
                 }

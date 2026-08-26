@@ -2,6 +2,14 @@
 set -euo pipefail
 set -E
 
+if command -v doppler >/dev/null 2>&1 && [[ "${STAKES_DOPPLER_ENV_LOADED:-false}" != "true" ]]; then
+  export STAKES_DOPPLER_ENV_LOADED=true
+  exec doppler run \
+    --project "${DOPPLER_PROJECT:-stakes}" \
+    --config "${DOPPLER_CONFIG:-prd}" \
+    -- "$0" "$@"
+fi
+
 if [[ -z "${IMAGE_TAG:-}" ]]; then
   echo "IMAGE_TAG is required" >&2
   exit 1
@@ -37,36 +45,7 @@ if [[ "${STAKES_ENVIRONMENT}" == "production" && "${MIGRATION_COMPATIBILITY_CHEC
 fi
 
 source "$(dirname "${BASH_SOURCE[0]}")/verify-images.sh"
-
-database_url_user() {
-  local url="$1"
-  local authority="${url#*://}"
-  if [[ "${authority}" == "${url}" || "${authority}" != *@* ]]; then
-    echo "Database URL must include a user and host" >&2
-    return 1
-  fi
-  authority="${authority%@*}"
-  printf '%s' "${authority%%:*}"
-}
-
-validate_database_url_roles() {
-  : "${POSTGRES_APP_USER:?POSTGRES_APP_USER is required in production}"
-  : "${POSTGRES_MIGRATION_USER:?POSTGRES_MIGRATION_USER is required in production}"
-  : "${DOCKER_DATABASE_URL:?DOCKER_DATABASE_URL is required in production}"
-  : "${DOCKER_DATABASE_MIGRATION_URL:?DOCKER_DATABASE_MIGRATION_URL is required for production migrations}"
-  local runtime_user
-  local migration_user
-  runtime_user="$(database_url_user "${DOCKER_DATABASE_URL}")"
-  migration_user="$(database_url_user "${DOCKER_DATABASE_MIGRATION_URL}")"
-  if [[ "${runtime_user}" != "${POSTGRES_APP_USER}" ]]; then
-    echo "DOCKER_DATABASE_URL must use POSTGRES_APP_USER" >&2
-    return 1
-  fi
-  if [[ "${migration_user}" != "${POSTGRES_MIGRATION_USER}" ]]; then
-    echo "DOCKER_DATABASE_MIGRATION_URL must use POSTGRES_MIGRATION_USER" >&2
-    return 1
-  fi
-}
+source "$(dirname "${BASH_SOURCE[0]}")/validate-database-url-roles.sh"
 
 compose_files=(
   -f
@@ -76,7 +55,9 @@ compose_files=(
 )
 
 run_with_env() {
-  if command -v doppler >/dev/null 2>&1; then
+  if [[ "${STAKES_DOPPLER_ENV_LOADED:-false}" == "true" ]]; then
+    "$@"
+  elif command -v doppler >/dev/null 2>&1; then
     doppler run --project "${DOPPLER_PROJECT}" --config "${DOPPLER_CONFIG}" -- "$@"
   elif [[ "${REQUIRE_DOPPLER:-false}" == "true" ]]; then
     echo "doppler CLI is required when REQUIRE_DOPPLER=true" >&2
@@ -173,8 +154,8 @@ verify_images
 # release, including API-only and worker-only changes.
 compose pull api worker
 compose up -d --wait postgres redis
-compose exec -T postgres /usr/local/bin/provision-production.sh
 compose stop --timeout "${DRAIN_TIMEOUT_SECONDS}" caddy api worker
+compose exec -T postgres /usr/local/bin/provision-production.sh
 export BACKUP_TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 run_with_env bash ./infra/scripts/backup-postgres.sh
 run_with_env bash ./infra/scripts/backup-redis.sh
@@ -207,11 +188,9 @@ compose exec -T worker python -m app.main --healthcheck
 compose exec -T redis redis-cli ping
 traffic_promoted=true
 compose up -d --wait caddy
-if [[ "${deploy_api}" == "true" ]]; then
-  API_BASE_URL="${API_BASE_URL:-http://localhost}" \
-    API_HOST_HEADER="${API_HOST_HEADER:-api.stakes.internal-domain.com}" \
-    bash ./infra/scripts/smoke-check.sh
-fi
+API_BASE_URL="${API_BASE_URL:-http://localhost}" \
+  API_HOST_HEADER="${API_HOST_HEADER:-api.stakes.internal-domain.com}" \
+  bash ./infra/scripts/smoke-check.sh
 if cleanup_builder; then
   :
 else

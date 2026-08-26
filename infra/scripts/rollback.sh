@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if command -v doppler >/dev/null 2>&1 && [[ "${STAKES_DOPPLER_ENV_LOADED:-false}" != "true" ]]; then
+  export STAKES_DOPPLER_ENV_LOADED=true
+  exec doppler run \
+    --project "${DOPPLER_PROJECT:-stakes}" \
+    --config "${DOPPLER_CONFIG:-prd}" \
+    -- "$0" "$@"
+fi
+
 if [[ $# -ne 2 ]]; then
   echo "Usage: ROLLBACK_CONFIRM=ROLLBACK IMAGE_TAG=<old-sha> IMAGE_PREFIX=<registry> $0 /path/to/pre-migration-backup.dump /path/to/pre-migration-redis.rdb" >&2
   exit 1
@@ -61,6 +69,7 @@ export COSIGN_CERTIFICATE_OIDC_ISSUER="${COSIGN_CERTIFICATE_OIDC_ISSUER:-https:/
 export COSIGN_CERTIFICATE_IDENTITY_REGEXP="${COSIGN_CERTIFICATE_IDENTITY_REGEXP:-^https://github.com/VinodBobby/stakes/.github/workflows/ci.yml@refs/heads/main$}"
 
 source "$(dirname "${BASH_SOURCE[0]}")/verify-images.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/validate-database-url-roles.sh"
 
 compose_files=(
   -f
@@ -70,7 +79,9 @@ compose_files=(
 )
 
 run_with_env() {
-  if command -v doppler >/dev/null 2>&1; then
+  if [[ "${STAKES_DOPPLER_ENV_LOADED:-false}" == "true" ]]; then
+    "$@"
+  elif command -v doppler >/dev/null 2>&1; then
     doppler run --project "${DOPPLER_PROJECT}" --config "${DOPPLER_CONFIG}" -- "$@"
   elif [[ "${REQUIRE_DOPPLER:-false}" == "true" ]]; then
     echo "doppler CLI is required when REQUIRE_DOPPLER=true" >&2
@@ -85,6 +96,7 @@ compose() {
 }
 
 verify_images
+validate_database_url_roles
 
 # Validate both artifacts before stopping services or modifying either data
 # store. A filename and matching timestamp are not enough to prove integrity.
@@ -108,6 +120,6 @@ run_with_env bash ./infra/scripts/restore-postgres.sh "${backup_file}"
 compose exec -T postgres /usr/local/bin/provision-production.sh
 compose up -d --wait api worker caddy
 
-if [[ -n "${API_BASE_URL:-}" ]]; then
-  API_BASE_URL="${API_BASE_URL}" bash ./infra/scripts/smoke-check.sh
-fi
+API_BASE_URL="${API_BASE_URL:-http://localhost}" \
+  API_HOST_HEADER="${API_HOST_HEADER:-api.stakes.internal-domain.com}" \
+  bash ./infra/scripts/smoke-check.sh
