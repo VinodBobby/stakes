@@ -49,6 +49,7 @@ export type AuthSessionHydrationCoordinator<T> = {
     sessionToken: string | null,
     hydrate: (sessionToken: string | null) => Promise<T>,
   ): Promise<T>;
+  hasInFlight(): boolean;
   reset(): void;
 };
 
@@ -75,6 +76,9 @@ export function createAuthSessionHydrationCoordinator<T>(): AuthSessionHydration
       };
       promise.then(clear, clear);
       return promise;
+    },
+    hasInFlight() {
+      return inFlight !== undefined;
     },
     reset() {
       inFlight = undefined;

@@ -3664,6 +3664,7 @@ export default function Home() {
 
     let isCurrent = true;
     const initialSessionGeneration = authSessionGenerationRef.current;
+    let restoredSessionToken: string | null | undefined;
 
     supabase.auth
       .getSession()
@@ -3672,10 +3673,20 @@ export default function Home() {
           return;
         }
         if (error) {
+          if (
+            initialSessionGeneration === authSessionGenerationRef.current
+          ) {
+            setAuthError(
+              error instanceof Error
+                ? error.message
+                : "Unable to restore your session.",
+            );
+          }
           setIsRestoringSession(false);
           return;
         }
         const token = data.session?.access_token ?? null;
+        restoredSessionToken = token;
         if (token) {
           if (
             !isCurrentAuthSessionGeneration(
@@ -3697,7 +3708,11 @@ export default function Home() {
         }
       })
       .catch((error) => {
-        if (isCurrent) {
+        const isCurrentSession =
+          restoredSessionToken === undefined
+            ? initialSessionGeneration === authSessionGenerationRef.current
+            : authSessionTokenRef.current === restoredSessionToken;
+        if (isCurrent && isCurrentSession) {
           setAuthError(
             error instanceof Error
               ? error.message
@@ -3735,13 +3750,27 @@ export default function Home() {
       if (event === "TOKEN_REFRESHED" && token) {
         authSessionTokenRef.current = token;
         setSessionToken(token);
+        if (authHydration.hasInFlight()) {
+          void loadAuthenticatedUser(token).catch((error) => {
+            if (
+              isCurrent &&
+              authSessionTokenRef.current === token
+            ) {
+              setAuthError(
+                error instanceof Error
+                  ? error.message
+                  : "Unable to load your account after token refresh.",
+              );
+            }
+          });
+        }
         return;
       }
 
       if (event === "SIGNED_IN" && token) {
         authSessionTokenRef.current = token;
         void loadAuthenticatedUser(token).catch((error) => {
-          if (isCurrent) {
+          if (isCurrent && authSessionTokenRef.current === token) {
             setAuthError(
               error instanceof Error
                 ? error.message

@@ -85,8 +85,10 @@ test("same-token auth hydration shares one promise", async () => {
   const second = coordinator.run("session-a", hydrate);
 
   assert.strictEqual(first, second);
+  assert.equal(coordinator.hasInFlight(), true);
   assert.equal(await second, "session-a");
   assert.equal(calls, 1);
+  assert.equal(coordinator.hasInFlight(), false);
 });
 
 test("a new token supersedes hydration and sign-out resets it", async () => {
@@ -105,6 +107,7 @@ test("a new token supersedes hydration and sign-out resets it", async () => {
 
   const first = coordinator.run("session-a", hydrate);
   await Promise.resolve();
+  assert.equal(coordinator.hasInFlight(), true);
   const second = coordinator.run("session-b", hydrate);
   assert.notStrictEqual(first, second);
   assert.equal(await second, "session-b");
