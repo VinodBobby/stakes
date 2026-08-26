@@ -2,12 +2,15 @@
 set -euo pipefail
 set -E
 
-if command -v doppler >/dev/null 2>&1 && [[ "${STAKES_DOPPLER_ENV_LOADED:-false}" != "true" ]]; then
-  export STAKES_DOPPLER_ENV_LOADED=true
+doppler_context_loaded=false
+if [[ "${1:-}" == "--_stakes-doppler-context" ]]; then
+  doppler_context_loaded=true
+  shift
+elif command -v doppler >/dev/null 2>&1; then
   exec doppler run \
     --project "${DOPPLER_PROJECT:-stakes}" \
     --config "${DOPPLER_CONFIG:-prd}" \
-    -- "$0" "$@"
+    -- "$0" --_stakes-doppler-context "$@"
 fi
 
 if [[ -z "${IMAGE_TAG:-}" ]]; then
@@ -55,7 +58,7 @@ compose_files=(
 )
 
 run_with_env() {
-  if [[ "${STAKES_DOPPLER_ENV_LOADED:-false}" == "true" ]]; then
+  if [[ "${doppler_context_loaded}" == "true" ]]; then
     "$@"
   elif command -v doppler >/dev/null 2>&1; then
     doppler run --project "${DOPPLER_PROJECT}" --config "${DOPPLER_CONFIG}" -- "$@"

@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
+set -E
 
-if command -v doppler >/dev/null 2>&1 && [[ "${STAKES_DOPPLER_ENV_LOADED:-false}" != "true" ]]; then
-  export STAKES_DOPPLER_ENV_LOADED=true
+doppler_context_loaded=false
+if [[ "${1:-}" == "--_stakes-doppler-context" ]]; then
+  doppler_context_loaded=true
+  shift
+elif command -v doppler >/dev/null 2>&1; then
   exec doppler run \
     --project "${DOPPLER_PROJECT:-stakes}" \
     --config "${DOPPLER_CONFIG:-prd}" \
-    -- "$0" "$@"
+    -- "$0" --_stakes-doppler-context "$@"
 fi
 
 if [[ $# -ne 2 ]]; then
@@ -79,7 +83,7 @@ compose_files=(
 )
 
 run_with_env() {
-  if [[ "${STAKES_DOPPLER_ENV_LOADED:-false}" == "true" ]]; then
+  if [[ "${doppler_context_loaded}" == "true" ]]; then
     "$@"
   elif command -v doppler >/dev/null 2>&1; then
     doppler run --project "${DOPPLER_PROJECT}" --config "${DOPPLER_CONFIG}" -- "$@"
@@ -94,6 +98,21 @@ run_with_env() {
 compose() {
   run_with_env docker compose "${compose_files[@]}" "$@"
 }
+
+redis_restored=false
+postgres_restored=false
+traffic_promoted=false
+rollback_failure() {
+  local status=$?
+  trap - ERR
+  if [[ "${traffic_promoted}" == "true" ]]; then
+    compose stop --timeout "${DRAIN_TIMEOUT_SECONDS}" caddy || true
+  fi
+  echo "Rollback failed (redis_restored=${redis_restored}, postgres_restored=${postgres_restored}); traffic remains drained." >&2
+  compose ps >&2 || true
+  return "${status}"
+}
+trap rollback_failure ERR
 
 verify_images
 validate_database_url_roles
@@ -115,9 +134,12 @@ compose pull api worker
 compose stop --timeout "${DRAIN_TIMEOUT_SECONDS:-30}" api worker redis caddy
 compose up -d --wait postgres
 run_with_env bash ./infra/scripts/restore-redis.sh "${redis_backup_file}"
+redis_restored=true
 compose up -d --wait redis
 run_with_env bash ./infra/scripts/restore-postgres.sh "${backup_file}"
+postgres_restored=true
 compose exec -T postgres /usr/local/bin/provision-production.sh
+traffic_promoted=true
 compose up -d --wait api worker caddy
 
 API_BASE_URL="${API_BASE_URL:-http://localhost}" \

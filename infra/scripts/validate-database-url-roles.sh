@@ -20,6 +20,14 @@ validate_database_url_roles() {
   local migration_user
   runtime_user="$(database_url_user "${DOCKER_DATABASE_URL}")"
   migration_user="$(database_url_user "${DOCKER_DATABASE_MIGRATION_URL}")"
+  if [[ "${POSTGRES_APP_USER}" == "${POSTGRES_MIGRATION_USER}" ]]; then
+    echo "POSTGRES_APP_USER and POSTGRES_MIGRATION_USER must be different roles" >&2
+    return 1
+  fi
+  if [[ "${runtime_user}" == "${migration_user}" ]]; then
+    echo "Database URLs must use different runtime and migration roles" >&2
+    return 1
+  fi
   if [[ "${runtime_user}" != "${POSTGRES_APP_USER}" ]]; then
     echo "DOCKER_DATABASE_URL must use POSTGRES_APP_USER" >&2
     return 1
