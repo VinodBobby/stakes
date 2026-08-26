@@ -152,6 +152,27 @@ from app.rbac import (
 )
 from app.release_gates import get_release_gate_readiness, sign_off_release_gates
 from app.robinhood_crypto import discover_robinhood_crypto_accounts
+from app.routes.backtests import register_routes as register_backtests_routes
+from app.routes.backtests import router as backtests_router
+from app.routes.brokers import register_routes as register_broker_routes
+from app.routes.brokers import router as brokers_router
+from app.routes.execution import register_routes as register_execution_routes
+from app.routes.execution import router as execution_router
+from app.routes.identity import register_routes as register_identity_routes
+from app.routes.identity import router as identity_router
+from app.routes.operations import register_routes as register_operations_routes
+from app.routes.operations import router as operations_router
+from app.routes.portfolio import register_routes as register_portfolio_routes
+from app.routes.portfolio import router as portfolio_router
+from app.routes.prediction_markets import (
+    register_routes as register_prediction_market_routes,
+)
+from app.routes.prediction_markets import router as prediction_markets_router
+from app.routes.registry import RouteRegistry
+from app.routes.release_controls import register_routes as register_release_routes
+from app.routes.release_controls import router as release_controls_router
+from app.routes.strategies import register_routes as register_strategy_routes
+from app.routes.strategies import router as strategies_router
 from app.schemas import (
     AccountSettingsResponse,
     AccountSettingsUpdateRequest,
@@ -341,6 +362,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+route_registry = RouteRegistry()
+
 ACCOUNT_READ_DEPENDENCIES = [Depends(require_account_context)]
 ACCOUNT_ADMIN_DEPENDENCIES = [Depends(require_account_role(Role.ADMIN))]
 ACCOUNT_OPERATOR_DEPENDENCIES = [Depends(require_account_role(Role.OPERATOR))]
@@ -426,27 +449,27 @@ def readiness(response: Response) -> ReadinessResponse:
     return readiness_response
 
 
-@app.get("/me", response_model=MeResponse)
+@route_registry.get("/me", response_model=MeResponse)
 def me() -> MeResponse:
     return current_me()
 
 
-@app.get("/me/profile", response_model=UserProfileResponse)
+@route_registry.get("/me/profile", response_model=UserProfileResponse)
 def me_profile() -> UserProfileResponse:
     return current_user_profile()
 
 
-@app.get("/me/accounts", response_model=list[PlatformAccountResponse])
+@route_registry.get("/me/accounts", response_model=list[PlatformAccountResponse])
 def me_accounts() -> list[PlatformAccountResponse]:
     return list_platform_accounts()
 
 
-@app.post("/me/active-account", response_model=MeResponse)
+@route_registry.post("/me/active-account", response_model=MeResponse)
 def me_active_account(request: ActiveAccountRequest) -> MeResponse:
     return set_active_platform_account(request.platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/platform-accounts/{platform_account_id}",
     response_model=PlatformAccountResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -455,7 +478,7 @@ def platform_account(platform_account_id: str) -> PlatformAccountResponse:
     return get_platform_account(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/platform-accounts/{platform_account_id}/users",
     response_model=list[UserProfileResponse],
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -464,7 +487,7 @@ def platform_account_users(platform_account_id: str) -> list[UserProfileResponse
     return list_platform_account_users(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/connected-accounts",
     response_model=list[ConnectedAccountResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -475,7 +498,7 @@ def connected_accounts(
     return list_connected_accounts(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/broker-integrations",
     response_model=list[BrokerIntegrationSetupResponse],
 )
@@ -483,17 +506,15 @@ def broker_integrations() -> list[BrokerIntegrationSetupResponse]:
     return list_broker_integration_setups()
 
 
-@app.get(
+@route_registry.get(
     "/prediction-market-integrations",
     response_model=list[PredictionMarketIntegrationSetupResponse],
 )
-def prediction_market_integrations() -> (
-    list[PredictionMarketIntegrationSetupResponse]
-):
+def prediction_market_integrations() -> list[PredictionMarketIntegrationSetupResponse]:
     return list_prediction_market_integration_setups()
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/prediction-markets/search",
     response_model=PredictionMarketSearchResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -535,7 +556,7 @@ def prediction_market_search(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}",
     response_model=PredictionMarketDetailResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -553,7 +574,7 @@ def prediction_market_detail(
     return detail
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/sync",
     response_model=PredictionMarketMetadataSyncGateResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -571,7 +592,7 @@ def create_prediction_market_metadata_sync_gate_route(
     return gate
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/orderbook",
     response_model=PredictionMarketOrderbookResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -589,7 +610,7 @@ def prediction_market_orderbook(
     return orderbook
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/orderbook/sync",
     response_model=PredictionMarketOrderbookSyncGateResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -607,7 +628,7 @@ def create_prediction_market_orderbook_sync_gate_route(
     return gate
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/prediction-markets/credential-readiness",
     response_model=PredictionMarketCredentialReadinessResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -618,7 +639,7 @@ def prediction_market_credential_readiness(
     return get_prediction_market_credential_readiness(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/prediction-markets/compliance-gate",
     response_model=PredictionMarketComplianceGateResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -629,7 +650,7 @@ def prediction_market_compliance_gate(
     return get_prediction_market_compliance_gate(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/prediction-markets/redemption-gate",
     response_model=PredictionMarketRedemptionGateResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -640,7 +661,7 @@ def prediction_market_redemption_gate(
     return get_prediction_market_redemption_gate(platform_account_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/prediction-markets/resolutions/sync",
     response_model=PredictionMarketResolutionSyncGateResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -651,7 +672,7 @@ def create_prediction_market_resolution_sync_gate_route(
     return create_prediction_market_resolution_sync_gate(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/prediction-markets/risk-policy",
     response_model=PredictionMarketRiskPolicyResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -662,7 +683,7 @@ def prediction_market_risk_policy(
     return get_prediction_market_risk_policy(platform_account_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/prediction-markets/risk-checks",
     response_model=PredictionMarketRiskEvaluationResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -680,7 +701,7 @@ def create_prediction_market_risk_check(
     return result
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/prediction-markets/strategy-ideas",
     response_model=PredictionMarketStrategyIdeasResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -691,7 +712,7 @@ def prediction_market_strategy_ideas(
     return list_prediction_market_strategy_ideas(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/prediction-markets/operations-readiness",
     response_model=PredictionMarketOperationsReadinessResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -702,7 +723,7 @@ def prediction_market_operations_readiness(
     return get_prediction_market_operations_readiness(platform_account_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/prediction-markets/real-order-previews",
     response_model=PredictionMarketRealOrderPreviewGateResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -720,7 +741,7 @@ def create_prediction_market_real_order_preview_gate_route(
     return preview
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/prediction-markets/real-orders",
     response_model=PredictionMarketRealOrderSubmitGateResponse,
     dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
@@ -735,7 +756,7 @@ def create_prediction_market_real_order_submit_gate_route(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/prediction-markets/real-orders/{order_id}/cancel",
     response_model=PredictionMarketRealOrderCancelGateResponse,
     dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
@@ -750,7 +771,7 @@ def create_prediction_market_real_order_cancel_gate_route(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/prediction-markets/real-orders/reconcile",
     response_model=PredictionMarketRealOrderReconciliationGateResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -763,7 +784,7 @@ def create_prediction_market_real_order_reconciliation_gate_route(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/prediction-markets/real-orders",
     response_model=PredictionMarketRealOrdersResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -782,7 +803,7 @@ def prediction_market_real_orders(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/prediction-markets/positions",
     response_model=PredictionMarketPositionsResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -799,7 +820,7 @@ def prediction_market_positions(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/prediction-markets/positions/sync",
     response_model=PredictionMarketPositionSyncGateResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -810,7 +831,7 @@ def create_prediction_market_position_sync_gate_route(
     return create_prediction_market_position_sync_gate(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/prediction-markets/simulated-order-previews",
     response_model=PredictionMarketSimulatedOrderPreviewsResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -821,7 +842,7 @@ def prediction_market_simulated_order_previews(
     return list_prediction_market_simulated_order_previews(platform_account_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/prediction-markets/simulated-order-previews",
     response_model=PredictionMarketSimulatedOrderPreviewsResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -839,7 +860,7 @@ def create_prediction_market_simulated_order_preview_route(
     return previews
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/prediction-markets/watchlist",
     response_model=PredictionMarketWatchlistResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -850,7 +871,7 @@ def prediction_market_watchlist(
     return list_prediction_market_watchlist(platform_account_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/prediction-markets/watchlist",
     response_model=PredictionMarketWatchlistResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -868,7 +889,7 @@ def add_prediction_market_watchlist(
     return watchlist
 
 
-@app.patch(
+@route_registry.patch(
     "/accounts/{platform_account_id}/prediction-markets/watchlist/{market_id}",
     response_model=PredictionMarketWatchlistResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -891,7 +912,7 @@ def update_prediction_market_watchlist(
     return watchlist
 
 
-@app.delete(
+@route_registry.delete(
     "/accounts/{platform_account_id}/prediction-markets/watchlist/{market_id}",
     response_model=PredictionMarketWatchlistResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -906,7 +927,7 @@ def remove_prediction_market_watchlist(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/connected-accounts/alpaca/validate",
     response_model=BrokerCredentialValidationResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -919,7 +940,7 @@ def validate_alpaca_paper_account(
     return validate_alpaca_broker_credential(profile, platform_account_id, request)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/validate",
     response_model=BrokerCredentialValidationResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -936,7 +957,7 @@ def validate_stored_broker_credential(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/connected-accounts/alpaca/connect",
     response_model=BrokerCredentialResponse,
     status_code=201,
@@ -950,7 +971,7 @@ def connect_alpaca_paper_account(
     return create_alpaca_broker_credential(profile, platform_account_id, request)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/connected-accounts/schwab/connect",
     response_model=BrokerCredentialResponse,
     status_code=201,
@@ -964,7 +985,7 @@ def connect_schwab_account(
     return create_schwab_broker_credential(profile, platform_account_id, request)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/connected-accounts/schwab/connect-batch",
     response_model=list[BrokerCredentialResponse],
     status_code=201,
@@ -978,7 +999,7 @@ def connect_schwab_accounts(
     return create_schwab_broker_credentials(profile, platform_account_id, request)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/start",
     response_model=SchwabOAuthStartResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -995,7 +1016,7 @@ def start_schwab_oauth(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/discover",
     response_model=SchwabOAuthAccountDiscoveryResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -1043,7 +1064,7 @@ def discover_schwab_oauth_accounts(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect-discovered",
     response_model=list[BrokerCredentialResponse],
     status_code=201,
@@ -1075,7 +1096,7 @@ def connect_discovered_schwab_oauth_accounts(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect",
     response_model=list[BrokerCredentialResponse],
     status_code=201,
@@ -1122,7 +1143,7 @@ def connect_schwab_oauth_accounts(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/connected-accounts/robinhood/discover",
     response_model=RobinhoodCryptoAccountDiscoveryResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -1144,7 +1165,7 @@ def discover_robinhood_accounts(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/connected-accounts/robinhood/connect",
     response_model=BrokerCredentialResponse,
     status_code=201,
@@ -1158,7 +1179,7 @@ def connect_robinhood_account(
     return create_robinhood_broker_credential(profile, platform_account_id, request)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/connected-accounts/robinhood/connect-batch",
     response_model=list[BrokerCredentialResponse],
     status_code=201,
@@ -1172,7 +1193,7 @@ def connect_robinhood_accounts(
     return create_robinhood_broker_credentials(profile, platform_account_id, request)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/broker-credentials",
     response_model=list[BrokerCredentialResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1182,7 +1203,7 @@ def broker_credentials(platform_account_id: str) -> list[BrokerCredentialRespons
     return list_broker_credentials(profile, platform_account_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/sync",
     response_model=PortfolioSnapshotResponse,
     dependencies=ACCOUNT_OPERATOR_DEPENDENCIES,
@@ -1199,7 +1220,7 @@ def sync_broker_credential(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/broker-fallback-policy",
     response_model=BrokerFallbackPolicyResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1209,7 +1230,7 @@ def broker_fallback_policy(platform_account_id: str) -> BrokerFallbackPolicyResp
     return get_broker_fallback_policy(profile, platform_account_id)
 
 
-@app.patch(
+@route_registry.patch(
     "/accounts/{platform_account_id}/broker-fallback-policy",
     response_model=BrokerFallbackPolicyResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -1222,7 +1243,7 @@ def patch_broker_fallback_policy(
     return update_broker_fallback_policy(profile, platform_account_id, request)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/broker-credential-resolution",
     response_model=BrokerCredentialResolutionResponse,
     dependencies=ACCOUNT_OPERATOR_DEPENDENCIES,
@@ -1235,7 +1256,7 @@ def broker_credential_resolution(
     return resolve_broker_credential_source(profile, platform_account_id, request)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/connected-accounts/"
     "{connected_financial_account_id}/positions",
     response_model=list[ConnectedAccountPositionResponse],
@@ -1251,7 +1272,7 @@ def connected_account_positions(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/portfolio/current",
     response_model=PortfolioSnapshotResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1310,7 +1331,7 @@ def _resolve_alpaca_paper_sync_context(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/portfolio/snapshots",
     response_model=list[PortfolioSnapshotResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1319,7 +1340,7 @@ def portfolio_snapshots(platform_account_id: str) -> list[PortfolioSnapshotRespo
     return list_portfolio_snapshots(platform_account_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/connected-accounts/"
     "{connected_financial_account_id}/sync",
     response_model=PortfolioSnapshotResponse,
@@ -1342,7 +1363,7 @@ def sync_connected_account(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/strategies",
     response_model=list[StrategyVersionResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1351,7 +1372,7 @@ def strategies(platform_account_id: str) -> list[StrategyVersionResponse]:
     return list_strategy_versions(platform_account_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/strategies",
     response_model=StrategyVersionResponse,
     status_code=201,
@@ -1371,7 +1392,7 @@ def create_strategy(
     return version
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/policy",
     response_model=StrategyPolicyResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1383,7 +1404,7 @@ def strategy_policy(
     return get_strategy_policy(platform_account_id, strategy_id)
 
 
-@app.patch(
+@route_registry.patch(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/policy",
     response_model=StrategyPolicyResponse,
     dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
@@ -1401,7 +1422,7 @@ def update_strategy_policy(
     )
 
 
-@app.patch(
+@route_registry.patch(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/lifecycle",
     response_model=StrategyPolicyResponse,
     dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
@@ -1424,7 +1445,7 @@ def update_strategy_lifecycle(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/policy/history",
     response_model=list[StrategyLifecycleEventResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1436,7 +1457,7 @@ def strategy_policy_history(
     return list_strategy_policy_events(platform_account_id, strategy_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/alpaca/assets/validate",
     response_model=list[AssetValidationResponse],
     dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
@@ -1448,7 +1469,7 @@ def validate_assets(
     return validate_strategy_assets(platform_account_id, request.symbols)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/backtests",
     response_model=BacktestResultResponse,
     status_code=201,
@@ -1473,7 +1494,7 @@ def create_backtest(
     return persist_backtest_result(result)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/backtests",
     response_model=list[BacktestResultResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1482,7 +1503,7 @@ def backtests(platform_account_id: str) -> list[BacktestResultResponse]:
     return list_backtest_results(platform_account_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/trade-calls",
     response_model=TradeCallResponse | TradeCallQueuedResponse,
     status_code=201,
@@ -1500,7 +1521,7 @@ def create_account_trade_call(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/trade-calls",
     response_model=list[TradeCallResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1509,7 +1530,7 @@ def account_trade_calls(platform_account_id: str) -> list[TradeCallResponse]:
     return list_trade_calls(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/trade-calls/{run_id}",
     response_model=TradeCallResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1521,7 +1542,7 @@ def account_trade_call(
     return get_trade_call(platform_account_id, run_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/trade-calls/{run_id}/paper-preview",
     response_model=PaperOrderPreviewResponse,
     dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
@@ -1538,7 +1559,7 @@ def trade_call_paper_preview(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/jobs",
     response_model=list[JobResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1547,7 +1568,7 @@ def jobs(platform_account_id: str) -> list[JobResponse]:
     return list_jobs(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/automation-cycles",
     response_model=AutomationCyclePageResponse | list[AutomationCycleResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1567,7 +1588,7 @@ def automation_cycles(
     return page
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/alerts",
     response_model=list[AlertResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1576,7 +1597,7 @@ def alerts(platform_account_id: str) -> list[AlertResponse]:
     return list_alerts(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/deployments",
     response_model=list[DeploymentResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1585,7 +1606,7 @@ def deployments(platform_account_id: str) -> list[DeploymentResponse]:
     return list_deployments(platform_account_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/deployments",
     response_model=DeploymentResponse,
     status_code=201,
@@ -1604,7 +1625,7 @@ def create_deployment(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/risk-policy",
     response_model=RiskPolicyResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1613,7 +1634,7 @@ def risk_policy(platform_account_id: str) -> RiskPolicyResponse:
     return get_risk_policy(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/risk-checks",
     response_model=list[RiskCheckResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1625,7 +1646,7 @@ def risk_checks(
     return list_risk_checks(platform_account_id, connected_financial_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/risk-overrides",
     response_model=list[RiskOverrideResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1634,7 +1655,7 @@ def risk_overrides(platform_account_id: str) -> list[RiskOverrideResponse]:
     return active_risk_overrides(platform_account_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/risk-overrides",
     response_model=RiskOverrideResponse,
     status_code=status.HTTP_201_CREATED,
@@ -1653,7 +1674,7 @@ def create_account_risk_override(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/provider-requests",
     response_model=list[ProviderRequestResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1662,7 +1683,7 @@ def provider_requests(platform_account_id: str) -> list[ProviderRequestResponse]
     return list_provider_requests(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/settings",
     response_model=AccountSettingsResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1671,7 +1692,7 @@ def account_settings(platform_account_id: str) -> AccountSettingsResponse:
     return get_account_settings(platform_account_id)
 
 
-@app.patch(
+@route_registry.patch(
     "/accounts/{platform_account_id}/settings",
     response_model=AccountSettingsResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -1683,7 +1704,7 @@ def update_account_settings(
     return persist_account_settings(platform_account_id, request)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/supported-strategy-symbols",
     response_model=SupportedStrategySymbolsResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1694,7 +1715,7 @@ def supported_strategy_symbols(
     return get_supported_strategy_symbols(platform_account_id)
 
 
-@app.patch(
+@route_registry.patch(
     "/accounts/{platform_account_id}/supported-strategy-symbols",
     response_model=SupportedStrategySymbolsResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -1706,7 +1727,7 @@ def update_supported_strategy_symbols(
     return persist_supported_strategy_symbols(platform_account_id, request)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/retention-policy",
     response_model=RetentionPolicyResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1715,7 +1736,7 @@ def retention_policy(platform_account_id: str) -> RetentionPolicyResponse:
     return get_retention_policy(platform_account_id)
 
 
-@app.patch(
+@route_registry.patch(
     "/accounts/{platform_account_id}/retention-policy",
     response_model=RetentionPolicyResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -1727,7 +1748,7 @@ def update_retention_policy(
     return persist_retention_policy(platform_account_id, request)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/release-gates",
     response_model=ReleaseGateReadinessResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1736,7 +1757,7 @@ def release_gates(platform_account_id: str) -> ReleaseGateReadinessResponse:
     return get_release_gate_readiness(platform_account_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/release-gates/sign-off",
     response_model=ReleaseGateReadinessResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -1752,7 +1773,7 @@ def release_gates_sign_off(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/pilot-enrollment",
     response_model=list[PilotEnrollmentResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1761,7 +1782,7 @@ def pilot_enrollments(platform_account_id: str) -> list[PilotEnrollmentResponse]
     return list_pilot_enrollments(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}",
     response_model=PilotEnrollmentResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1773,7 +1794,7 @@ def pilot_enrollment(
     return get_pilot_enrollment(platform_account_id, enrollment_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/pilot-enrollment/activate",
     response_model=PilotEnrollmentResponse,
     status_code=201,
@@ -1790,7 +1811,7 @@ def activate_pilot_enrollment_route(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/deactivate",
     response_model=PilotEnrollmentResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -1808,7 +1829,7 @@ def deactivate_pilot_enrollment_route(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/expire",
     response_model=PilotEnrollmentResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -1820,7 +1841,7 @@ def expire_pilot_enrollment_route(
     return expire_pilot_enrollment(platform_account_id, enrollment_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/renew",
     response_model=PilotEnrollmentResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
@@ -1838,7 +1859,7 @@ def renew_pilot_enrollment_route(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/backtests/{backtest_id}",
     response_model=BacktestResultResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1850,7 +1871,7 @@ def backtest_detail(
     return get_backtest_result(platform_account_id, backtest_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/backtests/{backtest_id}/trades",
     response_model=list[BacktestTradeResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1862,7 +1883,7 @@ def backtest_trades(
     return get_backtest_trades(platform_account_id, backtest_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/backtests/{backtest_id}/equity-curve",
     response_model=list[BacktestEquityCurvePointResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1874,7 +1895,7 @@ def backtest_equity_curve(
     return get_backtest_equity_curve(platform_account_id, backtest_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/market-data/price-history",
     response_model=PriceHistoryResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1897,7 +1918,7 @@ def price_history(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/strategy-comparisons",
     response_model=list[StrategyComparisonItemResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1925,7 +1946,7 @@ def strategy_comparisons(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/confidence-history",
     response_model=list[StrategyConfidenceAssessmentResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1937,7 +1958,7 @@ def strategy_confidence_history(
     return sample_strategy_confidence_history(platform_account_id, strategy_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/versions/"
     "{strategy_version_id}/evaluation",
     response_model=EvaluationScorecardResponse,
@@ -1959,7 +1980,7 @@ def create_strategy_evaluation(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/evaluations/{evaluation_id}",
     response_model=EvaluationScorecardResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1971,7 +1992,7 @@ def evaluation_scorecard(
     return get_evaluation_scorecard(platform_account_id, evaluation_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/decision/current",
     response_model=DecisionResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -1988,7 +2009,7 @@ def current_strategy_decision(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/order-preview",
     response_model=PaperOrderPreviewResponse,
     dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
@@ -2042,7 +2063,7 @@ def strategy_order_preview(
     return preview
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/paper-orders",
     response_model=PaperOrderResponse,
     status_code=201,
@@ -2063,7 +2084,7 @@ def submit_strategy_paper_order(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/paper-orders",
     response_model=list[PaperOrderResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -2074,7 +2095,7 @@ def list_account_paper_orders(
     return list_paper_orders(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/paper-orders/{paper_order_id}",
     response_model=PaperOrderResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -2086,7 +2107,7 @@ def paper_order_detail(
     return get_paper_order(platform_account_id, paper_order_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/reconcile",
     response_model=PaperOrderResponse,
     dependencies=ACCOUNT_OPERATOR_DEPENDENCIES,
@@ -2101,7 +2122,7 @@ def reconcile_account_paper_order(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/paper-order-recoveries",
     response_model=list[PaperOrderRecoveryResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -2112,7 +2133,7 @@ def list_account_paper_order_recoveries(
     return list_paper_order_recoveries(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}",
     response_model=PaperOrderRecoveryResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -2124,7 +2145,7 @@ def paper_order_recovery_detail(
     return get_paper_order_recovery(platform_account_id, recovery_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/retry",
     response_model=PaperOrderRecoveryResponse,
     dependencies=ACCOUNT_OPERATOR_DEPENDENCIES,
@@ -2142,7 +2163,7 @@ def retry_account_paper_order_recovery(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/confirm",
     response_model=PaperOrderRecoveryResponse,
     dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
@@ -2160,7 +2181,7 @@ def confirm_account_paper_order_recovery(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/cancel",
     response_model=PaperOrderRecoveryResponse,
     dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
@@ -2178,7 +2199,7 @@ def cancel_account_paper_order_recovery(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/resolve",
     response_model=PaperOrderRecoveryResponse,
     dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
@@ -2196,7 +2217,7 @@ def resolve_account_paper_order_recovery(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/execution-controls",
     response_model=ExecutionControlsResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -2205,7 +2226,7 @@ def execution_controls(platform_account_id: str) -> ExecutionControlsResponse:
     return get_execution_controls(platform_account_id)
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/execution-controls/manual-orders",
     response_model=PaperOrderResponse,
     dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
@@ -2221,7 +2242,7 @@ def submit_manual_paper_order(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/cancel",
     response_model=PaperOrderResponse,
     dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
@@ -2239,7 +2260,7 @@ def cancel_account_paper_order(
     )
 
 
-@app.post(
+@route_registry.post(
     "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/replace",
     response_model=PaperOrderResponse,
     dependencies=ACCOUNT_TRADER_APPROVER_DEPENDENCIES,
@@ -2257,7 +2278,7 @@ def replace_account_paper_order(
     )
 
 
-@app.patch(
+@route_registry.patch(
     "/accounts/{platform_account_id}/execution-controls/emergency-stop",
     response_model=ExecutionControlsResponse,
     dependencies=ACCOUNT_OPERATOR_DEPENDENCIES,
@@ -2273,7 +2294,7 @@ def set_account_emergency_stop(
     )
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/performance/attribution",
     response_model=PerformanceAttributionResponse,
     dependencies=ACCOUNT_READ_DEPENDENCIES,
@@ -2284,7 +2305,7 @@ def performance_attribution(
     return get_performance_attribution(platform_account_id)
 
 
-@app.get(
+@route_registry.get(
     "/accounts/{platform_account_id}/audit-events",
     response_model=list[AuditEventResponse],
     dependencies=ACCOUNT_AUDITOR_DEPENDENCIES,
@@ -2375,3 +2396,18 @@ def audit_events(
     ):
         events.extend(list_account_context_audit_events(platform_account_id))
     return sorted(events, key=lambda event: (event.occurred_at, event.audit_event_id))
+
+
+for register_routes, domain_router in (
+    (register_identity_routes, identity_router),
+    (register_broker_routes, brokers_router),
+    (register_portfolio_routes, portfolio_router),
+    (register_strategy_routes, strategies_router),
+    (register_backtests_routes, backtests_router),
+    (register_execution_routes, execution_router),
+    (register_operations_routes, operations_router),
+    (register_prediction_market_routes, prediction_markets_router),
+    (register_release_routes, release_controls_router),
+):
+    register_routes(route_registry)
+    app.include_router(domain_router)
