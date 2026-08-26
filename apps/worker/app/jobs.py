@@ -316,6 +316,7 @@ def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
         environment=environment,
         connected_financial_account_id=connected_financial_account_id,
     )
+    _validate_typed_job_payload(job_name, payload)
 
     return WorkerJobEnvelope(
         job_id=_required_str(data, "job_id", fallback_key="id"),
@@ -556,6 +557,19 @@ def _validate_payload_context(
             raise WorkerJobPayloadError(
                 f"Worker job payload {key} conflicts with envelope context"
             )
+
+
+def _validate_typed_job_payload(job_name: str, payload: dict[str, Any]) -> None:
+    """Validate typed payloads before a consumer acquires an execution lock."""
+
+    if (
+        job_name != "strategy_validation"
+        or payload.get("kind") != "verified_trade_call"
+    ):
+        return
+    from app.trade_calls import validate_verified_trade_call_payload
+
+    validate_verified_trade_call_payload(payload)
 
 
 def _mapping_field(data: dict[str, Any], key: str) -> dict[str, Any]:

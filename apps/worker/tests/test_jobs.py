@@ -18,6 +18,7 @@ from app.jobs import (
     worker_job_failure_details,
 )
 from app.strategy_execution_guard import StrategyExecutionBlockedError
+from app.trade_calls import VerifiedTradeCallPayloadError
 from stakes_execution_policy import (
     ExecutionPolicyContext,
     evaluate_execution_policy,
@@ -323,6 +324,59 @@ class JobContextTests(unittest.TestCase):
         with self.assertRaises(WorkerJobPayloadError) as context:
             parse_worker_job(b"\xff")
         self.assertEqual(context.exception.error_code, "JOB_MALFORMED")
+
+    def test_parse_worker_job_rejects_invalid_typed_payload_before_dispatch(
+        self,
+    ) -> None:
+        with self.assertRaises(VerifiedTradeCallPayloadError):
+            parse_worker_job(
+                json.dumps(
+                    {
+                        "id": "job-1",
+                        "job_name": "strategy_validation",
+                        "platform_account_id": "platform-account-id",
+                        "requested_by_user_id": "user-id",
+                        "trace_id": "trace-id",
+                        "payload": {
+                            "kind": "verified_trade_call",
+                            "run_id": "run-1",
+                            "ticker": "BAD!",
+                            "timeframe": "swing",
+                            "strategy_type": "long_only",
+                            "minimum_rr": 2,
+                            "risk_per_trade_pct": 0.5,
+                            "max_spread_pct": 0.5,
+                            "minimum_liquidity": 1_000_000,
+                        },
+                    }
+                )
+            )
+
+    def test_parse_worker_job_rejects_unknown_typed_payload_fields(self) -> None:
+        with self.assertRaises(VerifiedTradeCallPayloadError):
+            parse_worker_job(
+                json.dumps(
+                    {
+                        "id": "job-1",
+                        "job_name": "strategy_validation",
+                        "platform_account_id": "platform-account-id",
+                        "requested_by_user_id": "user-id",
+                        "trace_id": "trace-id",
+                        "payload": {
+                            "kind": "verified_trade_call",
+                            "run_id": "run-1",
+                            "ticker": "NVDA",
+                            "timeframe": "swing",
+                            "strategy_type": "long_only",
+                            "minimum_rr": 2,
+                            "risk_per_trade_pct": 0.5,
+                            "max_spread_pct": 0.5,
+                            "minimum_liquidity": 1_000_000,
+                            "unexpected": True,
+                        },
+                    }
+                )
+            )
 
     def test_job_context_queue_name(self) -> None:
         context = JobContext(

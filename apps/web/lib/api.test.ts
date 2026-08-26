@@ -11,6 +11,19 @@ const validMe = {
   accessible_platform_account_ids: ["account-1"],
 };
 
+const validPlatformAccount = {
+  id: "account-1",
+  name: "Paper account",
+  status: "active",
+  default_currency: "USD",
+  created_at: "2026-08-26T00:00:00Z",
+  allowed_asset_classes: ["equity"],
+  feature_flags: [],
+  risk_limits: {},
+  member_count: 1,
+  kill_switch: "inactive",
+};
+
 test("api responses are transformed and validated at the boundary", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
@@ -49,6 +62,28 @@ test("invalid api responses fail closed with a contract error", async () => {
       assert.equal(error.code, "API_CONTRACT_INVALID");
       assert.equal(error.category, "contract");
       assert.equal(error.retryable, false);
+      return true;
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("typed account responses reject unknown fields", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({ ...validPlatformAccount, unexpected_field: true }),
+      {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      },
+    );
+
+  try {
+    await assert.rejects(stakesApi.platformAccount("account-1"), (error: unknown) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.code, "API_CONTRACT_INVALID");
       return true;
     });
   } finally {

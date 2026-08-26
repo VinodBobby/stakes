@@ -58,14 +58,14 @@ export const PortfolioHoldingSchema = z.object({
   allocationPct: z.number().min(0).max(100),
   averageEntryPrice: z.number().nonnegative().nullable(),
   dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
-});
+}).strict();
 export type PortfolioHolding = z.infer<typeof PortfolioHoldingSchema>;
 
 export const PortfolioOrderFillSchema = z.object({
   filledQuantity: z.number().nonnegative(),
   averageFillPrice: z.number().nonnegative().nullable(),
   filledAt: z.string().datetime().nullable(),
-});
+}).strict();
 export type PortfolioOrderFill = z.infer<typeof PortfolioOrderFillSchema>;
 
 export const PortfolioOrderSchema = z.object({
@@ -86,7 +86,7 @@ export const PortfolioOrderSchema = z.object({
   filled: PortfolioOrderFillSchema,
   submittedAt: z.string().datetime(),
   dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]).default("fresh"),
-});
+}).strict();
 export type PortfolioOrder = z.infer<typeof PortfolioOrderSchema>;
 
 export const PortfolioPerformanceSchema = z.object({
@@ -102,7 +102,7 @@ export const PortfolioPerformanceSchema = z.object({
   cashFlows: z.number().nullable().default(null),
   fees: z.number().nullable().default(null),
   otherAdjustments: z.number().nullable().default(null),
-});
+}).strict();
 export type PortfolioPerformance = z.infer<typeof PortfolioPerformanceSchema>;
 
 export const ProviderTransactionEvidenceSchema = z.object({
@@ -122,7 +122,7 @@ export const ProviderTransactionEvidenceSchema = z.object({
   amount: z.number().nullable().default(null),
   orderId: z.string().nullable().default(null),
   limitations: z.array(z.string()).default([]),
-});
+}).strict();
 export type ProviderTransactionEvidence = z.infer<
   typeof ProviderTransactionEvidenceSchema
 >;
@@ -136,7 +136,7 @@ export const ProviderRequestMetadataSchema = z.object({
   rawPayloadStored: z.literal(false),
   source: z.enum(["provider", "static_fixture"]).default("provider"),
   feed: z.string().nullable().optional(),
-});
+}).strict();
 export type ProviderRequestMetadata = z.infer<
   typeof ProviderRequestMetadataSchema
 >;
@@ -156,7 +156,7 @@ export const PriceHistoryBarSchema = z.object({
   high: z.number().positive(),
   low: z.number().positive(),
   close: z.number().positive(),
-});
+}).strict();
 export type PriceHistoryBar = z.infer<typeof PriceHistoryBarSchema>;
 
 export const PriceHistorySchema = z.object({
@@ -216,7 +216,7 @@ export const PortfolioSnapshotSchema = z.object({
   transactionEvidence: z.array(ProviderTransactionEvidenceSchema).default([]),
   transactionEvidenceLimitations: z.array(z.string()).default([]),
   transactionEvidenceWatermark: z.string().datetime().nullable().default(null),
-});
+}).strict();
 export type PortfolioSnapshot = z.infer<typeof PortfolioSnapshotSchema>;
 
 export const ConnectedAccountSchema = z.object({
@@ -2400,7 +2400,7 @@ export const JobSummarySchema = z.object({
   progressPct: z.number().int().min(0).max(100).default(0),
   logLines: z.array(z.string()).default([]),
   resultSummary: z.record(z.string()).default({}),
-});
+}).strict();
 export type JobSummary = z.infer<typeof JobSummarySchema>;
 
 export const AutomationDeploymentModeSchema = z.enum([
@@ -3545,6 +3545,130 @@ export const UserProfileResponseSchema = z
   .strict();
 export type UserProfileResponse = z.infer<typeof UserProfileResponseSchema>;
 
+export const AlertSummarySchema = z
+  .object({
+    id: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    severity: z.enum(["info", "warning", "critical"]),
+    title: z.string().min(1),
+    reasonCodes: z.array(z.string()),
+    createdAt: z.string().datetime(),
+    acknowledged: z.boolean(),
+  })
+  .strict();
+export type AlertSummary = z.infer<typeof AlertSummarySchema>;
+
+export const ProviderRequestSchema = z
+  .object({
+    id: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    provider: z.enum(["ALPACA", "SCHWAB", "ROBINHOOD", "POLYMARKET"]),
+    providerEnvironment: z.enum(["paper", "live", "real"]),
+    endpointFamily: z.string().min(1),
+    requestType: z.string().min(1),
+    symbols: z.array(z.string()),
+    timeframe: z.string().nullable(),
+    feed: z.string().nullable(),
+    adjustment: z.string().nullable(),
+    requestHash: z.string().min(1),
+    responseHash: z.string().nullable(),
+    barCount: z.number().int().nonnegative().nullable(),
+    missingDataFlags: z.array(z.string()),
+    providerRequestId: z.string().min(1),
+    retrievedAt: z.string().datetime(),
+    expiresAt: z.string().datetime(),
+    error: z.string().nullable(),
+    rawPayloadStored: z.literal(false),
+    source: z.enum(["provider", "static_fixture"]),
+  })
+  .strict();
+export type ProviderRequest = z.infer<typeof ProviderRequestSchema>;
+
+export const AccountSettingsSchema = z
+  .object({
+    platformAccountId: z.string().min(1),
+    decisionSettings: z.record(z.string()),
+    riskSettings: z.record(z.string()),
+    alpacaDataSettings: z.record(z.string()),
+    confidenceThresholds: z.record(z.string()),
+    cacheTtls: z.record(z.string()),
+    supportedStrategySymbols: z.array(z.string()),
+    rawDebugPayloadsEnabled: z.boolean(),
+  })
+  .strict();
+export type AccountSettings = z.infer<typeof AccountSettingsSchema>;
+
+export const SupportedStrategySymbolsSchema = z
+  .object({
+    platformAccountId: z.string().min(1),
+    symbols: z.array(z.string()),
+    fallbackSymbols: z.array(z.string()),
+  })
+  .strict();
+export type SupportedStrategySymbols = z.infer<
+  typeof SupportedStrategySymbolsSchema
+>;
+
+export const RetentionPolicySchema = z
+  .object({
+    platformAccountId: z.string().min(1),
+    decisionRunsDays: z.number().int().nonnegative(),
+    backtestResultsDays: z.number().int().nonnegative(),
+    auditEventsDays: z.number().int().nonnegative(),
+    providerRequestMetadataDays: z.number().int().nonnegative(),
+    rawDebugPayloadDays: z.number().int().nonnegative(),
+    rawDebugPayloadsEnabled: z.boolean(),
+    fullHistoricalOhlcvPersisted: z.boolean(),
+  })
+  .strict();
+export type RetentionPolicy = z.infer<typeof RetentionPolicySchema>;
+
+export const BacktestTradeSchema = z
+  .object({
+    tradeId: z.string().min(1),
+    backtestId: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    strategyId: z.string().min(1),
+    strategyVersionId: z.string().min(1),
+    symbol: z.string().min(1),
+    side: z.enum(["buy", "sell"]),
+    quantity: z.number().nonnegative(),
+    price: z.number().nonnegative(),
+    notional: z.number().nonnegative(),
+    cashBalanceAfter: z.number(),
+    stockAllocationAfterPct: z.number().min(0).max(100),
+    cashAllocationAfterPct: z.number().min(0).max(100),
+    decisionAction: z.enum([
+      "BUY",
+      "SELL",
+      "HOLD_STOCK",
+      "HOLD_CASH",
+      "REBALANCE",
+      "PAUSE",
+    ]),
+    reasonCodes: z.array(z.string()),
+    executedAt: z.string().datetime(),
+  })
+  .strict();
+export type BacktestTrade = z.infer<typeof BacktestTradeSchema>;
+
+export const BacktestEquityCurvePointSchema = z
+  .object({
+    backtestId: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    timestamp: z.string().datetime(),
+    equity: z.number(),
+    stockMarketValue: z.number().nonnegative(),
+    cashBalance: z.number(),
+    stockAllocationPct: z.number().min(0).max(100),
+    cashAllocationPct: z.number().min(0).max(100),
+    drawdownPct: z.number().min(0).max(100),
+  })
+  .strict();
+export type BacktestEquityCurvePoint = z.infer<
+  typeof BacktestEquityCurvePointSchema
+>;
+
 export const ConnectedAccountResponseSchema = z
   .object({
     id: z.string().min(1),
@@ -3592,54 +3716,59 @@ export type WorkerJobName = z.infer<typeof WorkerJobNameSchema>;
 
 export const WorkerJobContextSchema = z
   .object({
-    platformAccountId: z.string().min(1),
-    requestedByUserId: z.string().min(1),
-    traceId: z.string().min(1),
-    correlationId: z.string().min(1).nullable().optional(),
+    platform_account_id: z.string().min(1),
+    requested_by_user_id: z.string().min(1),
+    trace_id: z.string().min(1),
+    correlation_id: z.string().min(1).nullable().optional(),
     environment: z.string().min(1).default("worker"),
-    connectedFinancialAccountId: z.string().min(1).nullable().optional(),
+    connected_financial_account_id: z.string().min(1).nullable().optional(),
   })
   .strict();
 export type WorkerJobContext = z.infer<typeof WorkerJobContextSchema>;
 
 export const WorkerJobEnvelopeSchema = z
   .object({
-    schemaVersion: z.literal(WORKER_JOB_SCHEMA_VERSION),
+    schema_version: z.literal(WORKER_JOB_SCHEMA_VERSION),
     attempts: z.number().int().nonnegative().default(0),
     id: z.string().min(1).optional(),
-    jobId: z.string().min(1).optional(),
-    jobName: WorkerJobNameSchema,
-    queueName: z.string().min(1).optional(),
-    platformAccountId: z.string().min(1).optional(),
-    requestedByUserId: z.string().min(1).optional(),
-    traceId: z.string().min(1).optional(),
-    correlationId: z.string().min(1).nullable().optional(),
+    job_id: z.string().min(1).optional(),
+    job_name: WorkerJobNameSchema.optional(),
+    type: WorkerJobNameSchema.optional(),
+    queue_name: z.string().min(1).optional(),
+    platform_account_id: z.string().min(1).optional(),
+    requested_by_user_id: z.string().min(1).optional(),
+    trace_id: z.string().min(1).optional(),
+    correlation_id: z.string().min(1).nullable().optional(),
     environment: z.string().min(1).default("worker"),
-    connectedFinancialAccountId: z.string().min(1).nullable().optional(),
+    connected_financial_account_id: z.string().min(1).nullable().optional(),
     context: WorkerJobContextSchema.optional(),
-    requestKey: z.string().min(1).nullable().optional(),
+    request_key: z.string().min(1).nullable().optional(),
     payload: z.record(z.unknown()).default({}),
   })
   .strict()
-  .refine(({ id, jobId }) => Boolean(id || jobId), {
-    message: "Worker job envelope requires id or jobId",
-    path: ["jobId"],
+  .refine(({ id, job_id }) => Boolean(id || job_id), {
+    message: "Worker job envelope requires id or job_id",
+    path: ["job_id"],
+  })
+  .refine(({ job_name, type }) => Boolean(job_name || type), {
+    message: "Worker job envelope requires job_name or type",
+    path: ["job_name"],
   });
 export type WorkerJobEnvelope = z.infer<typeof WorkerJobEnvelopeSchema>;
 
 export const VerifiedTradeCallJobPayloadSchema = z
   .object({
     kind: z.literal("verified_trade_call"),
-    runId: z.string().min(1),
+    run_id: z.string().min(1),
     ticker: z.string().regex(/^[A-Z]{1,5}$/),
     timeframe: z.literal("swing"),
-    strategyType: z.literal("long_only"),
-    minimumRr: z.number().positive(),
-    riskPerTradePct: z.number().nonnegative(),
-    maxSpreadPct: z.number().positive(),
-    minimumLiquidity: z.number().int().nonnegative(),
-    requireHumanApproval: z.boolean().default(true),
-    retryableVerifierFields: z.array(z.string().min(1)).default([]),
+    strategy_type: z.literal("long_only"),
+    minimum_rr: z.number().positive(),
+    risk_per_trade_pct: z.number().nonnegative(),
+    max_spread_pct: z.number().positive(),
+    minimum_liquidity: z.number().int().nonnegative(),
+    require_human_approval: z.boolean().default(true),
+    retryable_verifier_fields: z.array(z.string().min(1)).default([]),
   })
   .strict();
 export type VerifiedTradeCallJobPayload = z.infer<

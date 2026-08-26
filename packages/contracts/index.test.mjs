@@ -26,13 +26,13 @@ test("error envelopes preserve stable categories and safe details", () => {
 
 test("versioned worker envelopes reject unknown fields", () => {
   const result = WorkerJobEnvelopeSchema.safeParse({
-    schemaVersion: 1,
-    jobName: "backtest",
-    jobId: "job-1",
+    schema_version: 1,
+    job_name: "backtest",
+    job_id: "job-1",
     context: {
-      platformAccountId: "account-1",
-      requestedByUserId: "user-1",
-      traceId: "trace-1",
+      platform_account_id: "account-1",
+      requested_by_user_id: "user-1",
+      trace_id: "trace-1",
     },
     payload: {},
     unexpected: true,
@@ -41,17 +41,59 @@ test("versioned worker envelopes reject unknown fields", () => {
   assert.equal(result.success, false);
 });
 
+test("worker contracts accept the exact producer wire shape", () => {
+  const envelope = {
+    schema_version: 1,
+    attempts: 0,
+    id: "job-platform-account-run",
+    job_id: "job-platform-account-run",
+    job_name: "strategy_validation",
+    queue_name: "stakes:strategy_validation",
+    platform_account_id: "platform-account-id",
+    requested_by_user_id: "user-id",
+    trace_id: "trace-id",
+    correlation_id: "correlation-id",
+    environment: "paper",
+    context: {
+      platform_account_id: "platform-account-id",
+      requested_by_user_id: "user-id",
+      trace_id: "trace-id",
+      correlation_id: "correlation-id",
+      environment: "paper",
+    },
+    request_key: "platform-account-id:run:verified_trade_call",
+    payload: {
+      kind: "verified_trade_call",
+      run_id: "run-platform-account-id",
+      ticker: "NVDA",
+      timeframe: "swing",
+      strategy_type: "long_only",
+      minimum_rr: 2,
+      risk_per_trade_pct: 0.5,
+      max_spread_pct: 0.5,
+      minimum_liquidity: 1_000_000,
+      require_human_approval: true,
+    },
+  };
+
+  assert.equal(WorkerJobEnvelopeSchema.safeParse(envelope).success, true);
+  assert.equal(
+    VerifiedTradeCallJobPayloadSchema.safeParse(envelope.payload).success,
+    true,
+  );
+});
+
 test("typed worker payloads reject invalid symbols and extra fields", () => {
   const result = VerifiedTradeCallJobPayloadSchema.safeParse({
     kind: "verified_trade_call",
-    runId: "run-1",
+    run_id: "run-1",
     ticker: "BAD!",
     timeframe: "swing",
-    strategyType: "long_only",
-    minimumRr: 2,
-    riskPerTradePct: 0.5,
-    maxSpreadPct: 0.5,
-    minimumLiquidity: 1_000_000,
+    strategy_type: "long_only",
+    minimum_rr: 2,
+    risk_per_trade_pct: 0.5,
+    max_spread_pct: 0.5,
+    minimum_liquidity: 1_000_000,
     extra: true,
   });
 

@@ -22,10 +22,11 @@ contract version and a rolling deployment plan.
 ## Worker compatibility
 
 Worker messages use `WORKER_JOB_SCHEMA_VERSION`. The worker parser validates
-the envelope before it acquires execution locks or invokes a handler. Unknown
-envelope and context fields fail closed. The `type` field remains a documented
-legacy alias during rolling deployment. Unsupported job names and unsupported
-typed payload kinds still produce terminal, auditable failures.
+the exact snake_case envelope, context, and typed payload before it acquires
+execution locks or invokes a handler. Unknown envelope, context, and typed
+payload fields fail closed. The `type` field remains a documented legacy alias
+during rolling deployment. Unsupported job names and unsupported typed payload
+kinds still produce terminal, auditable failures.
 
 Workers must accept the current version and may continue reading the previous
 version during a rolling deployment. Producers publish the new version only
