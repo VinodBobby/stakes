@@ -102,13 +102,14 @@ import {
   automationCycleHistoryStatus,
 } from "../lib/automationCycleHistory";
 import {
+  createAuthSessionHydrationCoordinator,
   invalidateActiveAccountSwitches,
   isCurrentAuthSessionGeneration,
-  isSameAuthSessionToken,
   isResolvedActiveAccountContext,
   mayStartAuthSessionHydration,
   resolveActiveAccountId,
   shouldApplyActiveAccountSwitchResponse,
+  type AuthSessionHydrationCoordinator,
 } from "../lib/activeAccountContext";
 import {
   WorkflowReadinessStepper,
@@ -2939,10 +2940,12 @@ export default function Home() {
   const accountLoadRequestRef = useRef(0);
   const authSessionGenerationRef = useRef(0);
   const authSessionTokenRef = useRef<string | null>(null);
-  const authHydrationRef = useRef<{
-    token: string | null;
-    promise: Promise<void>;
-  } | null>(null);
+  const authHydrationRef = useRef<AuthSessionHydrationCoordinator<void> | null>(
+    null,
+  );
+  const authHydration =
+    authHydrationRef.current ??
+    (authHydrationRef.current = createAuthSessionHydrationCoordinator<void>());
   const activeAccountSwitchRequestRef = useRef(0);
   const [validatingBrokerCredentialIds, setValidatingBrokerCredentialIds] =
     useState<Set<string>>(new Set());
@@ -3049,6 +3052,7 @@ export default function Home() {
     useState<ExecutionControls | null>(null);
   const [isAccountDataLoading, setIsAccountDataLoading] = useState(true);
   const [dataError, setDataError] = useState("");
+  const [authError, setAuthError] = useState("");
   const [profileType, setProfileType] = useState<ProfileType>("admin");
   const [activeScreenId, setActiveScreenId] =
     useState<ScreenId>("account-dashboard");
@@ -3546,20 +3550,12 @@ export default function Home() {
   }
 
   function loadAuthenticatedUser(token: string | null): Promise<void> {
-    const inFlightHydration = authHydrationRef.current;
-    if (
-      inFlightHydration &&
-      isSameAuthSessionToken(token, inFlightHydration.token)
-    ) {
-      return inFlightHydration.promise;
-    }
-
-    const sessionGeneration = ++authSessionGenerationRef.current;
-    activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
-      activeAccountSwitchRequestRef.current,
-    );
-    setIsActiveAccountContextReady(false);
-    const promise = (async () => {
+    return authHydration.run(token, async () => {
+      const sessionGeneration = ++authSessionGenerationRef.current;
+      activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
+        activeAccountSwitchRequestRef.current,
+      );
+      setIsActiveAccountContextReady(false);
       const [me, nextProfile, nextAccounts] = await Promise.all([
         stakesApi.me(token),
         stakesApi.profile(token),
@@ -3585,25 +3581,11 @@ export default function Home() {
       setIsLoggedIn(true);
       setActiveScreenId("account-dashboard");
       setExpandedNavigationGroup("Portfolio");
-    })();
-
-    authHydrationRef.current = { token, promise };
-    promise.then(
-      () => {
-        if (authHydrationRef.current?.promise === promise) {
-          authHydrationRef.current = null;
-        }
-      },
-      () => {
-        if (authHydrationRef.current?.promise === promise) {
-          authHydrationRef.current = null;
-        }
-      },
-    );
-    return promise;
+    });
   }
 
   async function handleLogin(email: string, password: string) {
+    setAuthError("");
     const supabase = getSupabaseClient();
     let token: string | null = null;
 
@@ -3628,6 +3610,7 @@ export default function Home() {
   }
 
   async function handleCreateAccount(email: string, password: string) {
+    setAuthError("");
     const supabase = getSupabaseClient();
     if (!supabase) {
       throw new Error("Supabase Auth is required to create accounts.");
@@ -3655,6 +3638,7 @@ export default function Home() {
   }
 
   async function handleGoogleLogin() {
+    setAuthError("");
     const supabase = getSupabaseClient();
     if (!supabase) {
       throw new Error("Supabase Auth is required for Google login.");
@@ -3712,8 +3696,13 @@ export default function Home() {
           setIsRestoringSession(false);
         }
       })
-      .catch(() => {
+      .catch((error) => {
         if (isCurrent) {
+          setAuthError(
+            error instanceof Error
+              ? error.message
+              : "Unable to restore your session.",
+          );
           setIsRestoringSession(false);
         }
       });
@@ -3724,7 +3713,8 @@ export default function Home() {
       if (event === "SIGNED_OUT") {
         authSessionGenerationRef.current += 1;
         authSessionTokenRef.current = null;
-        authHydrationRef.current = null;
+        authHydration.reset();
+        setAuthError("");
         activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
           activeAccountSwitchRequestRef.current,
         );
@@ -3742,9 +3732,23 @@ export default function Home() {
       }
 
       const token = session?.access_token ?? null;
+      if (event === "TOKEN_REFRESHED" && token) {
+        authSessionTokenRef.current = token;
+        setSessionToken(token);
+        return;
+      }
+
       if (event === "SIGNED_IN" && token) {
         authSessionTokenRef.current = token;
-        void loadAuthenticatedUser(token).catch(() => undefined);
+        void loadAuthenticatedUser(token).catch((error) => {
+          if (isCurrent) {
+            setAuthError(
+              error instanceof Error
+                ? error.message
+                : "Unable to load your account after sign in.",
+            );
+          }
+        });
       }
     });
 
@@ -3844,6 +3848,7 @@ export default function Home() {
   if (!isLoggedIn || !profile) {
     return (
       <LoginScreen
+        authError={authError}
         isSupabaseConfigured={getSupabaseClient() !== null}
         onCreateAccount={handleCreateAccount}
         onGoogleLogin={handleGoogleLogin}
@@ -4252,7 +4257,7 @@ export default function Home() {
   async function handleSignOut() {
     authSessionGenerationRef.current += 1;
     authSessionTokenRef.current = null;
-    authHydrationRef.current = null;
+    authHydration.reset();
     activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
       activeAccountSwitchRequestRef.current,
     );

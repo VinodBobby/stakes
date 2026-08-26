@@ -7,6 +7,7 @@ interface LoginScreenProps {
   onCreateAccount: (email: string, password: string) => Promise<string | void>;
   onGoogleLogin: () => Promise<void>;
   isSupabaseConfigured: boolean;
+  authError?: string;
 }
 
 type AuthMode = "sign-in" | "create-account";
@@ -16,6 +17,7 @@ export function LoginScreen({
   onCreateAccount,
   onGoogleLogin,
   isSupabaseConfigured,
+  authError = "",
 }: LoginScreenProps) {
   const [mode, setMode] = useState<AuthMode>("sign-in");
   const [email, setEmail] = useState("admin@stakes.example.com");
@@ -26,6 +28,7 @@ export function LoginScreen({
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
 
   const isCreatingAccount = mode === "create-account";
+  const displayedError = error || authError;
 
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
@@ -152,7 +155,9 @@ export function LoginScreen({
               />
             </label>
 
-            {error && <div className="login-error">{error}</div>}
+            {displayedError && (
+              <div className="login-error">{displayedError}</div>
+            )}
             {notice && <div className="login-notice">{notice}</div>}
 
             <button type="submit" disabled={isLoading}>

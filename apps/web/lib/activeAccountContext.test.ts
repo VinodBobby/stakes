@@ -6,6 +6,7 @@ import {
   isCurrentAuthSessionGeneration,
   isSameAuthSessionToken,
   isResolvedActiveAccountContext,
+  createAuthSessionHydrationCoordinator,
   mayStartAuthSessionHydration,
   resolveActiveAccountId,
   shouldApplyActiveAccountSwitchResponse,
@@ -71,8 +72,49 @@ test("a delayed initial session cannot start after a newer sign-in", async () =>
   );
 });
 
-test("same-token auth hydration is recognized as one session", () => {
-  assert.equal(isSameAuthSessionToken("session-a", "session-a"), true);
-  assert.equal(isSameAuthSessionToken("session-a", "session-b"), false);
+test("same-token auth hydration shares one promise", async () => {
+  const coordinator = createAuthSessionHydrationCoordinator<string>();
+  let calls = 0;
+  const hydrate = async (token: string | null) => {
+    calls += 1;
+    await Promise.resolve();
+    return token ?? "missing";
+  };
+
+  const first = coordinator.run("session-a", hydrate);
+  const second = coordinator.run("session-a", hydrate);
+
+  assert.strictEqual(first, second);
+  assert.equal(await second, "session-a");
+  assert.equal(calls, 1);
+});
+
+test("a new token supersedes hydration and sign-out resets it", async () => {
+  const coordinator = createAuthSessionHydrationCoordinator<string>();
+  let calls = 0;
+  let releaseFirst: (() => void) | undefined;
+  const hydrate = async (token: string | null) => {
+    calls += 1;
+    if (token === "session-a" && calls === 1) {
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+    }
+    return token ?? "signed-out";
+  };
+
+  const first = coordinator.run("session-a", hydrate);
+  await Promise.resolve();
+  const second = coordinator.run("session-b", hydrate);
+  assert.notStrictEqual(first, second);
+  assert.equal(await second, "session-b");
+
+  coordinator.reset();
+  const afterSignOut = coordinator.run("session-a", hydrate);
+  assert.notStrictEqual(first, afterSignOut);
+  releaseFirst?.();
+  assert.equal(await first, "session-a");
+  assert.equal(await afterSignOut, "session-a");
+  assert.equal(calls, 3);
   assert.equal(isSameAuthSessionToken("session-a", undefined), false);
 });
