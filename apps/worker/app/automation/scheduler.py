@@ -13,6 +13,7 @@ from typing import Protocol
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from stakes_runtime.database import PostgresConnectionPool
 from stakes_runtime.errors import legacy_error_payload
 
 from app.jobs import WorkerJobEnvelope, parse_worker_job, stream_queue_name
@@ -276,8 +277,11 @@ class MemoryAutomationDeploymentRepository:
 
 
 class PostgresAutomationDeploymentRepository:
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
         self.database_url = database_url
+        self.pool = pool
 
     def list_due_deployments(
         self,
@@ -637,7 +641,9 @@ class PostgresAutomationDeploymentRepository:
             return False, "STRATEGY_EXECUTION_VERSION_STALE"
         return True, ""
 
-    def _connect(self) -> psycopg.Connection:
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
 

@@ -7,6 +7,7 @@ from typing import Any, Literal, Protocol
 
 import psycopg
 from psycopg.types.json import Jsonb
+from stakes_runtime.database import PostgresConnectionPool
 from stakes_runtime.errors import StakesError
 
 from app.config import settings
@@ -121,8 +122,11 @@ class MemoryAuditEventStore:
 class PostgresAuditEventStore:
     """Postgres-backed trading audit event store."""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
         self.database_url = database_url
+        self.pool = pool
 
     def upsert(self, event: AuditEventResponse) -> None:
         row = _audit_event_row(event)
@@ -182,7 +186,9 @@ class PostgresAuditEventStore:
                 rows = cursor.fetchall()
         return [AuditEventResponse.model_validate(row[0]) for row in rows]
 
-    def _connect(self) -> psycopg.Connection:
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
 
@@ -209,7 +215,11 @@ def default_audit_event_store() -> AuditEventRepository:
 
     global _postgres_audit_event_store
     if _postgres_audit_event_store is None:
-        _postgres_audit_event_store = PostgresAuditEventStore(settings.database_url)
+        from app.database import database_pool
+
+        _postgres_audit_event_store = PostgresAuditEventStore(
+            settings.database_url, pool=database_pool
+        )
     return _postgres_audit_event_store
 
 

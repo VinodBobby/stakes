@@ -9,6 +9,7 @@ from stakes_runtime.config import (
     read_storage_settings,
     validate_runtime_startup,
 )
+from stakes_runtime.database import DatabasePoolSettings, read_database_pool_settings
 
 from app.alpaca import AlpacaSettings, load_alpaca_settings
 from app.lean import (
@@ -44,6 +45,7 @@ class Settings:
             "postgresql://stakes:stakes@localhost:5432/stakes",
             schemes=("postgres", "postgresql"),
         )
+        self.database_pool: DatabasePoolSettings = read_database_pool_settings(env)
         self.worker_id = env.text(
             "WORKER_ID",
             f"{self.app_name}-{socket.gethostname()}",

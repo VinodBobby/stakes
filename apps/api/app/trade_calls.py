@@ -11,6 +11,7 @@ import psycopg
 import redis
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
+from stakes_runtime.database import PostgresConnectionPool
 
 from app.account_context import (
     AccountContext,
@@ -217,8 +218,11 @@ class MemoryTradeCallQueueProducer:
 class PostgresTradeCallStore:
     """Postgres-backed verified trade-call store using decision_runs."""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
         self.database_url = database_url
+        self.pool = pool
 
     def upsert(
         self,
@@ -305,7 +309,9 @@ class PostgresTradeCallStore:
             return None
         return _trade_call_from_decision_payload(row[0])
 
-    def _connect(self) -> psycopg.Connection:
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
 
@@ -420,7 +426,11 @@ def default_trade_call_store() -> TradeCallRepository:
 
     global _postgres_trade_call_store
     if _postgres_trade_call_store is None:
-        _postgres_trade_call_store = PostgresTradeCallStore(settings.database_url)
+        from app.database import database_pool
+
+        _postgres_trade_call_store = PostgresTradeCallStore(
+            settings.database_url, pool=database_pool
+        )
     return _postgres_trade_call_store
 
 

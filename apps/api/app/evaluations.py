@@ -8,6 +8,7 @@ from typing import Literal, Protocol
 import psycopg
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
+from stakes_runtime.database import PostgresConnectionPool
 
 from app.config import settings
 from app.schemas import (
@@ -103,8 +104,11 @@ class EvaluationScorecardStore:
 class PostgresEvaluationScorecardStore:
     """Postgres-backed evaluation scorecard store keyed by evaluation id."""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
         self.database_url = database_url
+        self.pool = pool
 
     def get(
         self,
@@ -206,7 +210,9 @@ class PostgresEvaluationScorecardStore:
                             detail="EVALUATION_SCORECARD_IMMUTABLE_CONFLICT",
                         )
 
-    def _connect(self) -> psycopg.Connection:
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
 
@@ -224,7 +230,11 @@ def default_evaluation_scorecard_store() -> EvaluationScorecardRepository:
 
     global _postgres_store
     if _postgres_store is None:
-        _postgres_store = PostgresEvaluationScorecardStore(settings.database_url)
+        from app.database import database_pool
+
+        _postgres_store = PostgresEvaluationScorecardStore(
+            settings.database_url, pool=database_pool
+        )
     return _postgres_store
 
 

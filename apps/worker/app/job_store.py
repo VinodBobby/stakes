@@ -6,6 +6,7 @@ from typing import Any, Protocol
 
 import psycopg
 from psycopg.types.json import Jsonb
+from stakes_runtime.database import PostgresConnectionPool
 
 from app.jobs import WorkerJobEnvelope, worker_job_failure_details
 
@@ -166,8 +167,11 @@ class MemoryWorkerJobStore:
 
 
 class PostgresWorkerJobStore:
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
         self.database_url = database_url
+        self.pool = pool
 
     def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> int | None:
         with self._connect() as connection:
@@ -325,7 +329,9 @@ class PostgresWorkerJobStore:
                     ),
                 )
 
-    def _connect(self) -> psycopg.Connection:
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
 

@@ -9,6 +9,7 @@ from typing import Protocol
 import psycopg
 from fastapi import HTTPException, status
 from psycopg.types.json import Jsonb
+from stakes_runtime.database import PostgresConnectionPool
 
 from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
@@ -215,8 +216,11 @@ class MemoryPilotEnrollmentStore:
 class PostgresPilotEnrollmentStore:
     """Postgres-backed account-scoped pilot enrollment store."""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
         self.database_url = database_url
+        self.pool = pool
 
     def get_by_id(
         self,
@@ -601,7 +605,9 @@ class PostgresPilotEnrollmentStore:
                     ),
                 )
 
-    def _connect(self) -> psycopg.Connection:
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
 
@@ -619,7 +625,11 @@ def default_pilot_enrollment_store() -> PilotEnrollmentRepository:
 
     global _postgres_store
     if _postgres_store is None:
-        _postgres_store = PostgresPilotEnrollmentStore(settings.database_url)
+        from app.database import database_pool
+
+        _postgres_store = PostgresPilotEnrollmentStore(
+            settings.database_url, pool=database_pool
+        )
     return _postgres_store
 
 

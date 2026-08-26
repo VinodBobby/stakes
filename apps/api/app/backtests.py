@@ -10,6 +10,7 @@ from typing import Protocol
 import psycopg
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
+from stakes_runtime.database import PostgresConnectionPool
 
 from app.alpaca import (
     AlpacaBarRecord,
@@ -151,8 +152,11 @@ class MemoryBacktestStore:
 class PostgresBacktestStore:
     """Postgres-backed immutable snapshots using the existing backtest_runs table."""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
         self.database_url = database_url
+        self.pool = pool
 
     def list(self, platform_account_id: str) -> list[BacktestResultResponse]:
         with self._connect() as connection:
@@ -281,7 +285,9 @@ class PostgresBacktestStore:
                         (backtest_id, platform_account_id),
                     )
 
-    def _connect(self) -> psycopg.Connection:
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
 
@@ -297,7 +303,11 @@ def default_backtest_store() -> BacktestRepository:
 
     global _postgres_store
     if _postgres_store is None:
-        _postgres_store = PostgresBacktestStore(settings.database_url)
+        from app.database import database_pool
+
+        _postgres_store = PostgresBacktestStore(
+            settings.database_url, pool=database_pool
+        )
     return _postgres_store
 
 

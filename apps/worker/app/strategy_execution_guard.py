@@ -15,6 +15,7 @@ from stakes_execution_policy import (
     ExecutionPolicyDecision,
     evaluate_execution_policy,
 )
+from stakes_runtime.database import PostgresConnectionPool
 
 from app.jobs import WorkerJobEnvelope
 from app.kill_switch import KillSwitchStateReader, KillSwitchUnavailableError
@@ -64,9 +65,11 @@ class PostgresStrategyExecutionGuard:
         database_url: str,
         *,
         kill_switch_reader: KillSwitchStateReader | None = None,
+        pool: PostgresConnectionPool | None = None,
     ) -> None:
         self.database_url = database_url
         self.kill_switch_reader = kill_switch_reader
+        self.pool = pool
 
     def ensure_allowed(self, envelope: WorkerJobEnvelope) -> None:
         try:
@@ -107,7 +110,12 @@ class PostgresStrategyExecutionGuard:
             raise StrategyExecutionBlockedError("STRATEGY_POLICY_CONTEXT_REQUIRED")
 
         strategy_id = _strategy_id_from_version_id(strategy_version_id)
-        with psycopg.connect(self.database_url, connect_timeout=2) as connection:
+        connection_context = (
+            self.pool.connection()
+            if self.pool is not None
+            else psycopg.connect(self.database_url, connect_timeout=2)
+        )
+        with connection_context as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
@@ -157,6 +165,7 @@ class PostgresStrategyExecutionGuard:
                         policy=policy,
                         deployment_config=deployment_config,
                         database_url=self.database_url,
+                        pool=self.pool,
                     )
                     raise StrategyExecutionBlockedError("LIVE_EXECUTION_DISABLED")
                 if environment != "paper":
@@ -382,6 +391,7 @@ def _ensure_pilot_enrollment_allowed(
     policy: object,
     deployment_config: object,
     database_url: str,
+    pool: PostgresConnectionPool | None = None,
 ) -> None:
     if (
         not isinstance(connected_financial_account_id, str)
@@ -456,6 +466,7 @@ def _ensure_pilot_enrollment_allowed(
             str(enrollment_id),
             expires_at,
             str(approval_fingerprint),
+            pool=pool,
         )
         raise StrategyExecutionBlockedError("PILOT_ENROLLMENT_EXPIRED")
     if (
@@ -780,6 +791,8 @@ def _persist_worker_expiry(
     enrollment_id: str,
     expires_at: object,
     approval_fingerprint: str,
+    *,
+    pool: PostgresConnectionPool | None = None,
 ) -> None:
     """Persist expiry before attempting its audit, so audit retries are durable."""
     expiry_key = _expiry_idempotency_key(expires_at)
@@ -790,7 +803,12 @@ def _persist_worker_expiry(
         expiry_key,
     )
 
-    with psycopg.connect(database_url, connect_timeout=2) as connection:
+    connection_context = (
+        pool.connection()
+        if pool is not None
+        else psycopg.connect(database_url, connect_timeout=2)
+    )
+    with connection_context as connection:
         with connection.cursor() as cursor:
             cursor.execute(
                 """
@@ -942,7 +960,12 @@ def _persist_worker_expiry(
     if audit_recorded or not isinstance(stored_payload, Mapping):
         return
 
-    with psycopg.connect(database_url, connect_timeout=2) as connection:
+    connection_context = (
+        pool.connection()
+        if pool is not None
+        else psycopg.connect(database_url, connect_timeout=2)
+    )
+    with connection_context as connection:
         with connection.cursor() as cursor:
             cursor.execute(
                 """

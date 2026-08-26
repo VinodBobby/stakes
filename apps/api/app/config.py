@@ -7,6 +7,7 @@ from stakes_runtime.config import (
     read_storage_settings,
     validate_runtime_startup,
 )
+from stakes_runtime.database import DatabasePoolSettings, read_database_pool_settings
 
 from app.alpaca import AlpacaSettings, load_alpaca_settings
 from app.demo import parse_demo_mode
@@ -27,6 +28,7 @@ class Settings:
             "postgresql://stakes:stakes@localhost:5432/stakes",
             schemes=("postgres", "postgresql"),
         )
+        self.database_pool: DatabasePoolSettings = read_database_pool_settings(env)
         self.redis_url = env.url(
             "REDIS_URL", "redis://localhost:6379/0", schemes=("redis", "rediss")
         )
