@@ -11,7 +11,7 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from stakes_runtime.errors import StakesError
+from stakes_runtime.errors import StakesError, legacy_http_payload
 
 from app.account_context import (
     require_current_account_context,
@@ -348,6 +348,21 @@ async def handle_stakes_error(_request: Request, error: StakesError) -> JSONResp
     return JSONResponse(
         status_code=error.descriptor.http_status,
         content={"detail": error.http_detail()},
+    )
+
+
+@app.exception_handler(HTTPException)
+async def handle_http_error(_request: Request, error: HTTPException) -> JSONResponse:
+    return JSONResponse(
+        status_code=error.status_code,
+        headers=error.headers,
+        content={
+            "detail": error.detail,
+            "error": legacy_http_payload(
+                error.detail,
+                status_code=error.status_code,
+            ),
+        },
     )
 
 

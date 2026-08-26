@@ -10,6 +10,11 @@ from urllib.parse import quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 from fastapi import HTTPException
+from stakes_runtime.config import (
+    BrokerRuntimeSettings,
+    EnvReader,
+    read_broker_settings,
+)
 
 from app.demo import is_process_demo_mode_enabled
 from app.schemas import (
@@ -58,24 +63,25 @@ class AlpacaSettings:
         return self.real
 
 
-def load_alpaca_settings() -> AlpacaSettings:
+def load_alpaca_settings(
+    broker_settings: BrokerRuntimeSettings | None = None,
+) -> AlpacaSettings:
+    broker = broker_settings or read_broker_settings(EnvReader())
     return AlpacaSettings(
         paper=AlpacaCredentials(
-            api_key=os.getenv("ALPACA_PAPER_API_KEY", ""),
-            api_secret=os.getenv("ALPACA_PAPER_API_SECRET", ""),
-            api_url=os.getenv("ALPACA_PAPER_API_URL", ALPACA_PAPER_API_URL_DEFAULT),
+            api_key=broker.alpaca_paper_api_key,
+            api_secret=broker.alpaca_paper_api_secret,
+            api_url=broker.alpaca_paper_api_url,
         ),
         real=AlpacaCredentials(
-            api_key=os.getenv("ALPACA_REAL_API_KEY", ""),
-            api_secret=os.getenv("ALPACA_REAL_API_SECRET", ""),
-            api_url=os.getenv("ALPACA_REAL_API_URL", ALPACA_REAL_API_URL_DEFAULT),
+            api_key=broker.alpaca_real_api_key,
+            api_secret=broker.alpaca_real_api_secret,
+            api_url=broker.alpaca_real_api_url,
         ),
         market_data=AlpacaCredentials(
-            api_key=os.getenv("ALPACA_MARKET_DATA_API_KEY", ""),
-            api_secret=os.getenv("ALPACA_MARKET_DATA_API_SECRET", ""),
-            api_url=os.getenv(
-                "ALPACA_MARKET_DATA_API_URL", ALPACA_MARKET_DATA_API_URL_DEFAULT
-            ),
+            api_key=broker.alpaca_market_data_api_key,
+            api_secret=broker.alpaca_market_data_api_secret,
+            api_url=broker.alpaca_market_data_api_url,
         ),
     )
 

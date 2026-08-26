@@ -24,6 +24,83 @@ class AuthMode(StrEnum):
     SUPABASE = "supabase"
 
 
+class StoreBackend(StrEnum):
+    POSTGRES = "postgres"
+    MEMORY = "memory"
+
+
+class TradeCallCreateMode(StrEnum):
+    SYNC = "sync"
+    QUEUED = "queued"
+
+
+ALPACA_PAPER_API_URL_DEFAULT = "https://paper-api.alpaca.markets"
+ALPACA_REAL_API_URL_DEFAULT = "https://api.alpaca.markets"
+ALPACA_MARKET_DATA_API_URL_DEFAULT = "https://data.alpaca.markets"
+
+
+@dataclass(frozen=True)
+class BrokerRuntimeSettings:
+    alpaca_paper_api_key: str
+    alpaca_paper_api_secret: str
+    alpaca_paper_api_url: str
+    alpaca_real_api_key: str
+    alpaca_real_api_secret: str
+    alpaca_real_api_url: str
+    alpaca_market_data_api_key: str
+    alpaca_market_data_api_secret: str
+    alpaca_market_data_api_url: str
+
+
+STORE_ENV_NAMES = (
+    "STAKES_PAPER_ORDER_STORE",
+    "STAKES_OPERATIONS_STORE",
+    "STAKES_AUDIT_EVENT_STORE",
+    "STAKES_PILOT_ENROLLMENT_STORE",
+    "STAKES_STRATEGY_POLICY_STORE",
+    "STAKES_EVALUATION_SCORECARD_STORE",
+    "STAKES_BACKTEST_STORE",
+    "STAKES_TRADE_CALL_STORE",
+    "STAKES_PORTFOLIO_STORE",
+)
+
+
+def read_storage_settings(
+    env: EnvReader, *, demo_mode: bool
+) -> dict[str, StoreBackend]:
+    default = StoreBackend.MEMORY if demo_mode else StoreBackend.POSTGRES
+    return {
+        name: env.enum(name, default, StoreBackend)
+        for name in STORE_ENV_NAMES
+    }
+
+
+def read_broker_settings(env: EnvReader) -> BrokerRuntimeSettings:
+    return BrokerRuntimeSettings(
+        alpaca_paper_api_key=env.text("ALPACA_PAPER_API_KEY"),
+        alpaca_paper_api_secret=env.text("ALPACA_PAPER_API_SECRET"),
+        alpaca_paper_api_url=env.url(
+            "ALPACA_PAPER_API_URL",
+            ALPACA_PAPER_API_URL_DEFAULT,
+            schemes=("https",),
+        ),
+        alpaca_real_api_key=env.text("ALPACA_REAL_API_KEY"),
+        alpaca_real_api_secret=env.text("ALPACA_REAL_API_SECRET"),
+        alpaca_real_api_url=env.url(
+            "ALPACA_REAL_API_URL",
+            ALPACA_REAL_API_URL_DEFAULT,
+            schemes=("https",),
+        ),
+        alpaca_market_data_api_key=env.text("ALPACA_MARKET_DATA_API_KEY"),
+        alpaca_market_data_api_secret=env.text("ALPACA_MARKET_DATA_API_SECRET"),
+        alpaca_market_data_api_url=env.url(
+            "ALPACA_MARKET_DATA_API_URL",
+            ALPACA_MARKET_DATA_API_URL_DEFAULT,
+            schemes=("https",),
+        ),
+    )
+
+
 def is_safe_demo_mode(
     *,
     environment: str | Environment,
@@ -138,6 +215,8 @@ def validate_runtime_startup(
     supabase_key: str,
     required_secret_name: str,
     supabase_keys: Mapping[str, str] | None = None,
+    stores: Mapping[str, str | StoreBackend] | None = None,
+    local_auth_token: str = "",
 ) -> StartupConfiguration:
     """Validate the runtime boundary before serving requests or consuming jobs."""
 
@@ -163,16 +242,46 @@ def validate_runtime_startup(
             ErrorDescriptor(
                 code="DEMO_MODE_UNSAFE",
                 category=ErrorCategory.CONFIGURATION,
-                    message=(
-                        "Demo mode is allowed only with local authentication in "
-                        "local or test environments."
-                    ),
+                message=(
+                    "Demo mode is allowed only with local authentication in "
+                    "local or test environments."
+                ),
                 http_status=503,
             ),
             details={"field": "STAKES_DEMO_MODE"},
         )
 
     missing: list[str] = []
+    if parsed_auth_mode == AuthMode.LOCAL and service == "api" and not local_auth_token:
+        missing.append("STAKES_LOCAL_AUTH_TOKEN")
+    if stores:
+        for name, value in stores.items():
+            try:
+                backend = StoreBackend(str(value).lower())
+            except ValueError as error:
+                raise StakesError(
+                    ErrorDescriptor(
+                        code="CONFIGURATION_VALUE_INVALID",
+                        category=ErrorCategory.CONFIGURATION,
+                        message="A configured storage backend is unsupported.",
+                        http_status=503,
+                    ),
+                    details={"field": name},
+                ) from error
+            if backend == StoreBackend.MEMORY and not (
+                demo_mode
+                and parsed_environment in {Environment.LOCAL, Environment.TEST}
+                and parsed_auth_mode == AuthMode.LOCAL
+            ):
+                raise StakesError(
+                    ErrorDescriptor(
+                        code="MEMORY_STORE_UNSAFE",
+                        category=ErrorCategory.SAFETY,
+                        message="Memory storage is allowed only in local demo mode.",
+                        http_status=503,
+                    ),
+                    details={"field": name},
+                )
     if parsed_environment not in {Environment.LOCAL, Environment.TEST}:
         if parsed_auth_mode != AuthMode.SUPABASE:
             missing.append("STAKES_AUTH_MODE=supabase")

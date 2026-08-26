@@ -2,11 +2,14 @@ from stakes_runtime.config import (
     AuthMode,
     Environment,
     EnvReader,
+    TradeCallCreateMode,
+    read_broker_settings,
+    read_storage_settings,
     validate_runtime_startup,
 )
 
 from app.alpaca import AlpacaSettings, load_alpaca_settings
-from app.demo import is_explicit_demo_mode, parse_demo_mode
+from app.demo import parse_demo_mode
 
 DEFAULT_LEAN_WORKSPACE_ROOT = "/var/lib/stakes/lean"
 
@@ -30,51 +33,20 @@ class Settings:
         self.auth_mode = env.enum(
             "STAKES_AUTH_MODE", AuthMode.SUPABASE, AuthMode
         ).value
-        self.demo_mode = is_explicit_demo_mode(
-            environment=self.environment,
-            auth_mode=self.auth_mode,
-            demo_mode=parse_demo_mode(env.text("STAKES_DEMO_MODE")),
-        )
-        self.paper_order_store = env.text(
-            "STAKES_PAPER_ORDER_STORE",
-            "memory" if self.demo_mode else "postgres",
-        ).lower()
-        self.operations_store = env.text(
-            "STAKES_OPERATIONS_STORE",
-            "memory" if self.demo_mode else "postgres",
-        ).lower()
-        self.audit_event_store = env.text(
-            "STAKES_AUDIT_EVENT_STORE",
-            "memory" if self.demo_mode else "postgres",
-        ).lower()
-        self.pilot_enrollment_store = env.text(
-            "STAKES_PILOT_ENROLLMENT_STORE",
-            "memory" if self.demo_mode else "postgres",
-        ).lower()
-        self.strategy_policy_store = env.text(
-            "STAKES_STRATEGY_POLICY_STORE",
-            "memory" if self.demo_mode else "postgres",
-        ).lower()
-        self.evaluation_scorecard_store = env.text(
-            "STAKES_EVALUATION_SCORECARD_STORE",
-            "memory" if self.demo_mode else "postgres",
-        ).lower()
-        self.backtest_store = env.text(
-            "STAKES_BACKTEST_STORE",
-            "memory" if self.demo_mode else "postgres",
-        ).lower()
-        self.trade_call_store = env.text(
-            "STAKES_TRADE_CALL_STORE",
-            "memory" if self.demo_mode else "postgres",
-        ).lower()
-        self.portfolio_store = env.text(
-            "STAKES_PORTFOLIO_STORE",
-            "memory" if self.demo_mode else "postgres",
-        ).lower()
-        self.trade_call_create_mode = env.text(
+        self.requested_demo_mode = parse_demo_mode(env.text("STAKES_DEMO_MODE"))
+        self.demo_mode = self.requested_demo_mode
+        self.storage = read_storage_settings(env, demo_mode=self.requested_demo_mode)
+        for environment_name, storage in self.storage.items():
+            setattr(
+                self,
+                environment_name.removeprefix("STAKES_").lower(),
+                storage.value,
+            )
+        self.trade_call_create_mode = env.enum(
             "STAKES_TRADE_CALL_CREATE_MODE",
-            "sync",
-        ).lower()
+            TradeCallCreateMode.SYNC,
+            TradeCallCreateMode,
+        ).value
         self.trade_call_queue_name = env.text(
             "STAKES_TRADE_CALL_QUEUE_NAME",
             "stakes:stream:strategy_validation",
@@ -143,7 +115,8 @@ class Settings:
             "LEAN_WORKSPACE_ROOT",
             DEFAULT_LEAN_WORKSPACE_ROOT,
         )
-        self.alpaca: AlpacaSettings = load_alpaca_settings()
+        self.broker_settings = read_broker_settings(env)
+        self.alpaca: AlpacaSettings = load_alpaca_settings(self.broker_settings)
 
     def validate_startup(self) -> None:
         validate_runtime_startup(
@@ -160,6 +133,8 @@ class Settings:
                 "SUPABASE_PUBLISHABLE_KEY": self.supabase_publishable_key,
                 "SUPABASE_SERVICE_ROLE_KEY": self.supabase_service_role_key,
             },
+            stores=self.storage,
+            local_auth_token=self.local_auth_token,
         )
 
 

@@ -4,7 +4,9 @@ from stakes_runtime.config import (
     AuthMode,
     Environment,
     EnvReader,
-    is_safe_demo_mode,
+    TradeCallCreateMode,
+    read_broker_settings,
+    read_storage_settings,
     validate_runtime_startup,
 )
 
@@ -24,12 +26,19 @@ class Settings:
             "STAKES_ENVIRONMENT", Environment.LOCAL, Environment
         ).value
         self.auth_mode = env.enum("STAKES_AUTH_MODE", AuthMode.SUPABASE, AuthMode).value
-        self.demo_mode = is_safe_demo_mode(
-            environment=self.environment,
-            auth_mode=self.auth_mode,
-            demo_mode=env.text("STAKES_DEMO_MODE").lower()
-            in {"1", "true", "yes", "on"},
-        )
+        self.requested_demo_mode = env.text("STAKES_DEMO_MODE").lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        self.demo_mode = self.requested_demo_mode
+        self.storage = read_storage_settings(env, demo_mode=self.requested_demo_mode)
+        self.trade_call_create_mode = env.enum(
+            "STAKES_TRADE_CALL_CREATE_MODE",
+            TradeCallCreateMode.SYNC,
+            TradeCallCreateMode,
+        ).value
         self.redis_url = env.url(
             "REDIS_URL", "redis://localhost:6379/0", schemes=("redis", "rediss")
         )
@@ -80,7 +89,8 @@ class Settings:
             "LEAN_WORKSPACE_ROOT",
             DEFAULT_LEAN_WORKSPACE_ROOT,
         )
-        self.alpaca: AlpacaSettings = load_alpaca_settings()
+        self.broker_settings = read_broker_settings(env)
+        self.alpaca: AlpacaSettings = load_alpaca_settings(self.broker_settings)
 
     def validate_startup(self) -> None:
         validate_runtime_startup(

@@ -2,7 +2,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Literal, cast, get_args
 
-from stakes_runtime.errors import StakesError
+from stakes_runtime.errors import StakesError, canonical_error_category
 
 JobName = Literal[
     "account_sync",
@@ -81,19 +81,26 @@ def worker_job_failure_details(
     """Return stable, UI-safe failure metadata for job stores and dead letters."""
 
     if isinstance(error, StakesError):
-        return error.job_details(retry_scheduled=retry_scheduled)
+        return {
+            **error.job_details(retry_scheduled=retry_scheduled),
+            "failure_category": error.failure_category,
+            "error_category": error.failure_category,
+        }
 
+    error_code = str(getattr(error, "error_code", error.__class__.__name__))
+    legacy_category = str(
+        getattr(
+            error,
+            "failure_category",
+            "retryable" if retry_scheduled else "terminal",
+        )
+    )
+    category = canonical_error_category(legacy_category, error_code=error_code)
     details: dict[str, Any] = {
-        "error_code": str(
-            getattr(error, "error_code", error.__class__.__name__)
-        ),
-        "failure_category": str(
-            getattr(
-                error,
-                "failure_category",
-                "retryable" if retry_scheduled else "terminal",
-            )
-        ),
+        "error_code": error_code,
+        "failure_category": legacy_category,
+        "error_category": category.value,
+        "category": category.value,
         "error_type": error.__class__.__name__,
         "error": str(getattr(error, "public_message", error)),
         "retry_scheduled": retry_scheduled,
