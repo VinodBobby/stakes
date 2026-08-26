@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "0 3 1 * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -32,7 +35,7 @@ jobs:
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             base="${{ github.event.pull_request.base.sha }}"
             head="${{ github.event.pull_request.head.sha }}"
-          elif [[ "${{ github.event.before }}" == "0000000000000000000000000000000000000000" ]]; then
+          elif [[ "${{ github.event_name }}" == "schedule" || "${{ github.event_name }}" == "workflow_dispatch" || "${{ github.event.before }}" == "0000000000000000000000000000000000000000" ]]; then
             base="$(git rev-list --max-parents=0 HEAD)"
             head="${{ github.sha }}"
           else
@@ -60,7 +63,9 @@ jobs:
           if changed_any \
             '^apps/api/' \
             '^infra/docker-compose\.yml$' \
+            '^infra/docker-compose\.production\.yml$' \
             '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres|backup-redis|restore-redis)\.sh$' \
+            '^infra/scripts/.*\.sh$' \
             '^\.github/workflows/ci\.yml$'; then
             api=true
           fi
@@ -68,7 +73,9 @@ jobs:
           if changed_any \
             '^apps/worker/' \
             '^infra/docker-compose\.yml$' \
+            '^infra/docker-compose\.production\.yml$' \
             '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres|backup-redis|restore-redis)\.sh$' \
+            '^infra/scripts/.*\.sh$' \
             '^\.github/workflows/ci\.yml$'; then
             worker=true
           fi
@@ -126,12 +133,35 @@ jobs:
       - name: Build
         run: pnpm build
 
+  restore-smoke:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: make setup-python PYTHON=python
+
+      - name: Exercise Redis backup and restore
+        env:
+          STAKES_RUN_REDIS_INTEGRATION: "1"
+        run: make test-python
+
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.server == 'true'
     needs: [changes, verify]
     runs-on: self-hosted
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     env:
       MIN_DOCKER_FREE_GB: 80
+      BUILDX_BUILDER: stakes-ci-builder
     strategy:
       max-parallel: 1
       matrix:
@@ -143,14 +173,24 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Prepare repository-scoped Buildx builder
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          if ! docker buildx inspect "${BUILDX_BUILDER}" >/dev/null 2>&1; then
+            docker buildx create --name "${BUILDX_BUILDER}" --driver docker-container --use
+          else
+            docker buildx use "${BUILDX_BUILDER}"
+          fi
+
       - name: Free Docker disk before build
         if: runner.os != 'Windows'
         continue-on-error: true
         shell: bash
         run: |
           docker system df
-          docker system prune -af
-          docker builder prune -af
+          docker buildx prune --filter "until=168h" -af
+          docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
 
       - name: Free Docker disk before build on Windows
         if: runner.os == 'Windows'
@@ -158,8 +198,8 @@ jobs:
         shell: cmd
         run: |
           docker system df
-          docker system prune -af
-          docker builder prune -af
+          docker buildx prune --filter until=168h -af
+          docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
 
       - name: Check Docker disk capacity
         if: runner.os != 'Windows'
@@ -201,14 +241,50 @@ jobs:
           tags: |
             ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
             ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/VinodBobby/stakes
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Scan published image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
+          format: table
+          exit-code: 1
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+      - name: Generate image SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
+          format: spdx-json
+          artifact-name: ${{ matrix.app.name }}-${{ github.sha }}.spdx.json
+          output-file: ${{ matrix.app.name }}-${{ github.sha }}.spdx.json
+          upload-artifact: true
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3.7.0
+
+      - name: Sign immutable image
+        shell: bash
+        run: |
+          image_ref="ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
+          image_digest="$(docker buildx imagetools inspect "${image_ref}" \
+            | awk '/Digest:/ { print $2; exit }')"
+          if [[ -z "${image_digest}" ]]; then
+            echo "Unable to resolve the published image digest for ${image_ref}." >&2
+            exit 1
+          fi
+          cosign sign --yes "${image_ref}@${image_digest}"
 
       - name: Clean Docker cache after build
         if: always() && runner.os != 'Windows'
         continue-on-error: true
         shell: bash
         run: |
-          docker buildx prune -af
-          docker system prune -af
+          docker buildx prune --filter "until=168h" -af
+          docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
           docker system df
 
       - name: Clean Docker cache after build on Windows
@@ -216,8 +292,8 @@ jobs:
         continue-on-error: true
         shell: cmd
         run: |
-          docker buildx prune -af
-          docker system prune -af
+          docker buildx prune --filter until=168h -af
+          docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
           docker system df
 
   deploy:
@@ -278,7 +354,7 @@ jobs:
             exit /b 1
           )
           set "COMPOSE=docker compose -f infra/docker-compose.yml"
-          set "COMPOSE=doppler run --project %DOPPLER_PROJECT% --config %DOPPLER_CONFIG% -- docker compose -f infra/docker-compose.yml"
+          set "COMPOSE=doppler run --project %DOPPLER_PROJECT% --config %DOPPLER_CONFIG% -- docker compose -f infra/docker-compose.yml -f infra/docker-compose.production.yml"
           set "DEPLOY_SERVICES="
           if "%DEPLOY_API%"=="true" set "DEPLOY_SERVICES=api"
           if "%DEPLOY_WORKER%"=="true" (
@@ -304,10 +380,16 @@ jobs:
           %COMPOSE% stop api worker || exit /b 1
           %COMPOSE% exec -T postgres sh -c "pg_dump -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --format=custom --no-owner --no-privileges" > "%POSTGRES_BACKUP_FILE%" || exit /b 1
           %COMPOSE% exec -T redis redis-cli --rdb - > "%REDIS_BACKUP_FILE%" || exit /b 1
+          for %%A in ("%POSTGRES_BACKUP_FILE%") do if %%~zA LEQ 0 exit /b 1
+          for %%A in ("%REDIS_BACKUP_FILE%") do if %%~zA LEQ 0 exit /b 1
+          %COMPOSE% run --rm --no-deps -T --entrypoint pg_restore postgres --list < "%POSTGRES_BACKUP_FILE%" >nul || exit /b 1
+          %COMPOSE% run --rm --no-deps -T --entrypoint redis-check-rdb -v "%REDIS_BACKUP_DIR%:/backup:ro" redis "/backup/stakes_%POSTGRES_BACKUP_STAMP%.rdb" >nul || exit /b 1
+          %COMPOSE% run --rm --no-deps api alembic heads | findstr /r /c:"(head)" >nul || exit /b 1
+          %COMPOSE% run --rm --no-deps api alembic history >nul || exit /b 1
           %COMPOSE% run --rm --no-deps api alembic upgrade head || exit /b 1
-          %COMPOSE% up -d --wait --force-recreate api worker || exit /b 1
-          docker builder prune -af
-          docker image prune -af
+          %COMPOSE% up -d --wait --force-recreate api worker caddy || exit /b 1
+          docker buildx prune --filter until=168h -af
+          docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
           docker system df
           if not "%DEPLOY_API%"=="true" exit /b 0
           if "%API_BASE_URL%"=="" set "API_BASE_URL=http://localhost:8000"

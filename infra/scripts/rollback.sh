@@ -56,6 +56,13 @@ export DOPPLER_PROJECT="${DOPPLER_PROJECT:-stakes}"
 export DOPPLER_CONFIG="${DOPPLER_CONFIG:-prd}"
 export POSTGRES_RESTORE_CONFIRM=RESTORE
 
+compose_files=(
+  -f
+  infra/docker-compose.yml
+  -f
+  infra/docker-compose.production.yml
+)
+
 run_with_env() {
   if command -v doppler >/dev/null 2>&1; then
     doppler run --project "${DOPPLER_PROJECT}" --config "${DOPPLER_CONFIG}" -- "$@"
@@ -68,7 +75,7 @@ run_with_env() {
 }
 
 compose() {
-  run_with_env docker compose -f infra/docker-compose.yml "$@"
+  run_with_env docker compose "${compose_files[@]}" "$@"
 }
 
 # Pull the old pair before stopping services. Restore the exact pre-migration
@@ -80,7 +87,7 @@ compose up -d --wait postgres
 run_with_env bash ./infra/scripts/restore-redis.sh "${redis_backup_file}"
 compose up -d --wait redis
 run_with_env bash ./infra/scripts/restore-postgres.sh "${backup_file}"
-compose up -d --wait api worker
+compose up -d --wait api worker caddy
 
 if [[ -n "${API_BASE_URL:-}" ]]; then
   API_BASE_URL="${API_BASE_URL}" bash ./infra/scripts/smoke-check.sh

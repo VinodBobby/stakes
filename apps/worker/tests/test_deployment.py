@@ -28,6 +28,12 @@ class DeploymentScriptTests(unittest.TestCase):
             '\"([DateTime]::UtcNow).ToString(\'yyyyMMddTHHmmssZ\')\"',
             workflow,
         )
+        self.assertIn("aquasecurity/trivy-action@0.28.0", workflow)
+        self.assertIn("anchore/sbom-action@v0", workflow)
+        self.assertIn("sigstore/cosign-installer@v3.7.0", workflow)
+        self.assertIn('cron: "0 3 1 * *"', workflow)
+        self.assertIn("STAKES_RUN_REDIS_INTEGRATION: \"1\"", workflow)
+        self.assertNotIn("docker system prune -af", workflow)
 
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_root = Path(temp_dir)
@@ -44,8 +50,12 @@ class DeploymentScriptTests(unittest.TestCase):
             (bin_dir / "docker").write_text(
                 "#!/usr/bin/env bash\n"
                 "printf 'docker %s\\n' \"$*\" >> \"$DEPLOY_LOG\"\n"
+                "if [[ \"$*\" == *\"pg_dump -U\"* ]]; then "
+                "printf 'postgres-dump-fixture'; fi\n"
                 "if [[ \"$*\" == *\"redis-cli --rdb -\"* ]]; then "
                 "printf 'redis-rdb-fixture'; fi\n"
+                "if [[ \"$*\" == *\"alembic heads\"* ]]; then "
+                "printf '202605110001 (head)\\n'; fi\n"
             )
             (bin_dir / "curl").write_text("#!/usr/bin/env bash\nexit 0\n")
             for executable in bin_dir.iterdir():
@@ -80,13 +90,16 @@ class DeploymentScriptTests(unittest.TestCase):
 
             commands = log_path.read_text().splitlines()
             pull_index = commands.index(
-                "docker compose -f infra/docker-compose.yml pull api worker"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml pull api worker"
             )
             wait_index = commands.index(
-                "docker compose -f infra/docker-compose.yml up -d --wait postgres redis"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml up -d --wait postgres redis"
             )
             stop_index = commands.index(
-                "docker compose -f infra/docker-compose.yml stop api worker"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml stop api worker"
             )
             postgres_backup_index = commands.index(
                 "docker compose -f infra/docker-compose.yml "
@@ -98,27 +111,60 @@ class DeploymentScriptTests(unittest.TestCase):
                 "docker compose -f infra/docker-compose.yml "
                 "exec -T redis redis-cli --rdb -"
             )
+            postgres_verify_index = commands.index(
+                "docker compose -f infra/docker-compose.yml run --rm --no-deps "
+                "-T --entrypoint pg_restore postgres --list"
+            )
+            redis_verify_index = next(
+                index
+                for index, command in enumerate(commands)
+                if (
+                    "docker compose -f infra/docker-compose.yml run --rm "
+                    "--no-deps -T --entrypoint redis-check-rdb"
+                ) in command
+            )
             migration_index = commands.index(
-                "docker compose -f infra/docker-compose.yml "
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml "
                 "run --rm --no-deps api alembic upgrade head"
             )
             start_index = commands.index(
-                "docker compose -f infra/docker-compose.yml up -d --wait api worker"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml up -d --wait api worker caddy"
             )
             self.assertLess(wait_index, stop_index)
             self.assertLess(stop_index, postgres_backup_index)
-            self.assertLess(postgres_backup_index, redis_backup_index)
-            self.assertLess(redis_backup_index, migration_index)
+            self.assertLess(postgres_backup_index, postgres_verify_index)
+            self.assertLess(postgres_verify_index, redis_backup_index)
+            self.assertLess(postgres_verify_index, redis_verify_index)
+            self.assertLess(redis_backup_index, redis_verify_index)
+            self.assertLess(redis_verify_index, migration_index)
             self.assertLess(migration_index, start_index)
             self.assertLess(pull_index, stop_index)
             self.assertIn(
-                "docker compose -f infra/docker-compose.yml stop api worker",
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml stop api worker",
                 commands,
             )
             self.assertIn(
-                "docker compose -f infra/docker-compose.yml up -d --wait api worker",
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml up -d --wait api worker caddy",
                 commands,
             )
+
+    def test_production_compose_is_private_and_requires_injected_configuration(
+        self,
+    ) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+        production = (repo_root / "infra/docker-compose.production.yml").read_text()
+
+        self.assertIn("POSTGRES_PASSWORD is required in production", production)
+        self.assertIn("DOCKER_DATABASE_URL is required in production", production)
+        self.assertIn("SUPABASE_SERVICE_ROLE_KEY is required in production", production)
+        self.assertEqual(production.count("ports: []"), 2)
+        self.assertIn('127.0.0.1:8000:8000', production)
+        self.assertIn("internal: true", production)
+        self.assertIn('STAKES_DEMO_MODE: "false"', production)
 
     def test_rollback_restores_pre_migration_backup_before_old_images_start(
         self,
@@ -203,31 +249,36 @@ class DeploymentScriptTests(unittest.TestCase):
 
             commands = log_path.read_text().splitlines()
             pull_index = commands.index(
-                "docker compose -f infra/docker-compose.yml pull api worker"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml pull api worker"
             )
             stop_index = commands.index(
-                "docker compose -f infra/docker-compose.yml stop api worker redis"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml stop api worker redis"
             )
             postgres_wait_index = commands.index(
-                "docker compose -f infra/docker-compose.yml up -d --wait postgres"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml up -d --wait postgres"
             )
-            redis_restore_index = next(
-                index
+            restore_commands = [
+                (index, command)
                 for index, command in enumerate(commands)
-                if (
-                    "docker compose -f infra/docker-compose.yml "
-                    "run --rm --no-deps --entrypoint sh"
-                ) in command
-            )
+                if "--entrypoint sh" in command
+            ]
+            if not restore_commands:
+                self.fail(f"Redis restore command not logged: {commands!r}")
+            redis_restore_index = restore_commands[0][0]
             redis_wait_index = commands.index(
-                "docker compose -f infra/docker-compose.yml up -d --wait redis"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml up -d --wait redis"
             )
             restore_index = commands.index(
                 "docker compose -f infra/docker-compose.yml exec -T postgres "
                 "psql -U stakes -d postgres"
             )
             start_index = commands.index(
-                "docker compose -f infra/docker-compose.yml up -d --wait api worker"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml up -d --wait api worker caddy"
             )
             self.assertLess(pull_index, stop_index)
             self.assertLess(stop_index, postgres_wait_index)

@@ -19,6 +19,14 @@ export REDIS_BACKUP_DIR="${REDIS_BACKUP_DIR:-/var/backups/stakes/redis}"
 export DOPPLER_PROJECT="${DOPPLER_PROJECT:-stakes}"
 export DOPPLER_CONFIG="${DOPPLER_CONFIG:-prd}"
 export DEPLOY_SERVICES="${DEPLOY_SERVICES:-api worker}"
+export STAKES_ENVIRONMENT="${STAKES_ENVIRONMENT:-production}"
+
+compose_files=(
+  -f
+  infra/docker-compose.yml
+  -f
+  infra/docker-compose.production.yml
+)
 
 run_with_env() {
   if command -v doppler >/dev/null 2>&1; then
@@ -32,7 +40,7 @@ run_with_env() {
 }
 
 compose() {
-  run_with_env docker compose -f infra/docker-compose.yml "$@"
+  run_with_env docker compose "${compose_files[@]}" "$@"
 }
 
 deploy_api=false
@@ -70,11 +78,22 @@ compose stop api worker
 export BACKUP_TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 run_with_env bash ./infra/scripts/backup-postgres.sh
 run_with_env bash ./infra/scripts/backup-redis.sh
+if [[ "${MIGRATION_COMPATIBILITY_CHECK:-true}" == "true" ]]; then
+  migration_heads="$(compose run --rm --no-deps api alembic heads)"
+  head_count="$(grep -cE '\(head\)$' <<<"${migration_heads}" || true)"
+  if [[ "${head_count}" -ne 1 ]]; then
+    echo "Expected exactly one Alembic migration head; found ${head_count}." >&2
+    exit 1
+  fi
+  compose run --rm --no-deps api alembic history >/dev/null
+fi
 compose run --rm --no-deps api alembic upgrade head
-compose up -d --wait api worker
+compose up -d --wait api worker caddy
 if [[ "${deploy_api}" == "true" ]]; then
   API_BASE_URL="${API_BASE_URL:-http://localhost:8000}" bash ./infra/scripts/smoke-check.sh
 fi
-docker builder prune -af || true
-docker image prune -af || true
+docker builder prune --filter "until=${DOCKER_BUILDER_PRUNE_UNTIL:-168h}" -af || true
+docker image prune -af \
+  --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes" \
+  || true
 docker system df || true
