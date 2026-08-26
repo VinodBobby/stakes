@@ -12,10 +12,12 @@ from typing import Any, Protocol
 
 from redis.exceptions import ResponseError
 from redis.exceptions import TimeoutError as RedisTimeoutError
+from stakes_runtime.database import PostgresConnectionPool
 
 from app.automation.cycles import (
     AutomationCycleCorrelationError,
     AutomationCycleStore,
+    CycleStartResult,
 )
 from app.automation.execution import PaperExecutionEngine
 from app.job_store import WorkerJobStore
@@ -214,6 +216,7 @@ class RedisQueueConsumer:
         stream_maxlen: int = 10_000,
         job_store: WorkerJobStore | None = None,
         automation_cycle_store: AutomationCycleStore | None = None,
+        database_pool: PostgresConnectionPool | None = None,
         kill_switch_guard: KillSwitchGuard | None = None,
         strategy_execution_guard: StrategyExecutionGuard | None = None,
         disabled_job_names: Collection[JobName] = (),
@@ -235,6 +238,7 @@ class RedisQueueConsumer:
         self.stream_maxlen = stream_maxlen
         self.job_store = job_store
         self.automation_cycle_store = automation_cycle_store
+        self.database_pool = database_pool
         self.kill_switch_guard = kill_switch_guard
         self.strategy_execution_guard = strategy_execution_guard
         self.disabled_job_names = frozenset(disabled_job_names)
@@ -293,8 +297,9 @@ class RedisQueueConsumer:
                 self.lock_ttl_seconds,
             )
 
+            cycle_started: CycleStartResult | None = None
             if self.job_store is not None:
-                persisted_attempt = self.job_store.start(
+                persisted_attempt, cycle_started = self._start_job_and_cycle(
                     envelope,
                     worker_attempt_id,
                 )
@@ -331,7 +336,8 @@ class RedisQueueConsumer:
                 attempt = persisted_attempt
 
             if self.automation_cycle_store is not None:
-                cycle_started = self.automation_cycle_store.start(envelope)
+                if cycle_started is None:
+                    cycle_started = self.automation_cycle_store.start(envelope)
                 if cycle_started == "terminal":
                     self.logger.info(
                         "worker job skipped terminal_automation_cycle "
@@ -496,20 +502,64 @@ class RedisQueueConsumer:
         envelope: WorkerJobEnvelope,
         worker_id: str,
     ) -> tuple[int | None, int | None]:
-        persisted_attempt: int | None = None
-        if self.job_store is not None:
-            persisted_attempt = self.job_store.start(envelope, worker_id)
-            if persisted_attempt is None:
-                return None, None
+        persisted_attempt, cycle_started = self._start_job_and_cycle(
+            envelope,
+            worker_id,
+        )
         if self.automation_cycle_store is None:
             return persisted_attempt or envelope.attempts + 1, None
-        cycle_started = self.automation_cycle_store.start(envelope)
         if isinstance(cycle_started, int) and not isinstance(
             cycle_started,
             bool,
         ):
             return persisted_attempt or envelope.attempts + 1, cycle_started
         return persisted_attempt or envelope.attempts + 1, None
+
+    def _start_job_and_cycle(
+        self,
+        envelope: WorkerJobEnvelope,
+        worker_id: str,
+    ) -> tuple[int | None, CycleStartResult | None]:
+        if self.job_store is None:
+            return (
+                None,
+                self.automation_cycle_store.start(envelope)
+                if self.automation_cycle_store is not None
+                else None,
+            )
+        if not self._can_share_start_transaction():
+            persisted_attempt = self.job_store.start(envelope, worker_id)
+            if persisted_attempt is None:
+                return None, None
+            cycle_started = (
+                self.automation_cycle_store.start(envelope)
+                if self.automation_cycle_store is not None
+                else None
+            )
+            return persisted_attempt, cycle_started
+
+        with self.database_pool.unit_of_work() as unit_of_work:
+            persisted_attempt = self.job_store.start(
+                envelope,
+                worker_id,
+                connection=unit_of_work.connection,
+            )
+            if persisted_attempt is None:
+                return None, None
+            cycle_started = self.automation_cycle_store.start(
+                envelope,
+                connection=unit_of_work.connection,
+            )
+            return persisted_attempt, cycle_started
+
+    def _can_share_start_transaction(self) -> bool:
+        return bool(
+            self.database_pool is not None
+            and self.automation_cycle_store is not None
+            and getattr(self.job_store, "pool", None) is self.database_pool
+            and getattr(self.automation_cycle_store, "pool", None)
+            is self.database_pool
+        )
 
     def run_forever(
         self,

@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from queue import Empty, Queue
 from threading import Lock
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any
 
 import psycopg
@@ -22,6 +22,8 @@ class DatabasePoolSettings:
     max_size: int = 10
     acquire_timeout_seconds: float = 5
     connection_timeout_seconds: float = 2
+    connection_retry_attempts: int = 3
+    connection_retry_backoff_seconds: float = 0.05
     statement_timeout_ms: int = 5_000
     idle_in_transaction_timeout_ms: int = 10_000
     transaction_timeout_seconds: float = 30
@@ -31,6 +33,11 @@ class DatabasePoolSettings:
             raise ValueError("database pool size is invalid")
         if self.acquire_timeout_seconds <= 0 or self.connection_timeout_seconds <= 0:
             raise ValueError("database pool timeouts must be positive")
+        if (
+            self.connection_retry_attempts <= 0
+            or self.connection_retry_backoff_seconds < 0
+        ):
+            raise ValueError("database connection retry settings are invalid")
         if (
             self.statement_timeout_ms <= 0
             or self.idle_in_transaction_timeout_ms <= 0
@@ -49,6 +56,12 @@ def read_database_pool_settings(env: EnvReader) -> DatabasePoolSettings:
             ),
             connection_timeout_seconds=env.positive_number(
                 "DATABASE_CONNECTION_TIMEOUT_SECONDS", 2
+            ),
+            connection_retry_attempts=env.positive_integer(
+                "DATABASE_CONNECTION_RETRY_ATTEMPTS", 3
+            ),
+            connection_retry_backoff_seconds=env.nonnegative_number(
+                "DATABASE_CONNECTION_RETRY_BACKOFF_SECONDS", 0.05
             ),
             statement_timeout_ms=env.positive_integer(
                 "DATABASE_STATEMENT_TIMEOUT_MS", 5_000
@@ -166,11 +179,18 @@ class PostgresConnectionPool:
             "-c "
             f"idle_in_transaction_session_timeout={self.settings.idle_in_transaction_timeout_ms}"
         )
-        return self._connect_factory(
-            self.database_url,
-            connect_timeout=self.settings.connection_timeout_seconds,
-            options=options,
-        )
+        for attempt in range(self.settings.connection_retry_attempts):
+            try:
+                return self._connect_factory(
+                    self.database_url,
+                    connect_timeout=self.settings.connection_timeout_seconds,
+                    options=options,
+                )
+            except Exception:
+                if attempt + 1 == self.settings.connection_retry_attempts:
+                    raise
+                sleep(self.settings.connection_retry_backoff_seconds * (attempt + 1))
+        raise RuntimeError("database connection retry loop exhausted")
 
     def _acquire(self) -> Any:
         with self._lock:

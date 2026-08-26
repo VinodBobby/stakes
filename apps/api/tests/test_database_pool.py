@@ -1,4 +1,5 @@
 import unittest
+from threading import Barrier, Thread
 
 from stakes_runtime.config import EnvReader
 from stakes_runtime.database import (
@@ -93,6 +94,69 @@ class DatabasePoolTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 with pool.connection():
                     pass
+
+    def test_retries_transient_connection_creation(self) -> None:
+        attempts = 0
+        connection = _Connection({})
+
+        def connect(_database_url: str, **_: object) -> _Connection:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise ConnectionError("database is starting")
+            return connection
+
+        pool = PostgresConnectionPool(
+            "postgresql://db/stakes",
+            DatabasePoolSettings(
+                min_size=1,
+                max_size=1,
+                connection_retry_attempts=3,
+                connection_retry_backoff_seconds=0,
+            ),
+            connect_factory=connect,
+        )
+
+        pool.open()
+
+        self.assertEqual(attempts, 3)
+        self.assertEqual(pool.size, 1)
+
+    def test_concurrent_checkout_uses_distinct_connections(self) -> None:
+        connections: list[_Connection] = []
+        checkout_barrier = Barrier(2)
+
+        def connect(_database_url: str, **_: object) -> _Connection:
+            connection = _Connection({})
+            connections.append(connection)
+            return connection
+
+        pool = PostgresConnectionPool(
+            "postgresql://db/stakes",
+            DatabasePoolSettings(
+                min_size=1,
+                max_size=2,
+                connection_retry_backoff_seconds=0,
+            ),
+            connect_factory=connect,
+        )
+        pool.open()
+        checked_out: list[_Connection] = []
+
+        def checkout() -> None:
+            with pool.connection() as connection:
+                checked_out.append(connection)
+                checkout_barrier.wait(timeout=1)
+
+        threads = [Thread(target=checkout) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=2)
+
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(len({id(connection) for connection in checked_out}), 2)
+        self.assertEqual(len(connections), 2)
 
     def test_invalid_pool_size_is_reported_as_configuration_error(self) -> None:
         with self.assertRaises(StakesError) as context:

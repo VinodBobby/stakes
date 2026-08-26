@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -17,7 +18,12 @@ from app.account_context import (
     AccountContext,
     require_current_account_context,
 )
-from app.audit_events import AuditEventRepository, record_audit_event
+from app.audit_events import (
+    AuditEventRepository,
+    PostgresAuditEventStore,
+    default_audit_event_store,
+    record_audit_event,
+)
 from app.config import settings
 from app.decisions import SingleStockDecisionSignal, build_single_stock_decision
 from app.demo import is_demo_mode_enabled
@@ -60,6 +66,8 @@ class TradeCallRepository(Protocol):
         self,
         response: TradeCallResponse,
         request: CreateTradeCallRequest,
+        *,
+        connection: Any | None = None,
     ) -> None: ...
 
     def list(self, platform_account_id: str) -> list[TradeCallResponse]: ...
@@ -186,6 +194,8 @@ class MemoryTradeCallStore:
         self,
         response: TradeCallResponse,
         _request: CreateTradeCallRequest,
+        *,
+        connection: Any | None = None,
     ) -> None:
         self.runs[response.run_id] = response
 
@@ -228,10 +238,15 @@ class PostgresTradeCallStore:
         self,
         response: TradeCallResponse,
         request: CreateTradeCallRequest,
+        *,
+        connection: Any | None = None,
     ) -> None:
         row = _decision_run_row(response, request)
-        with self._connect() as connection:
-            with connection.cursor() as cursor:
+        connection_scope = (
+            nullcontext(connection) if connection is not None else self._connect()
+        )
+        with connection_scope as active_connection:
+            with active_connection.cursor() as cursor:
                 cursor.execute(
                     """
                     insert into decision_runs (
@@ -491,10 +506,41 @@ def create_trade_call(
     audit_store: AuditEventRepository | None = None,
 ) -> TradeCallResponse:
     active_store = _active_store(store)
+    active_audit_store = audit_store or default_audit_event_store()
     response = build_trade_call(platform_account_id, request)
-    active_store.upsert(response, request)
-    _record_trade_call_audit_event(response, audit_store=audit_store)
+    transaction_pool = _shared_trade_call_transaction_pool(
+        active_store,
+        active_audit_store,
+    )
+    if transaction_pool is None:
+        active_store.upsert(response, request)
+        _record_trade_call_audit_event(response, audit_store=active_audit_store)
+        return response
+    with transaction_pool.unit_of_work() as unit_of_work:
+        active_store.upsert(
+            response,
+            request,
+            connection=unit_of_work.connection,
+        )
+        _record_trade_call_audit_event(
+            response,
+            audit_store=active_audit_store,
+            connection=unit_of_work.connection,
+        )
     return response
+
+
+def _shared_trade_call_transaction_pool(
+    store: TradeCallRepository,
+    audit_store: AuditEventRepository,
+) -> PostgresConnectionPool | None:
+    if not isinstance(store, PostgresTradeCallStore):
+        return None
+    if not isinstance(audit_store, PostgresAuditEventStore):
+        return None
+    if store.pool is None or store.pool is not audit_store.pool:
+        return None
+    return store.pool
 
 
 def enqueue_trade_call(
@@ -804,6 +850,7 @@ def _record_trade_call_audit_event(
     response: TradeCallResponse,
     *,
     audit_store: AuditEventRepository | None = None,
+    connection: Any | None = None,
 ) -> None:
     record_audit_event(
         platform_account_id=response.platform_account_id,
@@ -814,6 +861,7 @@ def _record_trade_call_audit_event(
         reason_codes=_trade_call_audit_reason_codes(response),
         occurred_at=response.created_at,
         store=audit_store,
+        connection=connection,
     )
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -23,7 +24,13 @@ class WorkerJobRecord:
 
 
 class WorkerJobStore(Protocol):
-    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> int | None: ...
+    def start(
+        self,
+        envelope: WorkerJobEnvelope,
+        worker_id: str,
+        *,
+        connection: Any | None = None,
+    ) -> int | None: ...
 
     def terminal(
         self,
@@ -81,7 +88,13 @@ class MemoryWorkerJobStore:
     def __init__(self) -> None:
         self.records = _AccountScopedRecords()
 
-    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> int | None:
+    def start(
+        self,
+        envelope: WorkerJobEnvelope,
+        worker_id: str,
+        *,
+        connection: Any | None = None,
+    ) -> int | None:
         record_key = _record_key(envelope)
         existing = self.records.get(record_key)
         if existing is None and self.records.get(("", envelope.idempotency_key)):
@@ -173,9 +186,18 @@ class PostgresWorkerJobStore:
         self.database_url = database_url
         self.pool = pool
 
-    def start(self, envelope: WorkerJobEnvelope, worker_id: str) -> int | None:
-        with self._connect() as connection:
-            with connection.cursor() as cursor:
+    def start(
+        self,
+        envelope: WorkerJobEnvelope,
+        worker_id: str,
+        *,
+        connection: Any | None = None,
+    ) -> int | None:
+        connection_scope = (
+            nullcontext(connection) if connection is not None else self._connect()
+        )
+        with connection_scope as active_connection:
+            with active_connection.cursor() as cursor:
                 cursor.execute(
                     """
                     insert into worker_jobs (

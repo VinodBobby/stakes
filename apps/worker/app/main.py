@@ -73,6 +73,7 @@ def main() -> None:
         automation_cycle_store=PostgresAutomationCycleStore(
             settings.database_url, pool=database_pool
         ),
+        database_pool=database_pool,
         kill_switch_guard=kill_switch_guard,
         strategy_execution_guard=PostgresStrategyExecutionGuard(
             settings.database_url,
