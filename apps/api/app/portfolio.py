@@ -9,6 +9,7 @@ from typing import Protocol
 import psycopg
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
+from stakes_runtime.database import PostgresConnectionPool
 
 from app.account_context import AccountContext
 from app.alpaca import (
@@ -169,10 +170,15 @@ class MemoryPortfolioSnapshotStore:
 
 
 class PostgresPortfolioSnapshotStore:
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
         self.database_url = database_url
+        self.pool = pool
 
     def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
     def get_snapshot(
@@ -423,8 +429,10 @@ def default_portfolio_snapshot_store() -> PortfolioSnapshotRepository:
     if settings.portfolio_store != "postgres":
         raise RuntimeError("STAKES_PORTFOLIO_STORE must be memory or postgres")
     if _postgres_portfolio_store is None:
+        from app.database import database_pool
+
         _postgres_portfolio_store = PostgresPortfolioSnapshotStore(
-            settings.database_url
+            settings.database_url, pool=database_pool
         )
     return _postgres_portfolio_store
 

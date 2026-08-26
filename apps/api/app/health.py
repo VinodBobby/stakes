@@ -9,6 +9,7 @@ import psycopg
 
 from app.alpaca import load_alpaca_settings
 from app.config import settings
+from app.database import database_pool
 from app.demo import is_process_demo_mode_enabled
 from app.schemas import ComponentHealthResponse, ReadinessResponse
 
@@ -34,7 +35,12 @@ def _tcp_check(host: str, port: int, *, timeout_seconds: float = 2) -> None:
 
 def check_database() -> ComponentCheck:
     try:
-        with psycopg.connect(settings.database_url, connect_timeout=2) as connection:
+        connection_context = (
+            database_pool.connection()
+            if database_pool.opened
+            else psycopg.connect(settings.database_url, connect_timeout=2)
+        )
+        with connection_context as connection:
             with connection.cursor() as cursor:
                 cursor.execute("select 1")
                 cursor.fetchone()

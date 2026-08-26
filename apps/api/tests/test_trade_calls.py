@@ -4,6 +4,7 @@ from unittest.mock import patch
 from app.account_context import clear_current_account_context
 from app.audit_events import (
     MemoryAuditEventStore,
+    PostgresAuditEventStore,
     list_audit_events,
     reset_audit_event_store,
 )
@@ -25,6 +26,7 @@ from app.trade_calls import (
 )
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from stakes_runtime.database import DatabasePoolSettings, PostgresConnectionPool
 
 PLATFORM_ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
 
@@ -443,6 +445,68 @@ class PostgresTradeCallStoreTests(unittest.TestCase):
             insert_params["decision_payload"].obj["trade_call"]["run_id"],
             created.run_id,
         )
+
+    def test_trade_call_and_audit_writes_roll_back_together(self) -> None:
+        connection = _AtomicConnection(fail_audit=True)
+        pool = PostgresConnectionPool(
+            "postgresql://db/stakes",
+            DatabasePoolSettings(
+                min_size=1,
+                max_size=1,
+                connection_retry_backoff_seconds=0,
+            ),
+            connect_factory=lambda _database_url, **_: connection,
+        )
+        pool.open()
+
+        with self.assertRaisesRegex(RuntimeError, "audit write failed"):
+            create_trade_call(
+                PLATFORM_ACCOUNT_ID,
+                CreateTradeCallRequest(ticker="NVDA"),
+                store=PostgresTradeCallStore("postgresql://db/stakes", pool=pool),
+                audit_store=PostgresAuditEventStore(
+                    "postgresql://db/stakes",
+                    pool=pool,
+                ),
+            )
+
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+
+
+class _AtomicConnection:
+    def __init__(self, *, fail_audit: bool = False) -> None:
+        self.fail_audit = fail_audit
+        self.commits = 0
+        self.rollbacks = 0
+        self.closes = 0
+
+    def commit(self) -> None:
+        self.commits += 1
+
+    def rollback(self) -> None:
+        self.rollbacks += 1
+
+    def close(self) -> None:
+        self.closes += 1
+
+    def cursor(self) -> "_AtomicCursor":
+        return _AtomicCursor(self)
+
+
+class _AtomicCursor:
+    def __init__(self, connection: _AtomicConnection) -> None:
+        self.connection = connection
+
+    def __enter__(self) -> "_AtomicCursor":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def execute(self, query: str, _params: object = None) -> None:
+        if self.connection.fail_audit and "insert into audit_events" in query.lower():
+            raise RuntimeError("audit write failed")
 
 
 class _CursorStub:

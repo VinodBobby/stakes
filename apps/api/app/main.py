@@ -37,6 +37,7 @@ from app.broker_integrations import list_broker_integration_setups
 from app.comparisons import compare_strategies
 from app.confidence import sample_strategy_confidence_history
 from app.config import settings
+from app.database import close_database_pool, open_database_pool
 from app.decisions import sample_strategy_decision
 from app.demo import is_demo_mode_enabled
 from app.evaluations import (
@@ -343,6 +344,12 @@ app = FastAPI(
 @app.on_event("startup")
 async def validate_runtime_configuration() -> None:
     settings.validate_startup()
+    open_database_pool()
+
+
+@app.on_event("shutdown")
+async def close_runtime_resources() -> None:
+    close_database_pool()
 
 
 @app.exception_handler(StakesError)

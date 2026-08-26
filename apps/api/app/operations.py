@@ -10,6 +10,7 @@ from typing import Protocol
 import psycopg
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
+from stakes_runtime.database import PostgresConnectionPool
 
 from app.account_context import AccountContext
 from app.alpaca import (
@@ -347,8 +348,11 @@ class MemoryOperationsStore:
 
 
 class PostgresOperationsStore:
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
         self.database_url = database_url
+        self.pool = pool
 
     def list_deployments(self, platform_account_id: str) -> list[DeploymentResponse]:
         with self._connect() as connection:
@@ -709,7 +713,9 @@ class PostgresOperationsStore:
                     ),
                 )
 
-    def _connect(self) -> psycopg.Connection:
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
 
@@ -725,7 +731,11 @@ def default_operations_store() -> OperationsRepository:
 
     global _postgres_operations_store
     if _postgres_operations_store is None:
-        _postgres_operations_store = PostgresOperationsStore(settings.database_url)
+        from app.database import database_pool
+
+        _postgres_operations_store = PostgresOperationsStore(
+            settings.database_url, pool=database_pool
+        )
     return _postgres_operations_store
 
 

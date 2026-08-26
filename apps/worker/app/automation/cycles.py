@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
 import psycopg
 from psycopg.types.json import Jsonb
+from stakes_runtime.database import PostgresConnectionPool
 
 from app.jobs import WorkerJobEnvelope, worker_job_failure_details
 
@@ -22,7 +24,12 @@ CycleStartResult = int | Literal["not_applicable", "terminal", "missing"]
 
 
 class AutomationCycleStore(Protocol):
-    def start(self, envelope: WorkerJobEnvelope) -> CycleStartResult: ...
+    def start(
+        self,
+        envelope: WorkerJobEnvelope,
+        *,
+        connection: Any | None = None,
+    ) -> CycleStartResult: ...
 
     def reconcile_terminal(
         self,
@@ -57,7 +64,12 @@ class MemoryAutomationCycleStore:
     def seed(self, cycle_id: str, **values: object) -> None:
         self.cycles[cycle_id] = {"id": cycle_id, **values}
 
-    def start(self, envelope: WorkerJobEnvelope) -> CycleStartResult:
+    def start(
+        self,
+        envelope: WorkerJobEnvelope,
+        *,
+        connection: Any | None = None,
+    ) -> CycleStartResult:
         cycle_id = _cycle_id(envelope)
         if cycle_id is None:
             return "not_applicable"
@@ -184,15 +196,26 @@ class MemoryAutomationCycleStore:
 
 
 class PostgresAutomationCycleStore:
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
         self.database_url = database_url
+        self.pool = pool
 
-    def start(self, envelope: WorkerJobEnvelope) -> CycleStartResult:
+    def start(
+        self,
+        envelope: WorkerJobEnvelope,
+        *,
+        connection: Any | None = None,
+    ) -> CycleStartResult:
         cycle_id = _cycle_id(envelope)
         if cycle_id is None:
             return "not_applicable"
-        with self._connect() as connection:
-            with connection.cursor() as cursor:
+        connection_scope = (
+            nullcontext(connection) if connection is not None else self._connect()
+        )
+        with connection_scope as active_connection:
+            with active_connection.cursor() as cursor:
                 cursor.execute(
                     """
                     select status, platform_account_id, attempt
@@ -367,7 +390,9 @@ class PostgresAutomationCycleStore:
                     ),
                 )
 
-    def _connect(self) -> psycopg.Connection:
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
 

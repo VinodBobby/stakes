@@ -15,6 +15,7 @@ from stakes_execution_policy import (
     ExecutionPolicyDecision,
     evaluate_execution_policy,
 )
+from stakes_runtime.database import PostgresConnectionPool
 
 from app.jobs import WorkerJobEnvelope
 from app.kill_switch import (
@@ -57,9 +58,11 @@ class PostgresPaperExecutionEngine:
         database_url: str,
         *,
         kill_switch_reader: KillSwitchStateReader | None = None,
+        pool: PostgresConnectionPool | None = None,
     ) -> None:
         self.database_url = database_url
         self.kill_switch_reader = kill_switch_reader
+        self.pool = pool
 
     def execute(self, envelope: WorkerJobEnvelope) -> dict[str, Any]:
         try:
@@ -280,7 +283,9 @@ class PostgresPaperExecutionEngine:
                 }
                 return evaluation
 
-    def _connect(self) -> psycopg.Connection:
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
 

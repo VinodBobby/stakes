@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
 import psycopg
 from psycopg.types.json import Jsonb
+from stakes_runtime.database import PostgresConnectionPool
 from stakes_runtime.errors import StakesError
 
 from app.config import settings
@@ -87,7 +89,12 @@ AuditOutcome = Literal["succeeded", "blocked", "failed"]
 
 
 class AuditEventRepository(Protocol):
-    def upsert(self, event: AuditEventResponse) -> None: ...
+    def upsert(
+        self,
+        event: AuditEventResponse,
+        *,
+        connection: Any | None = None,
+    ) -> None: ...
 
     def list_for_account(
         self,
@@ -101,7 +108,12 @@ class MemoryAuditEventStore:
     def __init__(self) -> None:
         self._events: dict[str, AuditEventResponse] = {}
 
-    def upsert(self, event: AuditEventResponse) -> None:
+    def upsert(
+        self,
+        event: AuditEventResponse,
+        *,
+        connection: Any | None = None,
+    ) -> None:
         self._events.setdefault(event.audit_event_id, event)
 
     def list_for_account(self, platform_account_id: str) -> list[AuditEventResponse]:
@@ -121,13 +133,24 @@ class MemoryAuditEventStore:
 class PostgresAuditEventStore:
     """Postgres-backed trading audit event store."""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
         self.database_url = database_url
+        self.pool = pool
 
-    def upsert(self, event: AuditEventResponse) -> None:
+    def upsert(
+        self,
+        event: AuditEventResponse,
+        *,
+        connection: Any | None = None,
+    ) -> None:
         row = _audit_event_row(event)
-        with self._connect() as connection:
-            with connection.cursor() as cursor:
+        connection_scope = (
+            nullcontext(connection) if connection is not None else self._connect()
+        )
+        with connection_scope as active_connection:
+            with active_connection.cursor() as cursor:
                 cursor.execute(
                     """
                     insert into audit_events (
@@ -182,7 +205,9 @@ class PostgresAuditEventStore:
                 rows = cursor.fetchall()
         return [AuditEventResponse.model_validate(row[0]) for row in rows]
 
-    def _connect(self) -> psycopg.Connection:
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
 
@@ -209,7 +234,11 @@ def default_audit_event_store() -> AuditEventRepository:
 
     global _postgres_audit_event_store
     if _postgres_audit_event_store is None:
-        _postgres_audit_event_store = PostgresAuditEventStore(settings.database_url)
+        from app.database import database_pool
+
+        _postgres_audit_event_store = PostgresAuditEventStore(
+            settings.database_url, pool=database_pool
+        )
     return _postgres_audit_event_store
 
 
@@ -312,6 +341,7 @@ def record_audit_event(
     occurred_at: str | None = None,
     error: StakesError | None = None,
     store: AuditEventRepository | None = None,
+    connection: Any | None = None,
 ) -> AuditEventResponse:
     event = _build_audit_event(
         platform_account_id=platform_account_id,
@@ -332,7 +362,11 @@ def record_audit_event(
         occurred_at=occurred_at,
         error=error,
     )
-    _active_store(store).upsert(event)
+    active_store = _active_store(store)
+    if connection is None:
+        active_store.upsert(event)
+    else:
+        active_store.upsert(event, connection=connection)
     return event
 
 

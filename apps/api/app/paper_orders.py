@@ -14,6 +14,7 @@ from stakes_execution_policy import (
     ExecutionPolicyContext,
     evaluate_execution_policy,
 )
+from stakes_runtime.database import PostgresConnectionPool
 
 from app.alpaca import (
     AlpacaPaperTradingGateway,
@@ -300,8 +301,11 @@ class MemoryPaperOrderRecoveryStore:
 class PostgresPaperOrderRecoveryStore:
     """Append-only Postgres event store for paper-order recovery."""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
         self.database_url = database_url
+        self.pool = pool
 
     def append(self, recovery: PaperOrderRecoveryResponse) -> None:
         payload = Jsonb(recovery.model_dump(mode="json"))
@@ -457,15 +461,20 @@ class PostgresPaperOrderRecoveryStore:
                 row = cursor.fetchone()
         return bool(row and row[0])
 
-    def _connect(self) -> psycopg.Connection:
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
 
 class PostgresPaperOrderStore:
     """Postgres-backed paper order store keyed by account and client ID."""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
         self.database_url = database_url
+        self.pool = pool
         self._connection_state = local()
 
     def get_by_client_order_id(
@@ -599,7 +608,9 @@ class PostgresPaperOrderStore:
                 rows = cursor.fetchall()
         return [PaperOrderResponse.model_validate(row[0]) for row in rows]
 
-    def _connect(self) -> psycopg.Connection:
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
 
     @contextmanager
@@ -659,7 +670,11 @@ def default_paper_order_store() -> PaperOrderRepository:
 
     global _postgres_store
     if _postgres_store is None:
-        _postgres_store = PostgresPaperOrderStore(settings.database_url)
+        from app.database import database_pool
+
+        _postgres_store = PostgresPaperOrderStore(
+            settings.database_url, pool=database_pool
+        )
     return _postgres_store
 
 
@@ -671,8 +686,10 @@ def default_paper_order_recovery_store() -> PaperOrderRecoveryRepository:
 
     global _postgres_recovery_store
     if _postgres_recovery_store is None:
+        from app.database import database_pool
+
         _postgres_recovery_store = PostgresPaperOrderRecoveryStore(
-            settings.database_url
+            settings.database_url, pool=database_pool
         )
     return _postgres_recovery_store
 
