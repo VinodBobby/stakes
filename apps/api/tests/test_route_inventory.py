@@ -1,94 +1,959 @@
 import unittest
-from collections import Counter
 
-from app.main import app, route_registry
+from app.main import app
+from fastapi.routing import APIRoute
 
-EXPECTED_DOMAIN_COUNTS = {
-    "identity": 6,
-    "brokers": 19,
-    "portfolio": 4,
-    "strategies": 14,
-    "backtests": 5,
-    "execution": 18,
-    "operations": 19,
-    "prediction_markets": 27,
-    "release_controls": 8,
+EXPECTED_ROUTES = frozenset(
+    {
+        ("GET", "/health"),
+        ("GET", "/health/ready"),
+        ("GET", "/me"),
+        ("GET", "/me/profile"),
+        ("GET", "/me/accounts"),
+        ("POST", "/me/active-account"),
+        ("GET", "/platform-accounts/{platform_account_id}"),
+        ("GET", "/platform-accounts/{platform_account_id}/users"),
+        ("GET", "/accounts/{platform_account_id}/connected-accounts"),
+        ("GET", "/broker-integrations"),
+        ("GET", "/prediction-market-integrations"),
+        ("GET", "/accounts/{platform_account_id}/prediction-markets/search"),
+        (
+            "GET",
+            "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/sync",
+        ),
+        (
+            "GET",
+            "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/orderbook",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/orderbook/sync",
+        ),
+        (
+            "GET",
+            "/accounts/{platform_account_id}/prediction-markets/credential-readiness",
+        ),
+        ("GET", "/accounts/{platform_account_id}/prediction-markets/compliance-gate"),
+        ("GET", "/accounts/{platform_account_id}/prediction-markets/redemption-gate"),
+        ("POST", "/accounts/{platform_account_id}/prediction-markets/resolutions/sync"),
+        ("GET", "/accounts/{platform_account_id}/prediction-markets/risk-policy"),
+        ("POST", "/accounts/{platform_account_id}/prediction-markets/risk-checks"),
+        ("GET", "/accounts/{platform_account_id}/prediction-markets/strategy-ideas"),
+        (
+            "GET",
+            "/accounts/{platform_account_id}/prediction-markets/operations-readiness",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/prediction-markets/real-order-previews",
+        ),
+        ("POST", "/accounts/{platform_account_id}/prediction-markets/real-orders"),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/prediction-markets/real-orders/{order_id}/cancel",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/prediction-markets/real-orders/reconcile",
+        ),
+        ("GET", "/accounts/{platform_account_id}/prediction-markets/real-orders"),
+        ("GET", "/accounts/{platform_account_id}/prediction-markets/positions"),
+        ("POST", "/accounts/{platform_account_id}/prediction-markets/positions/sync"),
+        (
+            "GET",
+            "/accounts/{platform_account_id}/prediction-markets/simulated-order-previews",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/prediction-markets/simulated-order-previews",
+        ),
+        ("GET", "/accounts/{platform_account_id}/prediction-markets/watchlist"),
+        ("POST", "/accounts/{platform_account_id}/prediction-markets/watchlist"),
+        (
+            "PATCH",
+            "/accounts/{platform_account_id}/prediction-markets/watchlist/{market_id}",
+        ),
+        (
+            "DELETE",
+            "/accounts/{platform_account_id}/prediction-markets/watchlist/{market_id}",
+        ),
+        ("POST", "/accounts/{platform_account_id}/connected-accounts/alpaca/validate"),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/validate",
+        ),
+        ("POST", "/accounts/{platform_account_id}/connected-accounts/alpaca/connect"),
+        ("POST", "/accounts/{platform_account_id}/connected-accounts/schwab/connect"),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/connected-accounts/schwab/connect-batch",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/start",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/discover",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect-discovered",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/connected-accounts/robinhood/discover",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/connected-accounts/robinhood/connect",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/connected-accounts/robinhood/connect-batch",
+        ),
+        ("GET", "/accounts/{platform_account_id}/broker-credentials"),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/sync",
+        ),
+        ("GET", "/accounts/{platform_account_id}/broker-fallback-policy"),
+        ("PATCH", "/accounts/{platform_account_id}/broker-fallback-policy"),
+        ("POST", "/accounts/{platform_account_id}/broker-credential-resolution"),
+        (
+            "GET",
+            "/accounts/{platform_account_id}/connected-accounts/{connected_financial_account_id}/positions",
+        ),
+        ("GET", "/accounts/{platform_account_id}/portfolio/current"),
+        ("GET", "/accounts/{platform_account_id}/portfolio/snapshots"),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/connected-accounts/{connected_financial_account_id}/sync",
+        ),
+        ("GET", "/accounts/{platform_account_id}/strategies"),
+        ("POST", "/accounts/{platform_account_id}/strategies"),
+        ("GET", "/accounts/{platform_account_id}/strategies/{strategy_id}/policy"),
+        ("PATCH", "/accounts/{platform_account_id}/strategies/{strategy_id}/policy"),
+        ("PATCH", "/accounts/{platform_account_id}/strategies/{strategy_id}/lifecycle"),
+        (
+            "GET",
+            "/accounts/{platform_account_id}/strategies/{strategy_id}/policy/history",
+        ),
+        ("POST", "/accounts/{platform_account_id}/alpaca/assets/validate"),
+        ("POST", "/accounts/{platform_account_id}/backtests"),
+        ("GET", "/accounts/{platform_account_id}/backtests"),
+        ("POST", "/accounts/{platform_account_id}/trade-calls"),
+        ("GET", "/accounts/{platform_account_id}/trade-calls"),
+        ("GET", "/accounts/{platform_account_id}/trade-calls/{run_id}"),
+        ("POST", "/accounts/{platform_account_id}/trade-calls/{run_id}/paper-preview"),
+        ("GET", "/accounts/{platform_account_id}/jobs"),
+        ("GET", "/accounts/{platform_account_id}/automation-cycles"),
+        ("GET", "/accounts/{platform_account_id}/alerts"),
+        ("GET", "/accounts/{platform_account_id}/deployments"),
+        ("POST", "/accounts/{platform_account_id}/deployments"),
+        ("GET", "/accounts/{platform_account_id}/risk-policy"),
+        ("GET", "/accounts/{platform_account_id}/risk-checks"),
+        ("GET", "/accounts/{platform_account_id}/risk-overrides"),
+        ("POST", "/accounts/{platform_account_id}/risk-overrides"),
+        ("GET", "/accounts/{platform_account_id}/provider-requests"),
+        ("GET", "/accounts/{platform_account_id}/settings"),
+        ("PATCH", "/accounts/{platform_account_id}/settings"),
+        ("GET", "/accounts/{platform_account_id}/supported-strategy-symbols"),
+        ("PATCH", "/accounts/{platform_account_id}/supported-strategy-symbols"),
+        ("GET", "/accounts/{platform_account_id}/retention-policy"),
+        ("PATCH", "/accounts/{platform_account_id}/retention-policy"),
+        ("GET", "/accounts/{platform_account_id}/release-gates"),
+        ("POST", "/accounts/{platform_account_id}/release-gates/sign-off"),
+        ("GET", "/accounts/{platform_account_id}/pilot-enrollment"),
+        ("GET", "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}"),
+        ("POST", "/accounts/{platform_account_id}/pilot-enrollment/activate"),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/deactivate",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/expire",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/renew",
+        ),
+        ("GET", "/accounts/{platform_account_id}/backtests/{backtest_id}"),
+        ("GET", "/accounts/{platform_account_id}/backtests/{backtest_id}/trades"),
+        ("GET", "/accounts/{platform_account_id}/backtests/{backtest_id}/equity-curve"),
+        ("GET", "/accounts/{platform_account_id}/market-data/price-history"),
+        ("GET", "/accounts/{platform_account_id}/strategy-comparisons"),
+        (
+            "GET",
+            "/accounts/{platform_account_id}/strategies/{strategy_id}/confidence-history",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/strategies/{strategy_id}/versions/{strategy_version_id}/evaluation",
+        ),
+        ("GET", "/accounts/{platform_account_id}/evaluations/{evaluation_id}"),
+        (
+            "GET",
+            "/accounts/{platform_account_id}/strategies/{strategy_id}/decision/current",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/strategies/{strategy_id}/order-preview",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/strategies/{strategy_id}/paper-orders",
+        ),
+        ("GET", "/accounts/{platform_account_id}/paper-orders"),
+        ("GET", "/accounts/{platform_account_id}/paper-orders/{paper_order_id}"),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/reconcile",
+        ),
+        ("GET", "/accounts/{platform_account_id}/paper-order-recoveries"),
+        ("GET", "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}"),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/retry",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/confirm",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/cancel",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/resolve",
+        ),
+        ("GET", "/accounts/{platform_account_id}/execution-controls"),
+        ("POST", "/accounts/{platform_account_id}/execution-controls/manual-orders"),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/cancel",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/replace",
+        ),
+        ("PATCH", "/accounts/{platform_account_id}/execution-controls/emergency-stop"),
+        ("GET", "/accounts/{platform_account_id}/performance/attribution"),
+        ("GET", "/accounts/{platform_account_id}/audit-events"),
+    }
+)
+
+EXPECTED_ROUTE_MODULES = {
+    ("GET", "/health"): "app.main",
+    ("GET", "/health/ready"): "app.main",
+    ("GET", "/me"): "identity",
+    ("GET", "/me/profile"): "identity",
+    ("GET", "/me/accounts"): "identity",
+    ("POST", "/me/active-account"): "identity",
+    ("GET", "/platform-accounts/{platform_account_id}"): "identity",
+    ("GET", "/platform-accounts/{platform_account_id}/users"): "identity",
+    ("GET", "/accounts/{platform_account_id}/connected-accounts"): "brokers",
+    ("GET", "/broker-integrations"): "brokers",
+    ("GET", "/prediction-market-integrations"): "prediction_markets",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/search",
+    ): "prediction_markets",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}",
+    ): "prediction_markets",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/sync",
+    ): "prediction_markets",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/orderbook",
+    ): "prediction_markets",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/orderbook/sync",
+    ): "prediction_markets",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/credential-readiness",
+    ): "prediction_markets",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/compliance-gate",
+    ): "prediction_markets",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/redemption-gate",
+    ): "prediction_markets",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/resolutions/sync",
+    ): "prediction_markets",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/risk-policy",
+    ): "prediction_markets",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/risk-checks",
+    ): "prediction_markets",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/strategy-ideas",
+    ): "prediction_markets",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/operations-readiness",
+    ): "prediction_markets",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/real-order-previews",
+    ): "prediction_markets",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/real-orders",
+    ): "prediction_markets",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/real-orders/{order_id}/cancel",
+    ): "prediction_markets",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/real-orders/reconcile",
+    ): "prediction_markets",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/real-orders",
+    ): "prediction_markets",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/positions",
+    ): "prediction_markets",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/positions/sync",
+    ): "prediction_markets",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/simulated-order-previews",
+    ): "prediction_markets",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/simulated-order-previews",
+    ): "prediction_markets",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/watchlist",
+    ): "prediction_markets",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/watchlist",
+    ): "prediction_markets",
+    (
+        "PATCH",
+        "/accounts/{platform_account_id}/prediction-markets/watchlist/{market_id}",
+    ): "prediction_markets",
+    (
+        "DELETE",
+        "/accounts/{platform_account_id}/prediction-markets/watchlist/{market_id}",
+    ): "prediction_markets",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/alpaca/validate",
+    ): "brokers",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/validate",
+    ): "brokers",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/alpaca/connect",
+    ): "brokers",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/schwab/connect",
+    ): "brokers",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/schwab/connect-batch",
+    ): "brokers",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/start",
+    ): "brokers",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/discover",
+    ): "brokers",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect-discovered",
+    ): "brokers",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect",
+    ): "brokers",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/robinhood/discover",
+    ): "brokers",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/robinhood/connect",
+    ): "brokers",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/robinhood/connect-batch",
+    ): "brokers",
+    ("GET", "/accounts/{platform_account_id}/broker-credentials"): "brokers",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/sync",
+    ): "brokers",
+    ("GET", "/accounts/{platform_account_id}/broker-fallback-policy"): "brokers",
+    ("PATCH", "/accounts/{platform_account_id}/broker-fallback-policy"): "brokers",
+    ("POST", "/accounts/{platform_account_id}/broker-credential-resolution"): "brokers",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/connected-accounts/{connected_financial_account_id}/positions",
+    ): "portfolio",
+    ("GET", "/accounts/{platform_account_id}/portfolio/current"): "portfolio",
+    ("GET", "/accounts/{platform_account_id}/portfolio/snapshots"): "portfolio",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/{connected_financial_account_id}/sync",
+    ): "portfolio",
+    ("GET", "/accounts/{platform_account_id}/strategies"): "strategies",
+    ("POST", "/accounts/{platform_account_id}/strategies"): "strategies",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/policy",
+    ): "strategies",
+    (
+        "PATCH",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/policy",
+    ): "strategies",
+    (
+        "PATCH",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/lifecycle",
+    ): "strategies",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/policy/history",
+    ): "strategies",
+    ("POST", "/accounts/{platform_account_id}/alpaca/assets/validate"): "strategies",
+    ("POST", "/accounts/{platform_account_id}/backtests"): "backtests",
+    ("GET", "/accounts/{platform_account_id}/backtests"): "backtests",
+    ("POST", "/accounts/{platform_account_id}/trade-calls"): "execution",
+    ("GET", "/accounts/{platform_account_id}/trade-calls"): "execution",
+    ("GET", "/accounts/{platform_account_id}/trade-calls/{run_id}"): "execution",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/trade-calls/{run_id}/paper-preview",
+    ): "execution",
+    ("GET", "/accounts/{platform_account_id}/jobs"): "operations",
+    ("GET", "/accounts/{platform_account_id}/automation-cycles"): "operations",
+    ("GET", "/accounts/{platform_account_id}/alerts"): "operations",
+    ("GET", "/accounts/{platform_account_id}/deployments"): "operations",
+    ("POST", "/accounts/{platform_account_id}/deployments"): "operations",
+    ("GET", "/accounts/{platform_account_id}/risk-policy"): "operations",
+    ("GET", "/accounts/{platform_account_id}/risk-checks"): "operations",
+    ("GET", "/accounts/{platform_account_id}/risk-overrides"): "operations",
+    ("POST", "/accounts/{platform_account_id}/risk-overrides"): "operations",
+    ("GET", "/accounts/{platform_account_id}/provider-requests"): "operations",
+    ("GET", "/accounts/{platform_account_id}/settings"): "operations",
+    ("PATCH", "/accounts/{platform_account_id}/settings"): "operations",
+    ("GET", "/accounts/{platform_account_id}/supported-strategy-symbols"): "operations",
+    (
+        "PATCH",
+        "/accounts/{platform_account_id}/supported-strategy-symbols",
+    ): "operations",
+    ("GET", "/accounts/{platform_account_id}/retention-policy"): "operations",
+    ("PATCH", "/accounts/{platform_account_id}/retention-policy"): "operations",
+    ("GET", "/accounts/{platform_account_id}/release-gates"): "release_controls",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/release-gates/sign-off",
+    ): "release_controls",
+    ("GET", "/accounts/{platform_account_id}/pilot-enrollment"): "release_controls",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}",
+    ): "release_controls",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/pilot-enrollment/activate",
+    ): "release_controls",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/deactivate",
+    ): "release_controls",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/expire",
+    ): "release_controls",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/renew",
+    ): "release_controls",
+    ("GET", "/accounts/{platform_account_id}/backtests/{backtest_id}"): "backtests",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/backtests/{backtest_id}/trades",
+    ): "backtests",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/backtests/{backtest_id}/equity-curve",
+    ): "backtests",
+    ("GET", "/accounts/{platform_account_id}/market-data/price-history"): "strategies",
+    ("GET", "/accounts/{platform_account_id}/strategy-comparisons"): "strategies",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/confidence-history",
+    ): "strategies",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/versions/{strategy_version_id}/evaluation",
+    ): "strategies",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/evaluations/{evaluation_id}",
+    ): "operations",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/decision/current",
+    ): "strategies",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/order-preview",
+    ): "strategies",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/paper-orders",
+    ): "strategies",
+    ("GET", "/accounts/{platform_account_id}/paper-orders"): "execution",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/paper-orders/{paper_order_id}",
+    ): "execution",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/reconcile",
+    ): "execution",
+    ("GET", "/accounts/{platform_account_id}/paper-order-recoveries"): "execution",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}",
+    ): "execution",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/retry",
+    ): "execution",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/confirm",
+    ): "execution",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/cancel",
+    ): "execution",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/resolve",
+    ): "execution",
+    ("GET", "/accounts/{platform_account_id}/execution-controls"): "execution",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/execution-controls/manual-orders",
+    ): "execution",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/cancel",
+    ): "execution",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/replace",
+    ): "execution",
+    (
+        "PATCH",
+        "/accounts/{platform_account_id}/execution-controls/emergency-stop",
+    ): "execution",
+    ("GET", "/accounts/{platform_account_id}/performance/attribution"): "operations",
+    ("GET", "/accounts/{platform_account_id}/audit-events"): "operations",
+}
+
+EXPECTED_AUTH_POLICY = {
+    ("GET", "/health"): None,
+    ("GET", "/health/ready"): None,
+    ("GET", "/me"): None,
+    ("GET", "/me/profile"): None,
+    ("GET", "/me/accounts"): None,
+    ("POST", "/me/active-account"): None,
+    ("GET", "/platform-accounts/{platform_account_id}"): "read",
+    ("GET", "/platform-accounts/{platform_account_id}/users"): "admin",
+    ("GET", "/accounts/{platform_account_id}/connected-accounts"): "read",
+    ("GET", "/broker-integrations"): None,
+    ("GET", "/prediction-market-integrations"): None,
+    ("GET", "/accounts/{platform_account_id}/prediction-markets/search"): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}",
+    ): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/sync",
+    ): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/orderbook",
+    ): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/markets/{market_id}/orderbook/sync",
+    ): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/credential-readiness",
+    ): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/compliance-gate",
+    ): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/redemption-gate",
+    ): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/resolutions/sync",
+    ): "read",
+    ("GET", "/accounts/{platform_account_id}/prediction-markets/risk-policy"): "read",
+    ("POST", "/accounts/{platform_account_id}/prediction-markets/risk-checks"): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/strategy-ideas",
+    ): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/operations-readiness",
+    ): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/real-order-previews",
+    ): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/real-orders",
+    ): "trader_approver",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/real-orders/{order_id}/cancel",
+    ): "trader_approver",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/real-orders/reconcile",
+    ): "read",
+    ("GET", "/accounts/{platform_account_id}/prediction-markets/real-orders"): "read",
+    ("GET", "/accounts/{platform_account_id}/prediction-markets/positions"): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/positions/sync",
+    ): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/prediction-markets/simulated-order-previews",
+    ): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/prediction-markets/simulated-order-previews",
+    ): "read",
+    ("GET", "/accounts/{platform_account_id}/prediction-markets/watchlist"): "read",
+    ("POST", "/accounts/{platform_account_id}/prediction-markets/watchlist"): "read",
+    (
+        "PATCH",
+        "/accounts/{platform_account_id}/prediction-markets/watchlist/{market_id}",
+    ): "read",
+    (
+        "DELETE",
+        "/accounts/{platform_account_id}/prediction-markets/watchlist/{market_id}",
+    ): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/alpaca/validate",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/validate",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/alpaca/connect",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/schwab/connect",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/schwab/connect-batch",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/start",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/discover",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect-discovered",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/schwab/oauth/connect",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/robinhood/discover",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/robinhood/connect",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/robinhood/connect-batch",
+    ): "admin",
+    ("GET", "/accounts/{platform_account_id}/broker-credentials"): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/sync",
+    ): "operator",
+    ("GET", "/accounts/{platform_account_id}/broker-fallback-policy"): "read",
+    ("PATCH", "/accounts/{platform_account_id}/broker-fallback-policy"): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/broker-credential-resolution",
+    ): "operator",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/connected-accounts/{connected_financial_account_id}/positions",
+    ): "read",
+    ("GET", "/accounts/{platform_account_id}/portfolio/current"): "read",
+    ("GET", "/accounts/{platform_account_id}/portfolio/snapshots"): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/connected-accounts/{connected_financial_account_id}/sync",
+    ): "operator",
+    ("GET", "/accounts/{platform_account_id}/strategies"): "read",
+    ("POST", "/accounts/{platform_account_id}/strategies"): "strategy_author",
+    ("GET", "/accounts/{platform_account_id}/strategies/{strategy_id}/policy"): "read",
+    (
+        "PATCH",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/policy",
+    ): "strategy_author",
+    (
+        "PATCH",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/lifecycle",
+    ): "strategy_author",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/policy/history",
+    ): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/alpaca/assets/validate",
+    ): "strategy_author",
+    ("POST", "/accounts/{platform_account_id}/backtests"): "strategy_author",
+    ("GET", "/accounts/{platform_account_id}/backtests"): "read",
+    ("POST", "/accounts/{platform_account_id}/trade-calls"): "strategy_author",
+    ("GET", "/accounts/{platform_account_id}/trade-calls"): "read",
+    ("GET", "/accounts/{platform_account_id}/trade-calls/{run_id}"): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/trade-calls/{run_id}/paper-preview",
+    ): "strategy_author",
+    ("GET", "/accounts/{platform_account_id}/jobs"): "read",
+    ("GET", "/accounts/{platform_account_id}/automation-cycles"): "read",
+    ("GET", "/accounts/{platform_account_id}/alerts"): "read",
+    ("GET", "/accounts/{platform_account_id}/deployments"): "read",
+    ("POST", "/accounts/{platform_account_id}/deployments"): "trader_approver",
+    ("GET", "/accounts/{platform_account_id}/risk-policy"): "read",
+    ("GET", "/accounts/{platform_account_id}/risk-checks"): "read",
+    ("GET", "/accounts/{platform_account_id}/risk-overrides"): "read",
+    ("POST", "/accounts/{platform_account_id}/risk-overrides"): "trader_approver",
+    ("GET", "/accounts/{platform_account_id}/provider-requests"): "read",
+    ("GET", "/accounts/{platform_account_id}/settings"): "read",
+    ("PATCH", "/accounts/{platform_account_id}/settings"): "admin",
+    ("GET", "/accounts/{platform_account_id}/supported-strategy-symbols"): "read",
+    ("PATCH", "/accounts/{platform_account_id}/supported-strategy-symbols"): "admin",
+    ("GET", "/accounts/{platform_account_id}/retention-policy"): "read",
+    ("PATCH", "/accounts/{platform_account_id}/retention-policy"): "admin",
+    ("GET", "/accounts/{platform_account_id}/release-gates"): "read",
+    ("POST", "/accounts/{platform_account_id}/release-gates/sign-off"): "admin",
+    ("GET", "/accounts/{platform_account_id}/pilot-enrollment"): "read",
+    ("GET", "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}"): "read",
+    ("POST", "/accounts/{platform_account_id}/pilot-enrollment/activate"): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/deactivate",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/expire",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/pilot-enrollment/{enrollment_id}/renew",
+    ): "admin",
+    ("GET", "/accounts/{platform_account_id}/backtests/{backtest_id}"): "read",
+    ("GET", "/accounts/{platform_account_id}/backtests/{backtest_id}/trades"): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/backtests/{backtest_id}/equity-curve",
+    ): "read",
+    ("GET", "/accounts/{platform_account_id}/market-data/price-history"): "read",
+    ("GET", "/accounts/{platform_account_id}/strategy-comparisons"): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/confidence-history",
+    ): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/versions/{strategy_version_id}/evaluation",
+    ): "reviewer",
+    ("GET", "/accounts/{platform_account_id}/evaluations/{evaluation_id}"): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/decision/current",
+    ): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/order-preview",
+    ): "strategy_author",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/paper-orders",
+    ): "trader_approver",
+    ("GET", "/accounts/{platform_account_id}/paper-orders"): "read",
+    ("GET", "/accounts/{platform_account_id}/paper-orders/{paper_order_id}"): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/reconcile",
+    ): "operator",
+    ("GET", "/accounts/{platform_account_id}/paper-order-recoveries"): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}",
+    ): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/retry",
+    ): "operator",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/confirm",
+    ): "trader_approver",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/cancel",
+    ): "trader_approver",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-order-recoveries/{recovery_id}/resolve",
+    ): "trader_approver",
+    ("GET", "/accounts/{platform_account_id}/execution-controls"): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/execution-controls/manual-orders",
+    ): "trader_approver",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/cancel",
+    ): "trader_approver",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/paper-orders/{paper_order_id}/replace",
+    ): "trader_approver",
+    (
+        "PATCH",
+        "/accounts/{platform_account_id}/execution-controls/emergency-stop",
+    ): "operator",
+    ("GET", "/accounts/{platform_account_id}/performance/attribution"): "read",
+    ("GET", "/accounts/{platform_account_id}/audit-events"): "auditor",
 }
 
 
-def _inventory(routes: object) -> set[tuple[str, str]]:
-    inventory: set[tuple[str, str]] = set()
-    for route in routes:  # type: ignore[union-attr]
-        if not getattr(route, "include_in_schema", False):
-            continue
-        for method in getattr(route, "methods", set()):
-            inventory.add((method, route.path))
-    return inventory
+def _route_key(route: APIRoute) -> tuple[str, str]:
+    assert len(route.methods) == 1
+    return next(iter(route.methods)), route.path
+
+
+def _api_routes() -> dict[tuple[str, str], APIRoute]:
+    return {
+        _route_key(route): route for route in app.routes if isinstance(route, APIRoute)
+    }
+
+
+def _route_policy(route: APIRoute) -> str | None:
+    account_dependencies = [
+        dependency.call
+        for dependency in route.dependant.dependencies
+        if getattr(dependency.call, "__module__", None) == "app.rbac"
+    ]
+    if not account_dependencies:
+        return None
+    dependency = account_dependencies[0]
+    if dependency.__name__ == "require_account_context":
+        return "read"
+    closure = dict(
+        zip(
+            dependency.__code__.co_freevars,
+            dependency.__closure__ or (),
+            strict=True,
+        )
+    )
+    allowed_roles = closure["allowed_roles"].cell_contents
+    return allowed_roles[0].value
 
 
 class RouteInventoryTests(unittest.TestCase):
-    def test_domain_routes_are_registered_without_path_drift(self) -> None:
-        declared = {(route.method, route.path) for route in route_registry.routes}
-        registered = _inventory(app.routes)
+    def test_route_inventory_matches_immutable_manifest(self) -> None:
+        routes = _api_routes()
 
-        self.assertEqual(len(declared), 120)
-        self.assertEqual(
-            Counter(route.group for route in route_registry.routes),
-            EXPECTED_DOMAIN_COUNTS,
-        )
-        self.assertTrue(declared <= registered)
-        self.assertEqual(len(declared), len({*declared}))
+        self.assertEqual(set(routes), EXPECTED_ROUTES)
+        self.assertEqual(len(routes), len(EXPECTED_ROUTES))
 
-    def test_public_health_routes_remain_outside_domain_registry(self) -> None:
-        self.assertNotIn(
-            ("GET", "/health"),
-            {(route.method, route.path) for route in route_registry.routes},
-        )
-        self.assertIn(("GET", "/health"), _inventory(app.routes))
-        self.assertIn(("GET", "/health/ready"), _inventory(app.routes))
+    def test_routes_are_registered_in_expected_domain_modules(self) -> None:
+        routes = _api_routes()
 
-    def test_representative_routes_keep_domain_boundaries(self) -> None:
-        route_groups = {
-            (route.method, route.path): route.group for route in route_registry.routes
+        actual_modules = {
+            key: (
+                route.endpoint.__module__.removeprefix("app.routes.")
+                if route.endpoint.__module__.startswith("app.routes.")
+                else route.endpoint.__module__
+            )
+            for key, route in routes.items()
         }
-        account_path = "/accounts/{platform_account_id}"
+        self.assertEqual(actual_modules, EXPECTED_ROUTE_MODULES)
 
-        self.assertEqual(route_groups[("GET", "/me")], "identity")
-        self.assertEqual(
-            route_groups[("POST", f"{account_path}/connected-accounts/alpaca/connect")],
-            "brokers",
-        )
-        self.assertEqual(
-            route_groups[("GET", f"{account_path}/portfolio/current")],
-            "portfolio",
-        )
-        self.assertEqual(
-            route_groups[("POST", f"{account_path}/backtests")],
-            "backtests",
-        )
-        self.assertEqual(
-            route_groups[
-                ("POST", f"{account_path}/paper-orders/{{paper_order_id}}/replace")
-            ],
-            "execution",
-        )
-        self.assertEqual(
-            route_groups[("GET", f"{account_path}/prediction-markets/watchlist")],
-            "prediction_markets",
-        )
-        self.assertEqual(
-            route_groups[("POST", f"{account_path}/pilot-enrollment/activate")],
-            "release_controls",
-        )
+    def test_routes_keep_exact_authorization_policy(self) -> None:
+        routes = _api_routes()
 
-    def test_account_routes_keep_explicit_authorization_dependencies(self) -> None:
-        account_routes = [
-            route
-            for route in route_registry.routes
-            if route.path.startswith(("/accounts/", "/platform-accounts/"))
-        ]
-
-        self.assertTrue(account_routes)
-        self.assertTrue(
-            all(route.options.get("dependencies") for route in account_routes)
+        self.assertEqual(
+            {key: _route_policy(route) for key, route in routes.items()},
+            EXPECTED_AUTH_POLICY,
         )
