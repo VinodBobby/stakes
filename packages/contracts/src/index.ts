@@ -1,5 +1,13 @@
 import { z } from "zod";
 
+/**
+ * Version the wire contracts independently from service releases. A service
+ * may add a compatible field without changing this value; incompatible shape
+ * changes require a new version and a rolling-deployment plan.
+ */
+export const API_CONTRACT_VERSION = 1 as const;
+export const WORKER_JOB_SCHEMA_VERSION = 1 as const;
+
 export const ErrorCategorySchema = z.enum([
   "auth",
   "tenancy",
@@ -3492,3 +3500,148 @@ export const PlatformAccountSchema = z.object({
   createdAt: z.string().datetime(),
 });
 export type PlatformAccount = z.infer<typeof PlatformAccountSchema>;
+
+export const MeResponseSchema = z
+  .object({
+    userId: z.string().min(1),
+    email: z.string().email(),
+    profileType: ProfileTypeSchema,
+    activePlatformAccountId: z.string().min(1).nullable(),
+    accessiblePlatformAccountIds: z.array(z.string().min(1)),
+  })
+  .strict();
+export type MeResponse = z.infer<typeof MeResponseSchema>;
+
+export const PlatformAccountViewSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    status: PlatformAccountStatusSchema,
+    defaultCurrency: z.string().length(3),
+    createdAt: z.string().min(1),
+    allowedAssetClasses: z.array(z.string()),
+    featureFlags: z.array(z.string()),
+    riskLimits: z.record(z.string()),
+    memberCount: z.number().int().nonnegative(),
+    killSwitch: z.enum(["inactive", "armed"]),
+  })
+  .strict();
+export type PlatformAccountView = z.infer<typeof PlatformAccountViewSchema>;
+
+export const UserProfileResponseSchema = z
+  .object({
+    userId: z.string().min(1),
+    email: z.string().email(),
+    displayName: z.string(),
+    profileType: ProfileTypeSchema,
+    status: z.enum(["active", "invited", "disabled", "archived"]),
+    assignedPlatformAccountId: z.string().min(1).nullable(),
+    accessiblePlatformAccountIds: z.array(z.string().min(1)),
+    allowedActions: z.array(z.string()),
+    restrictedActions: z.array(z.string()),
+    lastLoginAt: z.string().min(1),
+    activePlatformAccountId: z.string().min(1).nullable(),
+  })
+  .strict();
+export type UserProfileResponse = z.infer<typeof UserProfileResponseSchema>;
+
+export const ConnectedAccountResponseSchema = z
+  .object({
+    id: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    provider: z.enum([
+      "Alpaca",
+      "Manual CSV",
+      "Charles Schwab",
+      "Robinhood Crypto",
+    ]),
+    nickname: z.string().min(1),
+    kind: ConnectedFinancialAccountKindSchema,
+    status: z.enum(["active", "inactive"]),
+    equity: z.number().nonnegative(),
+    cash: z.number().nonnegative(),
+    buyingPower: z.number().nonnegative(),
+    freshness: z.enum(["fresh", "stale", "incomplete", "missing"]),
+    reconciliationStatus: z.enum(["reconciled", "unreconciled"]),
+    syncStatus: z.enum(["synced", "needs_sync"]),
+    requestMetadata: z.array(ProviderRequestMetadataSchema),
+    providerAccountId: z.string().min(1).nullable(),
+    capabilities: z.array(z.string()),
+    lastAttemptedRefreshAt: z.string().nullable(),
+    lastSuccessfulRefreshAt: z.string().nullable(),
+    syncError: z.string().nullable(),
+  })
+  .strict();
+export type ConnectedAccountResponse = z.infer<
+  typeof ConnectedAccountResponseSchema
+>;
+
+export const WorkerJobNameSchema = z.enum([
+  "account_sync",
+  "ai_generation",
+  "backtest",
+  "connector_sandbox",
+  "data_ingestion",
+  "notification",
+  "optimization",
+  "paper_execution",
+  "reconciliation",
+  "strategy_validation",
+]);
+export type WorkerJobName = z.infer<typeof WorkerJobNameSchema>;
+
+export const WorkerJobContextSchema = z
+  .object({
+    platformAccountId: z.string().min(1),
+    requestedByUserId: z.string().min(1),
+    traceId: z.string().min(1),
+    correlationId: z.string().min(1).nullable().optional(),
+    environment: z.string().min(1).default("worker"),
+    connectedFinancialAccountId: z.string().min(1).nullable().optional(),
+  })
+  .strict();
+export type WorkerJobContext = z.infer<typeof WorkerJobContextSchema>;
+
+export const WorkerJobEnvelopeSchema = z
+  .object({
+    schemaVersion: z.literal(WORKER_JOB_SCHEMA_VERSION),
+    attempts: z.number().int().nonnegative().default(0),
+    id: z.string().min(1).optional(),
+    jobId: z.string().min(1).optional(),
+    jobName: WorkerJobNameSchema,
+    queueName: z.string().min(1).optional(),
+    platformAccountId: z.string().min(1).optional(),
+    requestedByUserId: z.string().min(1).optional(),
+    traceId: z.string().min(1).optional(),
+    correlationId: z.string().min(1).nullable().optional(),
+    environment: z.string().min(1).default("worker"),
+    connectedFinancialAccountId: z.string().min(1).nullable().optional(),
+    context: WorkerJobContextSchema.optional(),
+    requestKey: z.string().min(1).nullable().optional(),
+    payload: z.record(z.unknown()).default({}),
+  })
+  .strict()
+  .refine(({ id, jobId }) => Boolean(id || jobId), {
+    message: "Worker job envelope requires id or jobId",
+    path: ["jobId"],
+  });
+export type WorkerJobEnvelope = z.infer<typeof WorkerJobEnvelopeSchema>;
+
+export const VerifiedTradeCallJobPayloadSchema = z
+  .object({
+    kind: z.literal("verified_trade_call"),
+    runId: z.string().min(1),
+    ticker: z.string().regex(/^[A-Z]{1,5}$/),
+    timeframe: z.literal("swing"),
+    strategyType: z.literal("long_only"),
+    minimumRr: z.number().positive(),
+    riskPerTradePct: z.number().nonnegative(),
+    maxSpreadPct: z.number().positive(),
+    minimumLiquidity: z.number().int().nonnegative(),
+    requireHumanApproval: z.boolean().default(true),
+    retryableVerifierFields: z.array(z.string().min(1)).default([]),
+  })
+  .strict();
+export type VerifiedTradeCallJobPayload = z.infer<
+  typeof VerifiedTradeCallJobPayloadSchema
+>;

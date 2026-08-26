@@ -21,6 +21,37 @@ SUPPORTED_JOB_NAMES = frozenset(get_args(JobName))
 WORKER_JOB_SCHEMA_VERSION = 1
 STREAM_QUEUE_PREFIX = "stakes:stream"
 
+WORKER_ENVELOPE_FIELDS = frozenset(
+    {
+        "schema_version",
+        "attempts",
+        "id",
+        "job_id",
+        "job_name",
+        "type",  # Legacy alias retained during rolling deployment.
+        "queue_name",
+        "platform_account_id",
+        "requested_by_user_id",
+        "trace_id",
+        "correlation_id",
+        "environment",
+        "connected_financial_account_id",
+        "context",
+        "request_key",
+        "payload",
+    }
+)
+WORKER_CONTEXT_FIELDS = frozenset(
+    {
+        "platform_account_id",
+        "requested_by_user_id",
+        "trace_id",
+        "correlation_id",
+        "environment",
+        "connected_financial_account_id",
+    }
+)
+
 
 class WorkerJobPayloadError(ValueError):
     """A job envelope cannot be safely dispatched."""
@@ -425,6 +456,20 @@ def parse_worker_job_payload(raw_payload: bytes | str) -> dict[str, Any]:
         raise WorkerJobPayloadError(
             "Worker job payload must be a JSON object"
         )
+    unknown_fields = sorted(set(data) - WORKER_ENVELOPE_FIELDS)
+    if unknown_fields:
+        raise WorkerJobPayloadError(
+            "Worker job payload contains unknown envelope fields: "
+            + ", ".join(unknown_fields)
+        )
+    context = data.get("context")
+    if isinstance(context, dict):
+        unknown_context_fields = sorted(set(context) - WORKER_CONTEXT_FIELDS)
+        if unknown_context_fields:
+            raise WorkerJobPayloadError(
+                "Worker job payload context contains unknown fields: "
+                + ", ".join(unknown_context_fields)
+            )
     return data
 
 

@@ -3,10 +3,13 @@ import test from "node:test";
 
 import {
   AuditEventSchema,
+  MeResponseSchema,
   ErrorEnvelopeSchema,
   PaperOrderPreviewSchema,
   PilotEnrollmentSchema,
   ReleaseGateReadinessResponseSchema,
+  VerifiedTradeCallJobPayloadSchema,
+  WorkerJobEnvelopeSchema,
 } from "./src/index.ts";
 
 test("error envelopes preserve stable categories and safe details", () => {
@@ -16,6 +19,52 @@ test("error envelopes preserve stable categories and safe details", () => {
     message: "Required runtime configuration is missing.",
     retryable: false,
     details: { missing: ["SUPABASE_URL"] },
+  });
+
+  assert.equal(result.success, true);
+});
+
+test("versioned worker envelopes reject unknown fields", () => {
+  const result = WorkerJobEnvelopeSchema.safeParse({
+    schemaVersion: 1,
+    jobName: "backtest",
+    jobId: "job-1",
+    context: {
+      platformAccountId: "account-1",
+      requestedByUserId: "user-1",
+      traceId: "trace-1",
+    },
+    payload: {},
+    unexpected: true,
+  });
+
+  assert.equal(result.success, false);
+});
+
+test("typed worker payloads reject invalid symbols and extra fields", () => {
+  const result = VerifiedTradeCallJobPayloadSchema.safeParse({
+    kind: "verified_trade_call",
+    runId: "run-1",
+    ticker: "BAD!",
+    timeframe: "swing",
+    strategyType: "long_only",
+    minimumRr: 2,
+    riskPerTradePct: 0.5,
+    maxSpreadPct: 0.5,
+    minimumLiquidity: 1_000_000,
+    extra: true,
+  });
+
+  assert.equal(result.success, false);
+});
+
+test("identity response contracts are strict and version-compatible", () => {
+  const result = MeResponseSchema.safeParse({
+    userId: "user-1",
+    email: "user@example.com",
+    profileType: "admin",
+    activePlatformAccountId: null,
+    accessiblePlatformAccountIds: ["account-1"],
   });
 
   assert.equal(result.success, true);

@@ -14,7 +14,13 @@ from pydantic import (
 )
 
 
-class HealthResponse(BaseModel):
+class ContractResponseModel(BaseModel):
+    """Strict API response boundary for the shared wire contract."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class HealthResponse(ContractResponseModel):
     service: str
     status: Literal["ok"]
     version: str
@@ -27,14 +33,14 @@ class ComponentHealthResponse(BaseModel):
     details: dict[str, str | list[str]]
 
 
-class ReadinessResponse(BaseModel):
+class ReadinessResponse(ContractResponseModel):
     service: str
     status: Literal["ok", "degraded", "fail"]
     version: str
     checks: list[ComponentHealthResponse]
 
 
-class MeResponse(BaseModel):
+class MeResponse(ContractResponseModel):
     user_id: str
     email: EmailStr
     profile_type: Literal["admin", "regular_user"]
@@ -48,7 +54,7 @@ class ActiveAccountRequest(BaseModel):
     platform_account_id: str = Field(min_length=1)
 
 
-class PlatformAccountResponse(BaseModel):
+class PlatformAccountResponse(ContractResponseModel):
     id: str
     name: str
     status: Literal["active", "suspended", "archived", "disabled"]
@@ -61,7 +67,7 @@ class PlatformAccountResponse(BaseModel):
     kill_switch: Literal["inactive", "armed"]
 
 
-class UserProfileResponse(BaseModel):
+class UserProfileResponse(ContractResponseModel):
     user_id: str
     email: EmailStr
     display_name: str
@@ -75,7 +81,7 @@ class UserProfileResponse(BaseModel):
     active_platform_account_id: str | None = None
 
 
-class ConnectedAccountResponse(BaseModel):
+class ConnectedAccountResponse(ContractResponseModel):
     id: str
     platform_account_id: str
     provider: Literal["Alpaca", "Manual CSV", "Charles Schwab", "Robinhood Crypto"]
@@ -1450,7 +1456,7 @@ class PerformanceAttributionResponse(BaseModel):
     limitations: list[str] = Field(default_factory=list)
 
 
-class PortfolioSnapshotResponse(BaseModel):
+class PortfolioSnapshotResponse(ContractResponseModel):
     id: str
     platform_account_id: str
     connected_financial_account_id: str
@@ -2611,13 +2617,13 @@ class AutomationCycleResponse(BaseModel):
     updated_at: str
 
 
-class AutomationCyclePageResponse(BaseModel):
+class AutomationCyclePageResponse(ContractResponseModel):
     items: list[AutomationCycleResponse]
     next_cursor: str | None = None
     has_more: bool = False
 
 
-class DeploymentResponse(BaseModel):
+class DeploymentResponse(ContractResponseModel):
     id: str
     platform_account_id: str
     strategy_version_id: str
@@ -2667,7 +2673,7 @@ class CreateDeploymentRequest(BaseModel):
     )
 
 
-class JobResponse(BaseModel):
+class JobResponse(ContractResponseModel):
     id: str
     platform_account_id: str
     name: str

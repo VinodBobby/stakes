@@ -83,6 +83,15 @@ import type {
   TradeCall,
   UpdatePredictionMarketWatchlistItemRequest,
 } from "@stakes/contracts";
+import {
+  ConnectedAccountResponseSchema,
+  JobSummarySchema,
+  MeResponseSchema,
+  PlatformAccountViewSchema,
+  PortfolioSnapshotSchema,
+  UserProfileResponseSchema,
+} from "@stakes/contracts";
+import { z, type ZodTypeAny } from "zod";
 
 const apiBaseUrl =
   process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") ??
@@ -506,8 +515,9 @@ async function apiFetch<T>(
     method?: "GET" | "POST" | "PATCH" | "DELETE";
     token?: string | null;
     body?: JsonValue;
+    responseSchema?: ZodTypeAny;
   } = {},
-) {
+): Promise<T> {
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method: options.method ?? "GET",
     headers: {
@@ -529,15 +539,44 @@ async function apiFetch<T>(
     return undefined as T;
   }
 
-  return toCamel<T>((await response.json()) as JsonValue);
+  const value = toCamel<T>((await response.json()) as JsonValue);
+  if (!options.responseSchema) {
+    return value;
+  }
+
+  const parsed = options.responseSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new ApiRequestError({
+      code: "API_CONTRACT_INVALID",
+      category: "contract",
+      message: "The API returned data that does not match its contract.",
+      retryable: false,
+      details: {
+        path,
+        issues: parsed.error.issues.map(({ code, message, path: issuePath }) => ({
+          code,
+          message,
+          path: issuePath,
+        })),
+      },
+    });
+  }
+  return parsed.data as T;
 }
 
 export const stakesApi = {
-  me: (token?: string | null) => apiFetch<Me>("/me", { token }),
+  me: (token?: string | null) =>
+    apiFetch<Me>("/me", { token, responseSchema: MeResponseSchema }),
   profile: (token?: string | null) =>
-    apiFetch<UserProfile>("/me/profile", { token }),
+    apiFetch<UserProfile>("/me/profile", {
+      token,
+      responseSchema: UserProfileResponseSchema,
+    }),
   accounts: (token?: string | null) =>
-    apiFetch<PlatformAccountView[]>("/me/accounts", { token }),
+    apiFetch<PlatformAccountView[]>("/me/accounts", {
+      token,
+      responseSchema: z.array(PlatformAccountViewSchema),
+    }),
   setActiveAccount: (accountId: string, token?: string | null) =>
     apiFetch<Me>("/me/active-account", {
       method: "POST",
@@ -551,7 +590,7 @@ export const stakesApi = {
   connectedAccounts: (accountId: string, token?: string | null) =>
     apiFetch<ConnectedAccountSummary[]>(
       `/accounts/${accountId}/connected-accounts`,
-      { token },
+      { token, responseSchema: z.array(ConnectedAccountResponseSchema) },
     ),
   brokerIntegrations: (token?: string | null) =>
     apiFetch<BrokerIntegrationSetup[]>("/broker-integrations", { token }),
@@ -1008,7 +1047,7 @@ export const stakesApi = {
       `/accounts/${accountId}/portfolio/current${connectedAccountQuery(
         connectedFinancialAccountId,
       )}`,
-      { token },
+      { token, responseSchema: PortfolioSnapshotSchema },
     ),
   priceHistory: (
     accountId: string,
@@ -1061,7 +1100,10 @@ export const stakesApi = {
       body,
     }),
   jobs: (accountId: string, token?: string | null) =>
-    apiFetch<JobSummary[]>(`/accounts/${accountId}/jobs`, { token }),
+    apiFetch<JobSummary[]>(`/accounts/${accountId}/jobs`, {
+      token,
+      responseSchema: z.array(JobSummarySchema),
+    }),
   alerts: (accountId: string, token?: string | null) =>
     apiFetch<AlertSummary[]>(`/accounts/${accountId}/alerts`, { token }),
   riskPolicy: (accountId: string, token?: string | null) =>
