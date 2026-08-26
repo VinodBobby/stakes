@@ -108,6 +108,7 @@ import {
   isResolvedActiveAccountContext,
   mayStartAuthSessionHydration,
   resolveActiveAccountId,
+  shouldEndAuthSessionRestore,
   shouldHydrateAuthSessionEvent,
   shouldApplyActiveAccountSwitchResponse,
   type AuthSessionHydrationCoordinator,
@@ -3757,13 +3758,14 @@ export default function Home() {
           void loadAuthenticatedUser(token).catch((error) => {
             if (
               isCurrent &&
-              authSessionTokenRef.current === token
+              shouldEndAuthSessionRestore(token, authSessionTokenRef.current)
             ) {
               setAuthError(
                 error instanceof Error
                   ? error.message
                   : "Unable to load your account after token refresh.",
               );
+              setIsRestoringSession(false);
             }
           });
         }

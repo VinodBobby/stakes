@@ -10,6 +10,7 @@ import {
   mayStartAuthSessionHydration,
   resolveActiveAccountId,
   shouldHydrateAuthSessionEvent,
+  shouldEndAuthSessionRestore,
   shouldApplyActiveAccountSwitchResponse,
 } from "./activeAccountContext.ts";
 
@@ -159,4 +160,9 @@ test("token refresh restarts hydration only when one is pending", async () => {
     false,
   );
   assert.equal(shouldHydrateAuthSessionEvent("SIGNED_IN", false), true);
+});
+
+test("only the current refreshed token may finish session restore", () => {
+  assert.equal(shouldEndAuthSessionRestore("session-b", "session-b"), true);
+  assert.equal(shouldEndAuthSessionRestore("session-a", "session-b"), false);
 });

@@ -48,7 +48,17 @@ export function shouldHydrateAuthSessionEvent(
   event: string,
   hasInFlightHydration: boolean,
 ): boolean {
-  return event === "SIGNED_IN" || (event === "TOKEN_REFRESHED" && hasInFlightHydration);
+  return (
+    event === "SIGNED_IN" ||
+    (event === "TOKEN_REFRESHED" && hasInFlightHydration)
+  );
+}
+
+export function shouldEndAuthSessionRestore(
+  expectedSessionToken: string,
+  currentSessionToken: string | null,
+): boolean {
+  return expectedSessionToken === currentSessionToken;
 }
 
 export type AuthSessionHydrationCoordinator<T> = {
