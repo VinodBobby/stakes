@@ -64,6 +64,7 @@ jobs:
             '^apps/api/' \
             '^infra/docker-compose\.yml$' \
             '^infra/docker-compose\.production\.yml$' \
+            '^infra/caddy/.*$' \
             '^infra/postgres/.*\.sh$' \
             '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres|backup-redis|restore-redis)\.sh$' \
             '^infra/scripts/.*\.sh$' \
@@ -75,6 +76,7 @@ jobs:
             '^apps/worker/' \
             '^infra/docker-compose\.yml$' \
             '^infra/docker-compose\.production\.yml$' \
+            '^infra/caddy/.*$' \
             '^infra/postgres/.*\.sh$' \
             '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres|backup-redis|restore-redis)\.sh$' \
             '^infra/scripts/.*\.sh$' \

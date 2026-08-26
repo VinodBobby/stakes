@@ -105,6 +105,7 @@ compose up -d --wait postgres
 run_with_env bash ./infra/scripts/restore-redis.sh "${redis_backup_file}"
 compose up -d --wait redis
 run_with_env bash ./infra/scripts/restore-postgres.sh "${backup_file}"
+compose exec -T postgres /usr/local/bin/provision-production.sh
 compose up -d --wait api worker caddy
 
 if [[ -n "${API_BASE_URL:-}" ]]; then

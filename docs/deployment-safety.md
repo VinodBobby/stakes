@@ -23,6 +23,11 @@ configured edge host with an HTTP 200 requirement. A failed check removes the
 promoted Caddy instance, leaves traffic drained, and prints the Compose service
 state for recovery.
 
+For a legacy Postgres volume, set `POSTGRES_MIGRATION_USER` to the existing
+elevated role before the first hardened deployment. The provisioning step
+validates that role and then creates or updates the separate application role.
+Later deployments remain idempotent.
+
 The migration preflight catches broken or branched migration history. Schema
 changes must still follow the expand-and-contract process in
 [Database Operations](database-operations.md): add compatible objects first,

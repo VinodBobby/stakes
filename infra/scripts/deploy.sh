@@ -38,6 +38,36 @@ fi
 
 source "$(dirname "${BASH_SOURCE[0]}")/verify-images.sh"
 
+database_url_user() {
+  local url="$1"
+  local authority="${url#*://}"
+  if [[ "${authority}" == "${url}" || "${authority}" != *@* ]]; then
+    echo "Database URL must include a user and host" >&2
+    return 1
+  fi
+  authority="${authority%@*}"
+  printf '%s' "${authority%%:*}"
+}
+
+validate_database_url_roles() {
+  : "${POSTGRES_APP_USER:?POSTGRES_APP_USER is required in production}"
+  : "${POSTGRES_MIGRATION_USER:?POSTGRES_MIGRATION_USER is required in production}"
+  : "${DOCKER_DATABASE_URL:?DOCKER_DATABASE_URL is required in production}"
+  : "${DOCKER_DATABASE_MIGRATION_URL:?DOCKER_DATABASE_MIGRATION_URL is required for production migrations}"
+  local runtime_user
+  local migration_user
+  runtime_user="$(database_url_user "${DOCKER_DATABASE_URL}")"
+  migration_user="$(database_url_user "${DOCKER_DATABASE_MIGRATION_URL}")"
+  if [[ "${runtime_user}" != "${POSTGRES_APP_USER}" ]]; then
+    echo "DOCKER_DATABASE_URL must use POSTGRES_APP_USER" >&2
+    return 1
+  fi
+  if [[ "${migration_user}" != "${POSTGRES_MIGRATION_USER}" ]]; then
+    echo "DOCKER_DATABASE_MIGRATION_URL must use POSTGRES_MIGRATION_USER" >&2
+    return 1
+  fi
+}
+
 compose_files=(
   -f
   infra/docker-compose.yml
@@ -77,12 +107,18 @@ cleanup_builder() {
   if [[ "${builder_ready}" != "true" ]]; then
     return 0
   fi
+  local cleanup_status=0
+  local remove_status=0
   docker buildx prune --builder "${DOCKER_BUILDER}" \
-    --filter "until=${DOCKER_BUILDER_PRUNE_UNTIL:-168h}" -af
+    --filter "until=${DOCKER_BUILDER_PRUNE_UNTIL:-168h}" -af || cleanup_status=$?
   if [[ "${builder_created}" == "true" ]]; then
-    docker buildx rm "${DOCKER_BUILDER}"
+    docker buildx rm "${DOCKER_BUILDER}" || remove_status=$?
   fi
   builder_ready=false
+  if [[ "${cleanup_status}" -eq 0 ]]; then
+    cleanup_status="${remove_status}"
+  fi
+  return "${cleanup_status}"
 }
 
 deployment_failure() {
@@ -91,7 +127,12 @@ deployment_failure() {
   if [[ "${traffic_promoted}" == "true" ]]; then
     compose stop --timeout "${DRAIN_TIMEOUT_SECONDS}" caddy || true
   fi
-  cleanup_builder || echo "Builder cleanup failed for ${DOCKER_BUILDER}" >&2
+  if cleanup_builder; then
+    :
+  else
+    local cleanup_status=$?
+    echo "Builder cleanup failed for ${DOCKER_BUILDER} (status ${cleanup_status})" >&2
+  fi
   echo "Deployment failed; leaving application traffic drained for recovery." >&2
   compose ps >&2 || true
   return "${status}"
@@ -124,6 +165,7 @@ if ! command -v doppler >/dev/null 2>&1; then
   echo "doppler CLI not found; falling back to current process environment" >&2
 fi
 
+validate_database_url_roles
 prepare_builder
 verify_images
 # Both services restart after the migration, so pull the complete verified image
@@ -163,14 +205,20 @@ compose exec -T api python -c \
   "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=5).read()"
 compose exec -T worker python -m app.main --healthcheck
 compose exec -T redis redis-cli ping
-compose up -d --wait caddy
 traffic_promoted=true
+compose up -d --wait caddy
 if [[ "${deploy_api}" == "true" ]]; then
   API_BASE_URL="${API_BASE_URL:-http://localhost}" \
     API_HOST_HEADER="${API_HOST_HEADER:-api.stakes.internal-domain.com}" \
     bash ./infra/scripts/smoke-check.sh
 fi
-cleanup_builder
+if cleanup_builder; then
+  :
+else
+  cleanup_status=$?
+  echo "Builder cleanup failed for ${DOCKER_BUILDER} (status ${cleanup_status})" >&2
+  exit "${cleanup_status}"
+fi
 docker image prune -af \
   --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes" \
   || true

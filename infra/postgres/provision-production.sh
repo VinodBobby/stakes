@@ -11,11 +11,24 @@ if [[ "${POSTGRES_USER}" == "${POSTGRES_APP_USER}" ]]; then
   exit 1
 fi
 
-psql -v ON_ERROR_STOP=1 \
+if ! psql -v ON_ERROR_STOP=1 \
   --username "${POSTGRES_USER}" \
   --dbname "${POSTGRES_DB}" <<'SQL'
 \getenv app_user POSTGRES_APP_USER
 \getenv app_password POSTGRES_APP_PASSWORD
+
+DO $admin$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_roles
+    WHERE rolname = current_user
+      AND (rolsuper OR rolcreaterole)
+  ) THEN
+    RAISE EXCEPTION 'POSTGRES_MIGRATION_USER must be an existing elevated role';
+  END IF;
+END
+$admin$;
 
 DO $do$
 BEGIN
@@ -60,3 +73,7 @@ BEGIN
 END
 $verify$;
 SQL
+then
+  echo "POSTGRES_MIGRATION_USER must match an existing elevated role on legacy volumes" >&2
+  exit 1
+fi
