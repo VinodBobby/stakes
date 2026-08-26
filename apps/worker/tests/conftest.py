@@ -6,3 +6,7 @@ sys.path.insert(
     0,
     str(Path(__file__).resolve().parents[2] / "packages" / "execution-policy"),
 )
+sys.path.insert(
+    0,
+    str(Path(__file__).resolve().parents[2] / "packages" / "runtime-config"),
+)

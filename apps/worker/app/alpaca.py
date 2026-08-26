@@ -9,6 +9,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
+from stakes_runtime.config import (
+    BrokerRuntimeSettings,
+    EnvReader,
+    read_broker_settings,
+)
+
 AlpacaMode = Literal["paper", "real"]
 
 ALPACA_PAPER_API_URL_DEFAULT = "https://paper-api.alpaca.markets"
@@ -23,6 +29,7 @@ class AlpacaCredentials:
     api_key: str
     api_secret: str
     api_url: str
+    request_timeout_seconds: float = 10.0
 
     def is_configured(self) -> bool:
         return bool(self.api_key and self.api_secret)
@@ -85,24 +92,28 @@ class AlpacaBarRecord:
         return self.close if self.low is None else self.low
 
 
-def load_alpaca_settings() -> AlpacaSettings:
+def load_alpaca_settings(
+    broker_settings: BrokerRuntimeSettings | None = None,
+) -> AlpacaSettings:
+    broker = broker_settings or read_broker_settings(EnvReader())
     return AlpacaSettings(
         paper=AlpacaCredentials(
-            api_key=os.getenv("ALPACA_PAPER_API_KEY", ""),
-            api_secret=os.getenv("ALPACA_PAPER_API_SECRET", ""),
-            api_url=os.getenv("ALPACA_PAPER_API_URL", ALPACA_PAPER_API_URL_DEFAULT),
+            api_key=broker.alpaca_paper_api_key,
+            api_secret=broker.alpaca_paper_api_secret,
+            api_url=broker.alpaca_paper_api_url,
+            request_timeout_seconds=broker.alpaca_request_timeout_seconds,
         ),
         real=AlpacaCredentials(
-            api_key=os.getenv("ALPACA_REAL_API_KEY", ""),
-            api_secret=os.getenv("ALPACA_REAL_API_SECRET", ""),
-            api_url=os.getenv("ALPACA_REAL_API_URL", ALPACA_REAL_API_URL_DEFAULT),
+            api_key=broker.alpaca_real_api_key,
+            api_secret=broker.alpaca_real_api_secret,
+            api_url=broker.alpaca_real_api_url,
+            request_timeout_seconds=broker.alpaca_request_timeout_seconds,
         ),
         market_data=AlpacaCredentials(
-            api_key=os.getenv("ALPACA_MARKET_DATA_API_KEY", ""),
-            api_secret=os.getenv("ALPACA_MARKET_DATA_API_SECRET", ""),
-            api_url=os.getenv(
-                "ALPACA_MARKET_DATA_API_URL", ALPACA_MARKET_DATA_API_URL_DEFAULT
-            ),
+            api_key=broker.alpaca_market_data_api_key,
+            api_secret=broker.alpaca_market_data_api_secret,
+            api_url=broker.alpaca_market_data_api_url,
+            request_timeout_seconds=broker.alpaca_request_timeout_seconds,
         ),
     )
 
@@ -130,7 +141,7 @@ def _market_data_json(
         method="GET",
     )
     try:
-        timeout = float(os.getenv("ALPACA_REQUEST_TIMEOUT_SECONDS", "10"))
+        timeout = credentials.request_timeout_seconds
         with urlopen(request, timeout=timeout) as response:
             payload = json.load(response)
     except json.JSONDecodeError as error:

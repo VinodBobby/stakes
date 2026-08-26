@@ -14,6 +14,7 @@ COPY apps/api/alembic.ini ./alembic.ini
 COPY apps/api/migrations ./migrations
 COPY apps/api/app ./app
 COPY packages/execution-policy/stakes_execution_policy ./stakes_execution_policy
+COPY packages/runtime-config/stakes_runtime ./stakes_runtime
 
 EXPOSE 8000
 

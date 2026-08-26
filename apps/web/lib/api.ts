@@ -408,9 +408,51 @@ function connectedAccountQuery(connectedFinancialAccountId?: string | null) {
     : "";
 }
 
-function formatApiError(detail: string, fallback: string) {
+type ApiErrorPayload = {
+  code: string;
+  category: string;
+  message: string;
+  retryable: boolean;
+  details?: unknown;
+};
+
+export class ApiRequestError extends Error {
+  readonly code: string;
+  readonly category: string;
+  readonly retryable: boolean;
+  readonly details: unknown;
+
+  constructor(payload: ApiErrorPayload) {
+    super(payload.message);
+    this.name = "ApiRequestError";
+    this.code = payload.code;
+    this.category = payload.category;
+    this.retryable = payload.retryable;
+    this.details = payload.details;
+  }
+}
+
+function parseApiError(detail: string, fallback: string): ApiErrorPayload {
+  let message = detail || fallback;
+  let code = "HTTP_ERROR";
+  let category = "validation";
+  let retryable = false;
+  let details: unknown;
   try {
-    const parsed = JSON.parse(detail) as { detail?: unknown };
+    const parsed = JSON.parse(detail) as {
+      detail?: unknown;
+      error?: Record<string, unknown>;
+    };
+    const envelope = parsed.error;
+    if (envelope && typeof envelope.message === "string") {
+      code = typeof envelope.code === "string" ? envelope.code : code;
+      category =
+        typeof envelope.category === "string" ? envelope.category : category;
+      message = envelope.message;
+      retryable = envelope.retryable === true;
+      details = envelope.details;
+      return { code, category, message, retryable, details };
+    }
     const apiDetail = parsed.detail;
     if (Array.isArray(apiDetail)) {
       const firstError = apiDetail.find(
@@ -420,7 +462,7 @@ function formatApiError(detail: string, fallback: string) {
         const location = Array.isArray(firstError.loc)
           ? firstError.loc.filter((part) => part !== "body").join(".")
           : "";
-        return location ? `${location}: ${firstError.msg}` : firstError.msg;
+        message = location ? `${location}: ${firstError.msg}` : firstError.msg;
       }
     }
     if (apiDetail && typeof apiDetail === "object" && !Array.isArray(apiDetail)) {
@@ -430,27 +472,32 @@ function formatApiError(detail: string, fallback: string) {
         symbol?: unknown;
       };
       if (typeof fields.message === "string") {
-        return fields.message;
+        message = fields.message;
       }
       if (
         fields.code === "ASSET_NOT_FOUND" ||
         fields.code === "ALPACA_ASSET_NOT_FOUND"
       ) {
-        return typeof fields.symbol === "string"
+        message = typeof fields.symbol === "string"
           ? `${fields.symbol} was not found as a tradable Alpaca paper equity or ETF.`
           : "The selected symbol was not found as a tradable Alpaca paper equity or ETF.";
+      } else if (typeof fields.code === "string") {
+        message = fields.code;
       }
-      if (typeof fields.code === "string") {
-        return fields.code;
-      }
+      code = typeof fields.code === "string" ? fields.code : code;
+      category = typeof (fields as { category?: unknown }).category === "string"
+        ? (fields as { category: string }).category
+        : category;
+      retryable = (fields as { retryable?: unknown }).retryable === true;
+      details = fields;
     }
     if (typeof apiDetail === "string") {
-      return apiDetail;
+      message = apiDetail;
     }
   } catch {
     // Fall back to the raw response text below.
   }
-  return detail || fallback;
+  return { code, category, message, retryable, details };
 }
 
 async function apiFetch<T>(
@@ -473,8 +520,8 @@ async function apiFetch<T>(
 
   if (!response.ok) {
     const detail = await response.text();
-    throw new Error(
-      formatApiError(detail, `API request failed: ${response.status}`),
+    throw new ApiRequestError(
+      parseApiError(detail, `API request failed: ${response.status}`),
     );
   }
 

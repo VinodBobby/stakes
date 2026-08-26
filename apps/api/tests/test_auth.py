@@ -38,6 +38,7 @@ class AuthTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.json()["detail"], "AUTHORIZATION_REQUIRED")
+        self.assertEqual(response.json()["error"]["category"], "auth")
 
     def test_protected_route_rejects_invalid_bearer_token(self) -> None:
         client = TestClient(app)
@@ -49,6 +50,7 @@ class AuthTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.json()["detail"], "INVALID_AUTH_TOKEN")
+        self.assertEqual(response.json()["error"]["category"], "auth")
 
     def test_protected_route_accepts_valid_bearer_token(self) -> None:
         client = TestClient(app)

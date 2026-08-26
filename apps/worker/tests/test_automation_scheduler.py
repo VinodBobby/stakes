@@ -167,6 +167,9 @@ class AutomationSchedulerTests(unittest.TestCase):
         )
         self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
         self.assertEqual(len(queue.items), 1)
+        result = next(iter(repository.cycles.values()))["result"]
+        self.assertEqual(result["error"], "redis unavailable")
+        self.assertNotIn("LEAKED", repr(result))
 
     def test_unpublished_outbox_replays_without_a_due_deployment(self) -> None:
         repository = MemoryAutomationDeploymentRepository([_deployment()])

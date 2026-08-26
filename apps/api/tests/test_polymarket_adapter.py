@@ -9,13 +9,12 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlparse
 
 from app.polymarket_adapter import (
-    POLYMARKET_GAMMA_API_URL_DEFAULT,
-    POLYMARKET_REQUEST_TIMEOUT_SECONDS_DEFAULT,
     PolymarketAdapterError,
     PolymarketAdapterSettings,
     PolymarketGammaAdapter,
     load_polymarket_adapter_settings,
 )
+from stakes_runtime.errors import StakesError
 
 
 class _MockPolymarketResponse:
@@ -47,18 +46,18 @@ class PolymarketAdapterSettingsTests(unittest.TestCase):
         self.assertEqual(settings.gamma_api_url, "https://gamma.example.test")
         self.assertEqual(settings.request_timeout_seconds, 4.5)
 
-    def test_uses_defaults_when_env_is_missing_or_invalid(self) -> None:
+    def test_rejects_invalid_timeout_instead_of_falling_back(self) -> None:
         with patch.dict(
             os.environ,
             {"POLYMARKET_REQUEST_TIMEOUT_SECONDS": "invalid"},
             clear=True,
         ):
-            settings = load_polymarket_adapter_settings()
+            with self.assertRaises(StakesError) as context:
+                load_polymarket_adapter_settings()
 
-        self.assertEqual(settings.gamma_api_url, POLYMARKET_GAMMA_API_URL_DEFAULT)
         self.assertEqual(
-            settings.request_timeout_seconds,
-            POLYMARKET_REQUEST_TIMEOUT_SECONDS_DEFAULT,
+            context.exception.details["field"],
+            "POLYMARKET_REQUEST_TIMEOUT_SECONDS",
         )
 
 

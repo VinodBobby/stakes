@@ -1,0 +1,483 @@
+"""Typed environment parsing and fail-closed startup validation."""
+
+from __future__ import annotations
+
+import math
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from urllib.parse import urlparse
+
+from .errors import ErrorCategory, ErrorDescriptor, StakesError
+
+
+class Environment(StrEnum):
+    LOCAL = "local"
+    TEST = "test"
+    SHARED = "shared"
+    STAGING = "staging"
+    PRODUCTION = "production"
+
+
+class AuthMode(StrEnum):
+    LOCAL = "local"
+    SUPABASE = "supabase"
+
+
+class StoreBackend(StrEnum):
+    POSTGRES = "postgres"
+    MEMORY = "memory"
+
+
+class TradeCallCreateMode(StrEnum):
+    SYNC = "sync"
+    QUEUED = "queued"
+
+
+ALPACA_PAPER_API_URL_DEFAULT = "https://paper-api.alpaca.markets"
+ALPACA_REAL_API_URL_DEFAULT = "https://api.alpaca.markets"
+ALPACA_MARKET_DATA_API_URL_DEFAULT = "https://data.alpaca.markets"
+POLYMARKET_GAMMA_API_URL_DEFAULT = "https://gamma-api.polymarket.com"
+
+
+@dataclass(frozen=True)
+class BrokerRuntimeSettings:
+    alpaca_paper_api_key: str
+    alpaca_paper_api_secret: str
+    alpaca_paper_api_url: str
+    alpaca_real_api_key: str
+    alpaca_real_api_secret: str
+    alpaca_real_api_url: str
+    alpaca_market_data_api_key: str
+    alpaca_market_data_api_secret: str
+    alpaca_market_data_api_url: str
+    alpaca_request_timeout_seconds: float
+    schwab_api_timeout_seconds: float
+    polymarket_gamma_api_url: str
+    polymarket_request_timeout_seconds: float
+
+
+@dataclass(frozen=True)
+class ExecutionRuntimeSettings:
+    trade_call_create_mode: TradeCallCreateMode
+    trade_call_queue_name: str
+    queue_stream_maxlen: int
+    queue_consumer_group: str
+    worker_poll_timeout_seconds: float
+    worker_idle_sleep_seconds: float
+    worker_lock_ttl_seconds: int
+    worker_visibility_timeout_seconds: float
+    worker_stream_maxlen: int
+    worker_max_attempts: int
+    worker_automation_scheduler_interval_seconds: float
+
+
+STORE_ENV_NAMES = (
+    "STAKES_PAPER_ORDER_STORE",
+    "STAKES_OPERATIONS_STORE",
+    "STAKES_AUDIT_EVENT_STORE",
+    "STAKES_PILOT_ENROLLMENT_STORE",
+    "STAKES_STRATEGY_POLICY_STORE",
+    "STAKES_EVALUATION_SCORECARD_STORE",
+    "STAKES_BACKTEST_STORE",
+    "STAKES_TRADE_CALL_STORE",
+    "STAKES_PORTFOLIO_STORE",
+)
+
+
+def read_storage_settings(
+    env: EnvReader, *, demo_mode: bool
+) -> dict[str, StoreBackend]:
+    default = StoreBackend.MEMORY if demo_mode else StoreBackend.POSTGRES
+    return {
+        name: env.enum(name, default, StoreBackend)
+        for name in STORE_ENV_NAMES
+    }
+
+
+def read_broker_settings(env: EnvReader) -> BrokerRuntimeSettings:
+    return BrokerRuntimeSettings(
+        alpaca_paper_api_key=env.text("ALPACA_PAPER_API_KEY"),
+        alpaca_paper_api_secret=env.text("ALPACA_PAPER_API_SECRET"),
+        alpaca_paper_api_url=env.url(
+            "ALPACA_PAPER_API_URL",
+            ALPACA_PAPER_API_URL_DEFAULT,
+            schemes=("https",),
+        ),
+        alpaca_real_api_key=env.text("ALPACA_REAL_API_KEY"),
+        alpaca_real_api_secret=env.text("ALPACA_REAL_API_SECRET"),
+        alpaca_real_api_url=env.url(
+            "ALPACA_REAL_API_URL",
+            ALPACA_REAL_API_URL_DEFAULT,
+            schemes=("https",),
+        ),
+        alpaca_market_data_api_key=env.text("ALPACA_MARKET_DATA_API_KEY"),
+        alpaca_market_data_api_secret=env.text("ALPACA_MARKET_DATA_API_SECRET"),
+        alpaca_market_data_api_url=env.url(
+            "ALPACA_MARKET_DATA_API_URL",
+            ALPACA_MARKET_DATA_API_URL_DEFAULT,
+            schemes=("https",),
+        ),
+        alpaca_request_timeout_seconds=env.positive_number(
+            "ALPACA_REQUEST_TIMEOUT_SECONDS", 10
+        ),
+        schwab_api_timeout_seconds=env.positive_number(
+            "SCHWAB_API_TIMEOUT_SECONDS", 10
+        ),
+        polymarket_gamma_api_url=env.url(
+            "POLYMARKET_GAMMA_API_URL",
+            POLYMARKET_GAMMA_API_URL_DEFAULT,
+            schemes=("https",),
+        ),
+        polymarket_request_timeout_seconds=env.positive_number(
+            "POLYMARKET_REQUEST_TIMEOUT_SECONDS", 10
+        ),
+    )
+
+
+def is_safe_demo_mode(
+    *,
+    environment: str | Environment,
+    auth_mode: str | AuthMode,
+    demo_mode: bool,
+) -> bool:
+    return bool(
+        demo_mode
+        and str(environment).lower() in {Environment.LOCAL, Environment.TEST}
+        and str(auth_mode).lower() == AuthMode.LOCAL
+    )
+
+
+class EnvReader:
+    """Read and validate typed environment values without leaking raw values."""
+
+    def __init__(self, values: Mapping[str, str] | None = None) -> None:
+        self.values = values if values is not None else os.environ
+
+    def text(self, name: str, default: str = "") -> str:
+        return self.values.get(name, default).strip()
+
+    def enum[T: StrEnum](
+        self,
+        name: str,
+        default: T | str,
+        enum_type: type[T],
+    ) -> T:
+        default_value = default.value if isinstance(default, StrEnum) else default
+        value = self.text(name, default_value).lower()
+        try:
+            return enum_type(value)
+        except ValueError as error:
+            raise StakesError(
+                ErrorDescriptor(
+                    code="CONFIGURATION_VALUE_INVALID",
+                    category=ErrorCategory.CONFIGURATION,
+                    message=f"{name} has an unsupported value.",
+                    http_status=503,
+                ),
+                details={"field": name},
+            ) from error
+
+    def integer(self, name: str, default: int) -> int:
+        value = self.text(name, str(default))
+        try:
+            return int(value)
+        except ValueError as error:
+            raise StakesError(
+                ErrorDescriptor(
+                    code="CONFIGURATION_VALUE_INVALID",
+                    category=ErrorCategory.CONFIGURATION,
+                    message=f"{name} must be an integer.",
+                    http_status=503,
+                ),
+                details={"field": name},
+            ) from error
+
+    def number(self, name: str, default: float) -> float:
+        value = self.text(name, str(default))
+        try:
+            return float(value)
+        except (OverflowError, ValueError) as error:
+            raise StakesError(
+                ErrorDescriptor(
+                    code="CONFIGURATION_VALUE_INVALID",
+                    category=ErrorCategory.CONFIGURATION,
+                    message=f"{name} must be a number.",
+                    http_status=503,
+                ),
+                details={"field": name},
+            ) from error
+        if not math.isfinite(value):
+            raise StakesError(
+                ErrorDescriptor(
+                    code="CONFIGURATION_VALUE_INVALID",
+                    category=ErrorCategory.CONFIGURATION,
+                    message=f"{name} must be a finite number.",
+                    http_status=503,
+                ),
+                details={"field": name},
+            )
+        return value
+
+    def positive_number(self, name: str, default: float) -> float:
+        value = self.number(name, default)
+        if value <= 0:
+            raise StakesError(
+                ErrorDescriptor(
+                    code="CONFIGURATION_VALUE_INVALID",
+                    category=ErrorCategory.CONFIGURATION,
+                    message=f"{name} must be positive.",
+                    http_status=503,
+                ),
+                details={"field": name},
+            )
+        return value
+
+    def positive_integer(self, name: str, default: int) -> int:
+        value = self.integer(name, default)
+        if value <= 0:
+            raise StakesError(
+                ErrorDescriptor(
+                    code="CONFIGURATION_VALUE_INVALID",
+                    category=ErrorCategory.CONFIGURATION,
+                    message=f"{name} must be positive.",
+                    http_status=503,
+                ),
+                details={"field": name},
+            )
+        return value
+
+    def nonnegative_number(self, name: str, default: float) -> float:
+        value = self.number(name, default)
+        if value < 0:
+            raise StakesError(
+                ErrorDescriptor(
+                    code="CONFIGURATION_VALUE_INVALID",
+                    category=ErrorCategory.CONFIGURATION,
+                    message=f"{name} must not be negative.",
+                    http_status=503,
+                ),
+                details={"field": name},
+            )
+        return value
+
+    def url(self, name: str, default: str, *, schemes: tuple[str, ...]) -> str:
+        value = self.text(name, default).rstrip("/")
+        parsed = urlparse(value)
+        if parsed.scheme not in schemes or not parsed.hostname:
+            raise StakesError(
+                ErrorDescriptor(
+                    code="CONFIGURATION_URL_INVALID",
+                    category=ErrorCategory.CONFIGURATION,
+                    message=f"{name} must be a valid configured URL.",
+                    http_status=503,
+                ),
+                details={"field": name},
+            )
+        return value
+
+
+def read_execution_settings(env: EnvReader) -> ExecutionRuntimeSettings:
+    settings = ExecutionRuntimeSettings(
+        trade_call_create_mode=env.enum(
+            "STAKES_TRADE_CALL_CREATE_MODE",
+            TradeCallCreateMode.SYNC,
+            TradeCallCreateMode,
+        ),
+        trade_call_queue_name=env.text(
+            "STAKES_TRADE_CALL_QUEUE_NAME",
+            "stakes:stream:strategy_validation",
+        ),
+        queue_stream_maxlen=env.positive_integer(
+            "STAKES_QUEUE_STREAM_MAXLEN", 10000
+        ),
+        queue_consumer_group=env.text("WORKER_CONSUMER_GROUP", "stakes-workers"),
+        worker_poll_timeout_seconds=env.positive_number(
+            "WORKER_POLL_TIMEOUT_SECONDS", 5
+        ),
+        worker_idle_sleep_seconds=env.nonnegative_number(
+            "WORKER_IDLE_SLEEP_SECONDS", 1
+        ),
+        worker_lock_ttl_seconds=env.positive_integer("WORKER_LOCK_TTL_SECONDS", 240),
+        worker_visibility_timeout_seconds=env.positive_number(
+            "WORKER_VISIBILITY_TIMEOUT_SECONDS", 300
+        ),
+        worker_stream_maxlen=env.positive_integer("WORKER_STREAM_MAXLEN", 10000),
+        worker_max_attempts=env.positive_integer("WORKER_MAX_ATTEMPTS", 3),
+        worker_automation_scheduler_interval_seconds=env.positive_number(
+            "WORKER_AUTOMATION_SCHEDULER_INTERVAL_SECONDS", 30
+        ),
+    )
+    if settings.worker_lock_ttl_seconds > settings.worker_visibility_timeout_seconds:
+        raise StakesError(
+            ErrorDescriptor(
+                code="CONFIGURATION_VALUE_INVALID",
+                category=ErrorCategory.CONFIGURATION,
+                message=(
+                    "WORKER_LOCK_TTL_SECONDS must not exceed "
+                    "WORKER_VISIBILITY_TIMEOUT_SECONDS."
+                ),
+                http_status=503,
+            ),
+            details={"field": "WORKER_LOCK_TTL_SECONDS"},
+        )
+    if not settings.trade_call_queue_name:
+        raise StakesError(
+            ErrorDescriptor(
+                code="CONFIGURATION_REQUIRED_MISSING",
+                category=ErrorCategory.CONFIGURATION,
+                message="A trade-call queue name is required.",
+                http_status=503,
+            ),
+            details={"missing": ["STAKES_TRADE_CALL_QUEUE_NAME"]},
+        )
+    if not settings.queue_consumer_group:
+        raise StakesError(
+            ErrorDescriptor(
+                code="CONFIGURATION_REQUIRED_MISSING",
+                category=ErrorCategory.CONFIGURATION,
+                message="A worker consumer group is required.",
+                http_status=503,
+            ),
+            details={"missing": ["WORKER_CONSUMER_GROUP"]},
+        )
+    return settings
+
+
+@dataclass(frozen=True)
+class StartupConfiguration:
+    service: str
+    environment: Environment
+    auth_mode: AuthMode
+    demo_mode: bool
+    database_url: str
+    redis_url: str
+    supabase_url: str
+    supabase_key: str
+    required_secret_name: str
+
+
+def validate_runtime_startup(
+    *,
+    service: str,
+    environment: str | Environment,
+    auth_mode: str | AuthMode,
+    demo_mode: bool,
+    database_url: str,
+    redis_url: str,
+    supabase_url: str,
+    supabase_key: str,
+    required_secret_name: str,
+    supabase_keys: Mapping[str, str] | None = None,
+    stores: Mapping[str, str | StoreBackend] | None = None,
+    local_auth_token: str = "",
+    broker_settings: BrokerRuntimeSettings | None = None,
+    execution_settings: ExecutionRuntimeSettings | None = None,
+) -> StartupConfiguration:
+    """Validate the runtime boundary before serving requests or consuming jobs."""
+
+    try:
+        parsed_environment = Environment(str(environment).lower())
+        parsed_auth_mode = AuthMode(str(auth_mode).lower())
+    except ValueError as error:
+        raise StakesError(
+            ErrorDescriptor(
+                code="CONFIGURATION_VALUE_INVALID",
+                category=ErrorCategory.CONFIGURATION,
+                message="Runtime environment or authentication mode is unsupported.",
+                http_status=503,
+            ),
+            details={"field": "STAKES_ENVIRONMENT or STAKES_AUTH_MODE"},
+        ) from error
+
+    if demo_mode and not (
+        parsed_environment in {Environment.LOCAL, Environment.TEST}
+        and parsed_auth_mode == AuthMode.LOCAL
+    ):
+        raise StakesError(
+            ErrorDescriptor(
+                code="DEMO_MODE_UNSAFE",
+                category=ErrorCategory.CONFIGURATION,
+                message=(
+                    "Demo mode is allowed only with local authentication in "
+                    "local or test environments."
+                ),
+                http_status=503,
+            ),
+            details={"field": "STAKES_DEMO_MODE"},
+        )
+
+    missing: list[str] = []
+    if (
+        broker_settings is not None
+        and broker_settings.alpaca_request_timeout_seconds <= 0
+    ):
+        missing.append("ALPACA_REQUEST_TIMEOUT_SECONDS")
+    if execution_settings is not None:
+        if execution_settings.queue_stream_maxlen <= 0:
+            missing.append("STAKES_QUEUE_STREAM_MAXLEN")
+        if execution_settings.worker_stream_maxlen <= 0:
+            missing.append("WORKER_STREAM_MAXLEN")
+    if parsed_auth_mode == AuthMode.LOCAL and service == "api" and not local_auth_token:
+        missing.append("STAKES_LOCAL_AUTH_TOKEN")
+    if stores:
+        for name, value in stores.items():
+            try:
+                backend = StoreBackend(str(value).lower())
+            except ValueError as error:
+                raise StakesError(
+                    ErrorDescriptor(
+                        code="CONFIGURATION_VALUE_INVALID",
+                        category=ErrorCategory.CONFIGURATION,
+                        message="A configured storage backend is unsupported.",
+                        http_status=503,
+                    ),
+                    details={"field": name},
+                ) from error
+            if backend == StoreBackend.MEMORY and not (
+                demo_mode
+                and parsed_environment in {Environment.LOCAL, Environment.TEST}
+                and parsed_auth_mode == AuthMode.LOCAL
+            ):
+                raise StakesError(
+                    ErrorDescriptor(
+                        code="MEMORY_STORE_UNSAFE",
+                        category=ErrorCategory.SAFETY,
+                        message="Memory storage is allowed only in local demo mode.",
+                        http_status=503,
+                    ),
+                    details={"field": name},
+                )
+    if parsed_environment not in {Environment.LOCAL, Environment.TEST}:
+        if parsed_auth_mode != AuthMode.SUPABASE:
+            missing.append("STAKES_AUTH_MODE=supabase")
+        if not supabase_url:
+            missing.append("SUPABASE_URL")
+        if supabase_keys is None:
+            if not supabase_key:
+                missing.append(required_secret_name)
+        else:
+            missing.extend(name for name, value in supabase_keys.items() if not value)
+    if missing:
+        raise StakesError(
+            ErrorDescriptor(
+                code="CONFIGURATION_REQUIRED_MISSING",
+                category=ErrorCategory.CONFIGURATION,
+                message="Required runtime configuration is missing.",
+                http_status=503,
+            ),
+            details={"missing": missing, "service": service},
+        )
+
+    return StartupConfiguration(
+        service=service,
+        environment=parsed_environment,
+        auth_mode=parsed_auth_mode,
+        demo_mode=demo_mode,
+        database_url=database_url,
+        redis_url=redis_url,
+        supabase_url=supabase_url,
+        supabase_key=supabase_key,
+        required_secret_name=required_secret_name,
+    )

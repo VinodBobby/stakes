@@ -23,6 +23,7 @@ RUN python -m pip install --no-cache-dir -r requirements.txt \
 
 COPY apps/worker/app ./app
 COPY packages/execution-policy/stakes_execution_policy ./stakes_execution_policy
+COPY packages/runtime-config/stakes_runtime ./stakes_runtime
 
 ENTRYPOINT []
 CMD ["python", "-m", "app.main"]

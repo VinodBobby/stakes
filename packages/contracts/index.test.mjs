@@ -3,10 +3,23 @@ import test from "node:test";
 
 import {
   AuditEventSchema,
+  ErrorEnvelopeSchema,
   PaperOrderPreviewSchema,
   PilotEnrollmentSchema,
   ReleaseGateReadinessResponseSchema,
 } from "./src/index.ts";
+
+test("error envelopes preserve stable categories and safe details", () => {
+  const result = ErrorEnvelopeSchema.safeParse({
+    code: "CONFIGURATION_REQUIRED_MISSING",
+    category: "configuration",
+    message: "Required runtime configuration is missing.",
+    retryable: false,
+    details: { missing: ["SUPABASE_URL"] },
+  });
+
+  assert.equal(result.success, true);
+});
 
 const releaseGateEvidence = {
   platformAccountId: "platform-account-id",
