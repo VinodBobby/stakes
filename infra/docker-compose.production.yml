@@ -1,0 +1,90 @@
+# Production-only Compose hardening. Keep local development on the base file.
+services:
+  postgres:
+    ports: !override []
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required in production}
+      POSTGRES_USER: ${POSTGRES_MIGRATION_USER:?POSTGRES_MIGRATION_USER is required in production}
+      POSTGRES_PASSWORD: ${POSTGRES_MIGRATION_PASSWORD:?POSTGRES_MIGRATION_PASSWORD is required in production}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:?POSTGRES_APP_USER is required in production}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required in production}
+    networks:
+      - backend
+    volumes:
+      - ./postgres/init-production.sh:/docker-entrypoint-initdb.d/10-init-production.sh:ro
+      - ./postgres/provision-production.sh:/usr/local/bin/provision-production.sh:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+
+  redis:
+    ports: !override []
+    networks:
+      - backend
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  api:
+    ports: !override []
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      DATABASE_URL: ${DOCKER_DATABASE_URL:?DOCKER_DATABASE_URL is required in production}
+      DATABASE_MIGRATION_URL: ""
+      REDIS_URL: ${REDIS_URL:?REDIS_URL is required in production}
+      STAKES_AUTH_MODE: supabase
+      STAKES_ENVIRONMENT: production
+      STAKES_DEMO_MODE: "false"
+      SUPABASE_URL: ${SUPABASE_URL:?SUPABASE_URL is required in production}
+      SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:?SUPABASE_PUBLISHABLE_KEY is required in production}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:?SUPABASE_SERVICE_ROLE_KEY is required in production}
+    networks:
+      - backend
+      - edge
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+
+  worker:
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      DATABASE_URL: ${DOCKER_DATABASE_URL:?DOCKER_DATABASE_URL is required in production}
+      DATABASE_MIGRATION_URL: ""
+      REDIS_URL: ${REDIS_URL:?REDIS_URL is required in production}
+      STAKES_AUTH_MODE: supabase
+      STAKES_ENVIRONMENT: production
+      STAKES_DEMO_MODE: "false"
+      SUPABASE_URL: ${SUPABASE_URL:?SUPABASE_URL is required in production}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:?SUPABASE_SERVICE_ROLE_KEY is required in production}
+    networks:
+      - backend
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 4G
+
+  caddy:
+    profiles: !override []
+    networks:
+      - edge
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+
+networks:
+  backend:
+    internal: true
+  edge:

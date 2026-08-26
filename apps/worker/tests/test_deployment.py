@@ -23,11 +23,15 @@ class DeploymentScriptTests(unittest.TestCase):
             "if: needs.changes.outputs.server == 'true'",
             publish_step,
         )
-        self.assertIn(
-            "powershell -NoProfile -ExecutionPolicy Bypass -Command "
-            '\"([DateTime]::UtcNow).ToString(\'yyyyMMddTHHmmssZ\')\"',
-            workflow,
-        )
+        self.assertIn("Deploy locally on Windows", workflow)
+        self.assertIn("shell: bash", workflow)
+        self.assertIn("bash ./infra/scripts/deploy.sh", workflow)
+        self.assertIn("aquasecurity/trivy-action@0.28.0", workflow)
+        self.assertIn("anchore/sbom-action@v0", workflow)
+        self.assertIn("sigstore/cosign-installer@v3.7.0", workflow)
+        self.assertIn('cron: "0 3 1 * *"', workflow)
+        self.assertIn("STAKES_RUN_REDIS_INTEGRATION: \"1\"", workflow)
+        self.assertNotIn("docker system prune -af", workflow)
 
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_root = Path(temp_dir)
@@ -44,10 +48,17 @@ class DeploymentScriptTests(unittest.TestCase):
             (bin_dir / "docker").write_text(
                 "#!/usr/bin/env bash\n"
                 "printf 'docker %s\\n' \"$*\" >> \"$DEPLOY_LOG\"\n"
+                "if [[ \"$1\" == buildx && \"$2\" == inspect ]]; then exit 1; fi\n"
+                "if [[ \"$*\" == *\"pg_dump -U\"* ]]; then "
+                "printf 'postgres-dump-fixture'; fi\n"
                 "if [[ \"$*\" == *\"redis-cli --rdb -\"* ]]; then "
                 "printf 'redis-rdb-fixture'; fi\n"
+                "if [[ \"$*\" == *\"alembic heads\"* ]]; then "
+                "printf '202605110001 (head)\\n'; fi\n"
             )
-            (bin_dir / "curl").write_text("#!/usr/bin/env bash\nexit 0\n")
+            (bin_dir / "curl").write_text(
+                "#!/usr/bin/env bash\nprintf '200\\n'\nexit 0\n"
+            )
             for executable in bin_dir.iterdir():
                 executable.chmod(0o755)
 
@@ -66,27 +77,43 @@ class DeploymentScriptTests(unittest.TestCase):
                     "REDIS_BACKUP_DIR": str(temp_root / "redis-backups"),
                     "SMOKE_CHECK_RETRIES": "1",
                     "SMOKE_CHECK_INTERVAL_SECONDS": "0",
+                    "VERIFY_IMAGE_SIGNATURES": "false",
+                    "STAKES_ENVIRONMENT": "test",
+                    "POSTGRES_APP_USER": "stakes-app",
+                    "POSTGRES_MIGRATION_USER": "migration",
+                    "DOCKER_DATABASE_URL": "postgresql://stakes-app:app-secret@postgres:5432/stakes",
+                    "API_IMAGE_DIGEST": "sha256:" + "a" * 64,
+                    "WORKER_IMAGE_DIGEST": "sha256:" + "b" * 64,
+                    "DOCKER_DATABASE_MIGRATION_URL": "postgresql://migration:secret@postgres:5432/stakes",
                 }
             )
 
-            subprocess.run(
+            deploy_result = subprocess.run(
                 ["bash", "infra/scripts/deploy.sh"],
                 cwd=repo_root,
                 env=environment,
-                check=True,
+                check=False,
                 capture_output=True,
                 text=True,
+            )
+            self.assertEqual(
+                deploy_result.returncode,
+                0,
+                deploy_result.stderr,
             )
 
             commands = log_path.read_text().splitlines()
             pull_index = commands.index(
-                "docker compose -f infra/docker-compose.yml pull api worker"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml pull api worker"
             )
             wait_index = commands.index(
-                "docker compose -f infra/docker-compose.yml up -d --wait postgres redis"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml up -d --wait postgres redis"
             )
             stop_index = commands.index(
-                "docker compose -f infra/docker-compose.yml stop api worker"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml stop --timeout 30 caddy api worker"
             )
             postgres_backup_index = commands.index(
                 "docker compose -f infra/docker-compose.yml "
@@ -98,27 +125,180 @@ class DeploymentScriptTests(unittest.TestCase):
                 "docker compose -f infra/docker-compose.yml "
                 "exec -T redis redis-cli --rdb -"
             )
-            migration_index = commands.index(
-                "docker compose -f infra/docker-compose.yml "
-                "run --rm --no-deps api alembic upgrade head"
+            postgres_verify_index = commands.index(
+                "docker compose -f infra/docker-compose.yml run --rm --no-deps "
+                "-T --entrypoint pg_restore postgres --list"
+            )
+            redis_verify_index = next(
+                index
+                for index, command in enumerate(commands)
+                if (
+                    "docker compose -f infra/docker-compose.yml run --rm "
+                    "--no-deps -T --entrypoint redis-check-rdb"
+                ) in command
+            )
+            migration_url = "postgresql://migration:secret@postgres:5432/stakes"
+            migration_index = next(
+                index
+                for index, command in enumerate(commands)
+                if (
+                    "docker compose -f infra/docker-compose.yml -f "
+                    "infra/docker-compose.production.yml "
+                    "run --rm --no-deps --env-file "
+                ) in command
+                and command.endswith("api alembic upgrade head")
             )
             start_index = commands.index(
-                "docker compose -f infra/docker-compose.yml up -d --wait api worker"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml up -d --wait api worker"
             )
             self.assertLess(wait_index, stop_index)
             self.assertLess(stop_index, postgres_backup_index)
-            self.assertLess(postgres_backup_index, redis_backup_index)
-            self.assertLess(redis_backup_index, migration_index)
+            self.assertLess(postgres_backup_index, postgres_verify_index)
+            self.assertLess(postgres_verify_index, redis_backup_index)
+            self.assertLess(postgres_verify_index, redis_verify_index)
+            self.assertLess(redis_backup_index, redis_verify_index)
+            self.assertLess(redis_verify_index, migration_index)
             self.assertLess(migration_index, start_index)
             self.assertLess(pull_index, stop_index)
             self.assertIn(
-                "docker compose -f infra/docker-compose.yml stop api worker",
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml stop --timeout 30 "
+                "caddy api worker",
                 commands,
             )
             self.assertIn(
-                "docker compose -f infra/docker-compose.yml up -d --wait api worker",
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml up -d --wait api worker",
                 commands,
             )
+            self.assertTrue(
+                any("provision-production.sh" in command for command in commands)
+            )
+            self.assertTrue(
+                any("--env-file" in command for command in commands)
+            )
+            self.assertFalse(any(migration_url in command for command in commands))
+            self.assertIn("docker buildx create --name", "\n".join(commands))
+            self.assertIn("docker buildx prune --builder", "\n".join(commands))
+
+    def test_production_compose_is_private_and_requires_injected_configuration(
+        self,
+    ) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+        if shutil.which("docker") is None:
+            self.skipTest("docker is required for rendered Compose validation")
+
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "POSTGRES_DB": "stakes",
+                "POSTGRES_MIGRATION_USER": "stakes-migration",
+                "POSTGRES_MIGRATION_PASSWORD": "migration-secret",
+                "POSTGRES_APP_USER": "stakes-app",
+                "POSTGRES_APP_PASSWORD": "app-secret",
+                "DOCKER_DATABASE_URL": "postgresql://stakes-app:app-secret@postgres:5432/stakes",
+                "DOCKER_DATABASE_MIGRATION_URL": "postgresql://stakes-migration:migration-secret@postgres:5432/stakes",
+                "REDIS_URL": "redis://redis:6379/0",
+                "SUPABASE_URL": "https://example.supabase.co",
+                "SUPABASE_PUBLISHABLE_KEY": "publishable",
+                "SUPABASE_SERVICE_ROLE_KEY": "service-role",
+            }
+        )
+        result = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-f",
+                str(repo_root / "infra/docker-compose.yml"),
+                "-f",
+                str(repo_root / "infra/docker-compose.production.yml"),
+                "config",
+                "--format",
+                "json",
+            ],
+            cwd=repo_root,
+            env=environment,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        services = json.loads(result.stdout)["services"]
+        for service in ("postgres", "redis", "api", "worker"):
+            self.assertNotIn("ports", services[service])
+        self.assertEqual(
+            {str(port["published"]) for port in services["caddy"]["ports"]},
+            {"80", "443"},
+        )
+        self.assertEqual(services["api"]["environment"]["DATABASE_MIGRATION_URL"], "")
+        self.assertEqual(
+            services["worker"]["environment"]["DATABASE_MIGRATION_URL"],
+            "",
+        )
+        self.assertEqual(
+            services["api"]["environment"]["DATABASE_URL"],
+            "postgresql://stakes-app:app-secret@postgres:5432/stakes",
+        )
+        self.assertIn("POSTGRES_APP_USER", services["postgres"]["environment"])
+
+    def test_rollback_rejects_corrupt_postgres_before_stopping_services(self) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            bin_dir = temp_root / "bin"
+            bin_dir.mkdir()
+            log_path = temp_root / "docker.log"
+            backup_path = temp_root / "stakes_20260823T131139Z.dump"
+            redis_backup_path = temp_root / "stakes_20260823T131139Z.rdb"
+            backup_path.write_text("corrupt")
+            redis_backup_path.write_text("fixture")
+            (bin_dir / "docker").write_text(
+                "#!/usr/bin/env bash\n"
+                "printf 'docker %s\\n' \"$*\" >> \"$DEPLOY_LOG\"\n"
+                "if [[ \"$*\" == *\"--entrypoint pg_restore\"* ]]; then exit 1; fi\n"
+            )
+            for executable in bin_dir.iterdir():
+                executable.chmod(0o755)
+
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "PATH": f"{bin_dir}:{environment['PATH']}",
+                    "DEPLOY_LOG": str(log_path),
+                    "IMAGE_TAG": "known-good-sha",
+                    "IMAGE_PREFIX": "ghcr.io/example/stakes",
+                    "ROLLBACK_CONFIRM": "ROLLBACK",
+                    "VERIFY_IMAGE_SIGNATURES": "false",
+                    "STAKES_ENVIRONMENT": "test",
+                    "POSTGRES_APP_USER": "stakes-app",
+                    "POSTGRES_MIGRATION_USER": "stakes",
+                    "DOCKER_DATABASE_URL": "postgresql://stakes-app:app-secret@postgres:5432/stakes",
+                    "DOCKER_DATABASE_MIGRATION_URL": "postgresql://stakes:secret@postgres:5432/stakes",
+                    "API_IMAGE_DIGEST": "sha256:" + "a" * 64,
+                    "WORKER_IMAGE_DIGEST": "sha256:" + "b" * 64,
+                }
+            )
+            result = subprocess.run(
+                [
+                    "bash",
+                    "infra/scripts/rollback.sh",
+                    str(backup_path),
+                    str(redis_backup_path),
+                ],
+                cwd=repo_root,
+                env=environment,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertNotEqual(result.returncode, 0)
+            commands = log_path.read_text().splitlines()
+            self.assertTrue(
+                any("--entrypoint pg_restore" in command for command in commands)
+            )
+            self.assertFalse(any(" stop " in command for command in commands))
 
     def test_rollback_restores_pre_migration_backup_before_old_images_start(
         self,
@@ -166,6 +346,9 @@ class DeploymentScriptTests(unittest.TestCase):
                 "if [[ \"$*\" == *\"cp /backup/\"*\" /data/dump.rdb\"* ]]; then "
                 "cp \"$REDIS_BACKUP_SOURCE\" \"$REDIS_RESTORED_PATH\"; fi\n"
             )
+            (bin_dir / "curl").write_text(
+                "#!/usr/bin/env bash\nprintf '200\\n'\nexit 0\n"
+            )
             for executable in bin_dir.iterdir():
                 executable.chmod(0o755)
 
@@ -180,8 +363,16 @@ class DeploymentScriptTests(unittest.TestCase):
                     "DOPPLER_CONFIG": "prd",
                     "REQUIRE_DOPPLER": "true",
                     "ROLLBACK_CONFIRM": "ROLLBACK",
+                    "VERIFY_IMAGE_SIGNATURES": "false",
+                    "STAKES_ENVIRONMENT": "test",
+                    "API_IMAGE_DIGEST": "sha256:" + "a" * 64,
+                    "WORKER_IMAGE_DIGEST": "sha256:" + "b" * 64,
                     "POSTGRES_DB": "stakes",
                     "POSTGRES_USER": "stakes",
+                    "POSTGRES_APP_USER": "stakes-app",
+                    "POSTGRES_MIGRATION_USER": "stakes",
+                    "DOCKER_DATABASE_URL": "postgresql://stakes-app:app-secret@postgres:5432/stakes",
+                    "DOCKER_DATABASE_MIGRATION_URL": "postgresql://stakes:secret@postgres:5432/stakes",
                     "REDIS_BACKUP_SOURCE": str(redis_backup_path),
                     "REDIS_RESTORED_PATH": str(restored_redis_path),
                 }
@@ -203,31 +394,41 @@ class DeploymentScriptTests(unittest.TestCase):
 
             commands = log_path.read_text().splitlines()
             pull_index = commands.index(
-                "docker compose -f infra/docker-compose.yml pull api worker"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml pull api worker"
             )
             stop_index = commands.index(
-                "docker compose -f infra/docker-compose.yml stop api worker redis"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml stop --timeout 30 "
+                "api worker redis caddy"
             )
             postgres_wait_index = commands.index(
-                "docker compose -f infra/docker-compose.yml up -d --wait postgres"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml up -d --wait postgres"
             )
-            redis_restore_index = next(
+            restore_commands = [
+                (index, command)
+                for index, command in enumerate(commands)
+                if "--entrypoint sh" in command
+            ]
+            if not restore_commands:
+                self.fail(f"Redis restore command not logged: {commands!r}")
+            redis_restore_index = restore_commands[0][0]
+            redis_wait_index = commands.index(
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml up -d --wait redis"
+            )
+            restore_index = next(
                 index
                 for index, command in enumerate(commands)
                 if (
-                    "docker compose -f infra/docker-compose.yml "
-                    "run --rm --no-deps --entrypoint sh"
+                    "docker compose -f infra/docker-compose.yml exec -T postgres "
+                    "psql -v ON_ERROR_STOP=1 -U stakes -d postgres"
                 ) in command
             )
-            redis_wait_index = commands.index(
-                "docker compose -f infra/docker-compose.yml up -d --wait redis"
-            )
-            restore_index = commands.index(
-                "docker compose -f infra/docker-compose.yml exec -T postgres "
-                "psql -U stakes -d postgres"
-            )
             start_index = commands.index(
-                "docker compose -f infra/docker-compose.yml up -d --wait api worker"
+                "docker compose -f infra/docker-compose.yml -f "
+                "infra/docker-compose.production.yml up -d --wait api worker caddy"
             )
             self.assertLess(pull_index, stop_index)
             self.assertLess(stop_index, postgres_wait_index)

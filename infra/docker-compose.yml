@@ -141,7 +141,11 @@ services:
     depends_on:
       - api
     healthcheck:
-      test: ["CMD-SHELL", "wget --spider --quiet http://localhost/health || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          "wget --header='Host: api.stakes.internal-domain.com' --spider --quiet http://localhost/health || exit 1",
+        ]
       interval: 10s
       timeout: 5s
       retries: 5

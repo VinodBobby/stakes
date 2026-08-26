@@ -9,7 +9,8 @@ fi
 backup_file="$1"
 compose_file="${DOCKER_COMPOSE_FILE:-infra/docker-compose.yml}"
 database="${POSTGRES_DB:-stakes}"
-user="${POSTGRES_USER:-stakes}"
+user="${POSTGRES_MIGRATION_USER:-${POSTGRES_USER:-stakes}}"
+app_user="${POSTGRES_APP_USER:-}"
 
 if [[ ! -f "$backup_file" ]]; then
   echo "Backup file not found: $backup_file" >&2
@@ -22,13 +23,23 @@ if [[ "${POSTGRES_RESTORE_CONFIRM:-}" != "RESTORE" ]]; then
   exit 1
 fi
 
-docker compose -f "$compose_file" exec -T postgres psql -U "$user" -d postgres <<SQL
+# Validate the custom-format archive before terminating connections or dropping
+# the database. Restore callers may invoke this script directly.
+docker compose -f "$compose_file" run --rm --no-deps -T \
+  --entrypoint pg_restore postgres --list < "$backup_file" > /dev/null
+
+docker compose -f "$compose_file" exec -T postgres psql \
+  -v ON_ERROR_STOP=1 \
+  -U "$user" \
+  -d postgres \
+  -v database="$database" \
+  -v migration_user="$user" <<'SQL'
 SELECT pg_terminate_backend(pid)
 FROM pg_stat_activity
-WHERE datname = '$database'
+WHERE datname = :'database'
   AND pid <> pg_backend_pid();
-DROP DATABASE IF EXISTS "$database";
-CREATE DATABASE "$database" OWNER "$user";
+DROP DATABASE IF EXISTS :"database";
+CREATE DATABASE :"database" OWNER :"migration_user";
 SQL
 
 docker compose -f "$compose_file" exec -T postgres pg_restore \
@@ -37,3 +48,16 @@ docker compose -f "$compose_file" exec -T postgres pg_restore \
   --no-owner \
   --no-privileges \
   < "$backup_file"
+
+if [[ -n "${app_user}" ]]; then
+  docker compose -f "$compose_file" exec -T postgres psql \
+    -v ON_ERROR_STOP=1 \
+    -U "$user" \
+    -d "$database" \
+    -v app_user="$app_user" <<'SQL'
+SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'app_user')\gexec
+GRANT USAGE ON SCHEMA public TO :"app_user";
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO :"app_user";
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO :"app_user";
+SQL
+fi

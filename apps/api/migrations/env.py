@@ -13,9 +13,9 @@ target_metadata = None
 
 
 def database_url() -> str:
-    url = os.getenv("DATABASE_MIGRATION_URL") or os.getenv("DATABASE_URL")
+    url = os.getenv("DATABASE_MIGRATION_URL")
     if not url:
-        raise RuntimeError("DATABASE_URL or DATABASE_MIGRATION_URL is required")
+        raise RuntimeError("DATABASE_MIGRATION_URL is required for migrations")
     if url.startswith("postgresql://"):
         return url.replace("postgresql://", "postgresql+psycopg://", 1)
     return url
