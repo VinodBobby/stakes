@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-import re
 from typing import Any
 
 _SENSITIVE_KEY_PARTS = frozenset(
@@ -21,7 +21,8 @@ _SENSITIVE_KEY_PARTS = frozenset(
     }
 )
 _SENSITIVE_TEXT_PATTERN = re.compile(
-    r"(?i)(\b(?:access[_ -]?key|api[_ -]?(?:key|secret|token)|authorization|credential|password|"
+    r"(?i)(\b(?:access[_ -]?key|api[_ -]?(?:key|secret|token)|"
+    r"authorization|credential|password|"
     r"private[_ -]?key|secret|token)\b\s*[:=]\s*)([^\s,;]+)"
 )
 
@@ -55,8 +56,6 @@ def sanitize_details(value: Any, *, key: object | None = None) -> Any:
 
 def canonical_error_category(value: object, *, error_code: str = "") -> ErrorCategory:
     normalized = str(value).lower()
-    if normalized in _CATEGORY_BY_LEGACY_VALUE:
-        return _CATEGORY_BY_LEGACY_VALUE[normalized]
     normalized_code = error_code.upper()
     if normalized_code in {
         "AUTHORIZATION_REQUIRED",
@@ -82,7 +81,7 @@ def canonical_error_category(value: object, *, error_code: str = "") -> ErrorCat
         "CONFIGURATION": ErrorCategory.CONFIGURATION,
         "CONTRACT": ErrorCategory.CONTRACT,
         "JOB": ErrorCategory.CONTRACT,
-    }.get(prefix, ErrorCategory.VALIDATION)
+    }.get(prefix, _CATEGORY_BY_LEGACY_VALUE.get(normalized, ErrorCategory.VALIDATION))
 
 
 def legacy_http_payload(detail: Any, *, status_code: int) -> dict[str, Any]:

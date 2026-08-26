@@ -12,6 +12,7 @@ from app.config import settings
 from app.main import app, audit_events
 from app.schemas import AuditEventResponse
 from fastapi.testclient import TestClient
+from stakes_runtime.errors import ErrorCategory, ErrorDescriptor, StakesError
 
 
 class AuditEventTests(unittest.TestCase):
@@ -98,6 +99,39 @@ class AuditEventTests(unittest.TestCase):
             [event.audit_event_id],
         )
         self.assertEqual(listed[0].platform_account_id, event.platform_account_id)
+
+    def test_persists_canonical_error_fields_at_audit_boundary(self) -> None:
+        store = MemoryAuditEventStore()
+        error = StakesError(
+            ErrorDescriptor(
+                code="PROVIDER_UNAVAILABLE",
+                category=ErrorCategory.PROVIDER,
+                message="The provider is temporarily unavailable.",
+                retryable=True,
+                http_status=503,
+            ),
+            details={"api_secret": "should-not-leak"},
+        )
+
+        record_audit_event(
+            platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            action="broker_fallback.used",
+            object_type="broker_fallback_policy",
+            object_id="fallback-policy-error",
+            outcome="failed",
+            error=error,
+            store=store,
+        )
+
+        event = list_audit_events(
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            action="broker_fallback.used",
+            store=store,
+        )[0]
+        self.assertEqual(event.reason_codes, ["PROVIDER_UNAVAILABLE"])
+        self.assertEqual(event.error["category"], "provider")
+        self.assertTrue(event.error["retryable"])
+        self.assertEqual(event.error["details"]["[REDACTED]"], "[REDACTED]")
 
     def test_postgres_store_writes_audit_event_without_raw_secret_data(self) -> None:
         state: dict[str, object] = {"events": {}, "executed": []}

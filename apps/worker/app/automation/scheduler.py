@@ -13,6 +13,7 @@ from typing import Protocol
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from stakes_runtime.errors import legacy_error_payload
 
 from app.jobs import WorkerJobEnvelope, parse_worker_job, stream_queue_name
 
@@ -188,9 +189,13 @@ class MemoryAutomationDeploymentRepository:
         if cycle is None or cycle.get("status") not in {"queued", "running"}:
             return
         cycle["status"] = "queued"
+        failure = legacy_error_payload(error, retry_scheduled=True)
         cycle["result"] = {
             "status": "enqueue_retry_pending",
-            "error": str(error),
+            "error": failure["message"],
+            "error_code": failure["code"],
+            "error_category": failure["category"],
+            "error_details": failure["details"],
         }
 
     def strategy_execution_allowed(
@@ -460,6 +465,7 @@ class PostgresAutomationDeploymentRepository:
         tick: AutomationTick,
         error: Exception,
     ) -> None:
+        failure = legacy_error_payload(error, retry_scheduled=True)
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -476,7 +482,10 @@ class PostgresAutomationDeploymentRepository:
                         Jsonb(
                             {
                                 "status": "enqueue_retry_pending",
-                                "error": str(error),
+                                "error": failure["message"],
+                                "error_code": failure["code"],
+                                "error_category": failure["category"],
+                                "error_details": failure["details"],
                             }
                         ),
                         tick.cycle_id,
@@ -889,6 +898,7 @@ def _quarantine_event_row(
     event_id = row.get("id")
     if event_id is None:
         return
+    failure = legacy_error_payload(error, retry_scheduled=False)
     cursor.execute(  # type: ignore[attr-defined]
         """
         update automation_events
@@ -896,7 +906,10 @@ def _quarantine_event_row(
           'quarantined', true,
           'quarantine_reason', jsonb_build_object(
             'error_type', %s,
-            'error', %s
+            'error_code', %s,
+            'error_category', %s,
+            'error', %s,
+            'error_details', %s
           ),
           'original_payload', payload
         )
@@ -904,7 +917,14 @@ def _quarantine_event_row(
           and event_type = 'automation_tick_enqueued'
           and coalesce(payload->>'published', 'false') <> 'true'
         """,
-        (error.__class__.__name__, str(error), event_id),
+        (
+            error.__class__.__name__,
+            failure["code"],
+            failure["category"],
+            failure["message"],
+            Jsonb(failure["details"]),
+            event_id,
+        ),
     )
 
 

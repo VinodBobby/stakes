@@ -88,7 +88,6 @@ class Settings:
             "SCHWAB_MARKET_DATA_API_URL",
             "https://api.schwabapi.com/marketdata/v1",
         ).rstrip("/")
-        self.schwab_api_timeout_seconds = env.number("SCHWAB_API_TIMEOUT_SECONDS", 10)
         self.robinhood_crypto_api_url = env.text(
             "ROBINHOOD_CRYPTO_API_URL",
             "https://trading.robinhood.com",
@@ -107,6 +106,9 @@ class Settings:
             DEFAULT_LEAN_WORKSPACE_ROOT,
         )
         self.broker_settings = read_broker_settings(env)
+        self.schwab_api_timeout_seconds = (
+            self.broker_settings.schwab_api_timeout_seconds
+        )
         self.alpaca: AlpacaSettings = load_alpaca_settings(self.broker_settings)
 
     def validate_startup(self) -> None:

@@ -38,6 +38,7 @@ class TradeCallCreateMode(StrEnum):
 ALPACA_PAPER_API_URL_DEFAULT = "https://paper-api.alpaca.markets"
 ALPACA_REAL_API_URL_DEFAULT = "https://api.alpaca.markets"
 ALPACA_MARKET_DATA_API_URL_DEFAULT = "https://data.alpaca.markets"
+POLYMARKET_GAMMA_API_URL_DEFAULT = "https://gamma-api.polymarket.com"
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,9 @@ class BrokerRuntimeSettings:
     alpaca_market_data_api_secret: str
     alpaca_market_data_api_url: str
     alpaca_request_timeout_seconds: float
+    schwab_api_timeout_seconds: float
+    polymarket_gamma_api_url: str
+    polymarket_request_timeout_seconds: float
 
 
 @dataclass(frozen=True)
@@ -117,6 +121,17 @@ def read_broker_settings(env: EnvReader) -> BrokerRuntimeSettings:
         ),
         alpaca_request_timeout_seconds=env.positive_number(
             "ALPACA_REQUEST_TIMEOUT_SECONDS", 10
+        ),
+        schwab_api_timeout_seconds=env.positive_number(
+            "SCHWAB_API_TIMEOUT_SECONDS", 10
+        ),
+        polymarket_gamma_api_url=env.url(
+            "POLYMARKET_GAMMA_API_URL",
+            POLYMARKET_GAMMA_API_URL_DEFAULT,
+            schemes=("https",),
+        ),
+        polymarket_request_timeout_seconds=env.positive_number(
+            "POLYMARKET_REQUEST_TIMEOUT_SECONDS", 10
         ),
     )
 
@@ -394,7 +409,10 @@ def validate_runtime_startup(
         )
 
     missing: list[str] = []
-    if broker_settings is not None and broker_settings.alpaca_request_timeout_seconds <= 0:
+    if (
+        broker_settings is not None
+        and broker_settings.alpaca_request_timeout_seconds <= 0
+    ):
         missing.append("ALPACA_REQUEST_TIMEOUT_SECONDS")
     if execution_settings is not None:
         if execution_settings.queue_stream_maxlen <= 0:

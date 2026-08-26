@@ -2329,6 +2329,7 @@ class AuditEventResponse(BaseModel):
     request_metadata: ProviderRequestMetadataResponse | None
     idempotency_key: str
     occurred_at: str
+    error: dict[str, Any] | None = None
 
 
 PerformanceAttributionResponse.model_rebuild()

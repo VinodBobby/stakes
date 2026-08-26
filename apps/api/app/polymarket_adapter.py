@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -10,6 +9,8 @@ from typing import Any, Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+from stakes_runtime.config import EnvReader, read_broker_settings
 
 from app.schemas import ProviderRequestMetadataResponse
 
@@ -179,24 +180,11 @@ class PolymarketGammaAdapter:
 
 
 def load_polymarket_adapter_settings() -> PolymarketAdapterSettings:
+    broker = read_broker_settings(EnvReader())
     return PolymarketAdapterSettings(
-        gamma_api_url=os.getenv(
-            "POLYMARKET_GAMMA_API_URL",
-            POLYMARKET_GAMMA_API_URL_DEFAULT,
-        ),
-        request_timeout_seconds=_request_timeout_seconds(),
+        gamma_api_url=broker.polymarket_gamma_api_url,
+        request_timeout_seconds=broker.polymarket_request_timeout_seconds,
     )
-
-
-def _request_timeout_seconds() -> float:
-    value = os.getenv("POLYMARKET_REQUEST_TIMEOUT_SECONDS")
-    if value is None:
-        return POLYMARKET_REQUEST_TIMEOUT_SECONDS_DEFAULT
-    try:
-        parsed = float(value)
-    except ValueError:
-        return POLYMARKET_REQUEST_TIMEOUT_SECONDS_DEFAULT
-    return parsed if parsed > 0 else POLYMARKET_REQUEST_TIMEOUT_SECONDS_DEFAULT
 
 
 def _endpoint(path: str, query: dict[str, str]) -> str:

@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from itertools import product
 from typing import Any, Literal, Protocol
 
+from stakes_runtime.errors import legacy_error_payload
+
 CalibrationSearchMethod = Literal["grid", "random"]
 ObjectiveDirection = Literal["maximize", "minimize"]
 ConstraintOperator = Literal["<", "<=", "==", ">=", ">"]
@@ -336,18 +338,22 @@ def _run_trial(
             parameters=parameters,
         )
     except Exception as error:
+        failure = legacy_error_payload(error, retry_scheduled=False)
         return CalibrationTrial(
             trial_id=trial_id,
             trial_number=trial_number,
             parameters=_stable_json_value(parameters),
             status="failed",
             metrics={
-                "error": str(error),
+                "error": failure["message"],
+                "error_code": failure["code"],
+                "error_category": failure["category"],
+                "error_details": failure["details"],
                 "error_type": error.__class__.__name__,
             },
             objective_value=None,
             constraints_passed=False,
-            error=str(error),
+            error=failure["message"],
         )
 
     metrics = dict(result.metrics)

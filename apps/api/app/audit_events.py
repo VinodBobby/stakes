@@ -7,6 +7,7 @@ from typing import Any, Literal, Protocol
 
 import psycopg
 from psycopg.types.json import Jsonb
+from stakes_runtime.errors import StakesError
 
 from app.config import settings
 from app.demo import is_demo_mode_enabled
@@ -238,8 +239,17 @@ def _build_audit_event(
     test_run_id: str | None = None,
     request_metadata: ProviderRequestMetadataResponse | None = None,
     occurred_at: str | None = None,
+    error: StakesError | None = None,
 ) -> AuditEventResponse:
-    event_reason_codes = reason_codes or []
+    canonical_error = error.audit_fields() if error is not None else None
+    event_reason_codes = (
+        reason_codes
+        if reason_codes is not None
+        else ([error.error_code] if error is not None else [])
+    )
+    event_reason = reason if reason is not None else (
+        error.public_message if error is not None else None
+    )
     event_time = occurred_at or _timestamp()
     key_parts = [
         platform_account_id,
@@ -261,7 +271,7 @@ def _build_audit_event(
         object_id=object_id,
         outcome=outcome,
         reason_codes=event_reason_codes,
-        reason=reason,
+        reason=event_reason,
         evidence_fingerprint=evidence_fingerprint,
         policy_version=policy_version,
         policy_evaluated_inputs=(
@@ -278,6 +288,7 @@ def _build_audit_event(
         request_metadata=request_metadata,
         idempotency_key=f"audit:{stable_suffix}",
         occurred_at=event_time,
+        error=canonical_error,
     )
 
 
@@ -299,6 +310,7 @@ def record_audit_event(
     test_run_id: str | None = None,
     request_metadata: ProviderRequestMetadataResponse | None = None,
     occurred_at: str | None = None,
+    error: StakesError | None = None,
     store: AuditEventRepository | None = None,
 ) -> AuditEventResponse:
     event = _build_audit_event(
@@ -318,6 +330,7 @@ def record_audit_event(
         test_run_id=test_run_id,
         request_metadata=request_metadata,
         occurred_at=occurred_at,
+        error=error,
     )
     _active_store(store).upsert(event)
     return event

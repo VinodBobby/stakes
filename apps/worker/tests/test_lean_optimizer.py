@@ -16,6 +16,27 @@ from tests.test_lean_materializer import single_stock_strategy
 
 
 class LeanCalibrationManagerTests(unittest.TestCase):
+    def test_failed_trial_redacts_exception_details(self) -> None:
+        def runner(
+            _strategy_version: Mapping[str, Any],
+            *,
+            parameters: Mapping[str, Any],
+        ) -> CalibrationBacktestResult:
+            raise RuntimeError("api_secret=LEAKED")
+
+        result = run_calibration_sweep(
+            optimization_run_id="opt-run-failure",
+            platform_account_id="platform-account-id",
+            strategy_version=single_stock_strategy(),
+            parameter_space=[CalibrationParameter(name="cash_buffer_pct", values=(5,))],
+            runner=runner,
+            objective_metric="total_return_pct",
+        )
+
+        trial = result.trials[0]
+        self.assertEqual(trial.error, "Worker job failed.")
+        self.assertNotIn("LEAKED", repr(trial.metrics))
+
     def test_grid_sweep_runs_parameter_overrides_and_selects_best(self) -> None:
         seen_strategies: list[Mapping[str, Any]] = []
 

@@ -14,6 +14,7 @@ from stakes_runtime.errors import (
     ErrorDescriptor,
     StakesError,
     canonical_error_category,
+    legacy_error_payload,
     legacy_http_payload,
 )
 
@@ -148,6 +149,25 @@ class RuntimeConfigurationTests(unittest.TestCase):
             context.exception.details["field"], "ALPACA_REQUEST_TIMEOUT_SECONDS"
         )
 
+    def test_provider_timeouts_are_positive_and_typed(self) -> None:
+        with self.assertRaises(StakesError) as schwab_context:
+            read_broker_settings(
+                EnvReader({"SCHWAB_API_TIMEOUT_SECONDS": "-1"})
+            )
+        self.assertEqual(
+            schwab_context.exception.details["field"],
+            "SCHWAB_API_TIMEOUT_SECONDS",
+        )
+
+        with self.assertRaises(StakesError) as polymarket_context:
+            read_broker_settings(
+                EnvReader({"POLYMARKET_REQUEST_TIMEOUT_SECONDS": "invalid"})
+            )
+        self.assertEqual(
+            polymarket_context.exception.details["field"],
+            "POLYMARKET_REQUEST_TIMEOUT_SECONDS",
+        )
+
     def test_execution_settings_validate_worker_ranges(self) -> None:
         with self.assertRaises(StakesError) as context:
             read_execution_settings(
@@ -174,3 +194,14 @@ class RuntimeConfigurationTests(unittest.TestCase):
             )["category"],
             "tenancy",
         )
+
+    def test_legacy_error_payload_prefers_specific_error_category(self) -> None:
+        error = RuntimeError("api_secret=LEAKED")
+        error.error_code = "AUTHORIZATION_REQUIRED"  # type: ignore[attr-defined]
+        error.failure_category = "terminal"  # type: ignore[attr-defined]
+
+        payload = legacy_error_payload(error, retry_scheduled=False)
+
+        self.assertEqual(payload["category"], "auth")
+        self.assertEqual(payload["message"], "Worker job failed.")
+        self.assertNotIn("LEAKED", repr(payload))
