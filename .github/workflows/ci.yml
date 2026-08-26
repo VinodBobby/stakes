@@ -64,6 +64,7 @@ jobs:
             '^apps/api/' \
             '^infra/docker-compose\.yml$' \
             '^infra/docker-compose\.production\.yml$' \
+            '^infra/postgres/.*\.sh$' \
             '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres|backup-redis|restore-redis)\.sh$' \
             '^infra/scripts/.*\.sh$' \
             '^\.github/workflows/ci\.yml$'; then
@@ -74,6 +75,7 @@ jobs:
             '^apps/worker/' \
             '^infra/docker-compose\.yml$' \
             '^infra/docker-compose\.production\.yml$' \
+            '^infra/postgres/.*\.sh$' \
             '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres|backup-redis|restore-redis)\.sh$' \
             '^infra/scripts/.*\.sh$' \
             '^\.github/workflows/ci\.yml$'; then
@@ -343,64 +345,18 @@ jobs:
       - name: Deploy locally on Windows
         if: runner.os == 'Windows'
         env:
-          API_IMAGE: ghcr.io/vinodbobby/stakes/api:${{ github.sha }}
-          WORKER_IMAGE: ghcr.io/vinodbobby/stakes/worker:${{ github.sha }}
+          IMAGE_TAG: ${{ github.sha }}
+          IMAGE_PREFIX: ghcr.io/vinodbobby/stakes
           DEPLOY_API: ${{ needs.changes.outputs.api }}
           DEPLOY_WORKER: ${{ needs.changes.outputs.worker }}
-        shell: cmd
+        shell: bash
         run: |
-          if "%DOPPLER_TOKEN%"=="" (
-            echo DOPPLER_TOKEN is required in the GitHub production environment.
-            exit /b 1
-          )
-          where doppler >nul 2>nul
-          if errorlevel 1 (
-            echo Doppler CLI is required on the self-hosted Windows runner.
-            exit /b 1
-          )
-          set "COMPOSE=docker compose -f infra/docker-compose.yml"
-          set "COMPOSE=doppler run --project %DOPPLER_PROJECT% --config %DOPPLER_CONFIG% -- docker compose -f infra/docker-compose.yml -f infra/docker-compose.production.yml"
-          set "DEPLOY_SERVICES="
-          if "%DEPLOY_API%"=="true" set "DEPLOY_SERVICES=api"
-          if "%DEPLOY_WORKER%"=="true" (
-            if "%DEPLOY_SERVICES%"=="" (
-              set "DEPLOY_SERVICES=worker"
-            ) else (
-              set "DEPLOY_SERVICES=%DEPLOY_SERVICES% worker"
-            )
-          )
-          if "%POSTGRES_BACKUP_DIR%"=="" set "POSTGRES_BACKUP_DIR=C:\stakes\backups\postgres"
-          if "%REDIS_BACKUP_DIR%"=="" set "REDIS_BACKUP_DIR=C:\stakes\backups\redis"
-          if not exist "%POSTGRES_BACKUP_DIR%" mkdir "%POSTGRES_BACKUP_DIR%"
-          if not exist "%REDIS_BACKUP_DIR%" mkdir "%REDIS_BACKUP_DIR%"
-          for /f %%i in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "([DateTime]::UtcNow).ToString('yyyyMMddTHHmmssZ')"') do set "POSTGRES_BACKUP_STAMP=%%i"
-          if "%POSTGRES_BACKUP_STAMP%"=="" exit /b 1
-          set "POSTGRES_BACKUP_FILE=%POSTGRES_BACKUP_DIR%\stakes_%POSTGRES_BACKUP_STAMP%.dump"
-          set "REDIS_BACKUP_FILE=%REDIS_BACKUP_DIR%\stakes_%POSTGRES_BACKUP_STAMP%.rdb"
-          rem Both services restart after the migration. Pull the complete
-          rem immutable image pair before stopping either service.
-          set "PULL_SERVICES=api worker"
-          %COMPOSE% pull %PULL_SERVICES% || exit /b 1
-          %COMPOSE% up -d --wait postgres redis || exit /b 1
-          %COMPOSE% stop api worker || exit /b 1
-          %COMPOSE% exec -T postgres sh -c "pg_dump -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --format=custom --no-owner --no-privileges" > "%POSTGRES_BACKUP_FILE%" || exit /b 1
-          %COMPOSE% exec -T redis redis-cli --rdb - > "%REDIS_BACKUP_FILE%" || exit /b 1
-          for %%A in ("%POSTGRES_BACKUP_FILE%") do if %%~zA LEQ 0 exit /b 1
-          for %%A in ("%REDIS_BACKUP_FILE%") do if %%~zA LEQ 0 exit /b 1
-          %COMPOSE% run --rm --no-deps -T --entrypoint pg_restore postgres --list < "%POSTGRES_BACKUP_FILE%" >nul || exit /b 1
-          %COMPOSE% run --rm --no-deps -T --entrypoint redis-check-rdb -v "%REDIS_BACKUP_DIR%:/backup:ro" redis "/backup/stakes_%POSTGRES_BACKUP_STAMP%.rdb" >nul || exit /b 1
-          %COMPOSE% run --rm --no-deps api alembic heads | findstr /r /c:"(head)" >nul || exit /b 1
-          %COMPOSE% run --rm --no-deps api alembic history >nul || exit /b 1
-          %COMPOSE% run --rm --no-deps api alembic upgrade head || exit /b 1
-          %COMPOSE% up -d --wait --force-recreate api worker caddy || exit /b 1
-          docker buildx prune --filter until=168h -af
-          docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
-          docker system df
-          if not "%DEPLOY_API%"=="true" exit /b 0
-          if "%API_BASE_URL%"=="" set "API_BASE_URL=http://localhost:8000"
-          for /l %%i in (1,1,30) do (
-            curl.exe -fsS "%API_BASE_URL%/health/ready" && goto health_ok
-            powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Sleep -Seconds 2"
-          )
-          exit /b 1
-          :health_ok
+          deploy_services=""
+          if [[ "${DEPLOY_API}" == "true" ]]; then
+            deploy_services="${deploy_services} api"
+          fi
+          if [[ "${DEPLOY_WORKER}" == "true" ]]; then
+            deploy_services="${deploy_services} worker"
+          fi
+          export DEPLOY_SERVICES="${deploy_services# }"
+          bash ./infra/scripts/deploy.sh

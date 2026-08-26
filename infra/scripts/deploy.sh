@@ -25,7 +25,18 @@ export VERIFY_IMAGE_SIGNATURES="${VERIFY_IMAGE_SIGNATURES:-true}"
 export COSIGN_CERTIFICATE_OIDC_ISSUER="${COSIGN_CERTIFICATE_OIDC_ISSUER:-https://token.actions.githubusercontent.com}"
 export COSIGN_CERTIFICATE_IDENTITY_REGEXP="${COSIGN_CERTIFICATE_IDENTITY_REGEXP:-^https://github.com/VinodBobby/stakes/.github/workflows/ci.yml@refs/heads/main$}"
 export DRAIN_TIMEOUT_SECONDS="${DRAIN_TIMEOUT_SECONDS:-30}"
-export DOCKER_BUILDER="${DOCKER_BUILDER:-stakes-deploy-builder}"
+export DOCKER_BUILDER="${DOCKER_BUILDER:-stakes-deploy-builder-${GITHUB_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)-$$}}"
+
+if [[ "${DOCKER_BUILDER}" != stakes-deploy-builder-* ]]; then
+  echo "DOCKER_BUILDER must use the stakes-deploy-builder-* repository prefix" >&2
+  exit 1
+fi
+if [[ "${STAKES_ENVIRONMENT}" == "production" && "${MIGRATION_COMPATIBILITY_CHECK:-true}" != "true" ]]; then
+  echo "MIGRATION_COMPATIBILITY_CHECK must be true in production" >&2
+  exit 1
+fi
+
+source "$(dirname "${BASH_SOURCE[0]}")/verify-images.sh"
 
 compose_files=(
   -f
@@ -49,54 +60,38 @@ compose() {
   run_with_env docker compose "${compose_files[@]}" "$@"
 }
 
-resolve_and_verify_image() {
-  local service="$1"
-  local image_ref="${IMAGE_PREFIX}/${service}:${IMAGE_TAG}"
-  local digest_var
-  local image_var
-  case "${service}" in
-    api)
-      digest_var=API_IMAGE_DIGEST
-      image_var=API_IMAGE
-      ;;
-    worker)
-      digest_var=WORKER_IMAGE_DIGEST
-      image_var=WORKER_IMAGE
-      ;;
-    *)
-      echo "Unsupported image service: ${service}" >&2
-      return 1
-      ;;
-  esac
-  local digest="${!digest_var:-}"
-
-  if [[ -z "${digest}" ]]; then
-    digest="$(docker buildx imagetools inspect "${image_ref}" \
-      | awk '/Digest:/ { print $2; exit }')"
+builder_ready=false
+builder_created=false
+traffic_promoted=false
+prepare_builder() {
+  if docker buildx inspect "${DOCKER_BUILDER}" >/dev/null 2>&1; then
+    docker buildx use "${DOCKER_BUILDER}"
+  else
+    docker buildx create --name "${DOCKER_BUILDER}" --driver docker-container --use
+    builder_created=true
   fi
-  if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    echo "${service} image must resolve to an immutable sha256 digest" >&2
-    return 1
-  fi
+  builder_ready=true
+}
 
-  if [[ "${VERIFY_IMAGE_SIGNATURES}" == "true" ]]; then
-    if ! command -v cosign >/dev/null 2>&1; then
-      echo "cosign is required to verify production images" >&2
-      return 1
-    fi
-    cosign verify \
-      --certificate-oidc-issuer "${COSIGN_CERTIFICATE_OIDC_ISSUER}" \
-      --certificate-identity-regexp "${COSIGN_CERTIFICATE_IDENTITY_REGEXP}" \
-      "${image_ref}@${digest}" >/dev/null
+cleanup_builder() {
+  if [[ "${builder_ready}" != "true" ]]; then
+    return 0
   fi
-
-  printf -v "${image_var}" '%s@%s' "${IMAGE_PREFIX}/${service}" "${digest}"
-  export "${image_var}"
+  docker buildx prune --builder "${DOCKER_BUILDER}" \
+    --filter "until=${DOCKER_BUILDER_PRUNE_UNTIL:-168h}" -af
+  if [[ "${builder_created}" == "true" ]]; then
+    docker buildx rm "${DOCKER_BUILDER}"
+  fi
+  builder_ready=false
 }
 
 deployment_failure() {
   local status=$?
   trap - ERR
+  if [[ "${traffic_promoted}" == "true" ]]; then
+    compose stop --timeout "${DRAIN_TIMEOUT_SECONDS}" caddy || true
+  fi
+  cleanup_builder || echo "Builder cleanup failed for ${DOCKER_BUILDER}" >&2
   echo "Deployment failed; leaving application traffic drained for recovery." >&2
   compose ps >&2 || true
   return "${status}"
@@ -129,19 +124,27 @@ if ! command -v doppler >/dev/null 2>&1; then
   echo "doppler CLI not found; falling back to current process environment" >&2
 fi
 
-resolve_and_verify_image api
-resolve_and_verify_image worker
+prepare_builder
+verify_images
 # Both services restart after the migration, so pull the complete verified image
 # pair before stopping either service. CI publishes both images for every server
 # release, including API-only and worker-only changes.
 compose pull api worker
 compose up -d --wait postgres redis
+compose exec -T postgres /usr/local/bin/provision-production.sh
 compose stop --timeout "${DRAIN_TIMEOUT_SECONDS}" caddy api worker
 export BACKUP_TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 run_with_env bash ./infra/scripts/backup-postgres.sh
 run_with_env bash ./infra/scripts/backup-redis.sh
 : "${DOCKER_DATABASE_MIGRATION_URL:?DOCKER_DATABASE_MIGRATION_URL is required for production migrations}"
-migration_env=(-e "DATABASE_MIGRATION_URL=${DOCKER_DATABASE_MIGRATION_URL}")
+migration_env_file="$(mktemp)"
+chmod 600 "${migration_env_file}"
+printf 'DATABASE_MIGRATION_URL=%s\n' "${DOCKER_DATABASE_MIGRATION_URL}" > "${migration_env_file}"
+cleanup_migration_env() {
+  rm -f "${migration_env_file}"
+}
+trap cleanup_migration_env EXIT
+migration_env=(--env-file "${migration_env_file}")
 if [[ "${MIGRATION_COMPATIBILITY_CHECK:-true}" == "true" ]]; then
   migration_heads="$(compose run --rm --no-deps "${migration_env[@]}" api alembic heads)"
   head_count="$(grep -cE '\(head\)$' <<<"${migration_heads}" || true)"
@@ -161,13 +164,13 @@ compose exec -T api python -c \
 compose exec -T worker python -m app.main --healthcheck
 compose exec -T redis redis-cli ping
 compose up -d --wait caddy
+traffic_promoted=true
 if [[ "${deploy_api}" == "true" ]]; then
   API_BASE_URL="${API_BASE_URL:-http://localhost}" \
     API_HOST_HEADER="${API_HOST_HEADER:-api.stakes.internal-domain.com}" \
     bash ./infra/scripts/smoke-check.sh
 fi
-docker buildx prune --builder "${DOCKER_BUILDER}" \
-  --filter "until=${DOCKER_BUILDER_PRUNE_UNTIL:-168h}" -af || true
+cleanup_builder
 docker image prune -af \
   --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes" \
   || true

@@ -12,6 +12,7 @@ services:
       - backend
     volumes:
       - ./postgres/init-production.sh:/docker-entrypoint-initdb.d/10-init-production.sh:ro
+      - ./postgres/provision-production.sh:/usr/local/bin/provision-production.sh:ro
     deploy:
       resources:
         limits:

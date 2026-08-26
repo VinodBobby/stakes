@@ -56,6 +56,11 @@ export DOPPLER_PROJECT="${DOPPLER_PROJECT:-stakes}"
 export DOPPLER_CONFIG="${DOPPLER_CONFIG:-prd}"
 export POSTGRES_RESTORE_CONFIRM=RESTORE
 export DRAIN_TIMEOUT_SECONDS="${DRAIN_TIMEOUT_SECONDS:-30}"
+export VERIFY_IMAGE_SIGNATURES="${VERIFY_IMAGE_SIGNATURES:-true}"
+export COSIGN_CERTIFICATE_OIDC_ISSUER="${COSIGN_CERTIFICATE_OIDC_ISSUER:-https://token.actions.githubusercontent.com}"
+export COSIGN_CERTIFICATE_IDENTITY_REGEXP="${COSIGN_CERTIFICATE_IDENTITY_REGEXP:-^https://github.com/VinodBobby/stakes/.github/workflows/ci.yml@refs/heads/main$}"
+
+source "$(dirname "${BASH_SOURCE[0]}")/verify-images.sh"
 
 compose_files=(
   -f
@@ -78,6 +83,8 @@ run_with_env() {
 compose() {
   run_with_env docker compose "${compose_files[@]}" "$@"
 }
+
+verify_images
 
 # Validate both artifacts before stopping services or modifying either data
 # store. A filename and matching timestamp are not enough to prove integrity.

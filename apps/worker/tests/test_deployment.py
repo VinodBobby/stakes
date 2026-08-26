@@ -23,11 +23,9 @@ class DeploymentScriptTests(unittest.TestCase):
             "if: needs.changes.outputs.server == 'true'",
             publish_step,
         )
-        self.assertIn(
-            "powershell -NoProfile -ExecutionPolicy Bypass -Command "
-            '\"([DateTime]::UtcNow).ToString(\'yyyyMMddTHHmmssZ\')\"',
-            workflow,
-        )
+        self.assertIn("Deploy locally on Windows", workflow)
+        self.assertIn("shell: bash", workflow)
+        self.assertIn("bash ./infra/scripts/deploy.sh", workflow)
         self.assertIn("aquasecurity/trivy-action@0.28.0", workflow)
         self.assertIn("anchore/sbom-action@v0", workflow)
         self.assertIn("sigstore/cosign-installer@v3.7.0", workflow)
@@ -50,6 +48,7 @@ class DeploymentScriptTests(unittest.TestCase):
             (bin_dir / "docker").write_text(
                 "#!/usr/bin/env bash\n"
                 "printf 'docker %s\\n' \"$*\" >> \"$DEPLOY_LOG\"\n"
+                "if [[ \"$1\" == buildx && \"$2\" == inspect ]]; then exit 1; fi\n"
                 "if [[ \"$*\" == *\"pg_dump -U\"* ]]; then "
                 "printf 'postgres-dump-fixture'; fi\n"
                 "if [[ \"$*\" == *\"redis-cli --rdb -\"* ]]; then "
@@ -57,7 +56,9 @@ class DeploymentScriptTests(unittest.TestCase):
                 "if [[ \"$*\" == *\"alembic heads\"* ]]; then "
                 "printf '202605110001 (head)\\n'; fi\n"
             )
-            (bin_dir / "curl").write_text("#!/usr/bin/env bash\nexit 0\n")
+            (bin_dir / "curl").write_text(
+                "#!/usr/bin/env bash\nprintf '200\\n'\nexit 0\n"
+            )
             for executable in bin_dir.iterdir():
                 executable.chmod(0o755)
 
@@ -77,6 +78,7 @@ class DeploymentScriptTests(unittest.TestCase):
                     "SMOKE_CHECK_RETRIES": "1",
                     "SMOKE_CHECK_INTERVAL_SECONDS": "0",
                     "VERIFY_IMAGE_SIGNATURES": "false",
+                    "STAKES_ENVIRONMENT": "test",
                     "API_IMAGE_DIGEST": "sha256:" + "a" * 64,
                     "WORKER_IMAGE_DIGEST": "sha256:" + "b" * 64,
                     "DOCKER_DATABASE_MIGRATION_URL": "postgresql://migration:secret@postgres:5432/stakes",
@@ -133,14 +135,15 @@ class DeploymentScriptTests(unittest.TestCase):
                 ) in command
             )
             migration_url = "postgresql://migration:secret@postgres:5432/stakes"
-            migration_index = commands.index(
-                "docker compose -f infra/docker-compose.yml -f "
-                "infra/docker-compose.production.yml "
-                "run --rm --no-deps "
-                "-e DATABASE_MIGRATION_URL="
-                + migration_url
-                + " "
-                "api alembic upgrade head"
+            migration_index = next(
+                index
+                for index, command in enumerate(commands)
+                if (
+                    "docker compose -f infra/docker-compose.yml -f "
+                    "infra/docker-compose.production.yml "
+                    "run --rm --no-deps --env-file "
+                ) in command
+                and command.endswith("api alembic upgrade head")
             )
             start_index = commands.index(
                 "docker compose -f infra/docker-compose.yml -f "
@@ -166,6 +169,15 @@ class DeploymentScriptTests(unittest.TestCase):
                 "infra/docker-compose.production.yml up -d --wait api worker",
                 commands,
             )
+            self.assertTrue(
+                any("provision-production.sh" in command for command in commands)
+            )
+            self.assertTrue(
+                any("--env-file" in command for command in commands)
+            )
+            self.assertFalse(any(migration_url in command for command in commands))
+            self.assertIn("docker buildx create --name", "\n".join(commands))
+            self.assertIn("docker buildx prune --builder", "\n".join(commands))
 
     def test_production_compose_is_private_and_requires_injected_configuration(
         self,
@@ -254,6 +266,10 @@ class DeploymentScriptTests(unittest.TestCase):
                     "IMAGE_TAG": "known-good-sha",
                     "IMAGE_PREFIX": "ghcr.io/example/stakes",
                     "ROLLBACK_CONFIRM": "ROLLBACK",
+                    "VERIFY_IMAGE_SIGNATURES": "false",
+                    "STAKES_ENVIRONMENT": "test",
+                    "API_IMAGE_DIGEST": "sha256:" + "a" * 64,
+                    "WORKER_IMAGE_DIGEST": "sha256:" + "b" * 64,
                 }
             )
             result = subprocess.run(
@@ -337,6 +353,10 @@ class DeploymentScriptTests(unittest.TestCase):
                     "DOPPLER_CONFIG": "prd",
                     "REQUIRE_DOPPLER": "true",
                     "ROLLBACK_CONFIRM": "ROLLBACK",
+                    "VERIFY_IMAGE_SIGNATURES": "false",
+                    "STAKES_ENVIRONMENT": "test",
+                    "API_IMAGE_DIGEST": "sha256:" + "a" * 64,
+                    "WORKER_IMAGE_DIGEST": "sha256:" + "b" * 64,
                     "POSTGRES_DB": "stakes",
                     "POSTGRES_USER": "stakes",
                     "REDIS_BACKUP_SOURCE": str(redis_backup_path),
