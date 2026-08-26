@@ -161,7 +161,7 @@ jobs:
       id-token: write
     env:
       MIN_DOCKER_FREE_GB: 80
-      BUILDX_BUILDER: stakes-ci-builder
+      BUILDX_BUILDER: stakes-ci-builder-${{ github.run_id }}
     strategy:
       max-parallel: 1
       matrix:
@@ -189,7 +189,7 @@ jobs:
         shell: bash
         run: |
           docker system df
-          docker buildx prune --filter "until=168h" -af
+          docker buildx prune --builder "${BUILDX_BUILDER}" --filter "until=168h" -af
           docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
 
       - name: Free Docker disk before build on Windows
@@ -198,7 +198,7 @@ jobs:
         shell: cmd
         run: |
           docker system df
-          docker buildx prune --filter until=168h -af
+          docker buildx prune --builder "%BUILDX_BUILDER%" --filter until=168h -af
           docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
 
       - name: Check Docker disk capacity
@@ -283,7 +283,7 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
-          docker buildx prune --filter "until=168h" -af
+          docker buildx prune --builder "${BUILDX_BUILDER}" --filter "until=168h" -af
           docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
           docker system df
 
@@ -292,7 +292,7 @@ jobs:
         continue-on-error: true
         shell: cmd
         run: |
-          docker buildx prune --filter until=168h -af
+          docker buildx prune --builder "%BUILDX_BUILDER%" --filter until=168h -af
           docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
           docker system df
 
@@ -307,6 +307,9 @@ jobs:
       DOPPLER_CONFIG: prd
       DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
       REQUIRE_DOPPLER: true
+      VERIFY_IMAGE_SIGNATURES: true
+      COSIGN_CERTIFICATE_OIDC_ISSUER: https://token.actions.githubusercontent.com
+      COSIGN_CERTIFICATE_IDENTITY_REGEXP: ^https://github.com/VinodBobby/stakes/.github/workflows/ci.yml@refs/heads/main$
     steps:
       - uses: actions/checkout@v6
 
@@ -315,6 +318,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: sigstore/cosign-installer@v3.7.0
 
       - name: Deploy locally
         if: runner.os != 'Windows'

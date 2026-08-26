@@ -6,9 +6,13 @@ COMPOSE_FILE="${COMPOSE_FILE:-infra/docker-compose.yml}"
 retries="${SMOKE_CHECK_RETRIES:-30}"
 interval_seconds="${SMOKE_CHECK_INTERVAL_SECONDS:-2}"
 ready_url="${API_BASE_URL}/health/ready"
+curl_args=(--fail --silent --show-error)
+if [[ -n "${API_HOST_HEADER:-}" ]]; then
+  curl_args+=(--header "Host: ${API_HOST_HEADER}")
+fi
 
 for ((attempt = 1; attempt <= retries; attempt++)); do
-  if curl --fail --silent --show-error "${ready_url}"; then
+  if curl "${curl_args[@]}" "${ready_url}"; then
     exit 0
   fi
 
@@ -17,7 +21,7 @@ done
 
 echo "API readiness check failed after ${retries} attempts: ${ready_url}" >&2
 echo "Last readiness response:" >&2
-curl --silent --show-error "${ready_url}" >&2 || true
+curl --silent --show-error "${curl_args[@]}" "${ready_url}" >&2 || true
 echo >&2
 
 if command -v docker >/dev/null 2>&1; then

@@ -55,6 +55,7 @@ export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-stakes}"
 export DOPPLER_PROJECT="${DOPPLER_PROJECT:-stakes}"
 export DOPPLER_CONFIG="${DOPPLER_CONFIG:-prd}"
 export POSTGRES_RESTORE_CONFIRM=RESTORE
+export DRAIN_TIMEOUT_SECONDS="${DRAIN_TIMEOUT_SECONDS:-30}"
 
 compose_files=(
   -f
@@ -78,11 +79,21 @@ compose() {
   run_with_env docker compose "${compose_files[@]}" "$@"
 }
 
+# Validate both artifacts before stopping services or modifying either data
+# store. A filename and matching timestamp are not enough to prove integrity.
+compose run --rm --no-deps -T --entrypoint pg_restore postgres --list \
+  < "${backup_file}" > /dev/null
+redis_backup_dir="$(cd "$(dirname "${redis_backup_file}")" && pwd)"
+redis_backup_name="$(basename "${redis_backup_file}")"
+compose run --rm --no-deps -T --entrypoint redis-check-rdb \
+  -v "${redis_backup_dir}:/backup:ro" redis "/backup/${redis_backup_name}" \
+  > /dev/null
+
 # Pull the old pair before stopping services. Restore the exact pre-migration
 # schema, data, and Redis queue state; do not run an Alembic downgrade against
 # account-scoped rows.
 compose pull api worker
-compose stop api worker redis
+compose stop --timeout "${DRAIN_TIMEOUT_SECONDS:-30}" api worker redis caddy
 compose up -d --wait postgres
 run_with_env bash ./infra/scripts/restore-redis.sh "${redis_backup_file}"
 compose up -d --wait redis

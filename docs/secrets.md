@@ -33,12 +33,14 @@ Server-only values:
 | Name | Used by | Notes |
 | --- | --- | --- |
 | `DATABASE_URL` | Local API, local migrations | Host-reachable database URL for local commands. |
-| `DATABASE_MIGRATION_URL` | Local migrations | Optional elevated migration URL. Falls back to `DATABASE_URL`. |
+| `DATABASE_MIGRATION_URL` | Local migrations | Elevated migration URL. Required for Alembic commands; never falls back to `DATABASE_URL`. |
 | `DOCKER_DATABASE_URL` | Docker API, Docker worker, Docker migrations | Container-reachable database URL, usually with host `postgres`. |
-| `DOCKER_DATABASE_MIGRATION_URL` | Docker migrations | Optional elevated migration URL for one-off migration containers. |
+| `DOCKER_DATABASE_MIGRATION_URL` | Docker migrations | Elevated URL required only for one-off migration containers and restore operations. |
 | `POSTGRES_DB` | Postgres container, backup scripts | Database name. |
-| `POSTGRES_USER` | Postgres container, backup scripts | Database user. |
-| `POSTGRES_PASSWORD` | Postgres container | Backend only. Use a real production value in Doppler. |
+| `POSTGRES_MIGRATION_USER` | Production Postgres container, migrations, restore scripts | Elevated database role used only by migration and restore operations. |
+| `POSTGRES_MIGRATION_PASSWORD` | Production Postgres container | Backend only. Use a real production value in Doppler. |
+| `POSTGRES_APP_USER` | Production Postgres bootstrap, API, worker | Least-privilege runtime database role. |
+| `POSTGRES_APP_PASSWORD` | Production Postgres bootstrap | Backend only. Use a real production value in Doppler. |
 | `POSTGRES_BACKUP_DIR` | Deploy, backup scripts | Server-local backup directory. Sync this off-box separately. |
 | `POSTGRES_BACKUP_RETENTION_DAYS` | Backup scripts | Local backup cleanup window. |
 | `REDIS_BACKUP_DIR` | Deploy, backup scripts | Server-local Redis RDB backup directory. Sync it off-box with the Postgres backups. |

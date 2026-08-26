@@ -10,13 +10,14 @@ read-only except for their named data volumes.
 
 ## Deployment checks
 
-`infra/scripts/deploy.sh` pulls both immutable application images, waits for
-healthy data services, stops the application containers, creates paired
+`infra/scripts/deploy.sh` resolves and verifies both signed immutable application
+image digests, waits for healthy data services, gracefully drains the edge and
+application containers, creates paired
 Postgres and Redis backups, verifies both backup formats, and checks the
-Alembic graph has one head before applying migrations. It starts the new pair
-and Caddy only after the migration succeeds and waits for service health and
-API readiness. The API binds to loopback for the local readiness probe; Caddy
-publishes the edge endpoints.
+Alembic graph has one head before applying migrations. It starts the new pair as
+a canary without edge traffic, checks API, worker, and Redis health, then
+promotes Caddy and probes the edge endpoint. A failed check leaves traffic
+drained and prints the Compose service state for recovery.
 
 The migration preflight catches broken or branched migration history. Schema
 changes must still follow the expand-and-contract process in
@@ -30,9 +31,12 @@ The publish job builds images with immutable commit tags and source metadata.
 Before promotion it scans each image for high and critical vulnerabilities,
 generates and uploads an SPDX SBOM, and signs the immutable digest with Cosign
 keyless signing. Promotion must use the commit digest or tag produced by that
-job.
+job. The deploy job resolves each commit tag to a digest and verifies its
+Cosign certificate identity and OIDC issuer before pulling it. Production
+runtime containers receive only the least-privilege database URL; the elevated
+migration URL is injected into one-off Alembic containers and restore commands.
 
-The self-hosted runner uses a repository-scoped Buildx builder. Cleanup is
+The self-hosted runner uses a unique repository-scoped Buildx builder per run. Cleanup is
 limited to old Buildx cache entries and dangling images carrying the Stakes
 source label. It does not run broad `docker system prune` commands that could
 remove another workload's resources.
