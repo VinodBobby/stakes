@@ -302,6 +302,7 @@ class RedisQueueConsumer:
                 persisted_attempt, cycle_started = self._start_job_and_cycle(
                     envelope,
                     worker_attempt_id,
+                    rollback_on_cycle_error=True,
                 )
                 if persisted_attempt is None:
                     terminal_reader = getattr(self.job_store, "terminal", None)
@@ -519,6 +520,8 @@ class RedisQueueConsumer:
         self,
         envelope: WorkerJobEnvelope,
         worker_id: str,
+        *,
+        rollback_on_cycle_error: bool = False,
     ) -> tuple[int | None, CycleStartResult | None]:
         if self.job_store is None:
             return (
@@ -550,6 +553,8 @@ class RedisQueueConsumer:
                 envelope,
                 connection=unit_of_work.connection,
             )
+            if rollback_on_cycle_error and cycle_started == "missing":
+                raise AutomationCycleCorrelationError()
             return persisted_attempt, cycle_started
 
     def _can_share_start_transaction(self) -> bool:

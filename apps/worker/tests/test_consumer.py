@@ -2,13 +2,17 @@ import json
 import logging
 import unittest
 
-from app.automation.cycles import MemoryAutomationCycleStore
+from app.automation.cycles import (
+    AutomationCycleCorrelationError,
+    MemoryAutomationCycleStore,
+)
 from app.consumer import RedisQueueConsumer, default_job_handlers
 from app.job_store import MemoryWorkerJobStore, WorkerJobRecord
-from app.jobs import SUPPORTED_JOB_NAMES, WorkerJobEnvelope
+from app.jobs import SUPPORTED_JOB_NAMES, WorkerJobEnvelope, parse_worker_job
 from app.kill_switch import KillSwitchActiveError
 from app.strategy_execution_guard import StrategyExecutionBlockedError
 from redis.exceptions import TimeoutError as RedisTimeoutError
+from stakes_runtime.database import DatabasePoolSettings, PostgresConnectionPool
 
 
 class RedisQueueConsumerTests(unittest.TestCase):
@@ -548,6 +552,81 @@ class RedisQueueConsumerTests(unittest.TestCase):
             "AUTOMATION_CYCLE_CORRELATION",
         )
         self.assertEqual(len(client.dead_letters), 1)
+
+    def test_missing_cycle_rolls_back_shared_start_transaction(self) -> None:
+        class Connection:
+            commits = 0
+            rollbacks = 0
+
+            def commit(self) -> None:
+                self.commits += 1
+
+            def rollback(self) -> None:
+                self.rollbacks += 1
+
+            def close(self) -> None:
+                return None
+
+        connection = Connection()
+        pool = PostgresConnectionPool(
+            "postgresql://db/stakes",
+            DatabasePoolSettings(
+                min_size=1,
+                max_size=1,
+                connection_retry_backoff_seconds=0,
+            ),
+            connect_factory=lambda _database_url, **_: connection,
+        )
+        pool.open()
+
+        class JobStore:
+            def __init__(self) -> None:
+                self.pool = pool
+
+            def start(
+                self,
+                _envelope: WorkerJobEnvelope,
+                _worker_id: str,
+                *,
+                connection: object,
+            ) -> int:
+                return 1
+
+        class CycleStore:
+            def __init__(self) -> None:
+                self.pool = pool
+
+            def start(
+                self,
+                _envelope: WorkerJobEnvelope,
+                *,
+                connection: object,
+            ) -> str:
+                return "missing"
+
+        consumer = RedisQueueConsumer(
+            client=FakeRedisClient([]),
+            queues=["stakes:backtest"],
+            handlers={},
+            poll_timeout_seconds=1,
+            job_store=JobStore(),  # type: ignore[arg-type]
+            automation_cycle_store=CycleStore(),  # type: ignore[arg-type]
+            database_pool=pool,
+            logger=test_logger(),
+        )
+
+        with self.assertRaises(AutomationCycleCorrelationError):
+            consumer._start_job_and_cycle(
+                parse_worker_job(json.dumps(_job_payload(
+                    "backtest",
+                    payload={"automation_cycle_id": "missing-cycle"},
+                ))),
+                "worker-1",
+                rollback_on_cycle_error=True,
+            )
+
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
 
     def test_terminal_job_redelivery_reconciles_cycle_after_partial_failure(
         self,
