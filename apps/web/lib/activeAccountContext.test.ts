@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   invalidateActiveAccountSwitches,
   isCurrentAuthSessionGeneration,
+  isSameAuthSessionToken,
   isResolvedActiveAccountContext,
   mayStartAuthSessionHydration,
   resolveActiveAccountId,
@@ -68,4 +69,10 @@ test("a delayed initial session cannot start after a newer sign-in", async () =>
     ),
     false,
   );
+});
+
+test("same-token auth hydration is recognized as one session", () => {
+  assert.equal(isSameAuthSessionToken("session-a", "session-a"), true);
+  assert.equal(isSameAuthSessionToken("session-a", "session-b"), false);
+  assert.equal(isSameAuthSessionToken("session-a", undefined), false);
 });

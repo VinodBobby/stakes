@@ -34,6 +34,16 @@ export function isCurrentAuthSessionGeneration(
   return sessionGeneration === currentSessionGeneration;
 }
 
+export function isSameAuthSessionToken(
+  candidateSessionToken: string | null,
+  inFlightSessionToken: string | null | undefined,
+): boolean {
+  return (
+    inFlightSessionToken !== undefined &&
+    candidateSessionToken === inFlightSessionToken
+  );
+}
+
 export function mayStartAuthSessionHydration(
   candidateSessionToken: string | null,
   currentSessionToken: string | null,

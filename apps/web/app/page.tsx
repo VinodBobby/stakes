@@ -104,6 +104,7 @@ import {
 import {
   invalidateActiveAccountSwitches,
   isCurrentAuthSessionGeneration,
+  isSameAuthSessionToken,
   isResolvedActiveAccountContext,
   mayStartAuthSessionHydration,
   resolveActiveAccountId,
@@ -2938,6 +2939,10 @@ export default function Home() {
   const accountLoadRequestRef = useRef(0);
   const authSessionGenerationRef = useRef(0);
   const authSessionTokenRef = useRef<string | null>(null);
+  const authHydrationRef = useRef<{
+    token: string | null;
+    promise: Promise<void>;
+  } | null>(null);
   const activeAccountSwitchRequestRef = useRef(0);
   const [validatingBrokerCredentialIds, setValidatingBrokerCredentialIds] =
     useState<Set<string>>(new Set());
@@ -3540,37 +3545,62 @@ export default function Home() {
     }
   }
 
-  async function loadAuthenticatedUser(token: string | null) {
+  function loadAuthenticatedUser(token: string | null): Promise<void> {
+    const inFlightHydration = authHydrationRef.current;
+    if (
+      inFlightHydration &&
+      isSameAuthSessionToken(token, inFlightHydration.token)
+    ) {
+      return inFlightHydration.promise;
+    }
+
     const sessionGeneration = ++authSessionGenerationRef.current;
     activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
       activeAccountSwitchRequestRef.current,
     );
     setIsActiveAccountContextReady(false);
-    const [me, nextProfile, nextAccounts] = await Promise.all([
-      stakesApi.me(token),
-      stakesApi.profile(token),
-      stakesApi.accounts(token),
-    ]);
-    if (
-      !isCurrentAuthSessionGeneration(
-        sessionGeneration,
-        authSessionGenerationRef.current,
-      ) || authSessionTokenRef.current !== token
-    ) {
-      return;
-    }
-    setSessionToken(token);
-    setProfile({
-      ...nextProfile,
-      activePlatformAccountId: me.activePlatformAccountId,
-    });
-    setProfileType(nextProfile.profileType);
-    setAccountRows(nextAccounts);
-    setIsAccountDataLoading(true);
-    setActiveAccountState(null);
-    setIsLoggedIn(true);
-    setActiveScreenId("account-dashboard");
-    setExpandedNavigationGroup("Portfolio");
+    const promise = (async () => {
+      const [me, nextProfile, nextAccounts] = await Promise.all([
+        stakesApi.me(token),
+        stakesApi.profile(token),
+        stakesApi.accounts(token),
+      ]);
+      if (
+        !isCurrentAuthSessionGeneration(
+          sessionGeneration,
+          authSessionGenerationRef.current,
+        ) || authSessionTokenRef.current !== token
+      ) {
+        return;
+      }
+      setSessionToken(token);
+      setProfile({
+        ...nextProfile,
+        activePlatformAccountId: me.activePlatformAccountId,
+      });
+      setProfileType(nextProfile.profileType);
+      setAccountRows(nextAccounts);
+      setIsAccountDataLoading(true);
+      setActiveAccountState(null);
+      setIsLoggedIn(true);
+      setActiveScreenId("account-dashboard");
+      setExpandedNavigationGroup("Portfolio");
+    })();
+
+    authHydrationRef.current = { token, promise };
+    promise.then(
+      () => {
+        if (authHydrationRef.current?.promise === promise) {
+          authHydrationRef.current = null;
+        }
+      },
+      () => {
+        if (authHydrationRef.current?.promise === promise) {
+          authHydrationRef.current = null;
+        }
+      },
+    );
+    return promise;
   }
 
   async function handleLogin(email: string, password: string) {
@@ -3694,6 +3724,7 @@ export default function Home() {
       if (event === "SIGNED_OUT") {
         authSessionGenerationRef.current += 1;
         authSessionTokenRef.current = null;
+        authHydrationRef.current = null;
         activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
           activeAccountSwitchRequestRef.current,
         );
@@ -3713,7 +3744,7 @@ export default function Home() {
       const token = session?.access_token ?? null;
       if (event === "SIGNED_IN" && token) {
         authSessionTokenRef.current = token;
-        void loadAuthenticatedUser(token);
+        void loadAuthenticatedUser(token).catch(() => undefined);
       }
     });
 
@@ -4221,6 +4252,7 @@ export default function Home() {
   async function handleSignOut() {
     authSessionGenerationRef.current += 1;
     authSessionTokenRef.current = null;
+    authHydrationRef.current = null;
     activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
       activeAccountSwitchRequestRef.current,
     );
