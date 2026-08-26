@@ -43,6 +43,11 @@ class MarketDataTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["error"]["code"],
+            "SUPPORTED_US_EQUITY_OR_ETF_SYMBOL_REQUIRED",
+        )
+        self.assertEqual(response.json()["error"]["category"], "validation")
 
     def test_price_history_reports_missing_symbol_data(self) -> None:
         response = self.client.get(

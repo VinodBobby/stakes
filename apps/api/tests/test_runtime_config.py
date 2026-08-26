@@ -3,8 +3,19 @@ import unittest
 from unittest.mock import patch
 
 from app.config import Settings
-from stakes_runtime.config import validate_runtime_startup
-from stakes_runtime.errors import ErrorCategory, ErrorDescriptor, StakesError
+from stakes_runtime.config import (
+    EnvReader,
+    read_broker_settings,
+    read_execution_settings,
+    validate_runtime_startup,
+)
+from stakes_runtime.errors import (
+    ErrorCategory,
+    ErrorDescriptor,
+    StakesError,
+    canonical_error_category,
+    legacy_http_payload,
+)
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
@@ -125,3 +136,41 @@ class RuntimeConfigurationTests(unittest.TestCase):
         )
         self.assertNotIn("secret", repr(error.http_detail()).lower())
         self.assertEqual(error.audit_fields()["error_code"], "PROVIDER_UNAVAILABLE")
+
+    def test_broker_timeout_is_typed_and_rejects_invalid_values(self) -> None:
+        with self.assertRaises(StakesError) as context:
+            read_broker_settings(
+                EnvReader({"ALPACA_REQUEST_TIMEOUT_SECONDS": "not-a-number"})
+            )
+
+        self.assertEqual(context.exception.error_code, "CONFIGURATION_VALUE_INVALID")
+        self.assertEqual(
+            context.exception.details["field"], "ALPACA_REQUEST_TIMEOUT_SECONDS"
+        )
+
+    def test_execution_settings_validate_worker_ranges(self) -> None:
+        with self.assertRaises(StakesError) as context:
+            read_execution_settings(
+                EnvReader(
+                    {
+                        "WORKER_LOCK_TTL_SECONDS": "301",
+                        "WORKER_VISIBILITY_TIMEOUT_SECONDS": "300",
+                    }
+                )
+            )
+
+        self.assertEqual(context.exception.error_code, "CONFIGURATION_VALUE_INVALID")
+
+    def test_legacy_http_categories_preserve_auth_and_tenancy_boundaries(self) -> None:
+        self.assertEqual(
+            canonical_error_category(
+                "", error_code="AUTHORIZATION_REQUIRED"
+            ).value,
+            "auth",
+        )
+        self.assertEqual(
+            legacy_http_payload(
+                "CONNECTED_ACCOUNT_NOT_ALLOWED", status_code=403
+            )["category"],
+            "tenancy",
+        )

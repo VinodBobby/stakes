@@ -29,6 +29,7 @@ class AlpacaCredentials:
     api_key: str
     api_secret: str
     api_url: str
+    request_timeout_seconds: float = 10.0
 
     def is_configured(self) -> bool:
         return bool(self.api_key and self.api_secret)
@@ -100,16 +101,19 @@ def load_alpaca_settings(
             api_key=broker.alpaca_paper_api_key,
             api_secret=broker.alpaca_paper_api_secret,
             api_url=broker.alpaca_paper_api_url,
+            request_timeout_seconds=broker.alpaca_request_timeout_seconds,
         ),
         real=AlpacaCredentials(
             api_key=broker.alpaca_real_api_key,
             api_secret=broker.alpaca_real_api_secret,
             api_url=broker.alpaca_real_api_url,
+            request_timeout_seconds=broker.alpaca_request_timeout_seconds,
         ),
         market_data=AlpacaCredentials(
             api_key=broker.alpaca_market_data_api_key,
             api_secret=broker.alpaca_market_data_api_secret,
             api_url=broker.alpaca_market_data_api_url,
+            request_timeout_seconds=broker.alpaca_request_timeout_seconds,
         ),
     )
 
@@ -137,7 +141,7 @@ def _market_data_json(
         method="GET",
     )
     try:
-        timeout = float(os.getenv("ALPACA_REQUEST_TIMEOUT_SECONDS", "10"))
+        timeout = credentials.request_timeout_seconds
         with urlopen(request, timeout=timeout) as response:
             payload = json.load(response)
     except json.JSONDecodeError as error:

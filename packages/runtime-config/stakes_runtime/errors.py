@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+import re
 from typing import Any
 
 _SENSITIVE_KEY_PARTS = frozenset(
@@ -18,6 +19,10 @@ _SENSITIVE_KEY_PARTS = frozenset(
         "secret",
         "token",
     }
+)
+_SENSITIVE_TEXT_PATTERN = re.compile(
+    r"(?i)(\b(?:access[_ -]?key|api[_ -]?(?:key|secret|token)|authorization|credential|password|"
+    r"private[_ -]?key|secret|token)\b\s*[:=]\s*)([^\s,;]+)"
 )
 
 def _is_sensitive_key(key: object) -> bool:
@@ -43,6 +48,8 @@ def sanitize_details(value: Any, *, key: object | None = None) -> Any:
         return [sanitize_details(item) for item in value]
     if isinstance(value, tuple):
         return [sanitize_details(item) for item in value]
+    if isinstance(value, str):
+        return _SENSITIVE_TEXT_PATTERN.sub(r"\1[REDACTED]", value)
     return value
 
 
@@ -50,9 +57,18 @@ def canonical_error_category(value: object, *, error_code: str = "") -> ErrorCat
     normalized = str(value).lower()
     if normalized in _CATEGORY_BY_LEGACY_VALUE:
         return _CATEGORY_BY_LEGACY_VALUE[normalized]
-    prefix = error_code.upper().split("_", 1)[0]
+    normalized_code = error_code.upper()
+    if normalized_code in {
+        "AUTHORIZATION_REQUIRED",
+        "AUTHENTICATION_REQUIRED",
+        "INVALID_AUTH_TOKEN",
+    } or normalized_code.startswith("INVALID_AUTH_"):
+        return ErrorCategory.AUTH
+    prefix = normalized_code.split("_", 1)[0]
     return {
         "AUTH": ErrorCategory.AUTH,
+        "AUTHENTICATION": ErrorCategory.AUTH,
+        "AUTHORIZATION": ErrorCategory.AUTH,
         "ACCOUNT": ErrorCategory.TENANCY,
         "CONNECTED": ErrorCategory.TENANCY,
         "PLATFORM": ErrorCategory.TENANCY,
@@ -176,10 +192,10 @@ class StakesError(Exception):
 
     def audit_fields(self) -> dict[str, Any]:
         return {
+            **self._boundary_payload(),
             "error_code": self.error_code,
             "error_category": self.failure_category,
             "retryable": self.retryable,
-            "details": sanitize_details(self.details),
         }
 
     def ui_payload(self) -> dict[str, Any]:
@@ -199,3 +215,46 @@ class StakesError(Exception):
             "retryable": self.retryable,
             "details": sanitize_details(self.details),
         }
+
+
+def legacy_error_payload(
+    error: Exception,
+    *,
+    retry_scheduled: bool,
+) -> dict[str, Any]:
+    """Adapt legacy exceptions to the shared safe boundary contract."""
+
+    error_code = str(getattr(error, "error_code", error.__class__.__name__))
+    legacy_category = str(
+        getattr(
+            error,
+            "failure_category",
+            "retryable" if retry_scheduled else "terminal",
+        )
+    )
+    category = canonical_error_category(legacy_category, error_code=error_code)
+    public_message = getattr(error, "public_message", None)
+    raw_message = (
+        public_message
+        if isinstance(public_message, str) and public_message
+        else str(error)
+    )
+    sanitized_message = sanitize_details(raw_message)
+    message = (
+        sanitized_message
+        if sanitized_message == raw_message and sanitized_message
+        else "Worker job failed."
+    )
+    details: dict[str, Any] = {
+        "error_type": error.__class__.__name__,
+    }
+    policy_decision = getattr(error, "policy_decision", None)
+    if policy_decision is not None and hasattr(policy_decision, "as_dict"):
+        details["execution_policy"] = sanitize_details(policy_decision.as_dict())
+    return {
+        "code": error_code,
+        "category": category.value,
+        "message": message,
+        "retryable": retry_scheduled,
+        "details": sanitize_details(details),
+    }

@@ -2,7 +2,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Literal, cast, get_args
 
-from stakes_runtime.errors import StakesError, canonical_error_category
+from stakes_runtime.errors import StakesError, legacy_error_payload
 
 JobName = Literal[
     "account_sync",
@@ -81,13 +81,20 @@ def worker_job_failure_details(
     """Return stable, UI-safe failure metadata for job stores and dead letters."""
 
     if isinstance(error, StakesError):
+        payload = error.job_details(retry_scheduled=retry_scheduled)
         return {
-            **error.job_details(retry_scheduled=retry_scheduled),
+            **payload,
+            "error_code": error.error_code,
             "failure_category": error.failure_category,
             "error_category": error.failure_category,
+            "error": error.public_message,
         }
 
-    error_code = str(getattr(error, "error_code", error.__class__.__name__))
+    payload = legacy_error_payload(
+        error,
+        retry_scheduled=retry_scheduled,
+    )
+    error_code = payload["code"]
     legacy_category = str(
         getattr(
             error,
@@ -95,19 +102,19 @@ def worker_job_failure_details(
             "retryable" if retry_scheduled else "terminal",
         )
     )
-    category = canonical_error_category(legacy_category, error_code=error_code)
     details: dict[str, Any] = {
         "error_code": error_code,
         "failure_category": legacy_category,
-        "error_category": category.value,
-        "category": category.value,
-        "error_type": error.__class__.__name__,
-        "error": str(getattr(error, "public_message", error)),
+        "error_category": payload["category"],
+        "category": payload["category"],
+        "error_type": payload["details"]["error_type"],
+        "error": payload["message"],
+        "message": payload["message"],
+        "details": payload["details"],
         "retry_scheduled": retry_scheduled,
     }
-    policy_decision = getattr(error, "policy_decision", None)
-    if policy_decision is not None and hasattr(policy_decision, "as_dict"):
-        details["execution_policy"] = policy_decision.as_dict()
+    if "execution_policy" in payload["details"]:
+        details["execution_policy"] = payload["details"]["execution_policy"]
     return details
 
 

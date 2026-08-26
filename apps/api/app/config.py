@@ -2,8 +2,8 @@ from stakes_runtime.config import (
     AuthMode,
     Environment,
     EnvReader,
-    TradeCallCreateMode,
     read_broker_settings,
+    read_execution_settings,
     read_storage_settings,
     validate_runtime_startup,
 )
@@ -42,20 +42,11 @@ class Settings:
                 environment_name.removeprefix("STAKES_").lower(),
                 storage.value,
             )
-        self.trade_call_create_mode = env.enum(
-            "STAKES_TRADE_CALL_CREATE_MODE",
-            TradeCallCreateMode.SYNC,
-            TradeCallCreateMode,
-        ).value
-        self.trade_call_queue_name = env.text(
-            "STAKES_TRADE_CALL_QUEUE_NAME",
-            "stakes:stream:strategy_validation",
-        )
-        self.queue_stream_maxlen = env.integer("STAKES_QUEUE_STREAM_MAXLEN", 10000)
-        self.queue_consumer_group = env.text(
-            "WORKER_CONSUMER_GROUP",
-            "stakes-workers",
-        )
+        self.execution = read_execution_settings(env)
+        self.trade_call_create_mode = self.execution.trade_call_create_mode.value
+        self.trade_call_queue_name = self.execution.trade_call_queue_name
+        self.queue_stream_maxlen = self.execution.queue_stream_maxlen
+        self.queue_consumer_group = self.execution.queue_consumer_group
         self.local_auth_token = env.text("STAKES_LOCAL_AUTH_TOKEN")
         self.local_auth_user_id = env.text("STAKES_LOCAL_AUTH_USER_ID", "usr-admin")
         self.local_auth_email = env.text(
@@ -135,6 +126,8 @@ class Settings:
             },
             stores=self.storage,
             local_auth_token=self.local_auth_token,
+            broker_settings=self.broker_settings,
+            execution_settings=self.execution,
         )
 
 

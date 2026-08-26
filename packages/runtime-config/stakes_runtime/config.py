@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -50,6 +51,22 @@ class BrokerRuntimeSettings:
     alpaca_market_data_api_key: str
     alpaca_market_data_api_secret: str
     alpaca_market_data_api_url: str
+    alpaca_request_timeout_seconds: float
+
+
+@dataclass(frozen=True)
+class ExecutionRuntimeSettings:
+    trade_call_create_mode: TradeCallCreateMode
+    trade_call_queue_name: str
+    queue_stream_maxlen: int
+    queue_consumer_group: str
+    worker_poll_timeout_seconds: float
+    worker_idle_sleep_seconds: float
+    worker_lock_ttl_seconds: int
+    worker_visibility_timeout_seconds: float
+    worker_stream_maxlen: int
+    worker_max_attempts: int
+    worker_automation_scheduler_interval_seconds: float
 
 
 STORE_ENV_NAMES = (
@@ -97,6 +114,9 @@ def read_broker_settings(env: EnvReader) -> BrokerRuntimeSettings:
             "ALPACA_MARKET_DATA_API_URL",
             ALPACA_MARKET_DATA_API_URL_DEFAULT,
             schemes=("https",),
+        ),
+        alpaca_request_timeout_seconds=env.positive_number(
+            "ALPACA_REQUEST_TIMEOUT_SECONDS", 10
         ),
     )
 
@@ -163,7 +183,7 @@ class EnvReader:
         value = self.text(name, str(default))
         try:
             return float(value)
-        except ValueError as error:
+        except (OverflowError, ValueError) as error:
             raise StakesError(
                 ErrorDescriptor(
                     code="CONFIGURATION_VALUE_INVALID",
@@ -173,6 +193,59 @@ class EnvReader:
                 ),
                 details={"field": name},
             ) from error
+        if not math.isfinite(value):
+            raise StakesError(
+                ErrorDescriptor(
+                    code="CONFIGURATION_VALUE_INVALID",
+                    category=ErrorCategory.CONFIGURATION,
+                    message=f"{name} must be a finite number.",
+                    http_status=503,
+                ),
+                details={"field": name},
+            )
+        return value
+
+    def positive_number(self, name: str, default: float) -> float:
+        value = self.number(name, default)
+        if value <= 0:
+            raise StakesError(
+                ErrorDescriptor(
+                    code="CONFIGURATION_VALUE_INVALID",
+                    category=ErrorCategory.CONFIGURATION,
+                    message=f"{name} must be positive.",
+                    http_status=503,
+                ),
+                details={"field": name},
+            )
+        return value
+
+    def positive_integer(self, name: str, default: int) -> int:
+        value = self.integer(name, default)
+        if value <= 0:
+            raise StakesError(
+                ErrorDescriptor(
+                    code="CONFIGURATION_VALUE_INVALID",
+                    category=ErrorCategory.CONFIGURATION,
+                    message=f"{name} must be positive.",
+                    http_status=503,
+                ),
+                details={"field": name},
+            )
+        return value
+
+    def nonnegative_number(self, name: str, default: float) -> float:
+        value = self.number(name, default)
+        if value < 0:
+            raise StakesError(
+                ErrorDescriptor(
+                    code="CONFIGURATION_VALUE_INVALID",
+                    category=ErrorCategory.CONFIGURATION,
+                    message=f"{name} must not be negative.",
+                    http_status=503,
+                ),
+                details={"field": name},
+            )
+        return value
 
     def url(self, name: str, default: str, *, schemes: tuple[str, ...]) -> str:
         value = self.text(name, default).rstrip("/")
@@ -188,6 +261,73 @@ class EnvReader:
                 details={"field": name},
             )
         return value
+
+
+def read_execution_settings(env: EnvReader) -> ExecutionRuntimeSettings:
+    settings = ExecutionRuntimeSettings(
+        trade_call_create_mode=env.enum(
+            "STAKES_TRADE_CALL_CREATE_MODE",
+            TradeCallCreateMode.SYNC,
+            TradeCallCreateMode,
+        ),
+        trade_call_queue_name=env.text(
+            "STAKES_TRADE_CALL_QUEUE_NAME",
+            "stakes:stream:strategy_validation",
+        ),
+        queue_stream_maxlen=env.positive_integer(
+            "STAKES_QUEUE_STREAM_MAXLEN", 10000
+        ),
+        queue_consumer_group=env.text("WORKER_CONSUMER_GROUP", "stakes-workers"),
+        worker_poll_timeout_seconds=env.positive_number(
+            "WORKER_POLL_TIMEOUT_SECONDS", 5
+        ),
+        worker_idle_sleep_seconds=env.nonnegative_number(
+            "WORKER_IDLE_SLEEP_SECONDS", 1
+        ),
+        worker_lock_ttl_seconds=env.positive_integer("WORKER_LOCK_TTL_SECONDS", 240),
+        worker_visibility_timeout_seconds=env.positive_number(
+            "WORKER_VISIBILITY_TIMEOUT_SECONDS", 300
+        ),
+        worker_stream_maxlen=env.positive_integer("WORKER_STREAM_MAXLEN", 10000),
+        worker_max_attempts=env.positive_integer("WORKER_MAX_ATTEMPTS", 3),
+        worker_automation_scheduler_interval_seconds=env.positive_number(
+            "WORKER_AUTOMATION_SCHEDULER_INTERVAL_SECONDS", 30
+        ),
+    )
+    if settings.worker_lock_ttl_seconds > settings.worker_visibility_timeout_seconds:
+        raise StakesError(
+            ErrorDescriptor(
+                code="CONFIGURATION_VALUE_INVALID",
+                category=ErrorCategory.CONFIGURATION,
+                message=(
+                    "WORKER_LOCK_TTL_SECONDS must not exceed "
+                    "WORKER_VISIBILITY_TIMEOUT_SECONDS."
+                ),
+                http_status=503,
+            ),
+            details={"field": "WORKER_LOCK_TTL_SECONDS"},
+        )
+    if not settings.trade_call_queue_name:
+        raise StakesError(
+            ErrorDescriptor(
+                code="CONFIGURATION_REQUIRED_MISSING",
+                category=ErrorCategory.CONFIGURATION,
+                message="A trade-call queue name is required.",
+                http_status=503,
+            ),
+            details={"missing": ["STAKES_TRADE_CALL_QUEUE_NAME"]},
+        )
+    if not settings.queue_consumer_group:
+        raise StakesError(
+            ErrorDescriptor(
+                code="CONFIGURATION_REQUIRED_MISSING",
+                category=ErrorCategory.CONFIGURATION,
+                message="A worker consumer group is required.",
+                http_status=503,
+            ),
+            details={"missing": ["WORKER_CONSUMER_GROUP"]},
+        )
+    return settings
 
 
 @dataclass(frozen=True)
@@ -217,6 +357,8 @@ def validate_runtime_startup(
     supabase_keys: Mapping[str, str] | None = None,
     stores: Mapping[str, str | StoreBackend] | None = None,
     local_auth_token: str = "",
+    broker_settings: BrokerRuntimeSettings | None = None,
+    execution_settings: ExecutionRuntimeSettings | None = None,
 ) -> StartupConfiguration:
     """Validate the runtime boundary before serving requests or consuming jobs."""
 
@@ -252,6 +394,13 @@ def validate_runtime_startup(
         )
 
     missing: list[str] = []
+    if broker_settings is not None and broker_settings.alpaca_request_timeout_seconds <= 0:
+        missing.append("ALPACA_REQUEST_TIMEOUT_SECONDS")
+    if execution_settings is not None:
+        if execution_settings.queue_stream_maxlen <= 0:
+            missing.append("STAKES_QUEUE_STREAM_MAXLEN")
+        if execution_settings.worker_stream_maxlen <= 0:
+            missing.append("WORKER_STREAM_MAXLEN")
     if parsed_auth_mode == AuthMode.LOCAL and service == "api" and not local_auth_token:
         missing.append("STAKES_LOCAL_AUTH_TOKEN")
     if stores:

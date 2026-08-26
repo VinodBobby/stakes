@@ -9,9 +9,11 @@ from collections.abc import Awaitable, Callable
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from stakes_runtime.errors import StakesError, legacy_http_payload
+from stakes_runtime.errors import StakesError, legacy_http_payload, sanitize_details
 
 from app.account_context import (
     require_current_account_context,
@@ -345,24 +347,45 @@ async def validate_runtime_configuration() -> None:
 
 @app.exception_handler(StakesError)
 async def handle_stakes_error(_request: Request, error: StakesError) -> JSONResponse:
+    payload = error.http_detail()
     return JSONResponse(
         status_code=error.descriptor.http_status,
-        content={"detail": error.http_detail()},
+        content={"error": payload, "detail": payload},
     )
 
 
 @app.exception_handler(HTTPException)
 async def handle_http_error(_request: Request, error: HTTPException) -> JSONResponse:
+    payload = legacy_http_payload(
+        error.detail,
+        status_code=error.status_code,
+    )
     return JSONResponse(
         status_code=error.status_code,
         headers=error.headers,
         content={
             "detail": error.detail,
-            "error": legacy_http_payload(
-                error.detail,
-                status_code=error.status_code,
-            ),
+            "error": payload,
         },
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_request_validation_error(
+    _request: Request,
+    error: RequestValidationError,
+) -> JSONResponse:
+    validation_details = sanitize_details(jsonable_encoder(error.errors()))
+    payload = {
+        "code": "REQUEST_VALIDATION_FAILED",
+        "category": "validation",
+        "message": "The request could not be validated.",
+        "retryable": False,
+        "details": {"errors": validation_details},
+    }
+    return JSONResponse(
+        status_code=422,
+        content={"error": payload, "detail": validation_details},
     )
 
 

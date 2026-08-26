@@ -1,5 +1,6 @@
 import json
 import unittest
+from types import SimpleNamespace
 
 from app.jobs import (
     AccountSyncJob,
@@ -24,6 +25,20 @@ from stakes_execution_policy import (
 
 
 class JobContextTests(unittest.TestCase):
+    def test_legacy_failures_use_safe_messages_and_policy_details(self) -> None:
+        error = RuntimeError("api_secret=LEAKED")
+        error.error_code = "PROVIDER_REQUEST_FAILED"
+        error.failure_category = "provider"
+        error.policy_decision = SimpleNamespace(
+            as_dict=lambda: {"api_secret": "POLICY_LEAKED", "allowed": False}
+        )
+
+        details = worker_job_failure_details(error, retry_scheduled=False)
+
+        self.assertEqual(details["error"], "Worker job failed.")
+        self.assertNotIn("LEAKED", repr(details))
+        self.assertEqual(details["execution_policy"]["[REDACTED]"], "[REDACTED]")
+
     def test_policy_evidence_is_retained_on_guard_failures(self) -> None:
         decision = evaluate_execution_policy(
             ExecutionPolicyContext(
