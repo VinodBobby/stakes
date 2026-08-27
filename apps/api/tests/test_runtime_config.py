@@ -195,6 +195,20 @@ class RuntimeConfigurationTests(unittest.TestCase):
             "tenancy",
         )
 
+    def test_internal_error_category_matches_shared_contract(self) -> None:
+        self.assertEqual(ErrorCategory.INTERNAL.value, "internal")
+        self.assertEqual(
+            canonical_error_category("internal").value,
+            "internal",
+        )
+        self.assertEqual(
+            legacy_http_payload(
+                {"code": "INTERNAL_SERVER_ERROR", "category": "internal"},
+                status_code=500,
+            )["category"],
+            "internal",
+        )
+
     def test_legacy_error_payload_prefers_specific_error_category(self) -> None:
         error = RuntimeError("api_secret=LEAKED")
         error.error_code = "AUTHORIZATION_REQUIRED"  # type: ignore[attr-defined]

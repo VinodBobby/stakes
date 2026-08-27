@@ -7,6 +7,7 @@ import {
   MeResponseSchema,
   ErrorEnvelopeSchema,
   PaperOrderActionRecordSchema,
+  PaperOrderApprovalRequestSchema,
   PaperOrderApprovalSchema,
   PaperOrderFillSchema,
   PaperOrderPreviewSchema,
@@ -215,6 +216,55 @@ test("worker contracts require and cross-check execution identity", () => {
     }).success,
     false,
   );
+
+  const contextual = {
+    ...valid,
+    correlation_id: "correlation-1",
+    environment: "paper",
+    connected_financial_account_id: "connected-1",
+    context: {
+      platform_account_id: "account-1",
+      requested_by_user_id: "user-1",
+      trace_id: "trace-1",
+      correlation_id: "correlation-1",
+      environment: "paper",
+      connected_financial_account_id: "connected-1",
+    },
+  };
+  assert.equal(WorkerJobEnvelopeSchema.safeParse(contextual).success, true);
+  for (const field of [
+    "correlation_id",
+    "environment",
+    "connected_financial_account_id",
+  ]) {
+    assert.equal(
+      WorkerJobEnvelopeSchema.safeParse({
+        ...contextual,
+        context: { ...contextual.context, [field]: "different-value" },
+      }).success,
+      false,
+    );
+  }
+});
+
+test("worker contracts accept the complete ai-generation payload", () => {
+  assert.equal(
+    WorkerJobEnvelopeSchema.safeParse({
+      schema_version: 1,
+      job_id: "job-ai-1",
+      job_name: "ai_generation",
+      platform_account_id: "account-1",
+      requested_by_user_id: "user-1",
+      trace_id: "trace-ai-1",
+      payload: {
+        prompt: "Summarize the paper fixture.",
+        model: "fixture-model",
+        input: { symbol: "AAPL" },
+        output: { summary: "Fixture output" },
+      },
+    }).success,
+    true,
+  );
 });
 
 test("nested high-risk contract objects reject unknown fields", () => {
@@ -242,6 +292,14 @@ test("nested high-risk contract objects reject unknown fields", () => {
       approverUserId: "user-1",
       approvedAt: "2026-08-27T20:00:00Z",
       unexpected: true,
+    }).success,
+    false,
+  );
+  assert.equal(
+    PaperOrderApprovalRequestSchema.safeParse({
+      previewId: "preview-1",
+      approverUserId: "user-1",
+      approvedAt: "not-a-datetime",
     }).success,
     false,
   );

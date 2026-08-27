@@ -118,6 +118,29 @@ class JobContextTests(unittest.TestCase):
         self.assertEqual(envelope.payload, {"strategy_version_id": "version-id"})
         self.assertEqual(envelope.attempts, 2)
 
+    def test_parse_worker_job_accepts_complete_ai_generation_payload(self) -> None:
+        envelope = parse_worker_job(
+            json.dumps(
+                {
+                    "id": "job-ai-1",
+                    "job_name": "ai_generation",
+                    "platform_account_id": "platform-account-id",
+                    "requested_by_user_id": "user-id",
+                    "trace_id": "trace-ai-1",
+                    "payload": {
+                        "prompt": "Summarize the paper fixture.",
+                        "model": "fixture-model",
+                        "input": {"symbol": "AAPL"},
+                        "output": {"summary": "Fixture output"},
+                    },
+                }
+            )
+        )
+
+        self.assertEqual(envelope.job_name, "ai_generation")
+        self.assertEqual(envelope.payload["input"], {"symbol": "AAPL"})
+        self.assertEqual(envelope.payload["output"], {"summary": "Fixture output"})
+
     def test_parse_worker_job_preserves_delivery_metadata(self) -> None:
         envelope = parse_worker_job(
             json.dumps(

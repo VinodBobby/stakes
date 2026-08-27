@@ -2354,13 +2354,15 @@ class PaperOrderApprovalRequest(BaseModel):
 
     preview_id: str = Field(min_length=1)
     approver_user_id: str = Field(min_length=1)
-    approved_at: str = Field(min_length=1)
+    approved_at: str = Field(pattern=ISO_DATETIME_PATTERN)
 
 
 class PaperOrderApprovalResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     approval_id: str
     approver_user_id: str
-    approved_at: str
+    approved_at: str = Field(pattern=ISO_DATETIME_PATTERN)
 
 
 class PaperOrderFillResponse(BaseModel):

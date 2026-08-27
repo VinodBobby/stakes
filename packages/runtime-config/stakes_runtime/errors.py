@@ -118,6 +118,7 @@ class ErrorCategory(StrEnum):
     SAFETY = "safety"
     CONTRACT = "contract"
     CONFIGURATION = "configuration"
+    INTERNAL = "internal"
 
 
 _CATEGORY_BY_LEGACY_VALUE = {
@@ -135,6 +136,7 @@ _CATEGORY_BY_LEGACY_VALUE = {
     "unsupported": ErrorCategory.CONTRACT,
     "disabled": ErrorCategory.SAFETY,
     "terminal": ErrorCategory.VALIDATION,
+    "internal": ErrorCategory.INTERNAL,
 }
 
 

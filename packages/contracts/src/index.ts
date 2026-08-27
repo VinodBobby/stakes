@@ -2928,7 +2928,7 @@ export type PaperOrderPreview = z.infer<typeof PaperOrderPreviewSchema>;
 export const PaperOrderApprovalRequestSchema = z.object({
   previewId: z.string().min(1),
   approverUserId: z.string().min(1),
-  approvedAt: z.string().min(1),
+  approvedAt: z.string().datetime({ offset: true }),
 });
 export type PaperOrderApprovalRequest = z.infer<
   typeof PaperOrderApprovalRequestSchema
@@ -2937,7 +2937,7 @@ export type PaperOrderApprovalRequest = z.infer<
 export const PaperOrderApprovalSchema = z.object({
   approvalId: z.string().min(1),
   approverUserId: z.string().min(1),
-  approvedAt: z.string().min(1),
+  approvedAt: z.string().datetime({ offset: true }),
 }).strict();
 export type PaperOrderApproval = z.infer<typeof PaperOrderApprovalSchema>;
 
@@ -3730,7 +3730,7 @@ export const WorkerJobContextSchema = z
     requested_by_user_id: z.string().min(1),
     trace_id: z.string().min(1),
     correlation_id: z.string().min(1).nullable().optional(),
-    environment: z.string().min(1).default("worker"),
+    environment: z.string().min(1).optional(),
     connected_financial_account_id: z.string().min(1).nullable().optional(),
   })
   .strict();
@@ -3764,7 +3764,12 @@ const WorkerJobPayloadSchemas = {
     })
     .strict(),
   ai_generation: z
-    .object({ prompt: z.string().min(1), model: z.string().min(1).optional() })
+    .object({
+      prompt: z.string().min(1),
+      model: z.string().min(1).optional(),
+      input: z.unknown().optional(),
+      output: z.unknown().optional(),
+    })
     .strict(),
   backtest: z
     .object({
@@ -3859,7 +3864,7 @@ export const WorkerJobEnvelopeSchema = z
     requested_by_user_id: z.string().min(1).optional(),
     trace_id: z.string().min(1).optional(),
     correlation_id: z.string().min(1).nullable().optional(),
-    environment: z.string().min(1).default("worker"),
+    environment: z.string().min(1).optional(),
     connected_financial_account_id: z.string().min(1).nullable().optional(),
     context: WorkerJobContextSchema.optional(),
     request_key: z.string().min(1).nullable().optional(),
@@ -3932,6 +3937,36 @@ export const WorkerJobEnvelopeSchema = z
       path: ["trace_id"],
     },
   )
+  .refine(
+    ({ environment, context }) =>
+      !environment ||
+      !context?.environment ||
+      environment === context.environment,
+    {
+      message: "Worker job envelope environment context must match",
+      path: ["environment"],
+    },
+  )
+  .refine(
+    ({ correlation_id, context }) =>
+      !correlation_id ||
+      !context?.correlation_id ||
+      correlation_id === context.correlation_id,
+    {
+      message: "Worker job envelope correlation context must match",
+      path: ["correlation_id"],
+    },
+  )
+  .refine(
+    ({ connected_financial_account_id, context }) =>
+      !connected_financial_account_id ||
+      !context?.connected_financial_account_id ||
+      connected_financial_account_id === context.connected_financial_account_id,
+    {
+      message: "Worker job envelope connected-account context must match",
+      path: ["connected_financial_account_id"],
+    },
+  )
   .superRefine(({ job_name, type, payload }, ctx) => {
     const resolvedJobName = job_name ?? type;
     const schema = resolvedJobName
@@ -3945,5 +3980,10 @@ export const WorkerJobEnvelopeSchema = z
         path: ["payload"],
       });
     }
-  });
+  })
+  .transform((envelope) => ({
+    ...envelope,
+    environment:
+      envelope.environment ?? envelope.context?.environment ?? "worker",
+  }));
 export type WorkerJobEnvelope = z.infer<typeof WorkerJobEnvelopeSchema>;
