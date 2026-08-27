@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  createPortfolioService,
+  type PortfolioApiClient,
+} from "./portfolioService.ts";
+
+const snapshot = {
+  id: "snapshot-1",
+} as never;
+
+test("portfolio service loads account resources behind one feature boundary", async () => {
+  const calls: string[] = [];
+  const apiClient: PortfolioApiClient = {
+    connectedAccounts: async () => {
+      calls.push("connectedAccounts");
+      return [{ id: "connected-1" }] as never;
+    },
+    brokerCredentials: async () => {
+      calls.push("brokerCredentials");
+      return [];
+    },
+    currentPortfolio: async (_accountId, _token, connectedAccountId) => {
+      calls.push(`currentPortfolio:${connectedAccountId}`);
+      return snapshot;
+    },
+    portfolioSnapshots: async () => {
+      calls.push("portfolioSnapshots");
+      return [snapshot];
+    },
+    validateBrokerCredential: async () => {
+      calls.push("validateBrokerCredential");
+      return {} as never;
+    },
+    syncBrokerCredential: async () => {
+      calls.push("syncBrokerCredential");
+      return snapshot;
+    },
+  };
+  const service = createPortfolioService(apiClient);
+
+  const connectedAccounts = await service.loadConnectedAccounts("account-1");
+  const resources = await service.loadPortfolioResources(
+    "account-1",
+    connectedAccounts[0]?.id ?? null,
+  );
+
+  assert.deepEqual(connectedAccounts, [{ id: "connected-1" }]);
+  assert.equal(resources.currentPortfolio, snapshot);
+  assert.deepEqual(resources.snapshots, [snapshot]);
+  assert.deepEqual(calls, [
+    "connectedAccounts",
+    "brokerCredentials",
+    "currentPortfolio:connected-1",
+    "portfolioSnapshots",
+  ]);
+});
+
+test("portfolio service keeps broker mutations typed and feature-scoped", async () => {
+  const calls: string[] = [];
+  const apiClient: PortfolioApiClient = {
+    connectedAccounts: async () => [],
+    brokerCredentials: async () => [],
+    currentPortfolio: async () => snapshot,
+    portfolioSnapshots: async () => [],
+    validateBrokerCredential: async (accountId, credentialId, token) => {
+      calls.push(`${accountId}:${credentialId}:${token}`);
+      return { outcome: "validated" } as never;
+    },
+    syncBrokerCredential: async (accountId, credentialId) => {
+      calls.push(`${accountId}:${credentialId}:sync`);
+      return snapshot;
+    },
+  };
+  const service = createPortfolioService(apiClient);
+
+  const validation = await service.validateBrokerCredential(
+    "account-1",
+    "credential-1",
+    "token",
+  );
+  const synced = await service.syncBrokerCredential(
+    "account-1",
+    "credential-1",
+    "token",
+  );
+
+  assert.equal(validation.outcome, "validated");
+  assert.equal(synced, snapshot);
+  assert.deepEqual(calls, [
+    "account-1:credential-1:token",
+    "account-1:credential-1:sync",
+  ]);
+});
