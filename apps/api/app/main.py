@@ -410,6 +410,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["x-stakes-contract-version"],
 )
 
 
@@ -435,6 +436,7 @@ async def log_api_request(
         raise
 
     response.headers["x-request-id"] = request_id
+    response.headers["x-stakes-contract-version"] = "1"
     _log_completed_request(request, response, request_id, started_at)
     return response
 

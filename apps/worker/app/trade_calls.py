@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -64,9 +65,9 @@ def validate_verified_trade_call_payload(payload: dict[str, Any]) -> None:
     _required_str(payload, "run_id")
     _literal(payload, "timeframe", {"swing"})
     _literal(payload, "strategy_type", {"long_only"})
-    _positive_float(payload, "minimum_rr")
-    _non_negative_float(payload, "risk_per_trade_pct")
-    _positive_float(payload, "max_spread_pct")
+    _positive_float(payload, "minimum_rr", maximum=10)
+    _non_negative_float(payload, "risk_per_trade_pct", maximum=10)
+    _positive_float(payload, "max_spread_pct", maximum=10)
     _non_negative_int(payload, "minimum_liquidity")
     require_human_approval = payload.get("require_human_approval", True)
     if not isinstance(require_human_approval, bool):
@@ -168,18 +169,40 @@ def _literal(payload: dict[str, Any], key: str, allowed: set[str]) -> str:
     return value
 
 
-def _positive_float(payload: dict[str, Any], key: str) -> float:
+def _positive_float(
+    payload: dict[str, Any],
+    key: str,
+    *,
+    maximum: float | None = None,
+) -> float:
     value = payload.get(key)
-    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+        or value <= 0
+        or (maximum is not None and value > maximum)
+    ):
         raise VerifiedTradeCallPayloadError(
             f"Verified trade call payload has invalid {key}"
         )
     return float(value)
 
 
-def _non_negative_float(payload: dict[str, Any], key: str) -> float:
+def _non_negative_float(
+    payload: dict[str, Any],
+    key: str,
+    *,
+    maximum: float | None = None,
+) -> float:
     value = payload.get(key)
-    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+        or value < 0
+        or (maximum is not None and value > maximum)
+    ):
         raise VerifiedTradeCallPayloadError(
             f"Verified trade call payload has invalid {key}"
         )
@@ -188,7 +211,7 @@ def _non_negative_float(payload: dict[str, Any], key: str) -> float:
 
 def _non_negative_int(payload: dict[str, Any], key: str) -> int:
     value = payload.get(key)
-    if not isinstance(value, int) or value < 0:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise VerifiedTradeCallPayloadError(
             f"Verified trade call payload has invalid {key}"
         )

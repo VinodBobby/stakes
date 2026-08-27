@@ -82,8 +82,13 @@ import type {
   StrategyVersion,
   TradeCall,
   UpdatePredictionMarketWatchlistItemRequest,
+  JobSummary as ContractJobSummary,
+  MeResponse,
+  PlatformAccountView as ContractPlatformAccountView,
+  UserProfileResponse,
 } from "@stakes/contracts";
 import {
+  API_CONTRACT_VERSION,
   AuditEventSchema,
   AutomationCyclePageSchema,
   AutomationDeploymentSummarySchema,
@@ -100,6 +105,7 @@ import {
   ConnectedAccountResponseSchema,
   DecisionSchema,
   ExecutionControlsSchema,
+  ErrorEnvelopeSchema,
   JobSummarySchema,
   MeResponseSchema,
   PerformanceAttributionSchema,
@@ -163,13 +169,7 @@ type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 
-export type Me = {
-  userId: string;
-  email: string;
-  profileType: "admin" | "regular_user";
-  activePlatformAccountId: string | null;
-  accessiblePlatformAccountIds: string[];
-};
+export type Me = MeResponse;
 
 export type PredictionMarketSearchParams = {
   query?: string;
@@ -183,36 +183,9 @@ export type PredictionMarketSearchParams = {
   closeBefore?: string;
 };
 
-export type PlatformAccountView = {
-  id: string;
-  name: string;
-  status: "active" | "suspended" | "archived" | "disabled";
-  defaultCurrency: string;
-  createdAt: string;
-  allowedAssetClasses: string[];
-  featureFlags: string[];
-  riskLimits: {
-    maxStrategyAllocation: string;
-    maxSinglePosition: string;
-    minCashBuffer: string;
-  };
-  memberCount: number;
-  killSwitch: "inactive" | "armed";
-};
+export type PlatformAccountView = ContractPlatformAccountView;
 
-export type UserProfile = {
-  userId: string;
-  email: string;
-  displayName: string;
-  profileType: "admin" | "regular_user";
-  status: "active" | "invited" | "disabled" | "archived";
-  assignedPlatformAccountId: string | null;
-  accessiblePlatformAccountIds: string[];
-  allowedActions: string[];
-  restrictedActions: string[];
-  lastLoginAt: string;
-  activePlatformAccountId: string | null;
-};
+export type UserProfile = UserProfileResponse;
 
 export type ConnectedAccountSummary = {
   id: string;
@@ -286,16 +259,7 @@ export type DeploymentSummary = {
   }[];
 };
 
-export type JobSummary = {
-  id: string;
-  platformAccountId: string;
-  name: string;
-  status: "queued" | "running" | "completed" | "failed" | "cancelled";
-  updatedAt: string;
-  progressPct: number;
-  logLines: string[];
-  resultSummary: Record<string, string>;
-};
+export type JobSummary = ContractJobSummary;
 
 export type AlertSummary = {
   id: string;
@@ -500,6 +464,19 @@ export class ApiRequestError extends Error {
 }
 
 function parseApiError(detail: string, fallback: string): ApiErrorPayload {
+  try {
+    const parsed = JSON.parse(detail) as { error?: unknown };
+    const validated = ErrorEnvelopeSchema.safeParse(parsed.error);
+    if (validated.success) {
+      return validated.data;
+    }
+  } catch {
+    // The legacy adapter below handles non-JSON responses.
+  }
+  return parseLegacyApiError(detail, fallback);
+}
+
+function parseLegacyApiError(detail: string, fallback: string): ApiErrorPayload {
   let message = detail || fallback;
   let code = "HTTP_ERROR";
   let category = "validation";
@@ -580,6 +557,7 @@ async function apiFetch<T>(
     method: options.method ?? "GET",
     headers: {
       Accept: "application/json",
+      "X-Stakes-Contract-Version": String(API_CONTRACT_VERSION),
       ...(options.body ? { "Content-Type": "application/json" } : {}),
       ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
     },
@@ -595,6 +573,17 @@ async function apiFetch<T>(
 
   if (response.status === 204) {
     return undefined as T;
+  }
+
+  const contractVersion = response.headers.get("x-stakes-contract-version");
+  if (contractVersion !== String(API_CONTRACT_VERSION)) {
+    throw new ApiRequestError({
+      code: "API_CONTRACT_VERSION_UNSUPPORTED",
+      category: "contract",
+      message: "The API returned an unsupported contract version.",
+      retryable: false,
+      details: { path, expected: API_CONTRACT_VERSION, received: contractVersion },
+    });
   }
 
   const value = toCamel<T>((await response.json()) as JsonValue);

@@ -24,6 +24,19 @@ test("error envelopes preserve stable categories and safe details", () => {
   assert.equal(result.success, true);
 });
 
+test("error envelopes reject unknown fields", () => {
+  const result = ErrorEnvelopeSchema.safeParse({
+    code: "VALIDATION_FAILED",
+    category: "validation",
+    message: "Invalid request.",
+    retryable: false,
+    details: {},
+    unexpected: true,
+  });
+
+  assert.equal(result.success, false);
+});
+
 test("versioned worker envelopes reject unknown fields", () => {
   const result = WorkerJobEnvelopeSchema.safeParse({
     schema_version: 1,
@@ -81,6 +94,23 @@ test("worker contracts accept the exact producer wire shape", () => {
     VerifiedTradeCallJobPayloadSchema.safeParse(envelope.payload).success,
     true,
   );
+});
+
+test("worker contracts reject conflicting aliases", () => {
+  const result = WorkerJobEnvelopeSchema.safeParse({
+    schema_version: 1,
+    id: "job-1",
+    job_id: "job-2",
+    job_name: "backtest",
+    context: {
+      platform_account_id: "account-1",
+      requested_by_user_id: "user-1",
+      trace_id: "trace-1",
+    },
+    payload: {},
+  });
+
+  assert.equal(result.success, false);
 });
 
 test("typed worker payloads reject invalid symbols and extra fields", () => {

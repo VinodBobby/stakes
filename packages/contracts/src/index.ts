@@ -27,7 +27,7 @@ export const ErrorEnvelopeSchema = z.object({
   message: z.string().min(1),
   retryable: z.boolean(),
   details: z.record(z.string(), z.unknown()).default({}),
-});
+}).strict();
 export type ErrorEnvelope = z.infer<typeof ErrorEnvelopeSchema>;
 
 export const ProfileTypeSchema = z.enum(["admin", "regular_user"]);
@@ -3400,7 +3400,7 @@ export const PerformanceSourceSchema = z.object({
   evaluatedPeriodStart: z.string().datetime().nullable().default(null),
   evaluatedPeriodEnd: z.string().datetime().nullable().default(null),
   limitations: z.array(z.string()).default([]),
-});
+}).strict();
 export type PerformanceSource = z.infer<typeof PerformanceSourceSchema>;
 
 export const PerformanceAttributionRowSchema = z.object({
@@ -3752,6 +3752,14 @@ export const WorkerJobEnvelopeSchema = z
   })
   .refine(({ job_name, type }) => Boolean(job_name || type), {
     message: "Worker job envelope requires job_name or type",
+    path: ["job_name"],
+  })
+  .refine(({ id, job_id }) => !id || !job_id || id === job_id, {
+    message: "Worker job envelope id aliases must match",
+    path: ["job_id"],
+  })
+  .refine(({ job_name, type }) => !job_name || !type || job_name === type, {
+    message: "Worker job envelope job-name aliases must match",
     path: ["job_name"],
   });
 export type WorkerJobEnvelope = z.infer<typeof WorkerJobEnvelopeSchema>;

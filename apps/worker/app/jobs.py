@@ -51,6 +51,60 @@ WORKER_CONTEXT_FIELDS = frozenset(
         "connected_financial_account_id",
     }
 )
+JOB_PAYLOAD_FIELDS: dict[str, frozenset[str]] = {
+    "account_sync": frozenset(
+        {"connected_financial_account_id", "provider", "provider_environment"}
+    ),
+    "ai_generation": frozenset({"prompt", "model", "input", "output"}),
+    "backtest": frozenset(
+        {
+            "automation_cycle_id",
+            "strategy_version_id",
+            "symbol",
+            "start_date",
+            "end_date",
+            "timeframe",
+        }
+    ),
+    "connector_sandbox": frozenset({"connector", "operation", "input"}),
+    "data_ingestion": frozenset(
+        {"symbol", "symbols", "start_date", "end_date", "timeframe"}
+    ),
+    "notification": frozenset(
+        {
+            "notification_type",
+            "recipient_user_id",
+            "subject",
+            "message",
+            "template",
+            "data",
+        }
+    ),
+    "optimization": frozenset({"optimization_run_id", "strategy_version_id"}),
+    "paper_execution": frozenset(
+        {
+            "automation_cycle_id",
+            "automation_deployment_id",
+            "strategy_version_id",
+            "strategy_policy_version",
+            "environment",
+            "mode",
+            "schedule",
+            "tick_window",
+            "trigger",
+            "caps",
+            "pilot_capital_limit_usd",
+            "pilot_strategy_allocation_pct",
+            "pilot_drawdown_pct",
+        }
+    ),
+    "reconciliation": frozenset({"paper_order_id", "client_order_id"}),
+    "strategy_validation": frozenset({
+        "kind", "run_id", "ticker", "timeframe", "strategy_type", "minimum_rr",
+        "risk_per_trade_pct", "max_spread_pct", "minimum_liquidity",
+        "require_human_approval", "retryable_verifier_fields",
+    }),
+}
 
 
 class WorkerJobPayloadError(ValueError):
@@ -463,6 +517,7 @@ def parse_worker_job_payload(raw_payload: bytes | str) -> dict[str, Any]:
             "Worker job payload contains unknown envelope fields: "
             + ", ".join(unknown_fields)
         )
+    _validate_aliases(data)
     context = data.get("context")
     if isinstance(context, dict):
         unknown_context_fields = sorted(set(context) - WORKER_CONTEXT_FIELDS)
@@ -472,6 +527,14 @@ def parse_worker_job_payload(raw_payload: bytes | str) -> dict[str, Any]:
                 + ", ".join(unknown_context_fields)
             )
     return data
+
+
+def _validate_aliases(data: dict[str, Any]) -> None:
+    for canonical, alias in (("job_id", "id"), ("job_name", "type")):
+        if canonical in data and alias in data and data[canonical] != data[alias]:
+            raise WorkerJobPayloadError(
+                f"Worker job payload {canonical} conflicts with {alias}"
+            )
 
 
 def worker_job_retry_payload(raw_payload: bytes | str, attempts: int) -> str:
@@ -562,11 +625,27 @@ def _validate_payload_context(
 def _validate_typed_job_payload(job_name: str, payload: dict[str, Any]) -> None:
     """Validate typed payloads before a consumer acquires an execution lock."""
 
-    if (
-        job_name != "strategy_validation"
-        or payload.get("kind") != "verified_trade_call"
-    ):
+    unknown_fields = sorted(set(payload) - JOB_PAYLOAD_FIELDS[job_name])
+    if unknown_fields:
+        if job_name == "strategy_validation":
+            from app.trade_calls import VerifiedTradeCallPayloadError
+
+            raise VerifiedTradeCallPayloadError(
+                "Verified trade call payload contains unknown fields: "
+                + ", ".join(unknown_fields)
+            )
+        raise WorkerJobPayloadError(
+            f"Worker job payload contains unknown {job_name} fields: "
+            + ", ".join(unknown_fields)
+        )
+    if job_name != "strategy_validation":
         return
+    if payload.get("kind") == "strategy_schema":
+        return
+    if payload.get("kind") != "verified_trade_call":
+        raise WorkerJobPayloadError(
+            "Worker job payload has an unsupported strategy validation kind"
+        )
     from app.trade_calls import validate_verified_trade_call_payload
 
     validate_verified_trade_call_payload(payload)

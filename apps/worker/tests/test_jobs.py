@@ -181,6 +181,38 @@ class JobContextTests(unittest.TestCase):
             )
         self.assertIn("platform_account_id", str(error.exception))
 
+    def test_parse_worker_job_rejects_conflicting_aliases(self) -> None:
+        for aliases in (
+            {"id": "job-one", "job_id": "job-two"},
+            {"type": "backtest", "job_name": "notification"},
+        ):
+            with self.subTest(aliases=aliases):
+                payload = {
+                    "id": "job-1",
+                    "job_name": "backtest",
+                    "platform_account_id": "platform-account-id",
+                    "requested_by_user_id": "user-id",
+                    "trace_id": "trace-id",
+                    **aliases,
+                }
+                with self.assertRaises(WorkerJobPayloadError):
+                    parse_worker_job(json.dumps(payload))
+
+    def test_parse_worker_job_rejects_unknown_payload_fields(self) -> None:
+        with self.assertRaises(WorkerJobPayloadError):
+            parse_worker_job(
+                json.dumps(
+                    {
+                        "id": "job-1",
+                        "job_name": "paper_execution",
+                        "platform_account_id": "platform-account-id",
+                        "requested_by_user_id": "user-id",
+                        "trace_id": "trace-id",
+                        "payload": {"untrusted_command": "execute"},
+                    }
+                )
+            )
+
     def test_parse_worker_job_rejects_conflicting_payload_account_identity(
         self,
     ) -> None:

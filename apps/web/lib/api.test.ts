@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { ApiRequestError, stakesApi } from "./api.ts";
+import { API_CONTRACT_VERSION } from "@stakes/contracts";
 
 const validMe = {
   user_id: "user-1",
@@ -29,7 +30,10 @@ test("api responses are transformed and validated at the boundary", async () => 
   globalThis.fetch = async () =>
     new Response(JSON.stringify(validMe), {
       status: 200,
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Stakes-Contract-Version": String(API_CONTRACT_VERSION),
+      },
     });
 
   try {
@@ -52,7 +56,10 @@ test("invalid api responses fail closed with a contract error", async () => {
       JSON.stringify({ ...validMe, unexpected_field: "not-in-contract" }),
       {
         status: 200,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Stakes-Contract-Version": String(API_CONTRACT_VERSION),
+        },
       },
     );
 
@@ -76,7 +83,10 @@ test("typed account responses reject unknown fields", async () => {
       JSON.stringify({ ...validPlatformAccount, unexpected_field: true }),
       {
         status: 200,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Stakes-Contract-Version": String(API_CONTRACT_VERSION),
+        },
       },
     );
 
