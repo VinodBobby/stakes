@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -22,10 +23,12 @@ from app.automation.cycles import (
 from app.automation.execution import PaperExecutionEngine
 from app.job_store import WorkerJobStore
 from app.jobs import (
+    WORKER_JOB_SCHEMA_VERSION,
     JobDisabledError,
     JobName,
     JobNotImplementedError,
     WorkerJobEnvelope,
+    WorkerJobPayloadError,
     build_worker_job_envelope_for_failure,
     parse_worker_job,
     stream_queue_name,
@@ -49,6 +52,12 @@ from app.trade_calls import (
 )
 
 JobHandler = Callable[[WorkerJobEnvelope], dict[str, Any] | None]
+
+
+@dataclass(frozen=True)
+class JobHandlerRegistration:
+    handler: JobHandler
+    supported_schema_versions: frozenset[int]
 
 
 class RedisQueueClient(Protocol):
@@ -205,7 +214,7 @@ class RedisQueueConsumer:
         *,
         client: RedisQueueClient,
         queues: Sequence[str],
-        handlers: dict[JobName, JobHandler],
+        handlers: dict[JobName, JobHandler | JobHandlerRegistration],
         poll_timeout_seconds: float,
         worker_id: str = "stakes-worker",
         max_attempts: int = 3,
@@ -270,8 +279,17 @@ class RedisQueueConsumer:
         worker_attempt_id = uuid.uuid4().hex
         cycle_claim_attempt: int | None = None
         failure_attempt: int | None = None
+        attempt: int | None = None
         try:
             envelope = parse_worker_job(raw_payload)
+            registration = self._handler_registration(envelope.job_name)
+            if registration is not None and (
+                envelope.schema_version not in registration.supported_schema_versions
+            ):
+                raise WorkerJobPayloadError(
+                    f"Worker job {envelope.job_name} does not support schema_version "
+                    f"{envelope.schema_version}"
+                )
             attempt = envelope.attempts + 1
             lock_key = self._lock_key(envelope)
             if not self._acquire_lock(
@@ -365,8 +383,8 @@ class RedisQueueConsumer:
                 if isinstance(cycle_started, int):
                     cycle_claim_attempt = cycle_started
 
-            handler = self.handlers.get(envelope.job_name)
-            if handler is None:
+            registration = self._handler_registration(envelope.job_name)
+            if registration is None:
                 raise JobNotImplementedError(envelope.job_name)
             if envelope.job_name in self.disabled_job_names:
                 raise JobDisabledError(envelope.job_name)
@@ -383,7 +401,7 @@ class RedisQueueConsumer:
                 lock_lease.ensure_held()
             self._enforce_kill_switch(envelope)
             self._enforce_strategy_execution(envelope)
-            result = handler(envelope)
+            result = registration.handler(envelope)
             if lock_lease is not None:
                 lock_lease.ensure_held()
             if (
@@ -497,6 +515,20 @@ class RedisQueueConsumer:
                     if lock_acquired and lock_key is not None and release_lock:
                         self._release_lock(lock_key, worker_attempt_id)
         return True
+
+    def _handler_registration(
+        self,
+        job_name: JobName,
+    ) -> JobHandlerRegistration | None:
+        handler = self.handlers.get(job_name)
+        if handler is None:
+            return None
+        if isinstance(handler, JobHandlerRegistration):
+            return handler
+        return JobHandlerRegistration(
+            handler=handler,
+            supported_schema_versions=frozenset({WORKER_JOB_SCHEMA_VERSION}),
+        )
 
     def _start_failure(
         self,
@@ -925,7 +957,7 @@ def default_job_handlers(
     *,
     paper_execution_engine: PaperExecutionEngine | None = None,
     disabled_job_names: set[JobName] | None = None,
-) -> dict[JobName, JobHandler]:
+) -> dict[JobName, JobHandlerRegistration]:
     def handle_strategy_validation(
         envelope: WorkerJobEnvelope,
     ) -> dict[str, Any] | None:
@@ -955,13 +987,21 @@ def default_job_handlers(
             detail="Paper execution engine is not configured",
         )
 
-    handlers: dict[JobName, JobHandler] = {
+    handlers: dict[JobName, JobHandlerRegistration] = {
         "paper_execution": (
-            paper_execution_engine.execute
-            if paper_execution_engine is not None
-            else handle_disabled_paper_execution
+            JobHandlerRegistration(
+                handler=(
+                    paper_execution_engine.execute
+                    if paper_execution_engine is not None
+                    else handle_disabled_paper_execution
+                ),
+                supported_schema_versions=frozenset({WORKER_JOB_SCHEMA_VERSION}),
+            )
         ),
-        "strategy_validation": handle_strategy_validation,
+        "strategy_validation": JobHandlerRegistration(
+            handler=handle_strategy_validation,
+            supported_schema_versions=frozenset({WORKER_JOB_SCHEMA_VERSION}),
+        ),
     }
     if paper_execution_engine is None and disabled_job_names is not None:
         disabled_job_names.add("paper_execution")

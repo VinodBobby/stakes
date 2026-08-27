@@ -943,8 +943,8 @@ def _paper_order_rows(
             filled_quantity=f"{order.filled.filled_quantity:g}",
             average_fill_price=(
                 f"${order.filled.average_fill_price:,.2f}"
-                if order.filled.average_fill_price
-                else "pending"
+                if order.filled.average_fill_price is not None
+                else None
             ),
             approver_user_id=order.approval.approver_user_id,
             submitted_at=order.submitted_at,

@@ -13,6 +13,14 @@ from pydantic import (
     model_validator,
 )
 
+DECIMAL_STRING_PATTERN = (
+    r"^\$?(?:0|[1-9]\d{0,2}(?:,\d{3})*|[1-9]\d*)(?:\.\d+)?$"
+)
+ISO_DATETIME_PATTERN = (
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
+    r"(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
+)
+
 
 class ContractResponseModel(BaseModel):
     """Strict API response boundary for the shared wire contract."""
@@ -2560,10 +2568,12 @@ class ExecutionControlsResponse(BaseModel):
 
 
 class DeploymentPaperOrderResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     client_order_id: str
     symbol: str = "UNKNOWN"
     side: Literal["buy", "sell"]
-    notional: str
+    notional: str = Field(pattern=DECIMAL_STRING_PATTERN)
     status: Literal[
         "accepted",
         "filled",
@@ -2571,11 +2581,17 @@ class DeploymentPaperOrderResponse(BaseModel):
         "rejected",
         "cancelled",
     ]
-    filled_quantity: str
-    average_fill_price: str
+    filled_quantity: str = Field(pattern=DECIMAL_STRING_PATTERN)
+    average_fill_price: str | None = Field(
+        pattern=DECIMAL_STRING_PATTERN,
+        default=None,
+    )
     approver_user_id: str
-    submitted_at: str
-    reconciled_at: str | None
+    submitted_at: str = Field(pattern=ISO_DATETIME_PATTERN)
+    reconciled_at: str | None = Field(
+        default=None,
+        pattern=ISO_DATETIME_PATTERN,
+    )
     paper_order_id: str = "UNKNOWN"
     strategy_id: str = "UNKNOWN"
     strategy_version_id: str = "UNKNOWN"
@@ -2590,6 +2606,8 @@ class DeploymentPaperOrderResponse(BaseModel):
 
 
 class DeploymentCapsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     max_notional_per_order: float = Field(gt=0, allow_inf_nan=False)
     max_daily_notional: float = Field(gt=0, allow_inf_nan=False)
     max_daily_orders: int = Field(gt=0)

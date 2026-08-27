@@ -32,10 +32,12 @@ payload fields fail closed. The `type` field remains a documented legacy alias
 during rolling deployment. Unsupported job names and unsupported typed payload
 kinds still produce terminal, auditable failures.
 
-Workers must accept the current version and may continue reading the previous
-version during a rolling deployment. Producers publish the new version only
-after all workers can read it. Remove the previous version in a later release
-after pending messages are drained.
+Each registered handler declares the schema versions it supports. The consumer
+checks that declaration immediately after parsing and before lock acquisition
+or handler execution. Workers must accept the current version and may continue
+reading the previous version during a rolling deployment. Producers publish
+the new version only after all workers can read it. Remove the previous version
+in a later release after pending messages are drained.
 
 All job execution remains paper-only or fixture-backed in tests. Contract
 validation must not call a live provider.

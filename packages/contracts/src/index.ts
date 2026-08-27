@@ -2465,11 +2465,18 @@ export type AutomationDeploymentStatus = z.infer<
   typeof AutomationDeploymentStatusSchema
 >;
 
-export const AutomationDeploymentCapsSchema = z.object({
-  maxNotionalPerOrder: z.number().positive(),
-  maxDailyNotional: z.number().positive(),
-  maxDailyOrders: z.number().int().positive(),
-});
+const DeploymentDecimalStringSchema = z
+  .string()
+  .regex(/^\$?(?:0|[1-9]\d{0,2}(?:,\d{3})*|[1-9]\d*)(?:\.\d+)?$/);
+const DeploymentDateTimeSchema = z.string().datetime({ offset: true });
+
+export const AutomationDeploymentCapsSchema = z
+  .object({
+    maxNotionalPerOrder: z.number().positive().finite(),
+    maxDailyNotional: z.number().positive().finite(),
+    maxDailyOrders: z.number().int().positive().finite(),
+  })
+  .strict();
 export type AutomationDeploymentCaps = z.infer<
   typeof AutomationDeploymentCapsSchema
 >;
@@ -2478,7 +2485,7 @@ export const AutomationDeploymentPaperOrderSchema = z.object({
   clientOrderId: z.string().min(1),
   symbol: z.string().min(1).default("UNKNOWN"),
   side: z.enum(["buy", "sell"]),
-  notional: z.string().min(1),
+  notional: DeploymentDecimalStringSchema,
   status: z.enum([
     "accepted",
     "filled",
@@ -2486,11 +2493,11 @@ export const AutomationDeploymentPaperOrderSchema = z.object({
     "rejected",
     "cancelled",
   ]),
-  filledQuantity: z.string().min(1),
-  averageFillPrice: z.string().min(1),
+  filledQuantity: DeploymentDecimalStringSchema,
+  averageFillPrice: DeploymentDecimalStringSchema.nullable(),
   approverUserId: z.string().min(1),
-  submittedAt: z.string().min(1),
-  reconciledAt: z.string().nullable(),
+  submittedAt: DeploymentDateTimeSchema,
+  reconciledAt: DeploymentDateTimeSchema.nullable(),
   paperOrderId: z.string().min(1).default("UNKNOWN"),
   strategyId: z.string().min(1).default("UNKNOWN"),
   strategyVersionId: z.string().min(1).default("UNKNOWN"),

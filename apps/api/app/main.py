@@ -334,16 +334,18 @@ from app.trade_calls import (
 
 
 def _load_api_contract_version() -> int:
-    candidate_paths = (
-        Path(__file__).resolve().parents[3]
-        / "packages"
-        / "contracts"
-        / "src"
-        / "api-contract-version.json",
-        Path(__file__).resolve().parents[1]
-        / "contracts"
-        / "api-contract-version.json",
-    )
+    module_path = Path(__file__).resolve()
+    candidate_paths = [
+        module_path.parents[1] / "contracts" / "api-contract-version.json",
+    ]
+    if len(module_path.parents) > 3:
+        candidate_paths.append(
+            module_path.parents[3]
+            / "packages"
+            / "contracts"
+            / "src"
+            / "api-contract-version.json"
+        )
     for path in candidate_paths:
         if not path.is_file():
             continue
@@ -421,6 +423,21 @@ async def handle_request_validation_error(
     return JSONResponse(
         status_code=422,
         content={"error": payload, "detail": validation_details},
+    )
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected_error(_request: Request, _error: Exception) -> JSONResponse:
+    payload = {
+        "code": "INTERNAL_SERVER_ERROR",
+        "category": "internal",
+        "message": "The server could not complete the request.",
+        "retryable": True,
+        "details": {},
+    }
+    return JSONResponse(
+        status_code=500,
+        content={"error": payload, "detail": payload},
     )
 
 

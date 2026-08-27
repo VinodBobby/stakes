@@ -516,17 +516,6 @@ async function apiFetch<T>(
     body: options.body ? JSON.stringify(toSnake(options.body)) : undefined,
   });
 
-  if (!response.ok) {
-    const detail = await response.text();
-    throw new ApiRequestError(
-      parseApiError(detail, `API request failed: ${response.status}`),
-    );
-  }
-
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
   const contractVersion = response.headers.get("x-stakes-contract-version");
   if (contractVersion !== String(API_CONTRACT_VERSION)) {
     throw new ApiRequestError({
@@ -536,6 +525,17 @@ async function apiFetch<T>(
       retryable: false,
       details: { path, expected: API_CONTRACT_VERSION, received: contractVersion },
     });
+  }
+
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new ApiRequestError(
+      parseApiError(detail, `API request failed: ${response.status}`),
+    );
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
   }
 
   const value = toCamel<T>((await response.json()) as JsonValue);

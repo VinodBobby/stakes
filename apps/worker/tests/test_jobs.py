@@ -456,6 +456,33 @@ class JobContextTests(unittest.TestCase):
                         )
                     )
 
+    def test_parse_worker_job_accepts_empty_retryable_verifier_fields(self) -> None:
+        envelope = parse_worker_job(
+            json.dumps(
+                {
+                    "id": "job-1",
+                    "job_name": "strategy_validation",
+                    "platform_account_id": "platform-account-id",
+                    "requested_by_user_id": "user-id",
+                    "trace_id": "trace-id",
+                    "payload": {
+                        "kind": "verified_trade_call",
+                        "run_id": "run-1",
+                        "ticker": "NVDA",
+                        "timeframe": "swing",
+                        "strategy_type": "long_only",
+                        "minimum_rr": 2,
+                        "risk_per_trade_pct": 0.5,
+                        "max_spread_pct": 0.5,
+                        "minimum_liquidity": 1_000_000,
+                        "retryable_verifier_fields": [],
+                    },
+                }
+            )
+        )
+
+        self.assertEqual(envelope.payload["retryable_verifier_fields"], [])
+
     def test_job_context_queue_name(self) -> None:
         context = JobContext(
             job_name="backtest",

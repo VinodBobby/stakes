@@ -6,7 +6,11 @@ from app.automation.cycles import (
     AutomationCycleCorrelationError,
     MemoryAutomationCycleStore,
 )
-from app.consumer import RedisQueueConsumer, default_job_handlers
+from app.consumer import (
+    JobHandlerRegistration,
+    RedisQueueConsumer,
+    default_job_handlers,
+)
 from app.job_store import MemoryWorkerJobStore, WorkerJobRecord
 from app.jobs import SUPPORTED_JOB_NAMES, WorkerJobEnvelope, parse_worker_job
 from app.kill_switch import KillSwitchActiveError
@@ -16,6 +20,34 @@ from stakes_runtime.database import DatabasePoolSettings, PostgresConnectionPool
 
 
 class RedisQueueConsumerTests(unittest.TestCase):
+    def test_handler_schema_versions_are_checked_before_dispatch(self) -> None:
+        handled: list[str] = []
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps({
+                **_job_payload("backtest"),
+                "schema_version": 2,
+            }))]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={
+                "backtest": JobHandlerRegistration(
+                    handler=lambda envelope: handled.append(envelope.job_id),
+                    supported_schema_versions=frozenset({1}),
+                )
+            },
+            poll_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(handled, [])
+        self.assertEqual(
+            json.loads(client.dead_letters[0][1])["error_code"],
+            "JOB_MALFORMED",
+        )
+
     def test_poll_once_dispatches_job_to_handler(self) -> None:
         handled: list[WorkerJobEnvelope] = []
         client = FakeRedisClient(

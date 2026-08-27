@@ -25,6 +25,39 @@ const validPlatformAccount = {
   kill_switch: "inactive",
 };
 
+const serializedDeploymentResponse = {
+  id: "deployment-1",
+  platform_account_id: "account-1",
+  strategy_version_id: "strategy-1",
+  strategy_policy_version: 1,
+  strategy_drawdown_pct: 10,
+  strategy_name: "Fixture strategy",
+  strategy_version: "v1",
+  connected_account_name: "Paper account",
+  connected_financial_account_id: "connected-account-1",
+  allocation: "$50,000",
+  environment: "paper",
+  mode: "supervised",
+  schedule: "manual",
+  status: "ready",
+  caps: {
+    max_notional_per_order: 20_000,
+    max_daily_notional: 20_000,
+    max_daily_orders: 1,
+  },
+  approved_by_user_id: null,
+  drift: "n/a",
+  last_run: "2026-08-26T00:00:00Z",
+  next_run: "manual",
+  preview_status: "rejected",
+  preview_side: "none",
+  estimated_cash_impact: "$0",
+  projected_cash_allocation: "0.0%",
+  gate_summary: "5 passed, 1 blocked",
+  rejection_reasons: [],
+  paper_orders: [],
+};
+
 test("api responses are transformed and validated at the boundary", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
@@ -137,6 +170,76 @@ test("typed account responses reject unknown fields", async () => {
       assert.equal(error.code, "API_CONTRACT_INVALID");
       return true;
     });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("serialized API deployment responses cross the web contract boundary", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify([serializedDeploymentResponse]), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Stakes-Contract-Version": String(API_CONTRACT_VERSION),
+      },
+    });
+
+  try {
+    const [deployment] = await stakesApi.deployments("account-1");
+    assert.equal(deployment.strategyDrawdownPct, 10);
+    assert.equal(deployment.caps.maxDailyOrders, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("contract version is checked before error and no-content handling", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        error: {
+          code: "INTERNAL_SERVER_ERROR",
+          category: "internal",
+          message: "The server could not complete the request.",
+          retryable: true,
+          details: {},
+        },
+      }),
+      {
+        status: 500,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Stakes-Contract-Version": String(API_CONTRACT_VERSION),
+        },
+      },
+    );
+
+  try {
+    await assert.rejects(stakesApi.me(), (error: unknown) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.code, "INTERNAL_SERVER_ERROR");
+      return true;
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("version-compatible 204 responses return no content", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(null, {
+      status: 204,
+      headers: {
+        "X-Stakes-Contract-Version": String(API_CONTRACT_VERSION),
+      },
+    });
+
+  try {
+    assert.equal(await stakesApi.removePredictionMarketWatchlistItem("account-1", "item-1"), undefined);
   } finally {
     globalThis.fetch = originalFetch;
   }

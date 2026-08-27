@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   AuditEventSchema,
+  AutomationDeploymentSummarySchema,
   MeResponseSchema,
   ErrorEnvelopeSchema,
   PaperOrderPreviewSchema,
@@ -105,6 +106,13 @@ test("worker contracts accept the exact producer wire shape", () => {
     VerifiedTradeCallJobPayloadSchema.safeParse(envelope.payload).success,
     true,
   );
+  assert.equal(
+    VerifiedTradeCallJobPayloadSchema.safeParse({
+      ...envelope.payload,
+      retryable_verifier_fields: [],
+    }).success,
+    true,
+  );
 });
 
 test("worker contracts accept the scheduler paper-execution wire shape", () => {
@@ -155,6 +163,63 @@ test("worker contracts reject conflicting aliases", () => {
   });
 
   assert.equal(result.success, false);
+});
+
+test("deployment contracts reject malformed risk values and nested fields", () => {
+  const valid = {
+    id: "deployment-1",
+    platformAccountId: "account-1",
+    strategyVersionId: "strategy-1",
+    strategyName: "Fixture strategy",
+    strategyVersion: "v1",
+    connectedAccountName: "Paper account",
+    allocation: "$50,000",
+    environment: "paper",
+    mode: "supervised",
+    schedule: "manual",
+    status: "ready",
+    caps: {
+      maxNotionalPerOrder: 20_000,
+      maxDailyNotional: 20_000,
+      maxDailyOrders: 1,
+    },
+    drift: "n/a",
+    lastRun: "2026-08-26T00:00:00Z",
+    nextRun: "manual",
+    previewStatus: "rejected",
+    previewSide: "none",
+    estimatedCashImpact: "$0",
+    projectedCashAllocation: "0.0%",
+    gateSummary: "5 passed, 1 blocked",
+    rejectionReasons: [],
+    paperOrders: [],
+  };
+
+  assert.equal(AutomationDeploymentSummarySchema.safeParse(valid).success, true);
+  assert.equal(
+    AutomationDeploymentSummarySchema.safeParse({
+      ...valid,
+      caps: { ...valid.caps, unexpected: true },
+    }).success,
+    false,
+  );
+  assert.equal(
+    AutomationDeploymentSummarySchema.safeParse({
+      ...valid,
+      paperOrders: [{
+        clientOrderId: "order-1",
+        side: "buy",
+        notional: "not-a-decimal",
+        status: "accepted",
+        filledQuantity: "0",
+        averageFillPrice: null,
+        approverUserId: "user-1",
+        submittedAt: "not-a-datetime",
+        reconciledAt: null,
+      }],
+    }).success,
+    false,
+  );
 });
 
 test("typed worker payloads reject invalid symbols and extra fields", () => {

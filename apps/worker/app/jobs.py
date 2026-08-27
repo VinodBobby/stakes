@@ -723,7 +723,6 @@ def _validate_typed_job_payload(job_name: str, payload: dict[str, Any]) -> None:
         for field in JOB_PAYLOAD_STRING_LIST_FIELDS.intersection(payload)
         if (
             not isinstance(payload[field], list)
-            or not payload[field]
             or any(not isinstance(item, str) or not item for item in payload[field])
         )
     )
@@ -821,10 +820,6 @@ def _schema_version(data: dict[str, Any]) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise WorkerJobPayloadError(
             "Worker job payload schema_version must be a positive integer"
-        )
-    if value != WORKER_JOB_SCHEMA_VERSION:
-        raise WorkerJobPayloadError(
-            f"Worker job payload schema_version {value} is unsupported"
         )
     return value
 
