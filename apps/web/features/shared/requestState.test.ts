@@ -42,3 +42,23 @@ test("an older overlapping request cannot settle the newer request", () => {
   assert.equal(isCurrentPendingRequest(current, 1), false);
   assert.equal(isCurrentPendingRequest(current, 2), true);
 });
+
+test("validation and sync request maps keep independent pending work", () => {
+  const validationStates: Record<string, RequestState<null>> = {
+    credentialA: pendingRequestState(1),
+  };
+  const syncStates: Record<string, RequestState<null>> = {
+    credentialA: pendingRequestState(2),
+  };
+
+  assert.equal(
+    isCurrentPendingRequest(validationStates.credentialA, 1),
+    true,
+  );
+  assert.equal(isCurrentPendingRequest(syncStates.credentialA, 2), true);
+  assert.equal(
+    isCurrentPendingRequest(validationStates.credentialA, 2),
+    false,
+  );
+  assert.equal(isCurrentPendingRequest(syncStates.credentialA, 1), false);
+});

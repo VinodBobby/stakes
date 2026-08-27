@@ -86,6 +86,7 @@ import type {
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
 import { PortfolioSnapshotsScreen as PortfolioSnapshotsFeature } from "../features/portfolio/PortfolioSnapshotsScreen";
+import { portfolioService } from "../features/portfolio/portfolioService";
 import {
   idleRequestState,
   isRequestPending,
@@ -2957,7 +2958,8 @@ export default function Home() {
     (authHydrationRef.current = createAuthSessionHydrationCoordinator<void>());
   const activeAccountSwitchRequestRef = useRef(0);
   const brokerCredentialRequestRef = useRef(0);
-  const brokerCredentialLatestRequestRef = useRef<Record<string, number>>({});
+  const brokerCredentialLatestValidationRequestRef = useRef<Record<string, number>>({});
+  const brokerCredentialLatestSyncRequestRef = useRef<Record<string, number>>({});
   const [brokerCredentialValidationStates, setBrokerCredentialValidationStates] =
     useState<Record<string, RequestState<BrokerCredentialValidation>>>({});
   const [brokerCredentialSyncStates, setBrokerCredentialSyncStates] = useState<
@@ -3086,10 +3088,16 @@ export default function Home() {
     setIsAccountDataLoading(true);
     setDataError("");
     try {
-      const connectedAccountRows = await stakesApi
-        .connectedAccounts(accountId, token)
-        .catch(() => [] as ConnectedAccountSummary[]);
+      const connectedAccountRows = await portfolioService.loadConnectedAccounts(
+        accountId,
+        token,
+      );
       const selectedConnectedAccountId = connectedAccountRows[0]?.id ?? null;
+      const portfolioResourcesRequest = portfolioService.loadPortfolioResources(
+        accountId,
+        selectedConnectedAccountId,
+        token,
+      );
       const riskChecksRequest = Promise.all([
         stakesApi.riskChecks(accountId, token),
         ...connectedAccountRows.map((connectedAccount) =>
@@ -3137,9 +3145,6 @@ export default function Home() {
       const predictionMarketWatchlistRequest = stakesApi
         .predictionMarketWatchlist(accountId, token)
         .catch(() => null);
-      const brokerCredentialsRequest = stakesApi
-        .brokerCredentials(accountId, token)
-        .catch(() => [] as BrokerCredential[]);
       const tradeCallsRequest = stakesApi
         .tradeCalls(accountId, token)
         .catch(() => [] as TradeCall[]);
@@ -3172,9 +3177,7 @@ export default function Home() {
         predictionMarketPositionRows,
         predictionMarketSimulationRows,
         predictionMarketWatchlistRows,
-        brokerCredentialRows,
-        currentPortfolio,
-        portfolioSnapshotRows,
+        portfolioResources,
         strategyRows,
         backtestRows,
         tradeCallRows,
@@ -3210,13 +3213,7 @@ export default function Home() {
         predictionMarketPositionsRequest,
         predictionMarketSimulationRequest,
         predictionMarketWatchlistRequest,
-        brokerCredentialsRequest,
-        stakesApi.currentPortfolio(
-          accountId,
-          token,
-          selectedConnectedAccountId,
-        ),
-        stakesApi.portfolioSnapshots(accountId, token),
+        portfolioResourcesRequest,
         stakesApi.strategies(accountId, token),
         stakesApi.backtests(accountId, token),
         tradeCallsRequest,
@@ -3247,8 +3244,8 @@ export default function Home() {
       setAccountConnectedAccountsState(
         connectedAccountsFromApi(
           connectedAccountRows,
-          currentPortfolio,
-          portfolioSnapshotRows,
+          portfolioResources.currentPortfolio,
+          portfolioResources.snapshots,
         ),
       );
       setBrokerIntegrationSetups(brokerIntegrationRows);
@@ -3270,8 +3267,8 @@ export default function Home() {
       setPredictionMarketPositionsState(predictionMarketPositionRows);
       setPredictionMarketSimulationState(predictionMarketSimulationRows);
       setPredictionMarketWatchlistState(predictionMarketWatchlistRows);
-      setAccountBrokerCredentialsState(brokerCredentialRows);
-      setAccountPortfolioSnapshotsState(portfolioSnapshotRows);
+      setAccountBrokerCredentialsState(portfolioResources.brokerCredentials);
+      setAccountPortfolioSnapshotsState(portfolioResources.snapshots);
       setStrategies(strategyRows as Strategy[]);
       const policyRows = await Promise.all(
         strategyRows.map((strategy) =>
@@ -4873,51 +4870,53 @@ export default function Home() {
       throw new Error("No active account selected.");
     }
     const requestId = ++brokerCredentialRequestRef.current;
-    brokerCredentialLatestRequestRef.current[credential.id] = requestId;
+    brokerCredentialLatestValidationRequestRef.current[credential.id] = requestId;
     setBrokerCredentialValidationStates((currentStates) => ({
       ...currentStates,
       [credential.id]: pendingRequestState(requestId),
     }));
     try {
-      const validation = await stakesApi.validateBrokerCredential(
+      const validation = await portfolioService.validateBrokerCredential(
         mutationAccount.id,
         credential.id,
         sessionToken,
       );
-      if (brokerCredentialLatestRequestRef.current[credential.id] === requestId) {
-        setAccountBrokerCredentialsState((currentCredentials) =>
-          currentCredentials.map((currentCredential) =>
-            currentCredential.id === credential.id
-              ? applyBrokerCredentialValidation(currentCredential, validation)
-              : currentCredential,
-          ),
-        );
-        setBrokerCredentialValidationStates((currentStates) => ({
-          ...currentStates,
-          [credential.id]: {
-            status: "success",
-            data: validation,
-            completedAt: new Date().toISOString(),
-          },
-        }));
+      if (brokerCredentialLatestValidationRequestRef.current[credential.id] !== requestId) {
+        return null;
       }
+      setAccountBrokerCredentialsState((currentCredentials) =>
+        currentCredentials.map((currentCredential) =>
+          currentCredential.id === credential.id
+            ? applyBrokerCredentialValidation(currentCredential, validation)
+            : currentCredential,
+        ),
+      );
+      setBrokerCredentialValidationStates((currentStates) => ({
+        ...currentStates,
+        [credential.id]: {
+          status: "success",
+          data: validation,
+          completedAt: new Date().toISOString(),
+        },
+      }));
       return validation;
     } catch (error) {
       const message =
         error instanceof Error
           ? error.message
           : "Unable to validate broker credentials.";
-      if (brokerCredentialLatestRequestRef.current[credential.id] === requestId) {
-        setBrokerCredentialValidationStates((currentStates) => ({
-          ...currentStates,
-          [credential.id]: {
-            status: "error",
-            error: message,
-            completedAt: new Date().toISOString(),
-          },
-        }));
-        setDataError(message);
+      if (brokerCredentialLatestValidationRequestRef.current[credential.id] !== requestId) {
+        return null;
       }
+      setBrokerCredentialValidationStates((currentStates) => ({
+        ...currentStates,
+        [credential.id]: {
+          status: "error",
+          error: message,
+          completedAt: new Date().toISOString(),
+        },
+      }));
+      setDataError(message);
       throw error;
     }
   }
@@ -4928,58 +4927,60 @@ export default function Home() {
       throw new Error("No active account selected.");
     }
     const requestId = ++brokerCredentialRequestRef.current;
-    brokerCredentialLatestRequestRef.current[credential.id] = requestId;
+    brokerCredentialLatestSyncRequestRef.current[credential.id] = requestId;
     setBrokerCredentialSyncStates((currentStates) => ({
       ...currentStates,
       [credential.id]: pendingRequestState(requestId),
     }));
     try {
-      const snapshot = await stakesApi.syncBrokerCredential(
+      const snapshot = await portfolioService.syncBrokerCredential(
         mutationAccount.id,
         credential.id,
         sessionToken,
       );
       const syncedAt = snapshot.asOf ?? new Date().toISOString();
-      if (brokerCredentialLatestRequestRef.current[credential.id] === requestId) {
-        setAccountBrokerCredentialsState((currentCredentials) =>
-          currentCredentials.map((currentCredential) =>
-            currentCredential.id === credential.id
-              ? { ...currentCredential, lastUsedAt: syncedAt }
-              : currentCredential,
-          ),
-        );
-        setAccountPortfolioSnapshotsState((currentSnapshots) => [
-          snapshot,
-          ...currentSnapshots.filter(
-            (currentSnapshot) => currentSnapshot.id !== snapshot.id,
-          ),
-        ]);
-        setBrokerCredentialSyncStates((currentStates) => ({
-          ...currentStates,
-          [credential.id]: {
-            status: "success",
-            data: snapshot,
-            completedAt: new Date().toISOString(),
-          },
-        }));
+      if (brokerCredentialLatestSyncRequestRef.current[credential.id] !== requestId) {
+        return null;
       }
+      setAccountBrokerCredentialsState((currentCredentials) =>
+        currentCredentials.map((currentCredential) =>
+          currentCredential.id === credential.id
+            ? { ...currentCredential, lastUsedAt: syncedAt }
+            : currentCredential,
+        ),
+      );
+      setAccountPortfolioSnapshotsState((currentSnapshots) => [
+        snapshot,
+        ...currentSnapshots.filter(
+          (currentSnapshot) => currentSnapshot.id !== snapshot.id,
+        ),
+      ]);
+      setBrokerCredentialSyncStates((currentStates) => ({
+        ...currentStates,
+        [credential.id]: {
+          status: "success",
+          data: snapshot,
+          completedAt: new Date().toISOString(),
+        },
+      }));
       return snapshot;
     } catch (error) {
       const message =
         error instanceof Error
           ? error.message
           : "Unable to sync broker credentials.";
-      if (brokerCredentialLatestRequestRef.current[credential.id] === requestId) {
-        setBrokerCredentialSyncStates((currentStates) => ({
-          ...currentStates,
-          [credential.id]: {
-            status: "error",
-            error: message,
-            completedAt: new Date().toISOString(),
-          },
-        }));
-        setDataError(message);
+      if (brokerCredentialLatestSyncRequestRef.current[credential.id] !== requestId) {
+        return null;
       }
+      setBrokerCredentialSyncStates((currentStates) => ({
+        ...currentStates,
+        [credential.id]: {
+          status: "error",
+          error: message,
+          completedAt: new Date().toISOString(),
+        },
+      }));
+      setDataError(message);
       throw error;
     }
   }
@@ -6718,10 +6719,10 @@ function PortfolioManagementScreen({
   ) => Promise<SchwabOAuthStartResponse>;
   onValidateBrokerCredential: (
     credential: BrokerCredential,
-  ) => Promise<BrokerCredentialValidation>;
+  ) => Promise<BrokerCredentialValidation | null>;
   onSyncBrokerCredential: (
     credential: BrokerCredential,
-  ) => Promise<PortfolioSnapshot>;
+  ) => Promise<PortfolioSnapshot | null>;
   onNavigate: (screen: ScreenId) => void;
   performanceAttribution: PerformanceAttribution | null;
   snapshots: PortfolioSnapshot[];
@@ -7345,10 +7346,10 @@ function ConnectedAccountsScreen({
   ) => Promise<SchwabOAuthStartResponse>;
   onValidateBrokerCredential: (
     credential: BrokerCredential,
-  ) => Promise<BrokerCredentialValidation>;
+  ) => Promise<BrokerCredentialValidation | null>;
   onSyncBrokerCredential: (
     credential: BrokerCredential,
-  ) => Promise<PortfolioSnapshot>;
+  ) => Promise<PortfolioSnapshot | null>;
   brokerCredentialValidationStates: Readonly<
     Record<string, RequestState<BrokerCredentialValidation>>
   >;
@@ -7631,10 +7632,10 @@ function BrokerConnectionPanel({
   onOpenAddOverlay: () => void;
   onValidateBrokerCredential: (
     credential: BrokerCredential,
-  ) => Promise<BrokerCredentialValidation>;
+  ) => Promise<BrokerCredentialValidation | null>;
   onSyncBrokerCredential: (
     credential: BrokerCredential,
-  ) => Promise<PortfolioSnapshot>;
+  ) => Promise<PortfolioSnapshot | null>;
   brokerCredentialValidationStates: Readonly<
     Record<string, RequestState<BrokerCredentialValidation>>
   >;
@@ -7652,6 +7653,9 @@ function BrokerConnectionPanel({
     setActionFeedback(null);
     try {
       const validation = await onValidateBrokerCredential(credential);
+      if (!validation) {
+        return;
+      }
       if (validation.outcome === "validated") {
         setActionFeedback({
           tone: "good",
@@ -7677,7 +7681,10 @@ function BrokerConnectionPanel({
   async function syncCredential(credential: BrokerCredential) {
     setActionFeedback(null);
     try {
-      await onSyncBrokerCredential(credential);
+      const snapshot = await onSyncBrokerCredential(credential);
+      if (!snapshot) {
+        return;
+      }
       setActionFeedback({
         tone: "good",
         message: `${getBrokerCredentialAccountLabel(credential)} balances synced. The latest values now appear under Synced accounts.`,
