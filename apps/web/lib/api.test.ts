@@ -49,6 +49,47 @@ test("api responses are transformed and validated at the boundary", async () => 
   }
 });
 
+test("api responses reject a missing contract version", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify(validMe), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  try {
+    await assert.rejects(stakesApi.me(), (error: unknown) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.code, "API_CONTRACT_VERSION_UNSUPPORTED");
+      return true;
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("api responses reject a mismatched contract version", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify(validMe), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Stakes-Contract-Version": "999",
+      },
+    });
+
+  try {
+    await assert.rejects(stakesApi.me(), (error: unknown) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.code, "API_CONTRACT_VERSION_UNSUPPORTED");
+      return true;
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("invalid api responses fail closed with a contract error", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>

@@ -415,6 +415,47 @@ class JobContextTests(unittest.TestCase):
                 )
             )
 
+    def test_parse_worker_job_rejects_invalid_optional_typed_fields(self) -> None:
+        cases = (
+            ("account_sync", {"provider": "alpaca", "provider_environment": 7}),
+            ("backtest", {"strategy_version_id": "version-1", "timeframe": []}),
+            ("data_ingestion", {"symbol": "AAPL", "symbols": ["AAPL", 7]}),
+            (
+                "paper_execution",
+                {
+                    "automation_deployment_id": "deployment-1",
+                    "strategy_version_id": "version-1",
+                    "strategy_policy_version": [],
+                },
+            ),
+            (
+                "paper_execution",
+                {
+                    "automation_deployment_id": "deployment-1",
+                    "strategy_version_id": "version-1",
+                    "caps": {
+                        "max_notional_per_order": 100,
+                        "max_daily_notional": 1000,
+                    },
+                },
+            ),
+        )
+        for job_name, job_payload in cases:
+            with self.subTest(job_name=job_name, job_payload=job_payload):
+                with self.assertRaises(WorkerJobPayloadError):
+                    parse_worker_job(
+                        json.dumps(
+                            {
+                                "id": "job-1",
+                                "job_name": job_name,
+                                "platform_account_id": "platform-account-id",
+                                "requested_by_user_id": "user-id",
+                                "trace_id": "trace-id",
+                                "payload": job_payload,
+                            }
+                        )
+                    )
+
     def test_job_context_queue_name(self) -> None:
         context = JobContext(
             job_name="backtest",

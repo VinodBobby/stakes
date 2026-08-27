@@ -19,6 +19,10 @@ deployment, job, and health boundaries. Additive changes require a matching
 shared schema update and compatibility test. A breaking change requires a new
 contract version and a rolling deployment plan.
 
+Requests may omit `x-stakes-contract-version` during a rolling deployment for
+legacy-client compatibility. Responses always include the current version, and
+the web client rejects missing or unsupported response versions.
+
 ## Worker compatibility
 
 Worker messages use `WORKER_JOB_SCHEMA_VERSION`. The worker parser validates

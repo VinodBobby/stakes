@@ -2,6 +2,7 @@
 
 import type {
   AutomationCyclePage,
+  AutomationDeploymentSummary as ContractAutomationDeploymentSummary,
   AuditEvent,
   BacktestResult,
   BrokerCredential,
@@ -208,57 +209,7 @@ export type ConnectedAccountSummary = {
   syncError?: string | null;
 };
 
-export type DeploymentSummary = {
-  id: string;
-  platformAccountId: string;
-  strategyVersionId: string;
-  strategyPolicyVersion: number | null;
-  strategyDrawdownPct: number | null;
-  strategyName: string;
-  strategyVersion: string;
-  connectedAccountName: string;
-  connectedFinancialAccountId: string | null;
-  allocation: string;
-  environment: "paper" | "live";
-  mode: "supervised" | "automatic";
-  schedule: string;
-  status: "running" | "paused" | "ready";
-  caps: {
-    maxNotionalPerOrder: number;
-    maxDailyNotional: number;
-    maxDailyOrders: number;
-  };
-  approvedByUserId: string | null;
-  drift: string;
-  lastRun: string;
-  nextRun: string;
-  previewStatus: "approved" | "rejected";
-  previewSide: "buy" | "sell" | "none";
-  estimatedCashImpact: string;
-  projectedCashAllocation: string;
-  gateSummary: string;
-  rejectionReasons: string[];
-  paperOrders: {
-    clientOrderId: string;
-    symbol: string;
-    side: "buy" | "sell";
-    notional: string;
-    status: "accepted" | "filled" | "partially_filled" | "rejected" | "cancelled";
-    filledQuantity: string;
-    averageFillPrice: string;
-    approverUserId: string;
-    submittedAt: string;
-    reconciledAt: string | null;
-    paperOrderId: string;
-    strategyId: string;
-    strategyVersionId: string;
-    decisionId: string;
-    previewId: string;
-    confidenceId: string;
-    connectedFinancialAccountId: string;
-    providerRequestMetadata: ProviderRequestMetadata[];
-  }[];
-};
+export type DeploymentSummary = ContractAutomationDeploymentSummary;
 
 export type JobSummary = ContractJobSummary;
 

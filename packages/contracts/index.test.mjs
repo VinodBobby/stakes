@@ -107,6 +107,39 @@ test("worker contracts accept the exact producer wire shape", () => {
   );
 });
 
+test("worker contracts accept the scheduler paper-execution wire shape", () => {
+  const result = WorkerJobEnvelopeSchema.safeParse({
+    schema_version: 1,
+    attempts: 0,
+    job_id: "job-automation-tick",
+    job_name: "paper_execution",
+    queue_name: "stakes:stream:paper_execution",
+    platform_account_id: "platform-account-id",
+    requested_by_user_id: "usr-admin",
+    trace_id: "auto-dep-1-daily-market-open:2026-05-27",
+    correlation_id: "auto-dep-1-daily-market-open:2026-05-27",
+    environment: "paper",
+    payload: {
+      automation_deployment_id: "dep-1",
+      strategy_version_id: "strat-aapl-cash-v1",
+      automation_cycle_id: "cycle-1",
+      environment: "paper",
+      mode: "automatic",
+      schedule: "daily market open",
+      tick_window: "daily-market-open:2026-05-27",
+      trigger: "automation_scheduler",
+      caps: {
+        max_notional_per_order: 25_000,
+        max_daily_notional: 50_000,
+        max_daily_orders: 2,
+      },
+      strategy_policy_version: 1,
+    },
+  });
+
+  assert.equal(result.success, true);
+});
+
 test("worker contracts reject conflicting aliases", () => {
   const result = WorkerJobEnvelopeSchema.safeParse({
     schema_version: 1,

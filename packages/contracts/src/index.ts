@@ -2358,7 +2358,7 @@ export const TradeCallSchema = z.object({
   agentOutputs: z.array(TradeCallAgentOutputSchema),
   asOf: z.string().datetime(),
   createdAt: z.string().datetime(),
-});
+}).strict();
 export type TradeCall = z.infer<typeof TradeCallSchema>;
 
 export const TradeCallQueuedSchema = z.object({
@@ -2500,7 +2500,7 @@ export const AutomationDeploymentPaperOrderSchema = z.object({
   confidenceId: z.string().min(1).default("UNKNOWN"),
   connectedFinancialAccountId: z.string().min(1).default("UNKNOWN"),
   providerRequestMetadata: z.array(ProviderRequestMetadataSchema).default([]),
-});
+}).strict();
 export type AutomationDeploymentPaperOrder = z.infer<
   typeof AutomationDeploymentPaperOrderSchema
 >;
@@ -3034,7 +3034,7 @@ export const PaperOrderSchema = z.object({
   manualActionId: z.string().nullable().default(null),
   manualReason: z.string().nullable().default(null),
   actionHistory: z.array(PaperOrderActionRecordSchema).default([]),
-});
+}).strict();
 export type PaperOrder = z.infer<typeof PaperOrderSchema>;
 
 export const ManualPaperOrderRequestSchema = z.object({
@@ -3805,6 +3805,28 @@ const WorkerJobPayloadSchemas = {
       automation_deployment_id: z.string().min(1),
       strategy_version_id: z.string().min(1),
       automation_cycle_id: z.string().min(1).optional(),
+      environment: z.enum(["paper", "live"]).optional(),
+      mode: z.enum(["supervised", "automatic"]).optional(),
+      schedule: z.string().min(1).optional(),
+      tick_window: z.string().min(1).optional(),
+      trigger: z.string().min(1).optional(),
+      caps: z
+        .object({
+          max_notional_per_order: z.number().positive().finite(),
+          max_daily_notional: z.number().positive().finite(),
+          max_daily_orders: z.number().int().positive().finite(),
+        })
+        .strict()
+        .optional(),
+      pilot_capital_limit_usd: z.number().nonnegative().finite().optional(),
+      pilot_strategy_allocation_pct: z
+        .number()
+        .min(0)
+        .max(100)
+        .finite()
+        .optional(),
+      pilot_drawdown_pct: z.number().min(0).max(100).finite().optional(),
+      strategy_policy_version: z.number().int().positive().finite().optional(),
     })
     .strict(),
   reconciliation: z

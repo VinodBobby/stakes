@@ -1,4 +1,5 @@
 import json
+import math
 from dataclasses import dataclass
 from typing import Any, Literal, cast, get_args
 
@@ -117,6 +118,46 @@ JOB_PAYLOAD_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     "reconciliation": frozenset({"paper_order_id"}),
     "strategy_validation": frozenset({"kind"}),
 }
+
+JOB_PAYLOAD_STRING_FIELDS = frozenset(
+    {
+        "connected_financial_account_id",
+        "provider",
+        "provider_environment",
+        "prompt",
+        "model",
+        "strategy_version_id",
+        "automation_cycle_id",
+        "symbol",
+        "start_date",
+        "end_date",
+        "timeframe",
+        "connector",
+        "operation",
+        "notification_type",
+        "recipient_user_id",
+        "subject",
+        "message",
+        "template",
+        "optimization_run_id",
+        "automation_deployment_id",
+        "environment",
+        "mode",
+        "schedule",
+        "tick_window",
+        "trigger",
+        "paper_order_id",
+        "client_order_id",
+    }
+)
+JOB_PAYLOAD_STRING_LIST_FIELDS = frozenset({"symbols", "retryable_verifier_fields"})
+JOB_PAYLOAD_NUMBER_FIELDS = frozenset(
+    {
+        "pilot_capital_limit_usd",
+        "pilot_strategy_allocation_pct",
+        "pilot_drawdown_pct",
+    }
+)
 
 
 class WorkerJobPayloadError(ValueError):
@@ -667,6 +708,81 @@ def _validate_typed_job_payload(job_name: str, payload: dict[str, Any]) -> None:
             f"Worker job payload has invalid required {job_name} fields: "
             + ", ".join(invalid_required_fields)
         )
+    invalid_string_fields = sorted(
+        field
+        for field in JOB_PAYLOAD_STRING_FIELDS.intersection(payload)
+        if not isinstance(payload[field], str) or not payload[field]
+    )
+    if invalid_string_fields:
+        raise WorkerJobPayloadError(
+            f"Worker job payload has invalid {job_name} string fields: "
+            + ", ".join(invalid_string_fields)
+        )
+    invalid_string_list_fields = sorted(
+        field
+        for field in JOB_PAYLOAD_STRING_LIST_FIELDS.intersection(payload)
+        if (
+            not isinstance(payload[field], list)
+            or not payload[field]
+            or any(not isinstance(item, str) or not item for item in payload[field])
+        )
+    )
+    if invalid_string_list_fields:
+        raise WorkerJobPayloadError(
+            f"Worker job payload has invalid {job_name} string-list fields: "
+            + ", ".join(invalid_string_list_fields)
+        )
+    invalid_number_fields = sorted(
+        field
+        for field in JOB_PAYLOAD_NUMBER_FIELDS.intersection(payload)
+        if (
+            isinstance(payload[field], bool)
+            or not isinstance(payload[field], int | float)
+            or not math.isfinite(payload[field])
+            or payload[field] < 0
+            or (
+                field.endswith("_pct")
+                and payload[field] > 100
+            )
+        )
+    )
+    if invalid_number_fields:
+        raise WorkerJobPayloadError(
+            f"Worker job payload has invalid {job_name} numeric fields: "
+            + ", ".join(invalid_number_fields)
+        )
+    if "strategy_policy_version" in payload and (
+        isinstance(payload["strategy_policy_version"], bool)
+        or not isinstance(payload["strategy_policy_version"], int)
+        or payload["strategy_policy_version"] < 1
+    ):
+        raise WorkerJobPayloadError(
+            f"Worker job payload has invalid {job_name} strategy_policy_version"
+        )
+    if "caps" in payload:
+        caps = payload["caps"]
+        required_caps = {
+            "max_notional_per_order",
+            "max_daily_notional",
+            "max_daily_orders",
+        }
+        if not isinstance(caps, dict) or set(caps) != required_caps:
+            raise WorkerJobPayloadError(
+                f"Worker job payload has invalid {job_name} caps"
+            )
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not math.isfinite(value)
+            or value <= 0
+            for value in caps.values()
+        ) or (
+            isinstance(caps["max_daily_orders"], bool)
+            or not isinstance(caps["max_daily_orders"], int)
+        ):
+            raise WorkerJobPayloadError(
+                f"Worker job payload has invalid {job_name} cap values"
+            )
     if job_name != "strategy_validation":
         return
     if payload.get("kind") != "verified_trade_call":

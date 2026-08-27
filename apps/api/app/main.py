@@ -332,17 +332,31 @@ from app.trade_calls import (
     list_trade_calls,
 )
 
-API_CONTRACT_VERSION = int(
-    json.loads(
-        (
-            Path(__file__).resolve().parents[3]
-            / "packages"
-            / "contracts"
-            / "src"
-            / "api-contract-version.json"
-        ).read_text()
-    )["version"]
-)
+
+def _load_api_contract_version() -> int:
+    candidate_paths = (
+        Path(__file__).resolve().parents[3]
+        / "packages"
+        / "contracts"
+        / "src"
+        / "api-contract-version.json",
+        Path(__file__).resolve().parents[1]
+        / "contracts"
+        / "api-contract-version.json",
+    )
+    for path in candidate_paths:
+        if not path.is_file():
+            continue
+        version = json.loads(path.read_text())["version"]
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise RuntimeError(f"Invalid API contract version in {path}")
+        return version
+    raise RuntimeError(
+        "API contract version artifact is missing from the repository or container"
+    )
+
+
+API_CONTRACT_VERSION = _load_api_contract_version()
 
 logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger(settings.app_name)

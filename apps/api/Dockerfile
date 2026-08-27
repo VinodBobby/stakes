@@ -13,8 +13,10 @@ RUN pip install --no-cache-dir -r requirements.txt \
 COPY apps/api/alembic.ini ./alembic.ini
 COPY apps/api/migrations ./migrations
 COPY apps/api/app ./app
+COPY packages/contracts/src/api-contract-version.json ./contracts/api-contract-version.json
 COPY packages/execution-policy/stakes_execution_policy ./stakes_execution_policy
 COPY packages/runtime-config/stakes_runtime ./stakes_runtime
+RUN python -c "import json; from pathlib import Path; path = Path('contracts/api-contract-version.json'); version = json.loads(path.read_text())['version']; assert isinstance(version, int) and not isinstance(version, bool) and version > 0"
 
 EXPOSE 8000
 
