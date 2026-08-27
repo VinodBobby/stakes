@@ -2,10 +2,12 @@
 # existing test seams and application-level dependency setup.
 # ruff: noqa: F401
 
+import json
 import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
@@ -330,6 +332,34 @@ from app.trade_calls import (
     list_trade_calls,
 )
 
+
+def _load_api_contract_version() -> int:
+    module_path = Path(__file__).resolve()
+    candidate_paths = [
+        module_path.parents[1] / "contracts" / "api-contract-version.json",
+    ]
+    if len(module_path.parents) > 3:
+        candidate_paths.append(
+            module_path.parents[3]
+            / "packages"
+            / "contracts"
+            / "src"
+            / "api-contract-version.json"
+        )
+    for path in candidate_paths:
+        if not path.is_file():
+            continue
+        version = json.loads(path.read_text())["version"]
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise RuntimeError(f"Invalid API contract version in {path}")
+        return version
+    raise RuntimeError(
+        "API contract version artifact is missing from the repository or container"
+    )
+
+
+API_CONTRACT_VERSION = _load_api_contract_version()
+
 logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger(settings.app_name)
 logger.setLevel(logging.INFO)
@@ -396,6 +426,21 @@ async def handle_request_validation_error(
     )
 
 
+@app.exception_handler(Exception)
+async def handle_unexpected_error(_request: Request, _error: Exception) -> JSONResponse:
+    payload = {
+        "code": "INTERNAL_SERVER_ERROR",
+        "category": "internal",
+        "message": "The server could not complete the request.",
+        "retryable": True,
+        "details": {},
+    }
+    return JSONResponse(
+        status_code=500,
+        content={"error": payload, "detail": payload},
+    )
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -410,6 +455,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["x-stakes-contract-version"],
 )
 
 
@@ -422,6 +468,27 @@ async def log_api_request(
     request.state.request_id = request_id
     request.state.correlation_id = request.headers.get("x-correlation-id") or request_id
     started_at = time.perf_counter()
+    requested_contract_version = request.headers.get("x-stakes-contract-version")
+    if requested_contract_version not in (None, str(API_CONTRACT_VERSION)):
+        response = JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "API_CONTRACT_VERSION_UNSUPPORTED",
+                    "category": "contract",
+                    "message": "The requested API contract version is unsupported.",
+                    "retryable": False,
+                    "details": {
+                        "expected": API_CONTRACT_VERSION,
+                        "received": requested_contract_version,
+                    },
+                }
+            },
+        )
+        response.headers["x-request-id"] = request_id
+        response.headers["x-stakes-contract-version"] = str(API_CONTRACT_VERSION)
+        _log_completed_request(request, response, request_id, started_at)
+        return response
     try:
         response = await call_next(request)
     except Exception:
@@ -435,6 +502,7 @@ async def log_api_request(
         raise
 
     response.headers["x-request-id"] = request_id
+    response.headers["x-stakes-contract-version"] = str(API_CONTRACT_VERSION)
     _log_completed_request(request, response, request_id, started_at)
     return response
 

@@ -1,3 +1,4 @@
+import math
 import unittest
 
 from app.jobs import WorkerJobEnvelope
@@ -76,6 +77,31 @@ class VerifiedTradeCallWorkerTests(unittest.TestCase):
             build_verified_trade_call_job_result(envelope)
 
         self.assertEqual(ctx.exception.fields, ["market_data"])
+
+    def test_rejects_non_finite_boolean_and_out_of_range_risk_values(self) -> None:
+        for key, value in (
+            ("minimum_rr", math.inf),
+            ("max_spread_pct", math.nan),
+            ("risk_per_trade_pct", True),
+            ("risk_per_trade_pct", 10.1),
+            ("minimum_liquidity", True),
+        ):
+            with self.subTest(key=key, value=value):
+                payload = {
+                    "kind": "verified_trade_call",
+                    "run_id": "run-1",
+                    "ticker": "NVDA",
+                    "timeframe": "swing",
+                    "strategy_type": "long_only",
+                    "minimum_rr": 2,
+                    "risk_per_trade_pct": 0.5,
+                    "max_spread_pct": 0.5,
+                    "minimum_liquidity": 1_000_000,
+                    "require_human_approval": True,
+                }
+                payload[key] = value
+                with self.assertRaises(VerifiedTradeCallPayloadError):
+                    build_verified_trade_call_job_result(_envelope(payload))
 
     def test_ignores_other_strategy_validation_jobs(self) -> None:
         envelope = _envelope({"kind": "strategy_schema"})

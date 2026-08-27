@@ -1,4 +1,5 @@
 import json
+import math
 from dataclasses import dataclass
 from typing import Any, Literal, cast, get_args
 
@@ -20,6 +21,143 @@ JobName = Literal[
 SUPPORTED_JOB_NAMES = frozenset(get_args(JobName))
 WORKER_JOB_SCHEMA_VERSION = 1
 STREAM_QUEUE_PREFIX = "stakes:stream"
+
+WORKER_ENVELOPE_FIELDS = frozenset(
+    {
+        "schema_version",
+        "attempts",
+        "id",
+        "job_id",
+        "job_name",
+        "type",  # Legacy alias retained during rolling deployment.
+        "queue_name",
+        "platform_account_id",
+        "requested_by_user_id",
+        "trace_id",
+        "correlation_id",
+        "environment",
+        "connected_financial_account_id",
+        "context",
+        "request_key",
+        "payload",
+    }
+)
+WORKER_CONTEXT_FIELDS = frozenset(
+    {
+        "platform_account_id",
+        "requested_by_user_id",
+        "trace_id",
+        "correlation_id",
+        "environment",
+        "connected_financial_account_id",
+    }
+)
+JOB_PAYLOAD_FIELDS: dict[str, frozenset[str]] = {
+    "account_sync": frozenset(
+        {"connected_financial_account_id", "provider", "provider_environment"}
+    ),
+    "ai_generation": frozenset({"prompt", "model", "input", "output"}),
+    "backtest": frozenset(
+        {
+            "automation_cycle_id",
+            "strategy_version_id",
+            "symbol",
+            "start_date",
+            "end_date",
+            "timeframe",
+        }
+    ),
+    "connector_sandbox": frozenset({"connector", "operation", "input"}),
+    "data_ingestion": frozenset(
+        {"symbol", "symbols", "start_date", "end_date", "timeframe"}
+    ),
+    "notification": frozenset(
+        {
+            "notification_type",
+            "recipient_user_id",
+            "subject",
+            "message",
+            "template",
+            "data",
+        }
+    ),
+    "optimization": frozenset({"optimization_run_id", "strategy_version_id"}),
+    "paper_execution": frozenset(
+        {
+            "automation_cycle_id",
+            "automation_deployment_id",
+            "strategy_version_id",
+            "strategy_policy_version",
+            "environment",
+            "mode",
+            "schedule",
+            "tick_window",
+            "trigger",
+            "caps",
+            "pilot_capital_limit_usd",
+            "pilot_strategy_allocation_pct",
+            "pilot_drawdown_pct",
+        }
+    ),
+    "reconciliation": frozenset({"paper_order_id", "client_order_id"}),
+    "strategy_validation": frozenset({
+        "kind", "run_id", "ticker", "timeframe", "strategy_type", "minimum_rr",
+        "risk_per_trade_pct", "max_spread_pct", "minimum_liquidity",
+        "require_human_approval", "retryable_verifier_fields",
+    }),
+}
+JOB_PAYLOAD_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
+    "account_sync": frozenset({"provider"}),
+    "ai_generation": frozenset({"prompt"}),
+    "backtest": frozenset({"strategy_version_id"}),
+    "connector_sandbox": frozenset({"connector", "operation"}),
+    "data_ingestion": frozenset({"symbol"}),
+    "notification": frozenset({"notification_type", "recipient_user_id", "message"}),
+    "optimization": frozenset({"optimization_run_id"}),
+    "paper_execution": frozenset({"automation_deployment_id", "strategy_version_id"}),
+    "reconciliation": frozenset({"paper_order_id"}),
+    "strategy_validation": frozenset({"kind"}),
+}
+
+JOB_PAYLOAD_STRING_FIELDS = frozenset(
+    {
+        "connected_financial_account_id",
+        "provider",
+        "provider_environment",
+        "prompt",
+        "model",
+        "strategy_version_id",
+        "automation_cycle_id",
+        "symbol",
+        "start_date",
+        "end_date",
+        "timeframe",
+        "connector",
+        "operation",
+        "notification_type",
+        "recipient_user_id",
+        "subject",
+        "message",
+        "template",
+        "optimization_run_id",
+        "automation_deployment_id",
+        "environment",
+        "mode",
+        "schedule",
+        "tick_window",
+        "trigger",
+        "paper_order_id",
+        "client_order_id",
+    }
+)
+JOB_PAYLOAD_STRING_LIST_FIELDS = frozenset({"symbols", "retryable_verifier_fields"})
+JOB_PAYLOAD_NUMBER_FIELDS = frozenset(
+    {
+        "pilot_capital_limit_usd",
+        "pilot_strategy_allocation_pct",
+        "pilot_drawdown_pct",
+    }
+)
 
 
 class WorkerJobPayloadError(ValueError):
@@ -285,6 +423,7 @@ def parse_worker_job(raw_payload: bytes | str) -> WorkerJobEnvelope:
         environment=environment,
         connected_financial_account_id=connected_financial_account_id,
     )
+    _validate_typed_job_payload(job_name, payload)
 
     return WorkerJobEnvelope(
         job_id=_required_str(data, "job_id", fallback_key="id"),
@@ -425,7 +564,30 @@ def parse_worker_job_payload(raw_payload: bytes | str) -> dict[str, Any]:
         raise WorkerJobPayloadError(
             "Worker job payload must be a JSON object"
         )
+    unknown_fields = sorted(set(data) - WORKER_ENVELOPE_FIELDS)
+    if unknown_fields:
+        raise WorkerJobPayloadError(
+            "Worker job payload contains unknown envelope fields: "
+            + ", ".join(unknown_fields)
+        )
+    _validate_aliases(data)
+    context = data.get("context")
+    if isinstance(context, dict):
+        unknown_context_fields = sorted(set(context) - WORKER_CONTEXT_FIELDS)
+        if unknown_context_fields:
+            raise WorkerJobPayloadError(
+                "Worker job payload context contains unknown fields: "
+                + ", ".join(unknown_context_fields)
+            )
     return data
+
+
+def _validate_aliases(data: dict[str, Any]) -> None:
+    for canonical, alias in (("job_id", "id"), ("job_name", "type")):
+        if canonical in data and alias in data and data[canonical] != data[alias]:
+            raise WorkerJobPayloadError(
+                f"Worker job payload {canonical} conflicts with {alias}"
+            )
 
 
 def worker_job_retry_payload(raw_payload: bytes | str, attempts: int) -> str:
@@ -513,6 +675,124 @@ def _validate_payload_context(
             )
 
 
+def _validate_typed_job_payload(job_name: str, payload: dict[str, Any]) -> None:
+    """Validate typed payloads before a consumer acquires an execution lock."""
+
+    unknown_fields = sorted(set(payload) - JOB_PAYLOAD_FIELDS[job_name])
+    if unknown_fields:
+        if job_name == "strategy_validation":
+            from app.trade_calls import VerifiedTradeCallPayloadError
+
+            raise VerifiedTradeCallPayloadError(
+                "Verified trade call payload contains unknown fields: "
+                + ", ".join(unknown_fields)
+            )
+        raise WorkerJobPayloadError(
+            f"Worker job payload contains unknown {job_name} fields: "
+            + ", ".join(unknown_fields)
+        )
+    required_fields = JOB_PAYLOAD_REQUIRED_FIELDS[job_name]
+    missing_fields = sorted(required_fields - set(payload))
+    if missing_fields:
+        raise WorkerJobPayloadError(
+            f"Worker job payload is missing required {job_name} fields: "
+            + ", ".join(missing_fields)
+        )
+    invalid_required_fields = sorted(
+        field
+        for field in required_fields
+        if not isinstance(payload[field], str) or not payload[field]
+    )
+    if invalid_required_fields:
+        raise WorkerJobPayloadError(
+            f"Worker job payload has invalid required {job_name} fields: "
+            + ", ".join(invalid_required_fields)
+        )
+    invalid_string_fields = sorted(
+        field
+        for field in JOB_PAYLOAD_STRING_FIELDS.intersection(payload)
+        if not isinstance(payload[field], str) or not payload[field]
+    )
+    if invalid_string_fields:
+        raise WorkerJobPayloadError(
+            f"Worker job payload has invalid {job_name} string fields: "
+            + ", ".join(invalid_string_fields)
+        )
+    invalid_string_list_fields = sorted(
+        field
+        for field in JOB_PAYLOAD_STRING_LIST_FIELDS.intersection(payload)
+        if (
+            not isinstance(payload[field], list)
+            or any(not isinstance(item, str) or not item for item in payload[field])
+        )
+    )
+    if invalid_string_list_fields:
+        raise WorkerJobPayloadError(
+            f"Worker job payload has invalid {job_name} string-list fields: "
+            + ", ".join(invalid_string_list_fields)
+        )
+    invalid_number_fields = sorted(
+        field
+        for field in JOB_PAYLOAD_NUMBER_FIELDS.intersection(payload)
+        if (
+            isinstance(payload[field], bool)
+            or not isinstance(payload[field], int | float)
+            or not math.isfinite(payload[field])
+            or payload[field] < 0
+            or (
+                field.endswith("_pct")
+                and payload[field] > 100
+            )
+        )
+    )
+    if invalid_number_fields:
+        raise WorkerJobPayloadError(
+            f"Worker job payload has invalid {job_name} numeric fields: "
+            + ", ".join(invalid_number_fields)
+        )
+    if "strategy_policy_version" in payload and (
+        isinstance(payload["strategy_policy_version"], bool)
+        or not isinstance(payload["strategy_policy_version"], int)
+        or payload["strategy_policy_version"] < 1
+    ):
+        raise WorkerJobPayloadError(
+            f"Worker job payload has invalid {job_name} strategy_policy_version"
+        )
+    if "caps" in payload:
+        caps = payload["caps"]
+        required_caps = {
+            "max_notional_per_order",
+            "max_daily_notional",
+            "max_daily_orders",
+        }
+        if not isinstance(caps, dict) or set(caps) != required_caps:
+            raise WorkerJobPayloadError(
+                f"Worker job payload has invalid {job_name} caps"
+            )
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, int | float)
+            or not math.isfinite(value)
+            or value <= 0
+            for value in caps.values()
+        ) or (
+            isinstance(caps["max_daily_orders"], bool)
+            or not isinstance(caps["max_daily_orders"], int)
+        ):
+            raise WorkerJobPayloadError(
+                f"Worker job payload has invalid {job_name} cap values"
+            )
+    if job_name != "strategy_validation":
+        return
+    if payload.get("kind") != "verified_trade_call":
+        raise WorkerJobPayloadError(
+            "Worker job payload has an unsupported strategy validation kind"
+        )
+    from app.trade_calls import validate_verified_trade_call_payload
+
+    validate_verified_trade_call_payload(payload)
+
+
 def _mapping_field(data: dict[str, Any], key: str) -> dict[str, Any]:
     if key not in data:
         return {}
@@ -540,10 +820,6 @@ def _schema_version(data: dict[str, Any]) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise WorkerJobPayloadError(
             "Worker job payload schema_version must be a positive integer"
-        )
-    if value != WORKER_JOB_SCHEMA_VERSION:
-        raise WorkerJobPayloadError(
-            f"Worker job payload schema_version {value} is unsupported"
         )
     return value
 

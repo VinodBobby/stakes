@@ -1,4 +1,9 @@
+import json
+import os
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from app.account_context import clear_current_account_context
@@ -250,6 +255,34 @@ class TradeCallTests(unittest.TestCase):
                 "require_human_approval": True,
             },
         )
+
+        repo_root = Path(__file__).resolve().parents[3]
+        worker_environment = os.environ.copy()
+        worker_environment["PYTHONPATH"] = ":".join(
+            str(path)
+            for path in (
+                repo_root / "apps" / "worker",
+                repo_root / "packages" / "execution-policy",
+                repo_root / "packages" / "runtime-config",
+            )
+        )
+        worker_check = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import sys; from app.jobs import parse_worker_job; "
+                    "parse_worker_job(sys.stdin.read())"
+                ),
+            ],
+            input=json.dumps(envelope),
+            text=True,
+            capture_output=True,
+            env=worker_environment,
+            cwd=repo_root,
+            check=False,
+        )
+        self.assertEqual(worker_check.returncode, 0, worker_check.stderr)
 
     def test_trade_call_submission_requires_account_context(self) -> None:
         clear_current_account_context()

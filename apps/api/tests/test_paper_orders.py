@@ -31,7 +31,11 @@ from app.paper_orders import (
     submit_paper_order,
 )
 from app.portfolio import PortfolioPosition, build_portfolio_snapshot
-from app.schemas import PaperOrderActionRequest, PaperOrderApprovalRequest
+from app.schemas import (
+    PaperOrderActionRequest,
+    PaperOrderApprovalRequest,
+    PaperOrderApprovalResponse,
+)
 from app.strategies import sample_strategy_versions
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -201,6 +205,20 @@ def _paper_order_id(preview) -> str:
 
 
 class PaperOrderSubmitTests(unittest.TestCase):
+    def test_approval_timestamps_require_iso_datetime(self) -> None:
+        with self.assertRaises(ValueError):
+            PaperOrderApprovalRequest(
+                preview_id="preview-1",
+                approver_user_id="user-1",
+                approved_at="not-a-datetime",
+            )
+        with self.assertRaises(ValueError):
+            PaperOrderApprovalResponse(
+                approval_id="approval-1",
+                approver_user_id="user-1",
+                approved_at="not-a-datetime",
+            )
+
     def setUp(self) -> None:
         reset_audit_event_store()
 

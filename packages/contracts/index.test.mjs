@@ -3,10 +3,19 @@ import test from "node:test";
 
 import {
   AuditEventSchema,
+  AutomationDeploymentSummarySchema,
+  MeResponseSchema,
   ErrorEnvelopeSchema,
+  PaperOrderActionRecordSchema,
+  PaperOrderApprovalRequestSchema,
+  PaperOrderApprovalSchema,
+  PaperOrderFillSchema,
   PaperOrderPreviewSchema,
   PilotEnrollmentSchema,
   ReleaseGateReadinessResponseSchema,
+  TradeCallEntryZoneSchema,
+  VerifiedTradeCallJobPayloadSchema,
+  WorkerJobEnvelopeSchema,
 } from "./src/index.ts";
 
 test("error envelopes preserve stable categories and safe details", () => {
@@ -16,6 +25,376 @@ test("error envelopes preserve stable categories and safe details", () => {
     message: "Required runtime configuration is missing.",
     retryable: false,
     details: { missing: ["SUPABASE_URL"] },
+  });
+
+  assert.equal(result.success, true);
+});
+
+test("error envelopes accept the canonical unexpected-error category", () => {
+  const result = ErrorEnvelopeSchema.safeParse({
+    code: "INTERNAL_SERVER_ERROR",
+    category: "internal",
+    message: "The server could not complete the request.",
+    retryable: true,
+    details: {},
+  });
+
+  assert.equal(result.success, true);
+});
+
+test("error envelopes reject unknown fields", () => {
+  const result = ErrorEnvelopeSchema.safeParse({
+    code: "VALIDATION_FAILED",
+    category: "validation",
+    message: "Invalid request.",
+    retryable: false,
+    details: {},
+    unexpected: true,
+  });
+
+  assert.equal(result.success, false);
+});
+
+test("versioned worker envelopes reject unknown fields", () => {
+  const result = WorkerJobEnvelopeSchema.safeParse({
+    schema_version: 1,
+    job_name: "backtest",
+    job_id: "job-1",
+    context: {
+      platform_account_id: "account-1",
+      requested_by_user_id: "user-1",
+      trace_id: "trace-1",
+    },
+    payload: {},
+    unexpected: true,
+  });
+
+  assert.equal(result.success, false);
+});
+
+test("worker envelopes reject empty typed payloads", () => {
+  const result = WorkerJobEnvelopeSchema.safeParse({
+    schema_version: 1,
+    job_name: "paper_execution",
+    job_id: "job-1",
+    payload: {},
+  });
+
+  assert.equal(result.success, false);
+});
+
+test("worker contracts accept the exact producer wire shape", () => {
+  const envelope = {
+    schema_version: 1,
+    attempts: 0,
+    id: "job-platform-account-run",
+    job_id: "job-platform-account-run",
+    job_name: "strategy_validation",
+    queue_name: "stakes:strategy_validation",
+    platform_account_id: "platform-account-id",
+    requested_by_user_id: "user-id",
+    trace_id: "trace-id",
+    correlation_id: "correlation-id",
+    environment: "paper",
+    context: {
+      platform_account_id: "platform-account-id",
+      requested_by_user_id: "user-id",
+      trace_id: "trace-id",
+      correlation_id: "correlation-id",
+      environment: "paper",
+    },
+    request_key: "platform-account-id:run:verified_trade_call",
+    payload: {
+      kind: "verified_trade_call",
+      run_id: "run-platform-account-id",
+      ticker: "NVDA",
+      timeframe: "swing",
+      strategy_type: "long_only",
+      minimum_rr: 2,
+      risk_per_trade_pct: 0.5,
+      max_spread_pct: 0.5,
+      minimum_liquidity: 1_000_000,
+      require_human_approval: true,
+    },
+  };
+
+  assert.equal(WorkerJobEnvelopeSchema.safeParse(envelope).success, true);
+  assert.equal(
+    VerifiedTradeCallJobPayloadSchema.safeParse(envelope.payload).success,
+    true,
+  );
+  assert.equal(
+    VerifiedTradeCallJobPayloadSchema.safeParse({
+      ...envelope.payload,
+      retryable_verifier_fields: [],
+    }).success,
+    true,
+  );
+});
+
+test("worker contracts accept the scheduler paper-execution wire shape", () => {
+  const result = WorkerJobEnvelopeSchema.safeParse({
+    schema_version: 1,
+    attempts: 0,
+    job_id: "job-automation-tick",
+    job_name: "paper_execution",
+    queue_name: "stakes:stream:paper_execution",
+    platform_account_id: "platform-account-id",
+    requested_by_user_id: "usr-admin",
+    trace_id: "auto-dep-1-daily-market-open:2026-05-27",
+    correlation_id: "auto-dep-1-daily-market-open:2026-05-27",
+    environment: "paper",
+    payload: {
+      automation_deployment_id: "dep-1",
+      strategy_version_id: "strat-aapl-cash-v1",
+      automation_cycle_id: "cycle-1",
+      environment: "paper",
+      mode: "automatic",
+      schedule: "daily market open",
+      tick_window: "daily-market-open:2026-05-27",
+      trigger: "automation_scheduler",
+      caps: {
+        max_notional_per_order: 25_000,
+        max_daily_notional: 50_000,
+        max_daily_orders: 2,
+      },
+      strategy_policy_version: 1,
+    },
+  });
+
+  assert.equal(result.success, true);
+});
+
+test("worker contracts reject conflicting aliases", () => {
+  const result = WorkerJobEnvelopeSchema.safeParse({
+    schema_version: 1,
+    id: "job-1",
+    job_id: "job-2",
+    job_name: "backtest",
+    context: {
+      platform_account_id: "account-1",
+      requested_by_user_id: "user-1",
+      trace_id: "trace-1",
+    },
+    payload: {},
+  });
+
+  assert.equal(result.success, false);
+});
+
+test("worker contracts require and cross-check execution identity", () => {
+  const valid = {
+    schema_version: 1,
+    job_id: "job-1",
+    job_name: "paper_execution",
+    platform_account_id: "account-1",
+    requested_by_user_id: "user-1",
+    trace_id: "trace-1",
+    payload: {
+      automation_deployment_id: "deployment-1",
+      strategy_version_id: "strategy-1",
+      strategy_policy_version: 1,
+    },
+  };
+
+  assert.equal(WorkerJobEnvelopeSchema.safeParse(valid).success, true);
+  assert.equal(
+    WorkerJobEnvelopeSchema.safeParse({
+      ...valid,
+      platform_account_id: undefined,
+    }).success,
+    false,
+  );
+  assert.equal(
+    WorkerJobEnvelopeSchema.safeParse({
+      ...valid,
+      context: {
+        platform_account_id: "different-account",
+        requested_by_user_id: "user-1",
+        trace_id: "trace-1",
+      },
+    }).success,
+    false,
+  );
+
+  const contextual = {
+    ...valid,
+    correlation_id: "correlation-1",
+    environment: "paper",
+    connected_financial_account_id: "connected-1",
+    context: {
+      platform_account_id: "account-1",
+      requested_by_user_id: "user-1",
+      trace_id: "trace-1",
+      correlation_id: "correlation-1",
+      environment: "paper",
+      connected_financial_account_id: "connected-1",
+    },
+  };
+  assert.equal(WorkerJobEnvelopeSchema.safeParse(contextual).success, true);
+  for (const field of [
+    "correlation_id",
+    "environment",
+    "connected_financial_account_id",
+  ]) {
+    assert.equal(
+      WorkerJobEnvelopeSchema.safeParse({
+        ...contextual,
+        context: { ...contextual.context, [field]: "different-value" },
+      }).success,
+      false,
+    );
+  }
+});
+
+test("worker contracts accept the complete ai-generation payload", () => {
+  assert.equal(
+    WorkerJobEnvelopeSchema.safeParse({
+      schema_version: 1,
+      job_id: "job-ai-1",
+      job_name: "ai_generation",
+      platform_account_id: "account-1",
+      requested_by_user_id: "user-1",
+      trace_id: "trace-ai-1",
+      payload: {
+        prompt: "Summarize the paper fixture.",
+        model: "fixture-model",
+        input: { symbol: "AAPL" },
+        output: { summary: "Fixture output" },
+      },
+    }).success,
+    true,
+  );
+});
+
+test("nested high-risk contract objects reject unknown fields", () => {
+  assert.equal(
+    TradeCallEntryZoneSchema.safeParse({
+      low: 100,
+      high: 101,
+      triggerCondition: "breakout",
+      unexpected: true,
+    }).success,
+    false,
+  );
+  assert.equal(
+    PaperOrderFillSchema.safeParse({
+      filledQuantity: 1,
+      averageFillPrice: 100,
+      filledAt: "2026-08-27T20:00:00Z",
+      unexpected: true,
+    }).success,
+    false,
+  );
+  assert.equal(
+    PaperOrderApprovalSchema.safeParse({
+      approvalId: "approval-1",
+      approverUserId: "user-1",
+      approvedAt: "2026-08-27T20:00:00Z",
+      unexpected: true,
+    }).success,
+    false,
+  );
+  assert.equal(
+    PaperOrderApprovalRequestSchema.safeParse({
+      previewId: "preview-1",
+      approverUserId: "user-1",
+      approvedAt: "not-a-datetime",
+    }).success,
+    false,
+  );
+  assert.equal(
+    PaperOrderActionRecordSchema.safeParse({
+      action: "cancel",
+      idempotencyKey: "key-1",
+      resultPaperOrderId: "order-1",
+      unexpected: true,
+    }).success,
+    false,
+  );
+});
+
+test("deployment contracts reject malformed risk values and nested fields", () => {
+  const valid = {
+    id: "deployment-1",
+    platformAccountId: "account-1",
+    strategyVersionId: "strategy-1",
+    strategyName: "Fixture strategy",
+    strategyVersion: "v1",
+    connectedAccountName: "Paper account",
+    allocation: "$50,000",
+    environment: "paper",
+    mode: "supervised",
+    schedule: "manual",
+    status: "ready",
+    caps: {
+      maxNotionalPerOrder: 20_000,
+      maxDailyNotional: 20_000,
+      maxDailyOrders: 1,
+    },
+    drift: "n/a",
+    lastRun: "2026-08-26T00:00:00Z",
+    nextRun: "manual",
+    previewStatus: "rejected",
+    previewSide: "none",
+    estimatedCashImpact: "$0",
+    projectedCashAllocation: "0.0%",
+    gateSummary: "5 passed, 1 blocked",
+    rejectionReasons: [],
+    paperOrders: [],
+  };
+
+  assert.equal(AutomationDeploymentSummarySchema.safeParse(valid).success, true);
+  assert.equal(
+    AutomationDeploymentSummarySchema.safeParse({
+      ...valid,
+      caps: { ...valid.caps, unexpected: true },
+    }).success,
+    false,
+  );
+  assert.equal(
+    AutomationDeploymentSummarySchema.safeParse({
+      ...valid,
+      paperOrders: [{
+        clientOrderId: "order-1",
+        side: "buy",
+        notional: "not-a-decimal",
+        status: "accepted",
+        filledQuantity: "0",
+        averageFillPrice: null,
+        approverUserId: "user-1",
+        submittedAt: "not-a-datetime",
+        reconciledAt: null,
+      }],
+    }).success,
+    false,
+  );
+});
+
+test("typed worker payloads reject invalid symbols and extra fields", () => {
+  const result = VerifiedTradeCallJobPayloadSchema.safeParse({
+    kind: "verified_trade_call",
+    run_id: "run-1",
+    ticker: "BAD!",
+    timeframe: "swing",
+    strategy_type: "long_only",
+    minimum_rr: 2,
+    risk_per_trade_pct: 0.5,
+    max_spread_pct: 0.5,
+    minimum_liquidity: 1_000_000,
+    extra: true,
+  });
+
+  assert.equal(result.success, false);
+});
+
+test("identity response contracts are strict and version-compatible", () => {
+  const result = MeResponseSchema.safeParse({
+    userId: "user-1",
+    email: "user@example.com",
+    profileType: "admin",
+    activePlatformAccountId: null,
+    accessiblePlatformAccountIds: ["account-1"],
   });
 
   assert.equal(result.success, true);

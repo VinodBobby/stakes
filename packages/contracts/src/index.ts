@@ -1,4 +1,13 @@
 import { z } from "zod";
+import contractVersion from "./api-contract-version.json" with { type: "json" };
+
+/**
+ * Version the wire contracts independently from service releases. A service
+ * may add a compatible field without changing this value; incompatible shape
+ * changes require a new version and a rolling-deployment plan.
+ */
+export const API_CONTRACT_VERSION = contractVersion.version as 1;
+export const WORKER_JOB_SCHEMA_VERSION = 1 as const;
 
 export const ErrorCategorySchema = z.enum([
   "auth",
@@ -10,6 +19,7 @@ export const ErrorCategorySchema = z.enum([
   "safety",
   "contract",
   "configuration",
+  "internal",
 ]);
 export type ErrorCategory = z.infer<typeof ErrorCategorySchema>;
 
@@ -19,7 +29,7 @@ export const ErrorEnvelopeSchema = z.object({
   message: z.string().min(1),
   retryable: z.boolean(),
   details: z.record(z.string(), z.unknown()).default({}),
-});
+}).strict();
 export type ErrorEnvelope = z.infer<typeof ErrorEnvelopeSchema>;
 
 export const ProfileTypeSchema = z.enum(["admin", "regular_user"]);
@@ -50,14 +60,14 @@ export const PortfolioHoldingSchema = z.object({
   allocationPct: z.number().min(0).max(100),
   averageEntryPrice: z.number().nonnegative().nullable(),
   dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
-});
+}).strict();
 export type PortfolioHolding = z.infer<typeof PortfolioHoldingSchema>;
 
 export const PortfolioOrderFillSchema = z.object({
   filledQuantity: z.number().nonnegative(),
   averageFillPrice: z.number().nonnegative().nullable(),
   filledAt: z.string().datetime().nullable(),
-});
+}).strict();
 export type PortfolioOrderFill = z.infer<typeof PortfolioOrderFillSchema>;
 
 export const PortfolioOrderSchema = z.object({
@@ -78,7 +88,7 @@ export const PortfolioOrderSchema = z.object({
   filled: PortfolioOrderFillSchema,
   submittedAt: z.string().datetime(),
   dataStatus: z.enum(["fresh", "stale", "incomplete", "missing"]).default("fresh"),
-});
+}).strict();
 export type PortfolioOrder = z.infer<typeof PortfolioOrderSchema>;
 
 export const PortfolioPerformanceSchema = z.object({
@@ -94,7 +104,7 @@ export const PortfolioPerformanceSchema = z.object({
   cashFlows: z.number().nullable().default(null),
   fees: z.number().nullable().default(null),
   otherAdjustments: z.number().nullable().default(null),
-});
+}).strict();
 export type PortfolioPerformance = z.infer<typeof PortfolioPerformanceSchema>;
 
 export const ProviderTransactionEvidenceSchema = z.object({
@@ -114,7 +124,7 @@ export const ProviderTransactionEvidenceSchema = z.object({
   amount: z.number().nullable().default(null),
   orderId: z.string().nullable().default(null),
   limitations: z.array(z.string()).default([]),
-});
+}).strict();
 export type ProviderTransactionEvidence = z.infer<
   typeof ProviderTransactionEvidenceSchema
 >;
@@ -128,7 +138,7 @@ export const ProviderRequestMetadataSchema = z.object({
   rawPayloadStored: z.literal(false),
   source: z.enum(["provider", "static_fixture"]).default("provider"),
   feed: z.string().nullable().optional(),
-});
+}).strict();
 export type ProviderRequestMetadata = z.infer<
   typeof ProviderRequestMetadataSchema
 >;
@@ -148,7 +158,7 @@ export const PriceHistoryBarSchema = z.object({
   high: z.number().positive(),
   low: z.number().positive(),
   close: z.number().positive(),
-});
+}).strict();
 export type PriceHistoryBar = z.infer<typeof PriceHistoryBarSchema>;
 
 export const PriceHistorySchema = z.object({
@@ -208,7 +218,7 @@ export const PortfolioSnapshotSchema = z.object({
   transactionEvidence: z.array(ProviderTransactionEvidenceSchema).default([]),
   transactionEvidenceLimitations: z.array(z.string()).default([]),
   transactionEvidenceWatermark: z.string().datetime().nullable().default(null),
-});
+}).strict();
 export type PortfolioSnapshot = z.infer<typeof PortfolioSnapshotSchema>;
 
 export const ConnectedAccountSchema = z.object({
@@ -2231,7 +2241,7 @@ export const TradeCallEntryZoneSchema = z.object({
   low: z.number(),
   high: z.number(),
   triggerCondition: z.string().min(1),
-});
+}).strict();
 export type TradeCallEntryZone = z.infer<typeof TradeCallEntryZoneSchema>;
 
 export const TradeCallTargetSchema = z.object({
@@ -2239,14 +2249,14 @@ export const TradeCallTargetSchema = z.object({
   price: z.number(),
   basis: z.string().min(1),
   expectedGainPct: z.number(),
-});
+}).strict();
 export type TradeCallTarget = z.infer<typeof TradeCallTargetSchema>;
 
 export const TradeCallStopLossSchema = z.object({
   price: z.number(),
   basis: z.string().min(1),
   maxLossPctFromEntry: z.number(),
-});
+}).strict();
 export type TradeCallStopLoss = z.infer<typeof TradeCallStopLossSchema>;
 
 export const TradeCallRiskRewardSchema = z.object({
@@ -2255,7 +2265,7 @@ export const TradeCallRiskRewardSchema = z.object({
   rewardToT2: z.number(),
   rrToT1: z.number(),
   rrToT2: z.number(),
-});
+}).strict();
 export type TradeCallRiskReward = z.infer<typeof TradeCallRiskRewardSchema>;
 
 export const TradeCallScoreBreakdownSchema = z.object({
@@ -2263,7 +2273,7 @@ export const TradeCallScoreBreakdownSchema = z.object({
   riskReward: z.number().int(),
   sourceQuality: z.number().int(),
   total: z.number().int(),
-});
+}).strict();
 export type TradeCallScoreBreakdown = z.infer<
   typeof TradeCallScoreBreakdownSchema
 >;
@@ -2271,7 +2281,7 @@ export type TradeCallScoreBreakdown = z.infer<
 export const TradeCallVerificationItemSchema = z.object({
   field: z.string().min(1),
   issue: z.string().min(1),
-});
+}).strict();
 export type TradeCallVerificationItem = z.infer<
   typeof TradeCallVerificationItemSchema
 >;
@@ -2285,7 +2295,7 @@ export const TradeCallVerificationSchema = z.object({
   sourceTraceability: z.enum(["PASS", "FAIL"]),
   calculationReproducibility: z.enum(["PASS", "FAIL"]),
   riskRules: z.enum(["PASS", "FAIL"]),
-});
+}).strict();
 export type TradeCallVerification = z.infer<
   typeof TradeCallVerificationSchema
 >;
@@ -2295,7 +2305,7 @@ export const TradeCallSourceSchema = z.object({
   source: z.string().min(1),
   timestamp: z.string().datetime(),
   urlOrFeedId: z.string().min(1),
-});
+}).strict();
 export type TradeCallSource = z.infer<typeof TradeCallSourceSchema>;
 
 export const TradeCallAgentOutputSchema = z.object({
@@ -2311,7 +2321,7 @@ export const TradeCallAgentOutputSchema = z.object({
   status: z.enum(["PASS", "FAIL", "NOT_CONFIGURED"]),
   summary: z.string().min(1),
   reasonCodes: z.array(z.string()),
-});
+}).strict();
 export type TradeCallAgentOutput = z.infer<
   typeof TradeCallAgentOutputSchema
 >;
@@ -2321,7 +2331,7 @@ export const TradeCallPromptActionSchema = z.object({
   label: z.string().min(1),
   enabled: z.boolean(),
   reasonCodes: z.array(z.string()),
-});
+}).strict();
 export type TradeCallPromptAction = z.infer<
   typeof TradeCallPromptActionSchema
 >;
@@ -2349,7 +2359,7 @@ export const TradeCallSchema = z.object({
   agentOutputs: z.array(TradeCallAgentOutputSchema),
   asOf: z.string().datetime(),
   createdAt: z.string().datetime(),
-});
+}).strict();
 export type TradeCall = z.infer<typeof TradeCallSchema>;
 
 export const TradeCallQueuedSchema = z.object({
@@ -2392,7 +2402,7 @@ export const JobSummarySchema = z.object({
   progressPct: z.number().int().min(0).max(100).default(0),
   logLines: z.array(z.string()).default([]),
   resultSummary: z.record(z.string()).default({}),
-});
+}).strict();
 export type JobSummary = z.infer<typeof JobSummarySchema>;
 
 export const AutomationDeploymentModeSchema = z.enum([
@@ -2456,11 +2466,18 @@ export type AutomationDeploymentStatus = z.infer<
   typeof AutomationDeploymentStatusSchema
 >;
 
-export const AutomationDeploymentCapsSchema = z.object({
-  maxNotionalPerOrder: z.number().positive(),
-  maxDailyNotional: z.number().positive(),
-  maxDailyOrders: z.number().int().positive(),
-});
+const DeploymentDecimalStringSchema = z
+  .string()
+  .regex(/^\$?(?:0|[1-9]\d{0,2}(?:,\d{3})*|[1-9]\d*)(?:\.\d+)?$/);
+const DeploymentDateTimeSchema = z.string().datetime({ offset: true });
+
+export const AutomationDeploymentCapsSchema = z
+  .object({
+    maxNotionalPerOrder: z.number().positive().finite(),
+    maxDailyNotional: z.number().positive().finite(),
+    maxDailyOrders: z.number().int().positive().finite(),
+  })
+  .strict();
 export type AutomationDeploymentCaps = z.infer<
   typeof AutomationDeploymentCapsSchema
 >;
@@ -2469,7 +2486,7 @@ export const AutomationDeploymentPaperOrderSchema = z.object({
   clientOrderId: z.string().min(1),
   symbol: z.string().min(1).default("UNKNOWN"),
   side: z.enum(["buy", "sell"]),
-  notional: z.string().min(1),
+  notional: DeploymentDecimalStringSchema,
   status: z.enum([
     "accepted",
     "filled",
@@ -2477,11 +2494,11 @@ export const AutomationDeploymentPaperOrderSchema = z.object({
     "rejected",
     "cancelled",
   ]),
-  filledQuantity: z.string().min(1),
-  averageFillPrice: z.string().min(1),
+  filledQuantity: DeploymentDecimalStringSchema,
+  averageFillPrice: DeploymentDecimalStringSchema.nullable(),
   approverUserId: z.string().min(1),
-  submittedAt: z.string().min(1),
-  reconciledAt: z.string().nullable(),
+  submittedAt: DeploymentDateTimeSchema,
+  reconciledAt: DeploymentDateTimeSchema.nullable(),
   paperOrderId: z.string().min(1).default("UNKNOWN"),
   strategyId: z.string().min(1).default("UNKNOWN"),
   strategyVersionId: z.string().min(1).default("UNKNOWN"),
@@ -2491,7 +2508,7 @@ export const AutomationDeploymentPaperOrderSchema = z.object({
   confidenceId: z.string().min(1).default("UNKNOWN"),
   connectedFinancialAccountId: z.string().min(1).default("UNKNOWN"),
   providerRequestMetadata: z.array(ProviderRequestMetadataSchema).default([]),
-});
+}).strict();
 export type AutomationDeploymentPaperOrder = z.infer<
   typeof AutomationDeploymentPaperOrderSchema
 >;
@@ -2523,6 +2540,7 @@ export const AutomationDeploymentSummarySchema = z.object({
   platformAccountId: z.string().min(1),
   strategyVersionId: z.string().min(1),
   strategyPolicyVersion: z.number().int().positive().nullable().default(null),
+  strategyDrawdownPct: z.number().min(0).max(100).nullable().default(null),
   strategyName: z.string().min(1),
   strategyVersion: z.string().min(1),
   connectedAccountName: z.string().min(1),
@@ -2544,7 +2562,7 @@ export const AutomationDeploymentSummarySchema = z.object({
   gateSummary: z.string().min(1),
   rejectionReasons: z.array(z.string()),
   paperOrders: z.array(AutomationDeploymentPaperOrderSchema),
-});
+}).strict();
 export type AutomationDeploymentSummary = z.infer<
   typeof AutomationDeploymentSummarySchema
 >;
@@ -2785,7 +2803,7 @@ export const OrderPreviewGateSchema = z.object({
   ]),
   status: z.enum(["passed", "blocked", "skipped"]),
   reasonCodes: z.array(z.string()),
-});
+}).strict();
 export type OrderPreviewGate = z.infer<typeof OrderPreviewGateSchema>;
 
 export const RiskPolicySchema = z.object({
@@ -2862,7 +2880,7 @@ export const OrderPreviewAllocationSchema = z.object({
   currentAllocationPct: z.number().min(0).max(100),
   projectedAllocationPct: z.number().min(0).max(100),
   targetAllocationPct: z.number().min(0).max(100),
-});
+}).strict();
 export type OrderPreviewAllocation = z.infer<
   typeof OrderPreviewAllocationSchema
 >;
@@ -2910,7 +2928,7 @@ export type PaperOrderPreview = z.infer<typeof PaperOrderPreviewSchema>;
 export const PaperOrderApprovalRequestSchema = z.object({
   previewId: z.string().min(1),
   approverUserId: z.string().min(1),
-  approvedAt: z.string().min(1),
+  approvedAt: z.string().datetime({ offset: true }),
 });
 export type PaperOrderApprovalRequest = z.infer<
   typeof PaperOrderApprovalRequestSchema
@@ -2919,15 +2937,15 @@ export type PaperOrderApprovalRequest = z.infer<
 export const PaperOrderApprovalSchema = z.object({
   approvalId: z.string().min(1),
   approverUserId: z.string().min(1),
-  approvedAt: z.string().min(1),
-});
+  approvedAt: z.string().datetime({ offset: true }),
+}).strict();
 export type PaperOrderApproval = z.infer<typeof PaperOrderApprovalSchema>;
 
 export const PaperOrderFillSchema = z.object({
   filledQuantity: z.number().nonnegative(),
   averageFillPrice: z.number().positive().nullable(),
   filledAt: z.string().datetime().nullable(),
-});
+}).strict();
 export type PaperOrderFill = z.infer<typeof PaperOrderFillSchema>;
 
 export const PaperOrderActionRecordSchema = z.object({
@@ -2940,7 +2958,7 @@ export const PaperOrderActionRecordSchema = z.object({
   reason: z.string().nullable().default(null),
   phase: z.enum(["started", "completed"]).default("completed"),
   completedAt: z.string().datetime().nullable().default(null),
-});
+}).strict();
 export type PaperOrderActionRecord = z.infer<typeof PaperOrderActionRecordSchema>;
 
 export const PaperOrderRecoveryActionRecordSchema = z.object({
@@ -2952,7 +2970,7 @@ export const PaperOrderRecoveryActionRecordSchema = z.object({
   sourceId: z.string().nullable().default(null),
   sourceTimestamp: z.string().nullable().default(null),
   occurredAt: z.string().datetime(),
-});
+}).strict();
 export type PaperOrderRecoveryActionRecord = z.infer<
   typeof PaperOrderRecoveryActionRecordSchema
 >;
@@ -2981,7 +2999,7 @@ export const PaperOrderRecoverySchema = z.object({
   updatedAt: z.string().datetime(),
   resolvedAt: z.string().datetime().nullable().default(null),
   resolvedBy: z.string().nullable().default(null),
-});
+}).strict();
 export type PaperOrderRecovery = z.infer<typeof PaperOrderRecoverySchema>;
 
 export const PaperOrderStatusSchema = z.enum([
@@ -3024,7 +3042,7 @@ export const PaperOrderSchema = z.object({
   manualActionId: z.string().nullable().default(null),
   manualReason: z.string().nullable().default(null),
   actionHistory: z.array(PaperOrderActionRecordSchema).default([]),
-});
+}).strict();
 export type PaperOrder = z.infer<typeof PaperOrderSchema>;
 
 export const ManualPaperOrderRequestSchema = z.object({
@@ -3392,7 +3410,7 @@ export const PerformanceSourceSchema = z.object({
   evaluatedPeriodStart: z.string().datetime().nullable().default(null),
   evaluatedPeriodEnd: z.string().datetime().nullable().default(null),
   limitations: z.array(z.string()).default([]),
-});
+}).strict();
 export type PerformanceSource = z.infer<typeof PerformanceSourceSchema>;
 
 export const PerformanceAttributionRowSchema = z.object({
@@ -3492,3 +3510,480 @@ export const PlatformAccountSchema = z.object({
   createdAt: z.string().datetime(),
 });
 export type PlatformAccount = z.infer<typeof PlatformAccountSchema>;
+
+export const MeResponseSchema = z
+  .object({
+    userId: z.string().min(1),
+    email: z.string().email(),
+    profileType: ProfileTypeSchema,
+    activePlatformAccountId: z.string().min(1).nullable(),
+    accessiblePlatformAccountIds: z.array(z.string().min(1)),
+  })
+  .strict();
+export type MeResponse = z.infer<typeof MeResponseSchema>;
+
+export const PlatformAccountViewSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    status: PlatformAccountStatusSchema,
+    defaultCurrency: z.string().length(3),
+    createdAt: z.string().min(1),
+    allowedAssetClasses: z.array(z.string()),
+    featureFlags: z.array(z.string()),
+    riskLimits: z.record(z.string()),
+    memberCount: z.number().int().nonnegative(),
+    killSwitch: z.enum(["inactive", "armed"]),
+  })
+  .strict();
+export type PlatformAccountView = z.infer<typeof PlatformAccountViewSchema>;
+
+export const UserProfileResponseSchema = z
+  .object({
+    userId: z.string().min(1),
+    email: z.string().email(),
+    displayName: z.string(),
+    profileType: ProfileTypeSchema,
+    status: z.enum(["active", "invited", "disabled", "archived"]),
+    assignedPlatformAccountId: z.string().min(1).nullable(),
+    accessiblePlatformAccountIds: z.array(z.string().min(1)),
+    allowedActions: z.array(z.string()),
+    restrictedActions: z.array(z.string()),
+    lastLoginAt: z.string().min(1),
+    activePlatformAccountId: z.string().min(1).nullable(),
+  })
+  .strict();
+export type UserProfileResponse = z.infer<typeof UserProfileResponseSchema>;
+
+export const AlertSummarySchema = z
+  .object({
+    id: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    severity: z.enum(["info", "warning", "critical"]),
+    title: z.string().min(1),
+    reasonCodes: z.array(z.string()),
+    createdAt: z.string().datetime(),
+    acknowledged: z.boolean(),
+  })
+  .strict();
+export type AlertSummary = z.infer<typeof AlertSummarySchema>;
+
+export const ProviderRequestSchema = z
+  .object({
+    id: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    provider: z.enum(["ALPACA", "SCHWAB", "ROBINHOOD", "POLYMARKET"]),
+    providerEnvironment: z.enum(["paper", "live", "real"]),
+    endpointFamily: z.string().min(1),
+    requestType: z.string().min(1),
+    symbols: z.array(z.string()),
+    timeframe: z.string().nullable(),
+    feed: z.string().nullable(),
+    adjustment: z.string().nullable(),
+    requestHash: z.string().min(1),
+    responseHash: z.string().nullable(),
+    barCount: z.number().int().nonnegative().nullable(),
+    missingDataFlags: z.array(z.string()),
+    providerRequestId: z.string().min(1),
+    retrievedAt: z.string().datetime(),
+    expiresAt: z.string().datetime(),
+    error: z.string().nullable(),
+    rawPayloadStored: z.literal(false),
+    source: z.enum(["provider", "static_fixture"]),
+  })
+  .strict();
+export type ProviderRequest = z.infer<typeof ProviderRequestSchema>;
+
+export const AccountSettingsSchema = z
+  .object({
+    platformAccountId: z.string().min(1),
+    decisionSettings: z.record(z.string()),
+    riskSettings: z.record(z.string()),
+    alpacaDataSettings: z.record(z.string()),
+    confidenceThresholds: z.record(z.string()),
+    cacheTtls: z.record(z.string()),
+    supportedStrategySymbols: z.array(z.string()),
+    rawDebugPayloadsEnabled: z.boolean(),
+  })
+  .strict();
+export type AccountSettings = z.infer<typeof AccountSettingsSchema>;
+
+export const SupportedStrategySymbolsSchema = z
+  .object({
+    platformAccountId: z.string().min(1),
+    symbols: z.array(z.string()),
+    fallbackSymbols: z.array(z.string()),
+  })
+  .strict();
+export type SupportedStrategySymbols = z.infer<
+  typeof SupportedStrategySymbolsSchema
+>;
+
+export const RetentionPolicySchema = z
+  .object({
+    platformAccountId: z.string().min(1),
+    decisionRunsDays: z.number().int().nonnegative(),
+    backtestResultsDays: z.number().int().nonnegative(),
+    auditEventsDays: z.number().int().nonnegative(),
+    providerRequestMetadataDays: z.number().int().nonnegative(),
+    rawDebugPayloadDays: z.number().int().nonnegative(),
+    rawDebugPayloadsEnabled: z.boolean(),
+    fullHistoricalOhlcvPersisted: z.boolean(),
+  })
+  .strict();
+export type RetentionPolicy = z.infer<typeof RetentionPolicySchema>;
+
+export const BacktestTradeSchema = z
+  .object({
+    tradeId: z.string().min(1),
+    backtestId: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    strategyId: z.string().min(1),
+    strategyVersionId: z.string().min(1),
+    symbol: z.string().min(1),
+    side: z.enum(["buy", "sell"]),
+    quantity: z.number().nonnegative(),
+    price: z.number().nonnegative(),
+    notional: z.number().nonnegative(),
+    cashBalanceAfter: z.number(),
+    stockAllocationAfterPct: z.number().min(0).max(100),
+    cashAllocationAfterPct: z.number().min(0).max(100),
+    decisionAction: z.enum([
+      "BUY",
+      "SELL",
+      "HOLD_STOCK",
+      "HOLD_CASH",
+      "REBALANCE",
+      "PAUSE",
+    ]),
+    reasonCodes: z.array(z.string()),
+    executedAt: z.string().datetime(),
+  })
+  .strict();
+export type BacktestTrade = z.infer<typeof BacktestTradeSchema>;
+
+export const BacktestEquityCurvePointSchema = z
+  .object({
+    backtestId: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    timestamp: z.string().datetime(),
+    equity: z.number(),
+    stockMarketValue: z.number().nonnegative(),
+    cashBalance: z.number(),
+    stockAllocationPct: z.number().min(0).max(100),
+    cashAllocationPct: z.number().min(0).max(100),
+    drawdownPct: z.number().min(0).max(100),
+  })
+  .strict();
+export type BacktestEquityCurvePoint = z.infer<
+  typeof BacktestEquityCurvePointSchema
+>;
+
+export const ConnectedAccountResponseSchema = z
+  .object({
+    id: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    provider: z.enum([
+      "Alpaca",
+      "Manual CSV",
+      "Charles Schwab",
+      "Robinhood Crypto",
+    ]),
+    nickname: z.string().min(1),
+    kind: ConnectedFinancialAccountKindSchema,
+    status: z.enum(["active", "inactive"]),
+    equity: z.number().nonnegative(),
+    cash: z.number().nonnegative(),
+    buyingPower: z.number().nonnegative(),
+    freshness: z.enum(["fresh", "stale", "incomplete", "missing"]),
+    reconciliationStatus: z.enum(["reconciled", "unreconciled"]),
+    syncStatus: z.enum(["synced", "needs_sync"]),
+    requestMetadata: z.array(ProviderRequestMetadataSchema),
+    providerAccountId: z.string().min(1).nullable(),
+    capabilities: z.array(z.string()),
+    lastAttemptedRefreshAt: z.string().nullable(),
+    lastSuccessfulRefreshAt: z.string().nullable(),
+    syncError: z.string().nullable(),
+  })
+  .strict();
+export type ConnectedAccountResponse = z.infer<
+  typeof ConnectedAccountResponseSchema
+>;
+
+export const WorkerJobNameSchema = z.enum([
+  "account_sync",
+  "ai_generation",
+  "backtest",
+  "connector_sandbox",
+  "data_ingestion",
+  "notification",
+  "optimization",
+  "paper_execution",
+  "reconciliation",
+  "strategy_validation",
+]);
+export type WorkerJobName = z.infer<typeof WorkerJobNameSchema>;
+
+export const WorkerJobContextSchema = z
+  .object({
+    platform_account_id: z.string().min(1),
+    requested_by_user_id: z.string().min(1),
+    trace_id: z.string().min(1),
+    correlation_id: z.string().min(1).nullable().optional(),
+    environment: z.string().min(1).optional(),
+    connected_financial_account_id: z.string().min(1).nullable().optional(),
+  })
+  .strict();
+export type WorkerJobContext = z.infer<typeof WorkerJobContextSchema>;
+
+export const VerifiedTradeCallJobPayloadSchema = z
+  .object({
+    kind: z.literal("verified_trade_call"),
+    run_id: z.string().min(1),
+    ticker: z.string().regex(/^[A-Z]{1,5}$/),
+    timeframe: z.literal("swing"),
+    strategy_type: z.literal("long_only"),
+    minimum_rr: z.number().positive().finite(),
+    risk_per_trade_pct: z.number().nonnegative().max(10).finite(),
+    max_spread_pct: z.number().positive().max(10).finite(),
+    minimum_liquidity: z.number().int().nonnegative().finite(),
+    require_human_approval: z.boolean().default(true),
+    retryable_verifier_fields: z.array(z.string().min(1)).default([]),
+  })
+  .strict();
+export type VerifiedTradeCallJobPayload = z.infer<
+  typeof VerifiedTradeCallJobPayloadSchema
+>;
+
+const WorkerJobPayloadSchemas = {
+  account_sync: z
+    .object({
+      provider: z.string().min(1),
+      connected_financial_account_id: z.string().min(1).optional(),
+      provider_environment: z.string().min(1).optional(),
+    })
+    .strict(),
+  ai_generation: z
+    .object({
+      prompt: z.string().min(1),
+      model: z.string().min(1).optional(),
+      input: z.unknown().optional(),
+      output: z.unknown().optional(),
+    })
+    .strict(),
+  backtest: z
+    .object({
+      strategy_version_id: z.string().min(1),
+      automation_cycle_id: z.string().min(1).optional(),
+      symbol: z.string().min(1).optional(),
+      start_date: z.string().min(1).optional(),
+      end_date: z.string().min(1).optional(),
+      timeframe: z.string().min(1).optional(),
+    })
+    .strict(),
+  connector_sandbox: z
+    .object({
+      connector: z.string().min(1),
+      operation: z.string().min(1),
+      input: z.unknown().optional(),
+    })
+    .strict(),
+  data_ingestion: z
+    .object({
+      symbol: z.string().min(1),
+      symbols: z.array(z.string().min(1)).optional(),
+      start_date: z.string().min(1).optional(),
+      end_date: z.string().min(1).optional(),
+      timeframe: z.string().min(1).optional(),
+    })
+    .strict(),
+  notification: z
+    .object({
+      notification_type: z.string().min(1),
+      recipient_user_id: z.string().min(1),
+      message: z.string().min(1),
+      subject: z.string().min(1).optional(),
+      template: z.string().min(1).optional(),
+      data: z.unknown().optional(),
+    })
+    .strict(),
+  optimization: z
+    .object({
+      optimization_run_id: z.string().min(1),
+      strategy_version_id: z.string().min(1).optional(),
+    })
+    .strict(),
+  paper_execution: z
+    .object({
+      automation_deployment_id: z.string().min(1),
+      strategy_version_id: z.string().min(1),
+      automation_cycle_id: z.string().min(1).optional(),
+      environment: z.enum(["paper", "live"]).optional(),
+      mode: z.enum(["supervised", "automatic"]).optional(),
+      schedule: z.string().min(1).optional(),
+      tick_window: z.string().min(1).optional(),
+      trigger: z.string().min(1).optional(),
+      caps: z
+        .object({
+          max_notional_per_order: z.number().positive().finite(),
+          max_daily_notional: z.number().positive().finite(),
+          max_daily_orders: z.number().int().positive().finite(),
+        })
+        .strict()
+        .optional(),
+      pilot_capital_limit_usd: z.number().nonnegative().finite().optional(),
+      pilot_strategy_allocation_pct: z
+        .number()
+        .min(0)
+        .max(100)
+        .finite()
+        .optional(),
+      pilot_drawdown_pct: z.number().min(0).max(100).finite().optional(),
+      strategy_policy_version: z.number().int().positive().finite().optional(),
+    })
+    .strict(),
+  reconciliation: z
+    .object({
+      paper_order_id: z.string().min(1),
+      client_order_id: z.string().min(1).optional(),
+    })
+    .strict(),
+  strategy_validation: VerifiedTradeCallJobPayloadSchema,
+} as const;
+
+export const WorkerJobEnvelopeSchema = z
+  .object({
+    schema_version: z.literal(WORKER_JOB_SCHEMA_VERSION),
+    attempts: z.number().int().nonnegative().default(0),
+    id: z.string().min(1).optional(),
+    job_id: z.string().min(1).optional(),
+    job_name: WorkerJobNameSchema.optional(),
+    type: WorkerJobNameSchema.optional(),
+    queue_name: z.string().min(1).optional(),
+    platform_account_id: z.string().min(1).optional(),
+    requested_by_user_id: z.string().min(1).optional(),
+    trace_id: z.string().min(1).optional(),
+    correlation_id: z.string().min(1).nullable().optional(),
+    environment: z.string().min(1).optional(),
+    connected_financial_account_id: z.string().min(1).nullable().optional(),
+    context: WorkerJobContextSchema.optional(),
+    request_key: z.string().min(1).nullable().optional(),
+    payload: z.record(z.unknown()).default({}),
+  })
+  .strict()
+  .refine(({ id, job_id }) => Boolean(id || job_id), {
+    message: "Worker job envelope requires id or job_id",
+    path: ["job_id"],
+  })
+  .refine(({ job_name, type }) => Boolean(job_name || type), {
+    message: "Worker job envelope requires job_name or type",
+    path: ["job_name"],
+  })
+  .refine(({ id, job_id }) => !id || !job_id || id === job_id, {
+    message: "Worker job envelope id aliases must match",
+    path: ["job_id"],
+  })
+  .refine(({ job_name, type }) => !job_name || !type || job_name === type, {
+    message: "Worker job envelope job-name aliases must match",
+    path: ["job_name"],
+  })
+  .refine(
+    ({ platform_account_id, context }) =>
+      Boolean(platform_account_id || context?.platform_account_id),
+    {
+      message:
+        "Worker job envelope requires platform_account_id or context.platform_account_id",
+      path: ["platform_account_id"],
+    },
+  )
+  .refine(
+    ({ requested_by_user_id, context }) =>
+      Boolean(requested_by_user_id || context?.requested_by_user_id),
+    {
+      message:
+        "Worker job envelope requires requested_by_user_id or context.requested_by_user_id",
+      path: ["requested_by_user_id"],
+    },
+  )
+  .refine(({ trace_id, context }) => Boolean(trace_id || context?.trace_id), {
+    message: "Worker job envelope requires trace_id or context.trace_id",
+    path: ["trace_id"],
+  })
+  .refine(
+    ({ platform_account_id, context }) =>
+      !platform_account_id ||
+      !context?.platform_account_id ||
+      platform_account_id === context.platform_account_id,
+    {
+      message: "Worker job envelope account context must match",
+      path: ["platform_account_id"],
+    },
+  )
+  .refine(
+    ({ requested_by_user_id, context }) =>
+      !requested_by_user_id ||
+      !context?.requested_by_user_id ||
+      requested_by_user_id === context.requested_by_user_id,
+    {
+      message: "Worker job envelope requester context must match",
+      path: ["requested_by_user_id"],
+    },
+  )
+  .refine(
+    ({ trace_id, context }) =>
+      !trace_id || !context?.trace_id || trace_id === context.trace_id,
+    {
+      message: "Worker job envelope trace context must match",
+      path: ["trace_id"],
+    },
+  )
+  .refine(
+    ({ environment, context }) =>
+      !environment ||
+      !context?.environment ||
+      environment === context.environment,
+    {
+      message: "Worker job envelope environment context must match",
+      path: ["environment"],
+    },
+  )
+  .refine(
+    ({ correlation_id, context }) =>
+      !correlation_id ||
+      !context?.correlation_id ||
+      correlation_id === context.correlation_id,
+    {
+      message: "Worker job envelope correlation context must match",
+      path: ["correlation_id"],
+    },
+  )
+  .refine(
+    ({ connected_financial_account_id, context }) =>
+      !connected_financial_account_id ||
+      !context?.connected_financial_account_id ||
+      connected_financial_account_id === context.connected_financial_account_id,
+    {
+      message: "Worker job envelope connected-account context must match",
+      path: ["connected_financial_account_id"],
+    },
+  )
+  .superRefine(({ job_name, type, payload }, ctx) => {
+    const resolvedJobName = job_name ?? type;
+    const schema = resolvedJobName
+      ? WorkerJobPayloadSchemas[resolvedJobName]
+      : undefined;
+    if (!schema) return;
+    if (!schema.safeParse(payload).success) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Invalid ${resolvedJobName} worker job payload`,
+        path: ["payload"],
+      });
+    }
+  })
+  .transform((envelope) => ({
+    ...envelope,
+    environment:
+      envelope.environment ?? envelope.context?.environment ?? "worker",
+  }));
+export type WorkerJobEnvelope = z.infer<typeof WorkerJobEnvelopeSchema>;

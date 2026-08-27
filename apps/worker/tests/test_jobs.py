@@ -18,6 +18,7 @@ from app.jobs import (
     worker_job_failure_details,
 )
 from app.strategy_execution_guard import StrategyExecutionBlockedError
+from app.trade_calls import VerifiedTradeCallPayloadError
 from stakes_execution_policy import (
     ExecutionPolicyContext,
     evaluate_execution_policy,
@@ -117,6 +118,29 @@ class JobContextTests(unittest.TestCase):
         self.assertEqual(envelope.payload, {"strategy_version_id": "version-id"})
         self.assertEqual(envelope.attempts, 2)
 
+    def test_parse_worker_job_accepts_complete_ai_generation_payload(self) -> None:
+        envelope = parse_worker_job(
+            json.dumps(
+                {
+                    "id": "job-ai-1",
+                    "job_name": "ai_generation",
+                    "platform_account_id": "platform-account-id",
+                    "requested_by_user_id": "user-id",
+                    "trace_id": "trace-ai-1",
+                    "payload": {
+                        "prompt": "Summarize the paper fixture.",
+                        "model": "fixture-model",
+                        "input": {"symbol": "AAPL"},
+                        "output": {"summary": "Fixture output"},
+                    },
+                }
+            )
+        )
+
+        self.assertEqual(envelope.job_name, "ai_generation")
+        self.assertEqual(envelope.payload["input"], {"symbol": "AAPL"})
+        self.assertEqual(envelope.payload["output"], {"summary": "Fixture output"})
+
     def test_parse_worker_job_preserves_delivery_metadata(self) -> None:
         envelope = parse_worker_job(
             json.dumps(
@@ -128,6 +152,7 @@ class JobContextTests(unittest.TestCase):
                     "requested_by_user_id": "user-id",
                     "trace_id": "trace-id",
                     "correlation_id": "correlation-id",
+                    "payload": {"strategy_version_id": "version-id"},
                 }
             )
         )
@@ -148,6 +173,10 @@ class JobContextTests(unittest.TestCase):
                     "correlation_id": "correlation-id",
                     "environment": "paper",
                     "connected_financial_account_id": "cfa-paper-lab",
+                    "payload": {
+                        "automation_deployment_id": "deployment-1",
+                        "strategy_version_id": "version-id",
+                    },
                 }
             )
         )
@@ -179,6 +208,38 @@ class JobContextTests(unittest.TestCase):
                 )
             )
         self.assertIn("platform_account_id", str(error.exception))
+
+    def test_parse_worker_job_rejects_conflicting_aliases(self) -> None:
+        for aliases in (
+            {"id": "job-one", "job_id": "job-two"},
+            {"type": "backtest", "job_name": "notification"},
+        ):
+            with self.subTest(aliases=aliases):
+                payload = {
+                    "id": "job-1",
+                    "job_name": "backtest",
+                    "platform_account_id": "platform-account-id",
+                    "requested_by_user_id": "user-id",
+                    "trace_id": "trace-id",
+                    **aliases,
+                }
+                with self.assertRaises(WorkerJobPayloadError):
+                    parse_worker_job(json.dumps(payload))
+
+    def test_parse_worker_job_rejects_unknown_payload_fields(self) -> None:
+        with self.assertRaises(WorkerJobPayloadError):
+            parse_worker_job(
+                json.dumps(
+                    {
+                        "id": "job-1",
+                        "job_name": "paper_execution",
+                        "platform_account_id": "platform-account-id",
+                        "requested_by_user_id": "user-id",
+                        "trace_id": "trace-id",
+                        "payload": {"untrusted_command": "execute"},
+                    }
+                )
+            )
 
     def test_parse_worker_job_rejects_conflicting_payload_account_identity(
         self,
@@ -323,6 +384,127 @@ class JobContextTests(unittest.TestCase):
         with self.assertRaises(WorkerJobPayloadError) as context:
             parse_worker_job(b"\xff")
         self.assertEqual(context.exception.error_code, "JOB_MALFORMED")
+
+    def test_parse_worker_job_rejects_invalid_typed_payload_before_dispatch(
+        self,
+    ) -> None:
+        with self.assertRaises(VerifiedTradeCallPayloadError):
+            parse_worker_job(
+                json.dumps(
+                    {
+                        "id": "job-1",
+                        "job_name": "strategy_validation",
+                        "platform_account_id": "platform-account-id",
+                        "requested_by_user_id": "user-id",
+                        "trace_id": "trace-id",
+                        "payload": {
+                            "kind": "verified_trade_call",
+                            "run_id": "run-1",
+                            "ticker": "BAD!",
+                            "timeframe": "swing",
+                            "strategy_type": "long_only",
+                            "minimum_rr": 2,
+                            "risk_per_trade_pct": 0.5,
+                            "max_spread_pct": 0.5,
+                            "minimum_liquidity": 1_000_000,
+                        },
+                    }
+                )
+            )
+
+    def test_parse_worker_job_rejects_unknown_typed_payload_fields(self) -> None:
+        with self.assertRaises(VerifiedTradeCallPayloadError):
+            parse_worker_job(
+                json.dumps(
+                    {
+                        "id": "job-1",
+                        "job_name": "strategy_validation",
+                        "platform_account_id": "platform-account-id",
+                        "requested_by_user_id": "user-id",
+                        "trace_id": "trace-id",
+                        "payload": {
+                            "kind": "verified_trade_call",
+                            "run_id": "run-1",
+                            "ticker": "NVDA",
+                            "timeframe": "swing",
+                            "strategy_type": "long_only",
+                            "minimum_rr": 2,
+                            "risk_per_trade_pct": 0.5,
+                            "max_spread_pct": 0.5,
+                            "minimum_liquidity": 1_000_000,
+                            "unexpected": True,
+                        },
+                    }
+                )
+            )
+
+    def test_parse_worker_job_rejects_invalid_optional_typed_fields(self) -> None:
+        cases = (
+            ("account_sync", {"provider": "alpaca", "provider_environment": 7}),
+            ("backtest", {"strategy_version_id": "version-1", "timeframe": []}),
+            ("data_ingestion", {"symbol": "AAPL", "symbols": ["AAPL", 7]}),
+            (
+                "paper_execution",
+                {
+                    "automation_deployment_id": "deployment-1",
+                    "strategy_version_id": "version-1",
+                    "strategy_policy_version": [],
+                },
+            ),
+            (
+                "paper_execution",
+                {
+                    "automation_deployment_id": "deployment-1",
+                    "strategy_version_id": "version-1",
+                    "caps": {
+                        "max_notional_per_order": 100,
+                        "max_daily_notional": 1000,
+                    },
+                },
+            ),
+        )
+        for job_name, job_payload in cases:
+            with self.subTest(job_name=job_name, job_payload=job_payload):
+                with self.assertRaises(WorkerJobPayloadError):
+                    parse_worker_job(
+                        json.dumps(
+                            {
+                                "id": "job-1",
+                                "job_name": job_name,
+                                "platform_account_id": "platform-account-id",
+                                "requested_by_user_id": "user-id",
+                                "trace_id": "trace-id",
+                                "payload": job_payload,
+                            }
+                        )
+                    )
+
+    def test_parse_worker_job_accepts_empty_retryable_verifier_fields(self) -> None:
+        envelope = parse_worker_job(
+            json.dumps(
+                {
+                    "id": "job-1",
+                    "job_name": "strategy_validation",
+                    "platform_account_id": "platform-account-id",
+                    "requested_by_user_id": "user-id",
+                    "trace_id": "trace-id",
+                    "payload": {
+                        "kind": "verified_trade_call",
+                        "run_id": "run-1",
+                        "ticker": "NVDA",
+                        "timeframe": "swing",
+                        "strategy_type": "long_only",
+                        "minimum_rr": 2,
+                        "risk_per_trade_pct": 0.5,
+                        "max_spread_pct": 0.5,
+                        "minimum_liquidity": 1_000_000,
+                        "retryable_verifier_fields": [],
+                    },
+                }
+            )
+        )
+
+        self.assertEqual(envelope.payload["retryable_verifier_fields"], [])
 
     def test_job_context_queue_name(self) -> None:
         context = JobContext(

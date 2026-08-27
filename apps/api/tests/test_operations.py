@@ -35,6 +35,7 @@ from app.schemas import (
     CreateBacktestRequest,
     CreateDeploymentRequest,
     DeploymentCapsResponse,
+    DeploymentPaperOrderResponse,
     RetentionPolicyUpdateRequest,
     SupportedStrategySymbolsUpdateRequest,
 )
@@ -44,6 +45,36 @@ from fastapi.testclient import TestClient
 
 class OperationsTests(unittest.TestCase):
     account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
+    def test_deployment_paper_order_contract_rejects_bad_formats_and_fields(
+        self,
+    ) -> None:
+        with self.assertRaises(ValueError):
+            DeploymentPaperOrderResponse(
+                client_order_id="order-1",
+                side="buy",
+                notional="pending",
+                status="accepted",
+                filled_quantity="0",
+                average_fill_price=None,
+                approver_user_id="user-1",
+                submitted_at="not-a-datetime",
+                reconciled_at=None,
+            )
+
+        with self.assertRaises(ValueError):
+            DeploymentPaperOrderResponse(
+                client_order_id="order-1",
+                side="buy",
+                notional="$1,000",
+                status="accepted",
+                filled_quantity="0",
+                average_fill_price=None,
+                approver_user_id="user-1",
+                submitted_at="2026-08-26T00:00:00Z",
+                reconciled_at=None,
+                unexpected_field=True,
+            )
 
     def _account_context(self) -> AccountContext:
         profile = current_user_profile()

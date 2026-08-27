@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -22,10 +23,12 @@ from app.automation.cycles import (
 from app.automation.execution import PaperExecutionEngine
 from app.job_store import WorkerJobStore
 from app.jobs import (
+    WORKER_JOB_SCHEMA_VERSION,
     JobDisabledError,
     JobName,
     JobNotImplementedError,
     WorkerJobEnvelope,
+    WorkerJobPayloadError,
     build_worker_job_envelope_for_failure,
     parse_worker_job,
     stream_queue_name,
@@ -49,6 +52,12 @@ from app.trade_calls import (
 )
 
 JobHandler = Callable[[WorkerJobEnvelope], dict[str, Any] | None]
+
+
+@dataclass(frozen=True)
+class JobHandlerRegistration:
+    handler: JobHandler
+    supported_schema_versions: frozenset[int]
 
 
 class RedisQueueClient(Protocol):
@@ -205,7 +214,7 @@ class RedisQueueConsumer:
         *,
         client: RedisQueueClient,
         queues: Sequence[str],
-        handlers: dict[JobName, JobHandler],
+        handlers: Mapping[JobName, JobHandlerRegistration],
         poll_timeout_seconds: float,
         worker_id: str = "stakes-worker",
         max_attempts: int = 3,
@@ -225,9 +234,16 @@ class RedisQueueConsumer:
     ) -> None:
         if not queues:
             raise ValueError("At least one queue is required")
+        if any(
+            not isinstance(handler, JobHandlerRegistration)
+            for handler in handlers.values()
+        ):
+            raise TypeError(
+                "Worker handlers must use explicit JobHandlerRegistration metadata"
+            )
         self.client = client
         self.queues = list(queues)
-        self.handlers = handlers
+        self.handlers = dict(handlers)
         self.poll_timeout_seconds = poll_timeout_seconds
         self.worker_id = worker_id
         self.max_attempts = max_attempts
@@ -270,8 +286,30 @@ class RedisQueueConsumer:
         worker_attempt_id = uuid.uuid4().hex
         cycle_claim_attempt: int | None = None
         failure_attempt: int | None = None
+        attempt: int | None = None
         try:
             envelope = parse_worker_job(raw_payload)
+            registration = self.handlers.get(envelope.job_name)
+            if registration is None:
+                if (
+                    self.job_store is not None
+                    or self.automation_cycle_store is not None
+                ):
+                    failure_attempt, cycle_claim_attempt = self._start_failure(
+                        envelope,
+                        worker_attempt_id,
+                    )
+                    if failure_attempt is None:
+                        self._reconcile_terminal_job(envelope)
+                        acknowledge = True
+                        return True
+                    attempt = failure_attempt
+                raise JobNotImplementedError(envelope.job_name)
+            if envelope.schema_version not in registration.supported_schema_versions:
+                raise WorkerJobPayloadError(
+                    f"Worker job {envelope.job_name} does not support schema_version "
+                    f"{envelope.schema_version}"
+                )
             attempt = envelope.attempts + 1
             lock_key = self._lock_key(envelope)
             if not self._acquire_lock(
@@ -305,24 +343,7 @@ class RedisQueueConsumer:
                     rollback_on_cycle_error=True,
                 )
                 if persisted_attempt is None:
-                    terminal_reader = getattr(self.job_store, "terminal", None)
-                    terminal_state = (
-                        terminal_reader(envelope)
-                        if terminal_reader is not None
-                        else None
-                    )
-                    reconcile = getattr(
-                        self.automation_cycle_store,
-                        "reconcile_terminal",
-                        None,
-                    )
-                    if terminal_state is not None and reconcile is not None:
-                        terminal_status, terminal_result = terminal_state
-                        reconcile(
-                            envelope,
-                            terminal_status,
-                            terminal_result,
-                        )
+                    self._reconcile_terminal_job(envelope)
                     self.logger.info(
                         "worker job skipped already_completed job_id=%s "
                         "job_name=%s queue=%s trace_id=%s request_key=%s",
@@ -365,9 +386,6 @@ class RedisQueueConsumer:
                 if isinstance(cycle_started, int):
                     cycle_claim_attempt = cycle_started
 
-            handler = self.handlers.get(envelope.job_name)
-            if handler is None:
-                raise JobNotImplementedError(envelope.job_name)
             if envelope.job_name in self.disabled_job_names:
                 raise JobDisabledError(envelope.job_name)
             self.logger.info(
@@ -383,7 +401,7 @@ class RedisQueueConsumer:
                 lock_lease.ensure_held()
             self._enforce_kill_switch(envelope)
             self._enforce_strategy_execution(envelope)
-            result = handler(envelope)
+            result = registration.handler(envelope)
             if lock_lease is not None:
                 lock_lease.ensure_held()
             if (
@@ -507,6 +525,8 @@ class RedisQueueConsumer:
             envelope,
             worker_id,
         )
+        if self.job_store is not None and persisted_attempt is None:
+            return None, None
         if self.automation_cycle_store is None:
             return persisted_attempt or envelope.attempts + 1, None
         if isinstance(cycle_started, int) and not isinstance(
@@ -515,6 +535,20 @@ class RedisQueueConsumer:
         ):
             return persisted_attempt or envelope.attempts + 1, cycle_started
         return persisted_attempt or envelope.attempts + 1, None
+
+    def _reconcile_terminal_job(self, envelope: WorkerJobEnvelope) -> None:
+        terminal_reader = getattr(self.job_store, "terminal", None)
+        terminal_state = (
+            terminal_reader(envelope) if terminal_reader is not None else None
+        )
+        reconcile = getattr(
+            self.automation_cycle_store,
+            "reconcile_terminal",
+            None,
+        )
+        if terminal_state is not None and reconcile is not None:
+            terminal_status, terminal_result = terminal_state
+            reconcile(envelope, terminal_status, terminal_result)
 
     def _start_job_and_cycle(
         self,
@@ -925,7 +959,7 @@ def default_job_handlers(
     *,
     paper_execution_engine: PaperExecutionEngine | None = None,
     disabled_job_names: set[JobName] | None = None,
-) -> dict[JobName, JobHandler]:
+) -> dict[JobName, JobHandlerRegistration]:
     def handle_strategy_validation(
         envelope: WorkerJobEnvelope,
     ) -> dict[str, Any] | None:
@@ -955,13 +989,21 @@ def default_job_handlers(
             detail="Paper execution engine is not configured",
         )
 
-    handlers: dict[JobName, JobHandler] = {
+    handlers: dict[JobName, JobHandlerRegistration] = {
         "paper_execution": (
-            paper_execution_engine.execute
-            if paper_execution_engine is not None
-            else handle_disabled_paper_execution
+            JobHandlerRegistration(
+                handler=(
+                    paper_execution_engine.execute
+                    if paper_execution_engine is not None
+                    else handle_disabled_paper_execution
+                ),
+                supported_schema_versions=frozenset({WORKER_JOB_SCHEMA_VERSION}),
+            )
         ),
-        "strategy_validation": handle_strategy_validation,
+        "strategy_validation": JobHandlerRegistration(
+            handler=handle_strategy_validation,
+            supported_schema_versions=frozenset({WORKER_JOB_SCHEMA_VERSION}),
+        ),
     }
     if paper_execution_engine is None and disabled_job_names is not None:
         disabled_job_names.add("paper_execution")

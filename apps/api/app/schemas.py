@@ -13,8 +13,22 @@ from pydantic import (
     model_validator,
 )
 
+DECIMAL_STRING_PATTERN = (
+    r"^\$?(?:0|[1-9]\d{0,2}(?:,\d{3})*|[1-9]\d*)(?:\.\d+)?$"
+)
+ISO_DATETIME_PATTERN = (
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
+    r"(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
+)
 
-class HealthResponse(BaseModel):
+
+class ContractResponseModel(BaseModel):
+    """Strict API response boundary for the shared wire contract."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class HealthResponse(ContractResponseModel):
     service: str
     status: Literal["ok"]
     version: str
@@ -27,14 +41,14 @@ class ComponentHealthResponse(BaseModel):
     details: dict[str, str | list[str]]
 
 
-class ReadinessResponse(BaseModel):
+class ReadinessResponse(ContractResponseModel):
     service: str
     status: Literal["ok", "degraded", "fail"]
     version: str
     checks: list[ComponentHealthResponse]
 
 
-class MeResponse(BaseModel):
+class MeResponse(ContractResponseModel):
     user_id: str
     email: EmailStr
     profile_type: Literal["admin", "regular_user"]
@@ -48,7 +62,7 @@ class ActiveAccountRequest(BaseModel):
     platform_account_id: str = Field(min_length=1)
 
 
-class PlatformAccountResponse(BaseModel):
+class PlatformAccountResponse(ContractResponseModel):
     id: str
     name: str
     status: Literal["active", "suspended", "archived", "disabled"]
@@ -61,7 +75,7 @@ class PlatformAccountResponse(BaseModel):
     kill_switch: Literal["inactive", "armed"]
 
 
-class UserProfileResponse(BaseModel):
+class UserProfileResponse(ContractResponseModel):
     user_id: str
     email: EmailStr
     display_name: str
@@ -75,7 +89,7 @@ class UserProfileResponse(BaseModel):
     active_platform_account_id: str | None = None
 
 
-class ConnectedAccountResponse(BaseModel):
+class ConnectedAccountResponse(ContractResponseModel):
     id: str
     platform_account_id: str
     provider: Literal["Alpaca", "Manual CSV", "Charles Schwab", "Robinhood Crypto"]
@@ -1450,7 +1464,7 @@ class PerformanceAttributionResponse(BaseModel):
     limitations: list[str] = Field(default_factory=list)
 
 
-class PortfolioSnapshotResponse(BaseModel):
+class PortfolioSnapshotResponse(ContractResponseModel):
     id: str
     platform_account_id: str
     connected_financial_account_id: str
@@ -2340,13 +2354,15 @@ class PaperOrderApprovalRequest(BaseModel):
 
     preview_id: str = Field(min_length=1)
     approver_user_id: str = Field(min_length=1)
-    approved_at: str = Field(min_length=1)
+    approved_at: str = Field(pattern=ISO_DATETIME_PATTERN)
 
 
 class PaperOrderApprovalResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     approval_id: str
     approver_user_id: str
-    approved_at: str
+    approved_at: str = Field(pattern=ISO_DATETIME_PATTERN)
 
 
 class PaperOrderFillResponse(BaseModel):
@@ -2554,10 +2570,12 @@ class ExecutionControlsResponse(BaseModel):
 
 
 class DeploymentPaperOrderResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     client_order_id: str
     symbol: str = "UNKNOWN"
     side: Literal["buy", "sell"]
-    notional: str
+    notional: str = Field(pattern=DECIMAL_STRING_PATTERN)
     status: Literal[
         "accepted",
         "filled",
@@ -2565,11 +2583,17 @@ class DeploymentPaperOrderResponse(BaseModel):
         "rejected",
         "cancelled",
     ]
-    filled_quantity: str
-    average_fill_price: str
+    filled_quantity: str = Field(pattern=DECIMAL_STRING_PATTERN)
+    average_fill_price: str | None = Field(
+        pattern=DECIMAL_STRING_PATTERN,
+        default=None,
+    )
     approver_user_id: str
-    submitted_at: str
-    reconciled_at: str | None
+    submitted_at: str = Field(pattern=ISO_DATETIME_PATTERN)
+    reconciled_at: str | None = Field(
+        default=None,
+        pattern=ISO_DATETIME_PATTERN,
+    )
     paper_order_id: str = "UNKNOWN"
     strategy_id: str = "UNKNOWN"
     strategy_version_id: str = "UNKNOWN"
@@ -2584,6 +2608,8 @@ class DeploymentPaperOrderResponse(BaseModel):
 
 
 class DeploymentCapsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     max_notional_per_order: float = Field(gt=0, allow_inf_nan=False)
     max_daily_notional: float = Field(gt=0, allow_inf_nan=False)
     max_daily_orders: int = Field(gt=0)
@@ -2611,13 +2637,13 @@ class AutomationCycleResponse(BaseModel):
     updated_at: str
 
 
-class AutomationCyclePageResponse(BaseModel):
+class AutomationCyclePageResponse(ContractResponseModel):
     items: list[AutomationCycleResponse]
     next_cursor: str | None = None
     has_more: bool = False
 
 
-class DeploymentResponse(BaseModel):
+class DeploymentResponse(ContractResponseModel):
     id: str
     platform_account_id: str
     strategy_version_id: str
@@ -2667,7 +2693,7 @@ class CreateDeploymentRequest(BaseModel):
     )
 
 
-class JobResponse(BaseModel):
+class JobResponse(ContractResponseModel):
     id: str
     platform_account_id: str
     name: str

@@ -6,7 +6,13 @@ from app.automation.cycles import (
     AutomationCycleCorrelationError,
     MemoryAutomationCycleStore,
 )
-from app.consumer import RedisQueueConsumer, default_job_handlers
+from app.consumer import (
+    JobHandlerRegistration,
+    default_job_handlers,
+)
+from app.consumer import (
+    RedisQueueConsumer as ProductionRedisQueueConsumer,
+)
 from app.job_store import MemoryWorkerJobStore, WorkerJobRecord
 from app.jobs import SUPPORTED_JOB_NAMES, WorkerJobEnvelope, parse_worker_job
 from app.kill_switch import KillSwitchActiveError
@@ -15,7 +21,82 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from stakes_runtime.database import DatabasePoolSettings, PostgresConnectionPool
 
 
+class RedisQueueConsumer(ProductionRedisQueueConsumer):
+    """Adapt concise test callables to the production registration contract."""
+
+    def __init__(self, *, handlers, **kwargs):
+        registered_handlers = {
+            job_name: handler
+            if isinstance(handler, JobHandlerRegistration)
+            else JobHandlerRegistration(
+                handler=handler,
+                supported_schema_versions=frozenset({1}),
+            )
+            for job_name, handler in handlers.items()
+        }
+        super().__init__(handlers=registered_handlers, **kwargs)
+
+
 class RedisQueueConsumerTests(unittest.TestCase):
+    def test_plain_handler_registration_is_rejected(self) -> None:
+        with self.assertRaisesRegex(TypeError, "explicit JobHandlerRegistration"):
+            ProductionRedisQueueConsumer(
+                client=FakeRedisClient([]),
+                queues=["stakes:backtest"],
+                handlers={"backtest": lambda _envelope: None},
+                poll_timeout_seconds=1,
+                logger=test_logger(),
+            )
+
+    def test_unregistered_job_is_rejected_before_lock_acquisition(self) -> None:
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps(_job_payload("backtest")))]
+        )
+        consumer = ProductionRedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={},
+            poll_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertFalse(
+            any(key.startswith("stakes:lock:") for key in client.locks)
+        )
+        self.assertEqual(
+            json.loads(client.dead_letters[0][1])["error_code"],
+            "JOB_NOT_IMPLEMENTED",
+        )
+
+    def test_handler_schema_versions_are_checked_before_dispatch(self) -> None:
+        handled: list[str] = []
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps({
+                **_job_payload("backtest"),
+                "schema_version": 2,
+            }))]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={
+                "backtest": JobHandlerRegistration(
+                    handler=lambda envelope: handled.append(envelope.job_id),
+                    supported_schema_versions=frozenset({1}),
+                )
+            },
+            poll_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(handled, [])
+        self.assertEqual(
+            json.loads(client.dead_letters[0][1])["error_code"],
+            "JOB_MALFORMED",
+        )
+
     def test_poll_once_dispatches_job_to_handler(self) -> None:
         handled: list[WorkerJobEnvelope] = []
         client = FakeRedisClient(
@@ -29,7 +110,10 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
-                            "payload": {"symbol": "AAPL"},
+                            "payload": {
+                                "symbol": "AAPL",
+                                "strategy_version_id": "version-1",
+                            },
                         }
                     ).encode(),
                 )
@@ -48,7 +132,10 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertTrue(did_work)
         self.assertEqual(len(handled), 1)
         self.assertEqual(handled[0].job_id, "job-1")
-        self.assertEqual(handled[0].payload, {"symbol": "AAPL"})
+        self.assertEqual(
+            handled[0].payload,
+            {"symbol": "AAPL", "strategy_version_id": "version-1"},
+        )
         self.assertEqual(client.dead_letters, [])
 
     def test_legacy_list_is_drained_into_the_stream_cutover(self) -> None:
@@ -169,6 +256,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {"strategy_version_id": "version-1"},
                         }
                     ),
                 )
@@ -871,7 +959,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
 
         self.assertEqual(
             store.records["job-strategy_validation"].result["error_code"],
-            "JOB_NOT_IMPLEMENTED",
+            "JOB_MALFORMED",
         )
         self.assertEqual(client.items, [])
 
@@ -888,7 +976,11 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "system",
                             "trace_id": "cycle-trace",
-                            "payload": {"automation_cycle_id": "cycle-1"},
+                            "payload": {
+                                "automation_cycle_id": "cycle-1",
+                                "automation_deployment_id": "deployment-1",
+                                "strategy_version_id": "version-1",
+                            },
                         }
                     ),
                 )
@@ -930,7 +1022,11 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "system",
                             "trace_id": "terminal-cycle-trace",
-                            "payload": {"automation_cycle_id": "cycle-terminal-1"},
+                            "payload": {
+                                "automation_cycle_id": "cycle-terminal-1",
+                                "automation_deployment_id": "deployment-1",
+                                "strategy_version_id": "version-1",
+                            },
                         }
                     ).encode(),
                 )
@@ -1223,6 +1319,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {"strategy_version_id": "version-1"},
                         }
                     ),
                 )
@@ -1265,6 +1362,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {"strategy_version_id": "version-1"},
                         }
                     ),
                 )
@@ -1323,6 +1421,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {"strategy_version_id": "version-1"},
                         }
                     ),
                 )
@@ -1680,6 +1779,11 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {
+                                "notification_type": "test",
+                                "recipient_user_id": "user-id",
+                                "message": "test message",
+                            },
                         }
                     ),
                 ),
@@ -1692,6 +1796,11 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {
+                                "notification_type": "test",
+                                "recipient_user_id": "user-id",
+                                "message": "test message",
+                            },
                         }
                     ),
                 ),
@@ -1723,6 +1832,10 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {
+                                "automation_deployment_id": "deployment-1",
+                                "strategy_version_id": "version-1",
+                            },
                         }
                     ),
                 )
@@ -1821,7 +1934,10 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
-                            "payload": {},
+                            "payload": {
+                                "automation_deployment_id": "deployment-1",
+                                "strategy_version_id": "version-1",
+                            },
                         }
                     ),
                 )
@@ -1866,6 +1982,28 @@ def _job_payload(
     request_key: str | None = None,
     payload: dict[str, object] | None = None,
 ) -> dict[str, object]:
+    default_payloads: dict[str, dict[str, object]] = {
+        "account_sync": {"provider": "paper"},
+        "ai_generation": {"prompt": "test prompt"},
+        "backtest": {"strategy_version_id": "version-1"},
+        "connector_sandbox": {"connector": "test", "operation": "check"},
+        "data_ingestion": {"symbol": "SPY"},
+        "notification": {
+            "notification_type": "test",
+            "recipient_user_id": "user-id",
+            "message": "test message",
+        },
+        "optimization": {"optimization_run_id": "optimization-1"},
+        "paper_execution": {
+            "automation_deployment_id": "deployment-1",
+            "strategy_version_id": "version-1",
+        },
+        "reconciliation": {"paper_order_id": "order-1"},
+        "strategy_validation": {"kind": "verified_trade_call"},
+    }
+    effective_payload = default_payloads.get(job_name, {})
+    if payload is not None:
+        effective_payload = {**effective_payload, **payload}
     return {
         "schema_version": 1,
         "attempts": 0,
@@ -1875,7 +2013,7 @@ def _job_payload(
         "platform_account_id": "platform-account-id",
         "requested_by_user_id": "user-id",
         "trace_id": "trace-id",
-        "payload": payload or {},
+        "payload": effective_payload,
     }
 
 

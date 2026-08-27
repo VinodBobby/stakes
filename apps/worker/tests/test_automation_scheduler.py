@@ -9,6 +9,7 @@ from app.automation.scheduler import (
     PostgresAutomationDeploymentRepository,
     build_automation_tick,
 )
+from app.jobs import parse_worker_job
 from redis.exceptions import ResponseError
 
 
@@ -81,6 +82,26 @@ class AutomationSchedulerTests(unittest.TestCase):
             "platform-account-id:dep-1:hourly:2026-05-27T14:automation_tick",
         )
         self.assertEqual(tick.event_payload["tick_window"], "hourly:2026-05-27T14")
+
+    def test_scheduler_output_matches_worker_paper_execution_contract(self) -> None:
+        tick = build_automation_tick(
+            _deployment(
+                environment="live",
+                deployment_config={
+                    "strategy_policy_version": 1,
+                    "allocation": "$5,000",
+                    "strategy_drawdown_pct": 20,
+                },
+            ),
+            self.now,
+        )
+
+        parsed = parse_worker_job(json.dumps(tick.job_payload))
+
+        self.assertEqual(parsed.job_name, "paper_execution")
+        self.assertEqual(parsed.payload["pilot_capital_limit_usd"], 5000.0)
+        self.assertEqual(parsed.payload["pilot_drawdown_pct"], 20)
+        self.assertEqual(parsed.payload["strategy_policy_version"], 1)
 
     def test_scheduler_blocks_paused_strategy_and_records_reason(self) -> None:
         deployment = _deployment(
