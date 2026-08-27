@@ -19,6 +19,7 @@ export const ErrorCategorySchema = z.enum([
   "safety",
   "contract",
   "configuration",
+  "internal",
 ]);
 export type ErrorCategory = z.infer<typeof ErrorCategorySchema>;
 
@@ -2240,7 +2241,7 @@ export const TradeCallEntryZoneSchema = z.object({
   low: z.number(),
   high: z.number(),
   triggerCondition: z.string().min(1),
-});
+}).strict();
 export type TradeCallEntryZone = z.infer<typeof TradeCallEntryZoneSchema>;
 
 export const TradeCallTargetSchema = z.object({
@@ -2248,14 +2249,14 @@ export const TradeCallTargetSchema = z.object({
   price: z.number(),
   basis: z.string().min(1),
   expectedGainPct: z.number(),
-});
+}).strict();
 export type TradeCallTarget = z.infer<typeof TradeCallTargetSchema>;
 
 export const TradeCallStopLossSchema = z.object({
   price: z.number(),
   basis: z.string().min(1),
   maxLossPctFromEntry: z.number(),
-});
+}).strict();
 export type TradeCallStopLoss = z.infer<typeof TradeCallStopLossSchema>;
 
 export const TradeCallRiskRewardSchema = z.object({
@@ -2264,7 +2265,7 @@ export const TradeCallRiskRewardSchema = z.object({
   rewardToT2: z.number(),
   rrToT1: z.number(),
   rrToT2: z.number(),
-});
+}).strict();
 export type TradeCallRiskReward = z.infer<typeof TradeCallRiskRewardSchema>;
 
 export const TradeCallScoreBreakdownSchema = z.object({
@@ -2272,7 +2273,7 @@ export const TradeCallScoreBreakdownSchema = z.object({
   riskReward: z.number().int(),
   sourceQuality: z.number().int(),
   total: z.number().int(),
-});
+}).strict();
 export type TradeCallScoreBreakdown = z.infer<
   typeof TradeCallScoreBreakdownSchema
 >;
@@ -2280,7 +2281,7 @@ export type TradeCallScoreBreakdown = z.infer<
 export const TradeCallVerificationItemSchema = z.object({
   field: z.string().min(1),
   issue: z.string().min(1),
-});
+}).strict();
 export type TradeCallVerificationItem = z.infer<
   typeof TradeCallVerificationItemSchema
 >;
@@ -2294,7 +2295,7 @@ export const TradeCallVerificationSchema = z.object({
   sourceTraceability: z.enum(["PASS", "FAIL"]),
   calculationReproducibility: z.enum(["PASS", "FAIL"]),
   riskRules: z.enum(["PASS", "FAIL"]),
-});
+}).strict();
 export type TradeCallVerification = z.infer<
   typeof TradeCallVerificationSchema
 >;
@@ -2304,7 +2305,7 @@ export const TradeCallSourceSchema = z.object({
   source: z.string().min(1),
   timestamp: z.string().datetime(),
   urlOrFeedId: z.string().min(1),
-});
+}).strict();
 export type TradeCallSource = z.infer<typeof TradeCallSourceSchema>;
 
 export const TradeCallAgentOutputSchema = z.object({
@@ -2320,7 +2321,7 @@ export const TradeCallAgentOutputSchema = z.object({
   status: z.enum(["PASS", "FAIL", "NOT_CONFIGURED"]),
   summary: z.string().min(1),
   reasonCodes: z.array(z.string()),
-});
+}).strict();
 export type TradeCallAgentOutput = z.infer<
   typeof TradeCallAgentOutputSchema
 >;
@@ -2330,7 +2331,7 @@ export const TradeCallPromptActionSchema = z.object({
   label: z.string().min(1),
   enabled: z.boolean(),
   reasonCodes: z.array(z.string()),
-});
+}).strict();
 export type TradeCallPromptAction = z.infer<
   typeof TradeCallPromptActionSchema
 >;
@@ -2802,7 +2803,7 @@ export const OrderPreviewGateSchema = z.object({
   ]),
   status: z.enum(["passed", "blocked", "skipped"]),
   reasonCodes: z.array(z.string()),
-});
+}).strict();
 export type OrderPreviewGate = z.infer<typeof OrderPreviewGateSchema>;
 
 export const RiskPolicySchema = z.object({
@@ -2879,7 +2880,7 @@ export const OrderPreviewAllocationSchema = z.object({
   currentAllocationPct: z.number().min(0).max(100),
   projectedAllocationPct: z.number().min(0).max(100),
   targetAllocationPct: z.number().min(0).max(100),
-});
+}).strict();
 export type OrderPreviewAllocation = z.infer<
   typeof OrderPreviewAllocationSchema
 >;
@@ -2937,14 +2938,14 @@ export const PaperOrderApprovalSchema = z.object({
   approvalId: z.string().min(1),
   approverUserId: z.string().min(1),
   approvedAt: z.string().min(1),
-});
+}).strict();
 export type PaperOrderApproval = z.infer<typeof PaperOrderApprovalSchema>;
 
 export const PaperOrderFillSchema = z.object({
   filledQuantity: z.number().nonnegative(),
   averageFillPrice: z.number().positive().nullable(),
   filledAt: z.string().datetime().nullable(),
-});
+}).strict();
 export type PaperOrderFill = z.infer<typeof PaperOrderFillSchema>;
 
 export const PaperOrderActionRecordSchema = z.object({
@@ -2957,7 +2958,7 @@ export const PaperOrderActionRecordSchema = z.object({
   reason: z.string().nullable().default(null),
   phase: z.enum(["started", "completed"]).default("completed"),
   completedAt: z.string().datetime().nullable().default(null),
-});
+}).strict();
 export type PaperOrderActionRecord = z.infer<typeof PaperOrderActionRecordSchema>;
 
 export const PaperOrderRecoveryActionRecordSchema = z.object({
@@ -2969,7 +2970,7 @@ export const PaperOrderRecoveryActionRecordSchema = z.object({
   sourceId: z.string().nullable().default(null),
   sourceTimestamp: z.string().nullable().default(null),
   occurredAt: z.string().datetime(),
-});
+}).strict();
 export type PaperOrderRecoveryActionRecord = z.infer<
   typeof PaperOrderRecoveryActionRecordSchema
 >;
@@ -2998,7 +2999,7 @@ export const PaperOrderRecoverySchema = z.object({
   updatedAt: z.string().datetime(),
   resolvedAt: z.string().datetime().nullable().default(null),
   resolvedBy: z.string().nullable().default(null),
-});
+}).strict();
 export type PaperOrderRecovery = z.infer<typeof PaperOrderRecoverySchema>;
 
 export const PaperOrderStatusSchema = z.enum([
@@ -3881,6 +3882,56 @@ export const WorkerJobEnvelopeSchema = z
     message: "Worker job envelope job-name aliases must match",
     path: ["job_name"],
   })
+  .refine(
+    ({ platform_account_id, context }) =>
+      Boolean(platform_account_id || context?.platform_account_id),
+    {
+      message:
+        "Worker job envelope requires platform_account_id or context.platform_account_id",
+      path: ["platform_account_id"],
+    },
+  )
+  .refine(
+    ({ requested_by_user_id, context }) =>
+      Boolean(requested_by_user_id || context?.requested_by_user_id),
+    {
+      message:
+        "Worker job envelope requires requested_by_user_id or context.requested_by_user_id",
+      path: ["requested_by_user_id"],
+    },
+  )
+  .refine(({ trace_id, context }) => Boolean(trace_id || context?.trace_id), {
+    message: "Worker job envelope requires trace_id or context.trace_id",
+    path: ["trace_id"],
+  })
+  .refine(
+    ({ platform_account_id, context }) =>
+      !platform_account_id ||
+      !context?.platform_account_id ||
+      platform_account_id === context.platform_account_id,
+    {
+      message: "Worker job envelope account context must match",
+      path: ["platform_account_id"],
+    },
+  )
+  .refine(
+    ({ requested_by_user_id, context }) =>
+      !requested_by_user_id ||
+      !context?.requested_by_user_id ||
+      requested_by_user_id === context.requested_by_user_id,
+    {
+      message: "Worker job envelope requester context must match",
+      path: ["requested_by_user_id"],
+    },
+  )
+  .refine(
+    ({ trace_id, context }) =>
+      !trace_id || !context?.trace_id || trace_id === context.trace_id,
+    {
+      message: "Worker job envelope trace context must match",
+      path: ["trace_id"],
+    },
+  )
   .superRefine(({ job_name, type, payload }, ctx) => {
     const resolvedJobName = job_name ?? type;
     const schema = resolvedJobName

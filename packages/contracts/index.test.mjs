@@ -6,9 +6,13 @@ import {
   AutomationDeploymentSummarySchema,
   MeResponseSchema,
   ErrorEnvelopeSchema,
+  PaperOrderActionRecordSchema,
+  PaperOrderApprovalSchema,
+  PaperOrderFillSchema,
   PaperOrderPreviewSchema,
   PilotEnrollmentSchema,
   ReleaseGateReadinessResponseSchema,
+  TradeCallEntryZoneSchema,
   VerifiedTradeCallJobPayloadSchema,
   WorkerJobEnvelopeSchema,
 } from "./src/index.ts";
@@ -20,6 +24,18 @@ test("error envelopes preserve stable categories and safe details", () => {
     message: "Required runtime configuration is missing.",
     retryable: false,
     details: { missing: ["SUPABASE_URL"] },
+  });
+
+  assert.equal(result.success, true);
+});
+
+test("error envelopes accept the canonical unexpected-error category", () => {
+  const result = ErrorEnvelopeSchema.safeParse({
+    code: "INTERNAL_SERVER_ERROR",
+    category: "internal",
+    message: "The server could not complete the request.",
+    retryable: true,
+    details: {},
   });
 
   assert.equal(result.success, true);
@@ -163,6 +179,81 @@ test("worker contracts reject conflicting aliases", () => {
   });
 
   assert.equal(result.success, false);
+});
+
+test("worker contracts require and cross-check execution identity", () => {
+  const valid = {
+    schema_version: 1,
+    job_id: "job-1",
+    job_name: "paper_execution",
+    platform_account_id: "account-1",
+    requested_by_user_id: "user-1",
+    trace_id: "trace-1",
+    payload: {
+      automation_deployment_id: "deployment-1",
+      strategy_version_id: "strategy-1",
+      strategy_policy_version: 1,
+    },
+  };
+
+  assert.equal(WorkerJobEnvelopeSchema.safeParse(valid).success, true);
+  assert.equal(
+    WorkerJobEnvelopeSchema.safeParse({
+      ...valid,
+      platform_account_id: undefined,
+    }).success,
+    false,
+  );
+  assert.equal(
+    WorkerJobEnvelopeSchema.safeParse({
+      ...valid,
+      context: {
+        platform_account_id: "different-account",
+        requested_by_user_id: "user-1",
+        trace_id: "trace-1",
+      },
+    }).success,
+    false,
+  );
+});
+
+test("nested high-risk contract objects reject unknown fields", () => {
+  assert.equal(
+    TradeCallEntryZoneSchema.safeParse({
+      low: 100,
+      high: 101,
+      triggerCondition: "breakout",
+      unexpected: true,
+    }).success,
+    false,
+  );
+  assert.equal(
+    PaperOrderFillSchema.safeParse({
+      filledQuantity: 1,
+      averageFillPrice: 100,
+      filledAt: "2026-08-27T20:00:00Z",
+      unexpected: true,
+    }).success,
+    false,
+  );
+  assert.equal(
+    PaperOrderApprovalSchema.safeParse({
+      approvalId: "approval-1",
+      approverUserId: "user-1",
+      approvedAt: "2026-08-27T20:00:00Z",
+      unexpected: true,
+    }).success,
+    false,
+  );
+  assert.equal(
+    PaperOrderActionRecordSchema.safeParse({
+      action: "cancel",
+      idempotencyKey: "key-1",
+      resultPaperOrderId: "order-1",
+      unexpected: true,
+    }).success,
+    false,
+  );
 });
 
 test("deployment contracts reject malformed risk values and nested fields", () => {

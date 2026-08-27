@@ -214,7 +214,7 @@ class RedisQueueConsumer:
         *,
         client: RedisQueueClient,
         queues: Sequence[str],
-        handlers: dict[JobName, JobHandler | JobHandlerRegistration],
+        handlers: Mapping[JobName, JobHandlerRegistration],
         poll_timeout_seconds: float,
         worker_id: str = "stakes-worker",
         max_attempts: int = 3,
@@ -234,9 +234,16 @@ class RedisQueueConsumer:
     ) -> None:
         if not queues:
             raise ValueError("At least one queue is required")
+        if any(
+            not isinstance(handler, JobHandlerRegistration)
+            for handler in handlers.values()
+        ):
+            raise TypeError(
+                "Worker handlers must use explicit JobHandlerRegistration metadata"
+            )
         self.client = client
         self.queues = list(queues)
-        self.handlers = handlers
+        self.handlers = dict(handlers)
         self.poll_timeout_seconds = poll_timeout_seconds
         self.worker_id = worker_id
         self.max_attempts = max_attempts
@@ -282,10 +289,23 @@ class RedisQueueConsumer:
         attempt: int | None = None
         try:
             envelope = parse_worker_job(raw_payload)
-            registration = self._handler_registration(envelope.job_name)
-            if registration is not None and (
-                envelope.schema_version not in registration.supported_schema_versions
-            ):
+            registration = self.handlers.get(envelope.job_name)
+            if registration is None:
+                if (
+                    self.job_store is not None
+                    or self.automation_cycle_store is not None
+                ):
+                    failure_attempt, cycle_claim_attempt = self._start_failure(
+                        envelope,
+                        worker_attempt_id,
+                    )
+                    if failure_attempt is None:
+                        self._reconcile_terminal_job(envelope)
+                        acknowledge = True
+                        return True
+                    attempt = failure_attempt
+                raise JobNotImplementedError(envelope.job_name)
+            if envelope.schema_version not in registration.supported_schema_versions:
                 raise WorkerJobPayloadError(
                     f"Worker job {envelope.job_name} does not support schema_version "
                     f"{envelope.schema_version}"
@@ -323,24 +343,7 @@ class RedisQueueConsumer:
                     rollback_on_cycle_error=True,
                 )
                 if persisted_attempt is None:
-                    terminal_reader = getattr(self.job_store, "terminal", None)
-                    terminal_state = (
-                        terminal_reader(envelope)
-                        if terminal_reader is not None
-                        else None
-                    )
-                    reconcile = getattr(
-                        self.automation_cycle_store,
-                        "reconcile_terminal",
-                        None,
-                    )
-                    if terminal_state is not None and reconcile is not None:
-                        terminal_status, terminal_result = terminal_state
-                        reconcile(
-                            envelope,
-                            terminal_status,
-                            terminal_result,
-                        )
+                    self._reconcile_terminal_job(envelope)
                     self.logger.info(
                         "worker job skipped already_completed job_id=%s "
                         "job_name=%s queue=%s trace_id=%s request_key=%s",
@@ -383,9 +386,6 @@ class RedisQueueConsumer:
                 if isinstance(cycle_started, int):
                     cycle_claim_attempt = cycle_started
 
-            registration = self._handler_registration(envelope.job_name)
-            if registration is None:
-                raise JobNotImplementedError(envelope.job_name)
             if envelope.job_name in self.disabled_job_names:
                 raise JobDisabledError(envelope.job_name)
             self.logger.info(
@@ -516,20 +516,6 @@ class RedisQueueConsumer:
                         self._release_lock(lock_key, worker_attempt_id)
         return True
 
-    def _handler_registration(
-        self,
-        job_name: JobName,
-    ) -> JobHandlerRegistration | None:
-        handler = self.handlers.get(job_name)
-        if handler is None:
-            return None
-        if isinstance(handler, JobHandlerRegistration):
-            return handler
-        return JobHandlerRegistration(
-            handler=handler,
-            supported_schema_versions=frozenset({WORKER_JOB_SCHEMA_VERSION}),
-        )
-
     def _start_failure(
         self,
         envelope: WorkerJobEnvelope,
@@ -539,6 +525,8 @@ class RedisQueueConsumer:
             envelope,
             worker_id,
         )
+        if self.job_store is not None and persisted_attempt is None:
+            return None, None
         if self.automation_cycle_store is None:
             return persisted_attempt or envelope.attempts + 1, None
         if isinstance(cycle_started, int) and not isinstance(
@@ -547,6 +535,20 @@ class RedisQueueConsumer:
         ):
             return persisted_attempt or envelope.attempts + 1, cycle_started
         return persisted_attempt or envelope.attempts + 1, None
+
+    def _reconcile_terminal_job(self, envelope: WorkerJobEnvelope) -> None:
+        terminal_reader = getattr(self.job_store, "terminal", None)
+        terminal_state = (
+            terminal_reader(envelope) if terminal_reader is not None else None
+        )
+        reconcile = getattr(
+            self.automation_cycle_store,
+            "reconcile_terminal",
+            None,
+        )
+        if terminal_state is not None and reconcile is not None:
+            terminal_status, terminal_result = terminal_state
+            reconcile(envelope, terminal_status, terminal_result)
 
     def _start_job_and_cycle(
         self,

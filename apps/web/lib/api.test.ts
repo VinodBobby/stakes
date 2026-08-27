@@ -221,6 +221,7 @@ test("contract version is checked before error and no-content handling", async (
     await assert.rejects(stakesApi.me(), (error: unknown) => {
       assert.ok(error instanceof ApiRequestError);
       assert.equal(error.code, "INTERNAL_SERVER_ERROR");
+      assert.equal(error.category, "internal");
       return true;
     });
   } finally {

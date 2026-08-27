@@ -8,8 +8,10 @@ from app.automation.cycles import (
 )
 from app.consumer import (
     JobHandlerRegistration,
-    RedisQueueConsumer,
     default_job_handlers,
+)
+from app.consumer import (
+    RedisQueueConsumer as ProductionRedisQueueConsumer,
 )
 from app.job_store import MemoryWorkerJobStore, WorkerJobRecord
 from app.jobs import SUPPORTED_JOB_NAMES, WorkerJobEnvelope, parse_worker_job
@@ -19,7 +21,54 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from stakes_runtime.database import DatabasePoolSettings, PostgresConnectionPool
 
 
+class RedisQueueConsumer(ProductionRedisQueueConsumer):
+    """Adapt concise test callables to the production registration contract."""
+
+    def __init__(self, *, handlers, **kwargs):
+        registered_handlers = {
+            job_name: handler
+            if isinstance(handler, JobHandlerRegistration)
+            else JobHandlerRegistration(
+                handler=handler,
+                supported_schema_versions=frozenset({1}),
+            )
+            for job_name, handler in handlers.items()
+        }
+        super().__init__(handlers=registered_handlers, **kwargs)
+
+
 class RedisQueueConsumerTests(unittest.TestCase):
+    def test_plain_handler_registration_is_rejected(self) -> None:
+        with self.assertRaisesRegex(TypeError, "explicit JobHandlerRegistration"):
+            ProductionRedisQueueConsumer(
+                client=FakeRedisClient([]),
+                queues=["stakes:backtest"],
+                handlers={"backtest": lambda _envelope: None},
+                poll_timeout_seconds=1,
+                logger=test_logger(),
+            )
+
+    def test_unregistered_job_is_rejected_before_lock_acquisition(self) -> None:
+        client = FakeRedisClient(
+            [("stakes:backtest", json.dumps(_job_payload("backtest")))]
+        )
+        consumer = ProductionRedisQueueConsumer(
+            client=client,
+            queues=["stakes:backtest"],
+            handlers={},
+            poll_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertFalse(
+            any(key.startswith("stakes:lock:") for key in client.locks)
+        )
+        self.assertEqual(
+            json.loads(client.dead_letters[0][1])["error_code"],
+            "JOB_NOT_IMPLEMENTED",
+        )
+
     def test_handler_schema_versions_are_checked_before_dispatch(self) -> None:
         handled: list[str] = []
         client = FakeRedisClient(
