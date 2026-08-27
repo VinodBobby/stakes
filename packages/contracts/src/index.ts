@@ -1,11 +1,12 @@
 import { z } from "zod";
+import contractVersion from "./api-contract-version.json" with { type: "json" };
 
 /**
  * Version the wire contracts independently from service releases. A service
  * may add a compatible field without changing this value; incompatible shape
  * changes require a new version and a rolling-deployment plan.
  */
-export const API_CONTRACT_VERSION = 1 as const;
+export const API_CONTRACT_VERSION = contractVersion.version as 1;
 export const WORKER_JOB_SCHEMA_VERSION = 1 as const;
 
 export const ErrorCategorySchema = z.enum([
@@ -2531,6 +2532,7 @@ export const AutomationDeploymentSummarySchema = z.object({
   platformAccountId: z.string().min(1),
   strategyVersionId: z.string().min(1),
   strategyPolicyVersion: z.number().int().positive().nullable().default(null),
+  strategyDrawdownPct: z.number().min(0).max(100).nullable().default(null),
   strategyName: z.string().min(1),
   strategyVersion: z.string().min(1),
   connectedAccountName: z.string().min(1),
@@ -2552,7 +2554,7 @@ export const AutomationDeploymentSummarySchema = z.object({
   gateSummary: z.string().min(1),
   rejectionReasons: z.array(z.string()),
   paperOrders: z.array(AutomationDeploymentPaperOrderSchema),
-});
+}).strict();
 export type AutomationDeploymentSummary = z.infer<
   typeof AutomationDeploymentSummarySchema
 >;
@@ -3726,6 +3728,94 @@ export const WorkerJobContextSchema = z
   .strict();
 export type WorkerJobContext = z.infer<typeof WorkerJobContextSchema>;
 
+export const VerifiedTradeCallJobPayloadSchema = z
+  .object({
+    kind: z.literal("verified_trade_call"),
+    run_id: z.string().min(1),
+    ticker: z.string().regex(/^[A-Z]{1,5}$/),
+    timeframe: z.literal("swing"),
+    strategy_type: z.literal("long_only"),
+    minimum_rr: z.number().positive().finite(),
+    risk_per_trade_pct: z.number().nonnegative().max(10).finite(),
+    max_spread_pct: z.number().positive().max(10).finite(),
+    minimum_liquidity: z.number().int().nonnegative().finite(),
+    require_human_approval: z.boolean().default(true),
+    retryable_verifier_fields: z.array(z.string().min(1)).default([]),
+  })
+  .strict();
+export type VerifiedTradeCallJobPayload = z.infer<
+  typeof VerifiedTradeCallJobPayloadSchema
+>;
+
+const WorkerJobPayloadSchemas = {
+  account_sync: z
+    .object({
+      provider: z.string().min(1),
+      connected_financial_account_id: z.string().min(1).optional(),
+      provider_environment: z.string().min(1).optional(),
+    })
+    .strict(),
+  ai_generation: z
+    .object({ prompt: z.string().min(1), model: z.string().min(1).optional() })
+    .strict(),
+  backtest: z
+    .object({
+      strategy_version_id: z.string().min(1),
+      automation_cycle_id: z.string().min(1).optional(),
+      symbol: z.string().min(1).optional(),
+      start_date: z.string().min(1).optional(),
+      end_date: z.string().min(1).optional(),
+      timeframe: z.string().min(1).optional(),
+    })
+    .strict(),
+  connector_sandbox: z
+    .object({
+      connector: z.string().min(1),
+      operation: z.string().min(1),
+      input: z.unknown().optional(),
+    })
+    .strict(),
+  data_ingestion: z
+    .object({
+      symbol: z.string().min(1),
+      symbols: z.array(z.string().min(1)).optional(),
+      start_date: z.string().min(1).optional(),
+      end_date: z.string().min(1).optional(),
+      timeframe: z.string().min(1).optional(),
+    })
+    .strict(),
+  notification: z
+    .object({
+      notification_type: z.string().min(1),
+      recipient_user_id: z.string().min(1),
+      message: z.string().min(1),
+      subject: z.string().min(1).optional(),
+      template: z.string().min(1).optional(),
+      data: z.unknown().optional(),
+    })
+    .strict(),
+  optimization: z
+    .object({
+      optimization_run_id: z.string().min(1),
+      strategy_version_id: z.string().min(1).optional(),
+    })
+    .strict(),
+  paper_execution: z
+    .object({
+      automation_deployment_id: z.string().min(1),
+      strategy_version_id: z.string().min(1),
+      automation_cycle_id: z.string().min(1).optional(),
+    })
+    .strict(),
+  reconciliation: z
+    .object({
+      paper_order_id: z.string().min(1),
+      client_order_id: z.string().min(1).optional(),
+    })
+    .strict(),
+  strategy_validation: VerifiedTradeCallJobPayloadSchema,
+} as const;
+
 export const WorkerJobEnvelopeSchema = z
   .object({
     schema_version: z.literal(WORKER_JOB_SCHEMA_VERSION),
@@ -3761,24 +3851,19 @@ export const WorkerJobEnvelopeSchema = z
   .refine(({ job_name, type }) => !job_name || !type || job_name === type, {
     message: "Worker job envelope job-name aliases must match",
     path: ["job_name"],
+  })
+  .superRefine(({ job_name, type, payload }, ctx) => {
+    const resolvedJobName = job_name ?? type;
+    const schema = resolvedJobName
+      ? WorkerJobPayloadSchemas[resolvedJobName]
+      : undefined;
+    if (!schema) return;
+    if (!schema.safeParse(payload).success) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Invalid ${resolvedJobName} worker job payload`,
+        path: ["payload"],
+      });
+    }
   });
 export type WorkerJobEnvelope = z.infer<typeof WorkerJobEnvelopeSchema>;
-
-export const VerifiedTradeCallJobPayloadSchema = z
-  .object({
-    kind: z.literal("verified_trade_call"),
-    run_id: z.string().min(1),
-    ticker: z.string().regex(/^[A-Z]{1,5}$/),
-    timeframe: z.literal("swing"),
-    strategy_type: z.literal("long_only"),
-    minimum_rr: z.number().positive(),
-    risk_per_trade_pct: z.number().nonnegative(),
-    max_spread_pct: z.number().positive(),
-    minimum_liquidity: z.number().int().nonnegative(),
-    require_human_approval: z.boolean().default(true),
-    retryable_verifier_fields: z.array(z.string().min(1)).default([]),
-  })
-  .strict();
-export type VerifiedTradeCallJobPayload = z.infer<
-  typeof VerifiedTradeCallJobPayloadSchema
->;

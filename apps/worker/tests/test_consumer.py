@@ -29,7 +29,10 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
-                            "payload": {"symbol": "AAPL"},
+                            "payload": {
+                                "symbol": "AAPL",
+                                "strategy_version_id": "version-1",
+                            },
                         }
                     ).encode(),
                 )
@@ -48,7 +51,10 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertTrue(did_work)
         self.assertEqual(len(handled), 1)
         self.assertEqual(handled[0].job_id, "job-1")
-        self.assertEqual(handled[0].payload, {"symbol": "AAPL"})
+        self.assertEqual(
+            handled[0].payload,
+            {"symbol": "AAPL", "strategy_version_id": "version-1"},
+        )
         self.assertEqual(client.dead_letters, [])
 
     def test_legacy_list_is_drained_into_the_stream_cutover(self) -> None:
@@ -169,6 +175,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {"strategy_version_id": "version-1"},
                         }
                     ),
                 )
@@ -871,7 +878,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
 
         self.assertEqual(
             store.records["job-strategy_validation"].result["error_code"],
-            "JOB_NOT_IMPLEMENTED",
+            "JOB_MALFORMED",
         )
         self.assertEqual(client.items, [])
 
@@ -888,7 +895,11 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "system",
                             "trace_id": "cycle-trace",
-                            "payload": {"automation_cycle_id": "cycle-1"},
+                            "payload": {
+                                "automation_cycle_id": "cycle-1",
+                                "automation_deployment_id": "deployment-1",
+                                "strategy_version_id": "version-1",
+                            },
                         }
                     ),
                 )
@@ -930,7 +941,11 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "system",
                             "trace_id": "terminal-cycle-trace",
-                            "payload": {"automation_cycle_id": "cycle-terminal-1"},
+                            "payload": {
+                                "automation_cycle_id": "cycle-terminal-1",
+                                "automation_deployment_id": "deployment-1",
+                                "strategy_version_id": "version-1",
+                            },
                         }
                     ).encode(),
                 )
@@ -1223,6 +1238,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {"strategy_version_id": "version-1"},
                         }
                     ),
                 )
@@ -1265,6 +1281,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {"strategy_version_id": "version-1"},
                         }
                     ),
                 )
@@ -1323,6 +1340,7 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {"strategy_version_id": "version-1"},
                         }
                     ),
                 )
@@ -1680,6 +1698,11 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {
+                                "notification_type": "test",
+                                "recipient_user_id": "user-id",
+                                "message": "test message",
+                            },
                         }
                     ),
                 ),
@@ -1692,6 +1715,11 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {
+                                "notification_type": "test",
+                                "recipient_user_id": "user-id",
+                                "message": "test message",
+                            },
                         }
                     ),
                 ),
@@ -1723,6 +1751,10 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
+                            "payload": {
+                                "automation_deployment_id": "deployment-1",
+                                "strategy_version_id": "version-1",
+                            },
                         }
                     ),
                 )
@@ -1821,7 +1853,10 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "platform_account_id": "platform-account-id",
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
-                            "payload": {},
+                            "payload": {
+                                "automation_deployment_id": "deployment-1",
+                                "strategy_version_id": "version-1",
+                            },
                         }
                     ),
                 )
@@ -1866,6 +1901,28 @@ def _job_payload(
     request_key: str | None = None,
     payload: dict[str, object] | None = None,
 ) -> dict[str, object]:
+    default_payloads: dict[str, dict[str, object]] = {
+        "account_sync": {"provider": "paper"},
+        "ai_generation": {"prompt": "test prompt"},
+        "backtest": {"strategy_version_id": "version-1"},
+        "connector_sandbox": {"connector": "test", "operation": "check"},
+        "data_ingestion": {"symbol": "SPY"},
+        "notification": {
+            "notification_type": "test",
+            "recipient_user_id": "user-id",
+            "message": "test message",
+        },
+        "optimization": {"optimization_run_id": "optimization-1"},
+        "paper_execution": {
+            "automation_deployment_id": "deployment-1",
+            "strategy_version_id": "version-1",
+        },
+        "reconciliation": {"paper_order_id": "order-1"},
+        "strategy_validation": {"kind": "verified_trade_call"},
+    }
+    effective_payload = default_payloads.get(job_name, {})
+    if payload is not None:
+        effective_payload = {**effective_payload, **payload}
     return {
         "schema_version": 1,
         "attempts": 0,
@@ -1875,7 +1932,7 @@ def _job_payload(
         "platform_account_id": "platform-account-id",
         "requested_by_user_id": "user-id",
         "trace_id": "trace-id",
-        "payload": payload or {},
+        "payload": effective_payload,
     }
 
 

@@ -105,6 +105,18 @@ JOB_PAYLOAD_FIELDS: dict[str, frozenset[str]] = {
         "require_human_approval", "retryable_verifier_fields",
     }),
 }
+JOB_PAYLOAD_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
+    "account_sync": frozenset({"provider"}),
+    "ai_generation": frozenset({"prompt"}),
+    "backtest": frozenset({"strategy_version_id"}),
+    "connector_sandbox": frozenset({"connector", "operation"}),
+    "data_ingestion": frozenset({"symbol"}),
+    "notification": frozenset({"notification_type", "recipient_user_id", "message"}),
+    "optimization": frozenset({"optimization_run_id"}),
+    "paper_execution": frozenset({"automation_deployment_id", "strategy_version_id"}),
+    "reconciliation": frozenset({"paper_order_id"}),
+    "strategy_validation": frozenset({"kind"}),
+}
 
 
 class WorkerJobPayloadError(ValueError):
@@ -638,9 +650,24 @@ def _validate_typed_job_payload(job_name: str, payload: dict[str, Any]) -> None:
             f"Worker job payload contains unknown {job_name} fields: "
             + ", ".join(unknown_fields)
         )
+    required_fields = JOB_PAYLOAD_REQUIRED_FIELDS[job_name]
+    missing_fields = sorted(required_fields - set(payload))
+    if missing_fields:
+        raise WorkerJobPayloadError(
+            f"Worker job payload is missing required {job_name} fields: "
+            + ", ".join(missing_fields)
+        )
+    invalid_required_fields = sorted(
+        field
+        for field in required_fields
+        if not isinstance(payload[field], str) or not payload[field]
+    )
+    if invalid_required_fields:
+        raise WorkerJobPayloadError(
+            f"Worker job payload has invalid required {job_name} fields: "
+            + ", ".join(invalid_required_fields)
+        )
     if job_name != "strategy_validation":
-        return
-    if payload.get("kind") == "strategy_schema":
         return
     if payload.get("kind") != "verified_trade_call":
         raise WorkerJobPayloadError(

@@ -2,10 +2,12 @@
 # existing test seams and application-level dependency setup.
 # ruff: noqa: F401
 
+import json
 import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
@@ -330,6 +332,18 @@ from app.trade_calls import (
     list_trade_calls,
 )
 
+API_CONTRACT_VERSION = int(
+    json.loads(
+        (
+            Path(__file__).resolve().parents[3]
+            / "packages"
+            / "contracts"
+            / "src"
+            / "api-contract-version.json"
+        ).read_text()
+    )["version"]
+)
+
 logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger(settings.app_name)
 logger.setLevel(logging.INFO)
@@ -423,6 +437,27 @@ async def log_api_request(
     request.state.request_id = request_id
     request.state.correlation_id = request.headers.get("x-correlation-id") or request_id
     started_at = time.perf_counter()
+    requested_contract_version = request.headers.get("x-stakes-contract-version")
+    if requested_contract_version not in (None, str(API_CONTRACT_VERSION)):
+        response = JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "API_CONTRACT_VERSION_UNSUPPORTED",
+                    "category": "contract",
+                    "message": "The requested API contract version is unsupported.",
+                    "retryable": False,
+                    "details": {
+                        "expected": API_CONTRACT_VERSION,
+                        "received": requested_contract_version,
+                    },
+                }
+            },
+        )
+        response.headers["x-request-id"] = request_id
+        response.headers["x-stakes-contract-version"] = str(API_CONTRACT_VERSION)
+        _log_completed_request(request, response, request_id, started_at)
+        return response
     try:
         response = await call_next(request)
     except Exception:
@@ -436,7 +471,7 @@ async def log_api_request(
         raise
 
     response.headers["x-request-id"] = request_id
-    response.headers["x-stakes-contract-version"] = "1"
+    response.headers["x-stakes-contract-version"] = str(API_CONTRACT_VERSION)
     _log_completed_request(request, response, request_id, started_at)
     return response
 

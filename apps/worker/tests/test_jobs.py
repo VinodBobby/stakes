@@ -129,6 +129,7 @@ class JobContextTests(unittest.TestCase):
                     "requested_by_user_id": "user-id",
                     "trace_id": "trace-id",
                     "correlation_id": "correlation-id",
+                    "payload": {"strategy_version_id": "version-id"},
                 }
             )
         )
@@ -149,6 +150,10 @@ class JobContextTests(unittest.TestCase):
                     "correlation_id": "correlation-id",
                     "environment": "paper",
                     "connected_financial_account_id": "cfa-paper-lab",
+                    "payload": {
+                        "automation_deployment_id": "deployment-1",
+                        "strategy_version_id": "version-id",
+                    },
                 }
             )
         )

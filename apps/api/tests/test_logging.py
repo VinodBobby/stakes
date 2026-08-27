@@ -1,6 +1,6 @@
 import unittest
 
-from app.main import app
+from app.main import API_CONTRACT_VERSION, app
 from fastapi.testclient import TestClient
 
 
@@ -16,6 +16,10 @@ class ApiLoggingTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["x-request-id"], "request-log-test")
+        self.assertEqual(
+            response.headers["x-stakes-contract-version"],
+            str(API_CONTRACT_VERSION),
+        )
         log_output = "\n".join(captured.output)
         self.assertIn("api request completed", log_output)
         self.assertIn("method=GET", log_output)
@@ -35,3 +39,21 @@ class ApiLoggingTests(unittest.TestCase):
         self.assertIn("path=/me", log_output)
         self.assertIn("status_code=401", log_output)
         self.assertIn("request_id=failed-request", log_output)
+
+    def test_rejects_unsupported_contract_version(self) -> None:
+        client = TestClient(app)
+
+        response = client.get(
+            "/health",
+            headers={"x-stakes-contract-version": "999"},
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.json()["error"]["code"],
+            "API_CONTRACT_VERSION_UNSUPPORTED",
+        )
+        self.assertEqual(
+            response.headers["x-stakes-contract-version"],
+            str(API_CONTRACT_VERSION),
+        )

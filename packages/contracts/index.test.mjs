@@ -54,6 +54,17 @@ test("versioned worker envelopes reject unknown fields", () => {
   assert.equal(result.success, false);
 });
 
+test("worker envelopes reject empty typed payloads", () => {
+  const result = WorkerJobEnvelopeSchema.safeParse({
+    schema_version: 1,
+    job_name: "paper_execution",
+    job_id: "job-1",
+    payload: {},
+  });
+
+  assert.equal(result.success, false);
+});
+
 test("worker contracts accept the exact producer wire shape", () => {
   const envelope = {
     schema_version: 1,
