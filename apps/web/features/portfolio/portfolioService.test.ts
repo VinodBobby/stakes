@@ -37,6 +37,8 @@ test("portfolio service loads account resources behind one feature boundary", as
       calls.push("syncBrokerCredential");
       return snapshot;
     },
+    updateBrokerCredential: async () => ({}) as never,
+    removeBrokerCredential: async () => ({}) as never,
   };
   const service = createPortfolioService(apiClient);
 
@@ -72,6 +74,8 @@ test("portfolio service keeps broker mutations typed and feature-scoped", async 
       calls.push(`${accountId}:${credentialId}:sync`);
       return snapshot;
     },
+    updateBrokerCredential: async () => ({}) as never,
+    removeBrokerCredential: async () => ({}) as never,
   };
   const service = createPortfolioService(apiClient);
 

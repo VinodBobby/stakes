@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import patch
 
@@ -14,11 +15,13 @@ from app.schemas import (
     CreateSchwabBrokerCredentialsRequest,
     ProviderRequestMetadataResponse,
     RobinhoodCryptoDiscoveredAccountResponse,
+    UpdateBrokerCredentialRequest,
     UserProfileResponse,
     ValidateAlpacaBrokerCredentialRequest,
 )
 from app.supabase_broker_credentials import (
     BrokerCredentialSecretMaterial,
+    _local_broker_credential_audit_events,
     _local_broker_credential_store,
     create_alpaca_broker_credential,
     create_robinhood_broker_credential,
@@ -27,6 +30,8 @@ from app.supabase_broker_credentials import (
     create_schwab_broker_credentials,
     get_broker_credential_secret_material,
     list_broker_credentials,
+    remove_broker_credential,
+    update_broker_credential,
     validate_alpaca_broker_credential,
     validate_broker_credential,
 )
@@ -144,6 +149,70 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         self.assertEqual(created.secret_last4, "1234")
         self.assertEqual([item.id for item in listed], [created.id])
         self.assertNotIn("LOCAL-SECRET-5678", created.model_dump_json())
+
+    def test_local_credential_lifecycle_updates_default_and_records_audit(self) -> None:
+        settings.auth_mode = "local"
+        _local_broker_credential_store.clear()
+        _local_broker_credential_audit_events.clear()
+        with patch.dict(
+            os.environ,
+            {
+                "STAKES_ENVIRONMENT": "local",
+                "STAKES_AUTH_MODE": "local",
+                "STAKES_DEMO_MODE": "true",
+            },
+        ):
+            first = create_alpaca_broker_credential(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                CreateAlpacaBrokerCredentialRequest(
+                    environment="paper",
+                    nickname="First route",
+                    api_key="FIRST-KEY-1234",
+                    api_secret="FIRST-SECRET",
+                    is_default=True,
+                ),
+            )
+            second = create_alpaca_broker_credential(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                CreateAlpacaBrokerCredentialRequest(
+                    environment="paper",
+                    nickname="Second route",
+                    api_key="SECOND-KEY-5678",
+                    api_secret="SECOND-SECRET",
+                    is_default=False,
+                ),
+            )
+            updated = update_broker_credential(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                second.id,
+                UpdateBrokerCredentialRequest(
+                    api_secret="SECOND-ROTATED-SECRET",
+                    is_default=True,
+                ),
+            )
+            revoked = remove_broker_credential(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                updated.id,
+            )
+
+        listed = list_broker_credentials(
+            PROFILE,
+            "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+        )
+        self.assertEqual(revoked.status, "revoked")
+        self.assertEqual(
+            [(item.id, item.is_default) for item in listed],
+            [(first.id, True)],
+        )
+        self.assertEqual(
+            [event["event_type"] for event in _local_broker_credential_audit_events],
+            ["credential_updated", "credential_revoked"],
+        )
+        self.assertNotIn("SECOND-ROTATED-SECRET", updated.model_dump_json())
 
     def test_create_stores_raw_values_through_rpc_and_returns_metadata(self) -> None:
         class CredentialClientStub:

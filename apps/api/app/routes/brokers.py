@@ -45,6 +45,7 @@ from app.schemas import (
     SchwabOAuthConnectRequest,
     SchwabOAuthStartRequest,
     SchwabOAuthStartResponse,
+    UpdateBrokerCredentialRequest,
     UpdateBrokerFallbackPolicyRequest,
     ValidateAlpacaBrokerCredentialRequest,
 )
@@ -83,6 +84,12 @@ from app.supabase_broker_credentials import (
 )
 from app.supabase_broker_credentials import (
     list_broker_credentials as _list_broker_credentials,
+)
+from app.supabase_broker_credentials import (
+    remove_broker_credential as _remove_broker_credential,
+)
+from app.supabase_broker_credentials import (
+    update_broker_credential as _update_broker_credential,
 )
 from app.supabase_broker_credentials import (
     validate_alpaca_broker_credential as _validate_alpaca_broker_credential,
@@ -146,6 +153,12 @@ get_broker_fallback_policy = _proxy(
     "get_broker_fallback_policy", _get_broker_fallback_policy
 )
 list_broker_credentials = _proxy("list_broker_credentials", _list_broker_credentials)
+update_broker_credential = _proxy(
+    "update_broker_credential", _update_broker_credential
+)
+remove_broker_credential = _proxy(
+    "remove_broker_credential", _remove_broker_credential
+)
 list_broker_integration_setups = _proxy(
     "list_broker_integration_setups", _list_broker_integration_setups
 )
@@ -463,6 +476,38 @@ def connect_robinhood_accounts(
 def broker_credentials(platform_account_id: str) -> list[BrokerCredentialResponse]:
     profile = current_user_profile()
     return list_broker_credentials(profile, platform_account_id)
+
+
+@router.patch(
+    "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}",
+    response_model=BrokerCredentialResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def patch_broker_credential(
+    platform_account_id: str,
+    broker_credential_id: str,
+    request: UpdateBrokerCredentialRequest,
+) -> BrokerCredentialResponse:
+    profile = current_user_profile()
+    return update_broker_credential(
+        profile,
+        platform_account_id,
+        broker_credential_id,
+        request,
+    )
+
+
+@router.delete(
+    "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}",
+    response_model=BrokerCredentialResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def delete_broker_credential(
+    platform_account_id: str,
+    broker_credential_id: str,
+) -> BrokerCredentialResponse:
+    profile = current_user_profile()
+    return remove_broker_credential(profile, platform_account_id, broker_credential_id)
 
 
 @router.post(

@@ -409,6 +409,20 @@ export type CreateAlpacaBrokerCredentialRequest = z.infer<
   typeof CreateAlpacaBrokerCredentialRequestSchema
 >;
 
+export const UpdateBrokerCredentialRequestSchema = z.object({
+  isDefault: z.boolean().optional(),
+  apiKey: z.string().min(1).optional(),
+  apiSecret: z.string().min(1).optional(),
+  appKey: z.string().min(1).optional(),
+  appSecret: z.string().min(1).optional(),
+  refreshToken: z.string().min(1).optional(),
+  redirectUri: z.string().min(1).max(300).optional(),
+  base64PrivateKey: z.string().min(1).optional(),
+});
+export type UpdateBrokerCredentialRequest = z.infer<
+  typeof UpdateBrokerCredentialRequestSchema
+>;
+
 export const ValidateAlpacaBrokerCredentialRequestSchema = z.object({
   environment: BrokerEnvironmentSchema.default("paper"),
   apiKey: z.string().min(1),

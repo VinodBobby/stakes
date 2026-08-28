@@ -126,6 +126,14 @@ EXPECTED_ROUTES = frozenset(
         ),
         ("GET", "/accounts/{platform_account_id}/broker-credentials"),
         (
+            "PATCH",
+            "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}",
+        ),
+        (
+            "DELETE",
+            "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}",
+        ),
+        (
             "POST",
             "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/sync",
         ),
@@ -434,6 +442,14 @@ EXPECTED_ROUTE_MODULES = {
         "/accounts/{platform_account_id}/connected-accounts/robinhood/connect-batch",
     ): "brokers",
     ("GET", "/accounts/{platform_account_id}/broker-credentials"): "brokers",
+    (
+        "PATCH",
+        "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}",
+    ): "brokers",
+    (
+        "DELETE",
+        "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}",
+    ): "brokers",
     (
         "POST",
         "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/sync",
@@ -754,6 +770,14 @@ EXPECTED_AUTH_POLICY = {
         "/accounts/{platform_account_id}/connected-accounts/robinhood/connect-batch",
     ): "admin",
     ("GET", "/accounts/{platform_account_id}/broker-credentials"): "read",
+    (
+        "PATCH",
+        "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}",
+    ): "admin",
+    (
+        "DELETE",
+        "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}",
+    ): "admin",
     (
         "POST",
         "/accounts/{platform_account_id}/broker-credentials/{broker_credential_id}/sync",

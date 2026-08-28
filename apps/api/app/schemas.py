@@ -120,6 +120,19 @@ class CreateAlpacaBrokerCredentialRequest(BaseModel):
     is_default: bool = True
 
 
+class UpdateBrokerCredentialRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    is_default: bool | None = None
+    api_key: SecretStr | None = Field(default=None, min_length=1)
+    api_secret: SecretStr | None = Field(default=None, min_length=1)
+    app_key: SecretStr | None = Field(default=None, min_length=1)
+    app_secret: SecretStr | None = Field(default=None, min_length=1)
+    refresh_token: SecretStr | None = Field(default=None, min_length=1)
+    redirect_uri: str | None = Field(default=None, min_length=1, max_length=300)
+    base64_private_key: SecretStr | None = Field(default=None, min_length=1)
+
+
 class ValidateAlpacaBrokerCredentialRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

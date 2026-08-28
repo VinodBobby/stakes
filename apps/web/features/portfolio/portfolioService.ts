@@ -2,6 +2,7 @@ import type {
   BrokerCredential,
   BrokerCredentialValidation,
   PortfolioSnapshot,
+  UpdateBrokerCredentialRequest,
 } from "@stakes/contracts";
 import {
   stakesApi,
@@ -16,6 +17,8 @@ export type PortfolioApiClient = Pick<
   | "portfolioSnapshots"
   | "validateBrokerCredential"
   | "syncBrokerCredential"
+  | "updateBrokerCredential"
+  | "removeBrokerCredential"
 >;
 
 export function createPortfolioService(apiClient: PortfolioApiClient = stakesApi) {
@@ -53,6 +56,26 @@ export function createPortfolioService(apiClient: PortfolioApiClient = stakesApi
       token?: string | null,
     ): Promise<PortfolioSnapshot> =>
       apiClient.syncBrokerCredential(accountId, brokerCredentialId, token),
+
+    updateBrokerCredential: (
+      accountId: string,
+      brokerCredentialId: string,
+      body: UpdateBrokerCredentialRequest,
+      token?: string | null,
+    ): Promise<BrokerCredential> =>
+      apiClient.updateBrokerCredential(
+        accountId,
+        brokerCredentialId,
+        body,
+        token,
+      ),
+
+    removeBrokerCredential: (
+      accountId: string,
+      brokerCredentialId: string,
+      token?: string | null,
+    ): Promise<BrokerCredential> =>
+      apiClient.removeBrokerCredential(accountId, brokerCredentialId, token),
   };
 }
 
