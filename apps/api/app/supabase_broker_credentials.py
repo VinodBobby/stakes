@@ -605,7 +605,6 @@ def _update_local_broker_credential(
                     candidate["id"] != row["id"]
                     and candidate["provider"] == row["provider"]
                     and candidate["environment"] == row["environment"]
-                    and candidate["status"] in {"pending_validation", "active"}
                 ):
                     candidate["is_default"] = False
             row["is_default"] = True

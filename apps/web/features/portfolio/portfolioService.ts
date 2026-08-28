@@ -76,9 +76,10 @@ export function reconcileBrokerCredentialUpdate(
 export function reconcileBrokerCredentialRemoval(
   credentials: BrokerCredential[],
   removed: BrokerCredential,
+  wasDefault = removed.isDefault,
 ): BrokerCredential[] {
   const remaining = credentials.filter((credential) => credential.id !== removed.id);
-  if (!removed.isDefault) {
+  if (!wasDefault) {
     return remaining;
   }
   const replacement = remaining.find(

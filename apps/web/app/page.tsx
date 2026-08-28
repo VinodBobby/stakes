@@ -5067,10 +5067,7 @@ export default function Home() {
         );
       } catch {
         setAccountBrokerCredentialsState((currentCredentials) =>
-          reconcileBrokerCredentialRemoval(currentCredentials, {
-            ...credential,
-            ...revoked,
-          }),
+          reconcileBrokerCredentialRemoval(currentCredentials, revoked, credential.isDefault),
         );
         setDataError(
           "Route removed, but the saved-route list could not be refreshed.",

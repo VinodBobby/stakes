@@ -189,7 +189,12 @@ test("broker mutation fallbacks reconcile scoped defaults", () => {
     ],
   );
 
-  const afterRemoval = reconcileBrokerCredentialRemoval(afterUpdate, promoted);
+  const revoked = { ...promoted, isDefault: false };
+  const afterRemoval = reconcileBrokerCredentialRemoval(
+    afterUpdate,
+    revoked,
+    promoted.isDefault,
+  );
   assert.deepEqual(afterRemoval, [{ ...previous, isDefault: true }]);
   assert.equal(clearRemovedBrokerCredentialEditor(promoted, promoted), null);
   assert.equal(
