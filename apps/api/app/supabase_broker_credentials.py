@@ -182,7 +182,12 @@ def update_broker_credential(
     broker_credential_id: str,
     request: UpdateBrokerCredentialRequest,
 ) -> BrokerCredentialResponse:
-    row = _get_credential_metadata(profile, platform_account_id, broker_credential_id)
+    row = _get_lifecycle_credential_metadata(
+        profile,
+        platform_account_id,
+        broker_credential_id,
+        operation="update",
+    )
     if row["credential_source"] != "user_supplied" or row["status"] in {
         "revoked",
         "rotated",
@@ -202,6 +207,25 @@ def update_broker_credential(
             },
         )
         raise HTTPException(status_code=409, detail="BROKER_CREDENTIAL_NOT_ACTIVE")
+
+    if request.is_default is True and row["status"] not in {
+        "pending_validation",
+        "active",
+    }:
+        _record_lifecycle_event(
+            profile=profile,
+            platform_account_id=platform_account_id,
+            row=row,
+            event_type="credential_update_blocked",
+            metadata={
+                "outcome": "blocked",
+                "reason": "credential_not_eligible_for_default",
+            },
+        )
+        raise HTTPException(
+            status_code=409,
+            detail="BROKER_CREDENTIAL_NOT_ELIGIBLE_FOR_DEFAULT",
+        )
 
     if not _has_update_fields(request):
         _record_lifecycle_event(
@@ -273,7 +297,12 @@ def remove_broker_credential(
     platform_account_id: str,
     broker_credential_id: str,
 ) -> BrokerCredentialResponse:
-    row = _get_credential_metadata(profile, platform_account_id, broker_credential_id)
+    row = _get_lifecycle_credential_metadata(
+        profile,
+        platform_account_id,
+        broker_credential_id,
+        operation="revoke",
+    )
     if row["credential_source"] != "user_supplied" or row["status"] in {
         "revoked",
         "rotated",
@@ -355,6 +384,48 @@ def _get_credential_metadata(
     if row is None:
         raise HTTPException(status_code=404, detail="BROKER_CREDENTIAL_NOT_FOUND")
     return row
+
+
+def _get_lifecycle_credential_metadata(
+    profile: UserProfileResponse,
+    platform_account_id: str,
+    broker_credential_id: str,
+    *,
+    operation: str,
+) -> dict[str, Any]:
+    try:
+        return _get_credential_metadata(
+            profile,
+            platform_account_id,
+            broker_credential_id,
+        )
+    except (HTTPException, httpx.HTTPError) as error:
+        blocked = isinstance(error, HTTPException) and error.status_code == 404
+        _record_lifecycle_event(
+            profile=profile,
+            platform_account_id=platform_account_id,
+            row={
+                "id": None,
+                "connected_broker_account_id": None,
+                "provider": "alpaca",
+                "environment": "paper",
+            },
+            event_type=(
+                f"credential_{operation}_blocked"
+                if blocked
+                else f"credential_{operation}_failed"
+            ),
+            metadata={
+                "outcome": "blocked" if blocked else "failed",
+                "reason": (
+                    "credential_not_found"
+                    if blocked
+                    else "credential_metadata_unavailable"
+                ),
+                "requested_credential_id": broker_credential_id,
+            },
+        )
+        raise
 
 
 def _has_update_fields(request: UpdateBrokerCredentialRequest) -> bool:
@@ -612,27 +683,24 @@ def _record_lifecycle_event(
             }
         )
         return
-    try:
-        _require_profile_store()
-        with _client() as client:
-            response = client.post(
-                "/rest/v1/rpc/record_broker_credential_lifecycle",
-                json={
-                    "p_supabase_user_id": profile.user_id,
-                    "p_platform_account_id": platform_account_id,
-                    "p_connected_broker_account_id": row.get(
-                        "connected_broker_account_id"
-                    ),
-                    "p_broker_credential_id": row.get("id"),
-                    "p_event_type": event_type,
-                    "p_provider": row.get("provider"),
-                    "p_environment": row.get("environment"),
-                    "p_metadata": metadata,
-                },
-            )
-            _raise_credential_store_error(response)
-    except (HTTPException, httpx.HTTPError):
-        return
+    _require_profile_store()
+    with _client() as client:
+        response = client.post(
+            "/rest/v1/rpc/record_broker_credential_lifecycle",
+            json={
+                "p_supabase_user_id": profile.user_id,
+                "p_platform_account_id": platform_account_id,
+                "p_connected_broker_account_id": row.get(
+                    "connected_broker_account_id"
+                ),
+                "p_broker_credential_id": row.get("id"),
+                "p_event_type": event_type,
+                "p_provider": row.get("provider"),
+                "p_environment": row.get("environment"),
+                "p_metadata": metadata,
+            },
+        )
+        _raise_credential_store_error(response)
 
 
 def get_broker_credential_secret_material(

@@ -23,6 +23,7 @@ from app.supabase_broker_credentials import (
     BrokerCredentialSecretMaterial,
     _local_broker_credential_audit_events,
     _local_broker_credential_store,
+    _record_lifecycle_event,
     create_alpaca_broker_credential,
     create_robinhood_broker_credential,
     create_robinhood_broker_credentials,
@@ -213,6 +214,231 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
             ["credential_updated", "credential_revoked"],
         )
         self.assertNotIn("SECOND-ROTATED-SECRET", updated.model_dump_json())
+
+    def test_local_invalid_credential_cannot_become_default(self) -> None:
+        settings.auth_mode = "local"
+        _local_broker_credential_store.clear()
+        _local_broker_credential_audit_events.clear()
+        account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+        with patch.dict(
+            os.environ,
+            {
+                "STAKES_ENVIRONMENT": "local",
+                "STAKES_AUTH_MODE": "local",
+                "STAKES_DEMO_MODE": "true",
+            },
+        ):
+            first = create_alpaca_broker_credential(
+                PROFILE,
+                account_id,
+                CreateAlpacaBrokerCredentialRequest(
+                    environment="paper",
+                    nickname="First route",
+                    api_key="FIRST-KEY-1234",
+                    api_secret="FIRST-SECRET",
+                    is_default=True,
+                ),
+            )
+            second = create_alpaca_broker_credential(
+                PROFILE,
+                account_id,
+                CreateAlpacaBrokerCredentialRequest(
+                    environment="paper",
+                    nickname="Invalid route",
+                    api_key="INVALID-KEY-5678",
+                    api_secret="INVALID-SECRET",
+                    is_default=False,
+                ),
+            )
+            next(
+                row
+                for row in _local_broker_credential_store[(PROFILE.user_id, account_id)]
+                if row["id"] == second.id
+            )["status"] = "invalid"
+
+            with self.assertRaisesRegex(
+                HTTPException,
+                "BROKER_CREDENTIAL_NOT_ELIGIBLE_FOR_DEFAULT",
+            ):
+                update_broker_credential(
+                    PROFILE,
+                    account_id,
+                    second.id,
+                    UpdateBrokerCredentialRequest(is_default=True),
+                )
+
+        self.assertEqual(
+            [
+                (row["id"], row["is_default"])
+                for row in _local_broker_credential_store[(PROFILE.user_id, account_id)]
+            ],
+            [(second.id, False), (first.id, True)],
+        )
+        self.assertEqual(
+            _local_broker_credential_audit_events[-1]["event_type"],
+            "credential_update_blocked",
+        )
+
+    def test_supabase_update_uses_rpc_without_returning_secret_material(self) -> None:
+        class CredentialClientStub:
+            posts: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                path: str,
+                params: dict[str, str],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json=[_credential_row(status="active")],
+                    request=httpx.Request(
+                        "GET",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+            ) -> httpx.Response:
+                self.__class__.posts.append({"path": path, "json": json})
+                return httpx.Response(
+                    200,
+                    json=_credential_row(status="active"),
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
+        ):
+            response = update_broker_credential(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                _credential_row()["id"],
+                UpdateBrokerCredentialRequest(is_default=True),
+            )
+
+        self.assertEqual(response.id, _credential_row()["id"])
+        self.assertNotIn("raw-secret-value", response.model_dump_json())
+        self.assertEqual(
+            CredentialClientStub.posts[0]["path"],
+            "/rest/v1/rpc/update_broker_credential",
+        )
+        self.assertIsNone(CredentialClientStub.posts[0]["json"]["p_primary_key"])
+        self.assertIsNone(CredentialClientStub.posts[0]["json"]["p_secondary_secret"])
+
+    def test_missing_supabase_credential_is_audited_without_secret_material(
+        self,
+    ) -> None:
+        class CredentialClientStub:
+            posts: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(self, path: str, params: dict[str, str]) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json=[],
+                    request=httpx.Request(
+                        "GET",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+            ) -> httpx.Response:
+                self.__class__.posts.append({"path": path, "json": json})
+                return httpx.Response(
+                    204,
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        credential_id = "44444444-4444-4444-4444-444444444444"
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
+        ):
+            with self.assertRaisesRegex(
+                HTTPException,
+                "BROKER_CREDENTIAL_NOT_FOUND",
+            ):
+                remove_broker_credential(
+                    PROFILE,
+                    "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                    credential_id,
+                )
+
+        audit = CredentialClientStub.posts[0]["json"]
+        self.assertEqual(audit["p_event_type"], "credential_revoke_blocked")
+        self.assertIsNone(audit["p_broker_credential_id"])
+        self.assertEqual(audit["p_metadata"]["requested_credential_id"], credential_id)
+
+    def test_lifecycle_audit_failure_is_not_silently_ignored(self) -> None:
+        class FailingCredentialClient:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "FailingCredentialClient":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    500,
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            FailingCredentialClient,
+        ):
+            with self.assertRaisesRegex(
+                HTTPException,
+                "SUPABASE_CREDENTIAL_STORE_UNAVAILABLE",
+            ):
+                _record_lifecycle_event(
+                    profile=PROFILE,
+                    platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                    row=_credential_row(),
+                    event_type="credential_update_blocked",
+                    metadata={"outcome": "blocked", "reason": "test"},
+                )
 
     def test_create_stores_raw_values_through_rpc_and_returns_metadata(self) -> None:
         class CredentialClientStub:

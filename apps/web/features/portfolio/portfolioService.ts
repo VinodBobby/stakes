@@ -43,6 +43,12 @@ export function createPortfolioService(apiClient: PortfolioApiClient = stakesApi
       return { brokerCredentials, currentPortfolio, snapshots };
     },
 
+    refreshBrokerCredentials: (
+      accountId: string,
+      token?: string | null,
+    ): Promise<BrokerCredential[]> =>
+      apiClient.brokerCredentials(accountId, token),
+
     validateBrokerCredential: (
       accountId: string,
       brokerCredentialId: string,

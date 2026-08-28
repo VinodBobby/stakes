@@ -59,6 +59,11 @@ begin
     raise exception 'Broker credential lifecycle update blocked';
   end if;
 
+  if p_is_default is true
+    and v_credential.status not in ('pending_validation', 'active') then
+    raise exception 'Broker credential is not eligible to become default';
+  end if;
+
   v_was_default := v_credential.is_default;
   v_secret_changed := p_primary_key is not null or p_secondary_secret is not null;
 

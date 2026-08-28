@@ -5020,11 +5020,23 @@ export default function Home() {
         body,
         sessionToken,
       );
-      setAccountBrokerCredentialsState((currentCredentials) =>
-        currentCredentials.map((currentCredential) =>
-          currentCredential.id === updated.id ? updated : currentCredential,
-        ),
-      );
+      try {
+        setAccountBrokerCredentialsState(
+          await portfolioService.refreshBrokerCredentials(
+            mutationAccount.id,
+            sessionToken,
+          ),
+        );
+      } catch {
+        setAccountBrokerCredentialsState((currentCredentials) =>
+          currentCredentials.map((currentCredential) =>
+            currentCredential.id === updated.id ? updated : currentCredential,
+          ),
+        );
+        setDataError(
+          "Route updated, but the saved-route list could not be refreshed.",
+        );
+      }
       return updated;
     } catch (error) {
       setDataError(safeAccountOnboardingError(error));
@@ -5043,11 +5055,23 @@ export default function Home() {
         credential.id,
         sessionToken,
       );
-      setAccountBrokerCredentialsState((currentCredentials) =>
-        currentCredentials.filter(
-          (currentCredential) => currentCredential.id !== revoked.id,
-        ),
-      );
+      try {
+        setAccountBrokerCredentialsState(
+          await portfolioService.refreshBrokerCredentials(
+            mutationAccount.id,
+            sessionToken,
+          ),
+        );
+      } catch {
+        setAccountBrokerCredentialsState((currentCredentials) =>
+          currentCredentials.filter(
+            (currentCredential) => currentCredential.id !== revoked.id,
+          ),
+        );
+        setDataError(
+          "Route removed, but the saved-route list could not be refreshed.",
+        );
+      }
       return revoked;
     } catch (error) {
       setDataError(safeAccountOnboardingError(error));
@@ -7857,6 +7881,9 @@ function BrokerConnectionPanel({
     setActionFeedback(null);
     try {
       await onRemoveBrokerCredential(credential);
+      setEditingCredential((currentCredential) =>
+        currentCredential?.id === credential.id ? null : currentCredential,
+      );
       setPendingRemovalId(null);
       setActionFeedback({
         tone: "good",

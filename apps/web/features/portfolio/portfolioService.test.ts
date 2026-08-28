@@ -97,3 +97,24 @@ test("portfolio service keeps broker mutations typed and feature-scoped", async 
     "account-1:credential-1:sync",
   ]);
 });
+
+test("portfolio service refreshes broker credentials after a mutation", async () => {
+  const credentials = [{ id: "credential-1", isDefault: true }] as never;
+  const apiClient: PortfolioApiClient = {
+    connectedAccounts: async () => [],
+    brokerCredentials: async () => credentials,
+    currentPortfolio: async () => snapshot,
+    portfolioSnapshots: async () => [],
+    validateBrokerCredential: async () => ({}) as never,
+    syncBrokerCredential: async () => snapshot,
+    updateBrokerCredential: async () => ({}) as never,
+    removeBrokerCredential: async () => ({}) as never,
+  };
+
+  const service = createPortfolioService(apiClient);
+
+  assert.equal(
+    await service.refreshBrokerCredentials("account-1", "token"),
+    credentials,
+  );
+});
