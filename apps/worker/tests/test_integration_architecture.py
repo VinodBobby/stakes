@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +12,7 @@ import psycopg
 import redis
 from app.consumer import JobHandlerRegistration, RedisQueueConsumer
 from app.job_store import PostgresWorkerJobStore
-from app.jobs import WorkerJobEnvelope
+from app.jobs import WorkerJobEnvelope, parse_worker_job
 from stakes_runtime.errors import ErrorCategory, ErrorDescriptor, StakesError
 
 RUN_INTEGRATION = os.getenv("STAKES_RUN_INTEGRATION") == "1"
@@ -55,6 +54,7 @@ class WorkerArchitectureIntegrationTests(unittest.TestCase):
     def test_retry_dead_letter_and_durable_failure_state(self) -> None:
         account_id = self._account_id()
         job = self._job(account_id)
+        job.payload["input"] = {"api_secret": "fixture-secret"}
         self._enqueue(job)
         handled: list[str] = []
 
@@ -70,7 +70,8 @@ class WorkerArchitectureIntegrationTests(unittest.TestCase):
         self.assertEqual(len(dead_letters), 1)
         dead_letter = json.loads(dead_letters[0][1][b"payload"])
         self.assertEqual(dead_letter["error"], "fixture provider timeout")
-        self.assertNotIn("api_secret", json.dumps(dead_letter))
+        self.assertNotIn("fixture-secret", json.dumps(dead_letter))
+        self.assertIn("[REDACTED]", json.dumps(dead_letter))
 
         with psycopg.connect(self.database_url) as connection:
             with connection.cursor() as cursor:
@@ -175,13 +176,14 @@ class WorkerArchitectureIntegrationTests(unittest.TestCase):
             block=100,
         )
         self.assertEqual(claimed[0][1][0][0], message_id)
-        time.sleep(0.05)
         handled: list[str] = []
         consumer = self._consumer(
             lambda envelope: handled.append(envelope.job_id),
-            visibility_timeout_seconds=0.01,
+            visibility_timeout_seconds=0,
         )
-        self.assertTrue(consumer.poll_once())
+        for _attempt in range(100):
+            if consumer.poll_once() and handled:
+                break
         self.assertEqual(handled, [job.job_id])
         terminal = PostgresWorkerJobStore(self.database_url).terminal(job)
         self.assertIsNotNone(terminal)
@@ -210,6 +212,40 @@ class WorkerArchitectureIntegrationTests(unittest.TestCase):
             store.succeed(job, worker_id=f"worker-{account_id}", result={"ok": True})
             self.assertIsNone(store.start(job, worker_id=f"duplicate-{account_id}"))
 
+    def test_api_wire_payload_is_parsed_and_consumed_by_worker(self) -> None:
+        account_id = self._account_id()
+        job = WorkerJobEnvelope(
+            job_id=f"job-{uuid.uuid4().hex}",
+            job_name="strategy_validation",
+            queue_name="stakes:stream:strategy_validation",
+            platform_account_id=account_id,
+            requested_by_user_id=f"user-{account_id}",
+            trace_id=f"trace-{uuid.uuid4().hex}",
+            request_key=f"{account_id}:run-integration:verified_trade_call",
+            payload={
+                "kind": "verified_trade_call",
+                "run_id": "run-integration",
+                "ticker": "NVDA",
+                "timeframe": "swing",
+                "strategy_type": "long_only",
+                "minimum_rr": 2.0,
+                "risk_per_trade_pct": 0.5,
+                "max_spread_pct": 0.5,
+                "minimum_liquidity": 1_000_000,
+                "require_human_approval": True,
+            },
+        )
+        parsed = parse_worker_job(json.dumps(self._wire_payload(job)))
+        self.assertEqual(parsed.platform_account_id, job.platform_account_id)
+        self.assertEqual(parsed.request_key, job.request_key)
+        self._enqueue(job)
+        handled: list[WorkerJobEnvelope] = []
+        consumer = self._consumer(lambda envelope: handled.append(envelope))
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(len(handled), 1)
+        self.assertEqual(handled[0].job_id, job.job_id)
+
     def _account_id(self) -> str:
         account_id = f"integration-{uuid.uuid4().hex[:24]}"
         self.account_ids.add(account_id)
@@ -236,12 +272,23 @@ class WorkerArchitectureIntegrationTests(unittest.TestCase):
     def _wire_payload(self, job: WorkerJobEnvelope) -> dict[str, Any]:
         return {
             "schema_version": job.schema_version,
+            "attempts": 0,
+            "id": job.job_id,
             "job_id": job.job_id,
             "job_name": job.job_name,
             "queue_name": job.queue_name,
             "platform_account_id": job.platform_account_id,
             "requested_by_user_id": job.requested_by_user_id,
             "trace_id": job.trace_id,
+            "correlation_id": f"correlation-{job.job_id}",
+            "environment": "paper",
+            "context": {
+                "platform_account_id": job.platform_account_id,
+                "requested_by_user_id": job.requested_by_user_id,
+                "trace_id": job.trace_id,
+                "correlation_id": f"correlation-{job.job_id}",
+                "environment": "paper",
+            },
             "request_key": job.request_key,
             "payload": job.payload,
         }
@@ -266,7 +313,11 @@ class WorkerArchitectureIntegrationTests(unittest.TestCase):
                 "ai_generation": JobHandlerRegistration(
                     handler=handler,
                     supported_schema_versions=frozenset({1}),
-                )
+                ),
+                "strategy_validation": JobHandlerRegistration(
+                    handler=handler,
+                    supported_schema_versions=frozenset({1}),
+                ),
             },
             poll_timeout_seconds=0.1,
             worker_id=f"worker-{uuid.uuid4().hex}",

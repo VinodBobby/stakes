@@ -4,10 +4,39 @@ import json
 import os
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.error import HTTPError
 
 import psycopg
 import redis
-from app.trade_calls import RedisTradeCallQueueProducer
+from app.alpaca import (
+    AlpacaCredentials,
+    AlpacaPaperTradingGateway,
+    StaticAlpacaPaperOrdersGateway,
+)
+from app.audit_events import MemoryAuditEventStore
+from app.config import settings
+from app.paper_orders import (
+    PostgresPaperOrderStore,
+    get_paper_order,
+    list_paper_orders,
+    submit_paper_order,
+)
+from app.schemas import (
+    CreateTradeCallRequest,
+    OrderPreviewAllocationResponse,
+    OrderPreviewGateResponse,
+    PaperOrderApprovalRequest,
+    PaperOrderApprovalResponse,
+    PaperOrderFillResponse,
+    PaperOrderPreviewResponse,
+    PaperOrderResponse,
+    ProviderRequestMetadataResponse,
+)
+from app.trade_calls import RedisTradeCallQueueProducer, enqueue_trade_call
+from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
 RUN_INTEGRATION = os.getenv("STAKES_RUN_INTEGRATION") == "1"
@@ -43,31 +72,256 @@ class PostgresArchitectureIntegrationTests(unittest.TestCase):
                         "delete from audit_events where platform_account_id = %s",
                         (account_id,),
                     )
+                    cursor.execute(
+                        "delete from paper_orders where platform_account_id = %s",
+                        (account_id,),
+                    )
         redis.Redis.from_url(self.redis_url).delete(self.redis_queue)
 
     def test_api_producer_publishes_worker_contract_to_redis(self) -> None:
-        envelope = {
-            "schema_version": 1,
-            "job_id": f"integration-job-{uuid.uuid4().hex}",
-            "job_name": "ai_generation",
-            "queue_name": self.redis_queue,
-            "platform_account_id": self.account_ids[0],
-            "requested_by_user_id": "integration-user",
-            "trace_id": "integration-trace",
-            "request_key": "integration-request",
-            "payload": {"prompt": "static cross-service fixture"},
-        }
-
-        RedisTradeCallQueueProducer(self.redis_url).enqueue(
-            self.redis_queue,
-            envelope,
+        account_id = self.account_ids[0]
+        account_context = SimpleNamespace(
+            actor=SimpleNamespace(user_id="integration-user"),
+            correlation_id="integration-correlation",
+            environment="paper",
+            require_platform_account=lambda requested: self.assertEqual(
+                requested, account_id
+            ),
         )
+        with (
+            patch("app.trade_calls.validate_asset"),
+            patch("app.trade_calls.get_risk_policy"),
+            patch.object(settings, "trade_call_queue_name", self.redis_queue),
+        ):
+            queued = enqueue_trade_call(
+                account_id,
+                CreateTradeCallRequest(ticker="NVDA"),
+                queue_producer=RedisTradeCallQueueProducer(self.redis_url),
+                account_context=account_context,
+            )
 
         entries = redis.Redis.from_url(self.redis_url).xrange(self.redis_queue)
         self.assertEqual(len(entries), 1)
+        envelope = json.loads(entries[0][1][b"payload"])
+        self.assertEqual(envelope["job_id"], queued.job_id)
+        self.assertEqual(envelope["platform_account_id"], account_id)
+        self.assertEqual(envelope["requested_by_user_id"], "integration-user")
+        self.assertEqual(envelope["payload"]["kind"], "verified_trade_call")
+
+    def test_paper_order_submission_is_concurrent_and_idempotent(self) -> None:
+        account_id = self.account_ids[0]
+        preview = self._paper_order_preview(account_id)
+        store = PostgresPaperOrderStore(self.database_url)
+        gateway = StaticAlpacaPaperOrdersGateway()
+        audit_store = MemoryAuditEventStore()
+        approval = PaperOrderApprovalRequest(
+            preview_id=preview.preview_id,
+            approver_user_id="integration-user",
+            approved_at="2026-05-13T15:35:00Z",
+        )
+
+        def submit() -> PaperOrderResponse:
+            return submit_paper_order(
+                platform_account_id=account_id,
+                strategy_id=preview.strategy_id,
+                request=approval,
+                actor_user_id="integration-user",
+                preview_builder=lambda *_args, **_kwargs: preview,
+                store=store,
+                audit_store=audit_store,
+                gateway=gateway,
+            )
+
+        with (
+            patch(
+                "app.paper_orders.get_platform_account",
+                return_value=SimpleNamespace(kill_switch="inactive"),
+            ),
+            patch(
+                "app.paper_orders.ensure_strategy_can_execute",
+                return_value=SimpleNamespace(lifecycle="approved"),
+            ),
+            patch(
+                "app.paper_orders.get_current_portfolio",
+                return_value=SimpleNamespace(
+                    broker_capabilities=["order_submit", "paper_trading"]
+                ),
+            ),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            results = list(executor.map(lambda _index: submit(), range(2)))
+
+        self.assertEqual(results[0].paper_order_id, results[1].paper_order_id)
+        self.assertEqual(results[0].client_order_id, results[1].client_order_id)
+        self.assertEqual(len(gateway.submitted_orders), 1)
+        self.assertEqual(len(store.list_for_account(account_id)), 1)
+
+    def test_paper_order_repository_and_api_reads_are_account_scoped(self) -> None:
+        account_id, other_account_id = self.account_ids
+        store = PostgresPaperOrderStore(self.database_url)
+        first = self._paper_order(account_id, "shared-client-order")
+        second = self._paper_order(other_account_id, "shared-client-order")
+        store.upsert(first)
+        store.upsert(second)
+
+        self.assertEqual(list_paper_orders(account_id, store=store), [first])
+        self.assertEqual(list_paper_orders(other_account_id, store=store), [second])
         self.assertEqual(
-            json.loads(entries[0][1][b"payload"]),
-            envelope,
+            get_paper_order(account_id, first.paper_order_id, store=store),
+            first,
+        )
+        with self.assertRaises(HTTPException) as error:
+            get_paper_order(other_account_id, first.paper_order_id, store=store)
+        self.assertEqual(error.exception.status_code, 404)
+
+    def test_alpaca_adapter_classifies_provider_failures_without_network_calls(
+        self,
+    ) -> None:
+        gateway = AlpacaPaperTradingGateway(
+            AlpacaCredentials(
+                api_key="paper-key",
+                api_secret="paper-secret",
+                api_url="https://paper.example.test",
+            )
+        )
+
+        class Response:
+            def __init__(self, body: bytes) -> None:
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return self.body
+
+        failures = (
+            (TimeoutError(), "ALPACA_REQUEST_UNAVAILABLE", 503),
+            (
+                HTTPError(
+                    "https://paper.example.test/v2/orders",
+                    429,
+                    "rate limited",
+                    {},
+                    None,
+                ),
+                "ALPACA_REQUEST_FAILED",
+                502,
+            ),
+            (Response(b"[]"), "ALPACA_RESPONSE_INVALID", 502),
+        )
+        for provider_failure, code, status_code in failures:
+            def provider_call(*_args, failure=provider_failure, **_kwargs):
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
+
+            with self.subTest(code=code), patch(
+                "app.alpaca.urlopen", side_effect=provider_call
+            ):
+                with self.assertRaises(HTTPException) as error:
+                    gateway.submit_order(
+                        client_order_id=f"co-{code.lower()}",
+                        symbol="AAPL",
+                        side="buy",
+                        notional=100,
+                    )
+            self.assertEqual(error.exception.status_code, status_code)
+            detail = error.exception.detail
+            self.assertEqual(detail["code"], code)
+
+    def _paper_order_preview(self, account_id: str) -> PaperOrderPreviewResponse:
+        return PaperOrderPreviewResponse(
+            preview_id=f"preview-{uuid.uuid4().hex}",
+            platform_account_id=account_id,
+            strategy_id="strategy-integration",
+            strategy_version_id="strategy-version-integration",
+            strategy_policy_version=1,
+            decision_id="decision-integration",
+            confidence_id="confidence-integration",
+            connected_financial_account_id="connected-integration",
+            symbol="AAPL",
+            side="buy",
+            status="approved",
+            estimated_notional=100,
+            estimated_cash_impact=100,
+            projected_cash_balance=99_900,
+            projected_cash_allocation_pct=99.9,
+            projected_allocation=OrderPreviewAllocationResponse(
+                symbol="AAPL",
+                current_allocation_pct=0,
+                projected_allocation_pct=0.1,
+                target_allocation_pct=10,
+            ),
+            gates=[
+                OrderPreviewGateResponse(
+                    gate=gate,
+                    status="passed",
+                    reason_codes=[],
+                )
+                for gate in (
+                    "decision",
+                    "confidence",
+                    "portfolio",
+                    "account",
+                    "cash",
+                    "asset",
+                    "risk",
+                )
+            ],
+            rejection_reasons=[],
+            policy_version=1,
+            policy_evaluated_inputs={},
+            policy_audit_evidence=[],
+            policy_evidence_fingerprint="integration-fingerprint",
+            submitted=False,
+            created_at="2026-05-13T15:30:00Z",
+        )
+
+    def _paper_order(self, account_id: str, client_order_id: str) -> PaperOrderResponse:
+        return PaperOrderResponse(
+            paper_order_id=f"po-{account_id}",
+            client_order_id=client_order_id,
+            provider_order_id=f"alpaca-{account_id}",
+            platform_account_id=account_id,
+            strategy_id="strategy-integration",
+            strategy_version_id="strategy-version-integration",
+            decision_id="decision-integration",
+            preview_id=f"preview-{account_id}",
+            confidence_id="confidence-integration",
+            connected_financial_account_id=f"connected-{account_id}",
+            symbol="AAPL",
+            side="buy",
+            notional=100,
+            status="accepted",
+            filled=PaperOrderFillResponse(
+                filled_quantity=0,
+                average_fill_price=None,
+                filled_at=None,
+            ),
+            risk_check_status="passed",
+            gate_summary=[],
+            approval=PaperOrderApprovalResponse(
+                approval_id=f"approval-{account_id}",
+                approver_user_id="integration-user",
+                approved_at="2026-05-13T15:35:00Z",
+            ),
+            provider_request_metadata=[
+                ProviderRequestMetadataResponse(
+                    provider="ALPACA",
+                    provider_environment="paper",
+                    request_id=f"request-{account_id}",
+                    endpoint="/v2/orders",
+                    requested_at="2026-05-13T15:35:00Z",
+                    raw_payload_stored=False,
+                    source="static_fixture",
+                )
+            ],
+            submitted_at="2026-05-13T15:35:00Z",
+            reconciled_at=None,
         )
 
     def test_migrated_schema_has_tenant_scoped_runtime_tables(self) -> None:

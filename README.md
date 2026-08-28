@@ -181,6 +181,11 @@ Set `STAKES_TEST_POSTGRES_PORT` or `STAKES_TEST_REDIS_PORT` when the default
 local test ports are already in use. The runner removes its containers before
 it exits.
 
+The cross-service integration suite is owned by the Stakes maintainers. If a
+test is quarantined, record the test name, failure evidence, owner, and
+tracking story in the originating STAKES work item. Quarantine is temporary;
+the owner must re-enable the test after the fix is verified.
+
 `/health` only verifies that the API process is alive. `/health/ready` verifies Postgres, Redis, and Alpaca paper runtime configuration, and reports missing environment variable names when Doppler injection is not working. Docker Compose health checks use readiness, and the `autoheal` service restarts containers labeled `autoheal=true` when Docker marks them unhealthy.
 
 ## Database

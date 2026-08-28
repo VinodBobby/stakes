@@ -14,6 +14,7 @@ from typing import Any, Protocol
 from redis.exceptions import ResponseError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from stakes_runtime.database import PostgresConnectionPool
+from stakes_runtime.errors import sanitize_details
 
 from app.automation.cycles import (
     AutomationCycleCorrelationError,
@@ -623,7 +624,7 @@ class RedisQueueConsumer:
     ) -> bool:
         payload = {
             "queue_name": queue_name,
-            "raw_payload": _decode(raw_payload),
+            "raw_payload": _redacted_raw_payload(raw_payload),
             "failed_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         }
         payload.update(
@@ -1018,6 +1019,16 @@ def _decode(value: bytes | str | None) -> str | None:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return value
+
+
+def _redacted_raw_payload(raw_payload: bytes | str) -> str:
+    decoded = _decode(raw_payload) or ""
+    try:
+        parsed = json.loads(decoded)
+    except json.JSONDecodeError:
+        sanitized = sanitize_details(decoded)
+        return sanitized if isinstance(sanitized, str) else str(sanitized)
+    return json.dumps(sanitize_details(parsed), sort_keys=True)
 
 
 def _stream_payload(
