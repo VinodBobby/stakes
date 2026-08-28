@@ -82,6 +82,7 @@ import type {
   StrategyRule,
   StrategyVersion,
   TradeCall,
+  UpdateBrokerCredentialRequest,
   UpdatePredictionMarketWatchlistItemRequest,
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
@@ -98,7 +99,14 @@ import {
   type AccountOnboardingValidationState,
 } from "../features/accounts/accountOnboarding";
 import { PortfolioSnapshotsScreen as PortfolioSnapshotsFeature } from "../features/portfolio/PortfolioSnapshotsScreen";
-import { portfolioService } from "../features/portfolio/portfolioService";
+import {
+  portfolioService,
+  clearRemovedBrokerCredentialEditor,
+  canManageBrokerCredentialLifecycle,
+  getBrokerCredentialEditorKey,
+  reconcileBrokerCredentialRemoval,
+  reconcileBrokerCredentialUpdate,
+} from "../features/portfolio/portfolioService";
 import {
   idleRequestState,
   isRequestPending,
@@ -5004,6 +5012,76 @@ export default function Home() {
     }
   }
 
+  async function updateStoredBrokerCredential(
+    credential: BrokerCredential,
+    body: UpdateBrokerCredentialRequest,
+  ) {
+    const mutationAccount = getActiveAccountForBrokerMutation(credential);
+    if (!mutationAccount) {
+      throw new Error("No active account selected.");
+    }
+    try {
+      const updated = await portfolioService.updateBrokerCredential(
+        mutationAccount.id,
+        credential.id,
+        body,
+        sessionToken,
+      );
+      try {
+        setAccountBrokerCredentialsState(
+          await portfolioService.refreshBrokerCredentials(
+            mutationAccount.id,
+            sessionToken,
+          ),
+        );
+      } catch {
+        setAccountBrokerCredentialsState((currentCredentials) =>
+          reconcileBrokerCredentialUpdate(currentCredentials, credential, updated),
+        );
+        setDataError(
+          "Route updated, but the saved-route list could not be refreshed.",
+        );
+      }
+      return updated;
+    } catch (error) {
+      setDataError(safeAccountOnboardingError(error));
+      throw error;
+    }
+  }
+
+  async function removeStoredBrokerCredential(credential: BrokerCredential) {
+    const mutationAccount = getActiveAccountForBrokerMutation(credential);
+    if (!mutationAccount) {
+      throw new Error("No active account selected.");
+    }
+    try {
+      const revoked = await portfolioService.removeBrokerCredential(
+        mutationAccount.id,
+        credential.id,
+        sessionToken,
+      );
+      try {
+        setAccountBrokerCredentialsState(
+          await portfolioService.refreshBrokerCredentials(
+            mutationAccount.id,
+            sessionToken,
+          ),
+        );
+      } catch {
+        setAccountBrokerCredentialsState((currentCredentials) =>
+          reconcileBrokerCredentialRemoval(currentCredentials, revoked, credential.isDefault),
+        );
+        setDataError(
+          "Route removed, but the saved-route list could not be refreshed.",
+        );
+      }
+      return revoked;
+    } catch (error) {
+      setDataError(safeAccountOnboardingError(error));
+      throw error;
+    }
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -5237,6 +5315,9 @@ export default function Home() {
               {activeScreenId === "account-dashboard" && (
                 <PortfolioManagementScreen
                   account={activeAccount}
+                  canManageBrokerCredentials={canManageBrokerCredentialLifecycle(
+                    profile.profileType,
+                  )}
                   backtest={latestBacktest}
                   brokerCredentials={accountBrokerCredentials}
                   brokerIntegrationSetups={brokerIntegrationSetups}
@@ -5259,6 +5340,8 @@ export default function Home() {
                   onStartSchwabOAuth={startSchwabOAuth}
                   onValidateBrokerCredential={validateStoredBrokerCredential}
                   onSyncBrokerCredential={syncStoredBrokerCredential}
+                  onUpdateBrokerCredential={updateStoredBrokerCredential}
+                  onRemoveBrokerCredential={removeStoredBrokerCredential}
                   onNavigate={handleNavigate}
                   brokerCredentialValidationStates={brokerCredentialValidationStates}
                   brokerCredentialSyncStates={brokerCredentialSyncStates}
@@ -5269,6 +5352,9 @@ export default function Home() {
                   accounts={accountConnectedAccounts}
                   brokerCredentials={accountBrokerCredentials}
                   brokerIntegrationSetups={brokerIntegrationSetups}
+                  canManageBrokerCredentials={canManageBrokerCredentialLifecycle(
+                    profile.profileType,
+                  )}
                   onConnectAlpaca={connectAlpacaBrokerCredential}
                   onConnectDiscoveredSchwab={connectDiscoveredSchwabAccounts}
                   onConnectDiscoveredRobinhood={connectDiscoveredRobinhoodAccounts}
@@ -5278,6 +5364,8 @@ export default function Home() {
                   onStartSchwabOAuth={startSchwabOAuth}
                   onValidateBrokerCredential={validateStoredBrokerCredential}
                   onSyncBrokerCredential={syncStoredBrokerCredential}
+                  onUpdateBrokerCredential={updateStoredBrokerCredential}
+                  onRemoveBrokerCredential={removeStoredBrokerCredential}
                   brokerCredentialValidationStates={brokerCredentialValidationStates}
                   brokerCredentialSyncStates={brokerCredentialSyncStates}
                 />
@@ -6685,6 +6773,7 @@ function UnifiedStockTradeDesk({
 
 function PortfolioManagementScreen({
   account,
+  canManageBrokerCredentials,
   alerts,
   backtest,
   brokerCredentials,
@@ -6701,6 +6790,8 @@ function PortfolioManagementScreen({
   onStartSchwabOAuth,
   onValidateBrokerCredential,
   onSyncBrokerCredential,
+  onUpdateBrokerCredential,
+  onRemoveBrokerCredential,
   onNavigate,
   performanceAttribution,
   snapshots: apiSnapshots,
@@ -6712,6 +6803,7 @@ function PortfolioManagementScreen({
   brokerCredentialSyncStates,
 }: {
   account?: PlatformAccountView;
+  canManageBrokerCredentials: boolean;
   alerts: AlertSummary[];
   backtest?: Backtest;
   brokerCredentials: BrokerCredential[];
@@ -6742,6 +6834,13 @@ function PortfolioManagementScreen({
   onSyncBrokerCredential: (
     credential: BrokerCredential,
   ) => Promise<PortfolioSnapshot | null>;
+  onUpdateBrokerCredential: (
+    credential: BrokerCredential,
+    body: UpdateBrokerCredentialRequest,
+  ) => Promise<BrokerCredential>;
+  onRemoveBrokerCredential: (
+    credential: BrokerCredential,
+  ) => Promise<BrokerCredential>;
   onNavigate: (screen: ScreenId) => void;
   performanceAttribution: PerformanceAttribution | null;
   snapshots: PortfolioSnapshot[];
@@ -7089,12 +7188,15 @@ function PortfolioManagementScreen({
       {activePortfolioView === "accounts" && (
         <>
           <BrokerConnectionPanel
+            canManageBrokerCredentials={canManageBrokerCredentials}
             brokerCredentials={brokerCredentials}
             brokerIntegrationSetups={brokerIntegrationSetups}
             connectedAccounts={connectedAccounts}
             onOpenAddOverlay={() => setIsAddOverlayOpen(true)}
             onValidateBrokerCredential={onValidateBrokerCredential}
             onSyncBrokerCredential={onSyncBrokerCredential}
+            onUpdateBrokerCredential={onUpdateBrokerCredential}
+            onRemoveBrokerCredential={onRemoveBrokerCredential}
             brokerCredentialValidationStates={brokerCredentialValidationStates}
             brokerCredentialSyncStates={brokerCredentialSyncStates}
           />
@@ -7332,6 +7434,7 @@ function ConnectedAccountsScreen({
   accounts,
   brokerCredentials,
   brokerIntegrationSetups,
+  canManageBrokerCredentials,
   onConnectAlpaca,
   onConnectDiscoveredSchwab,
   onConnectDiscoveredRobinhood,
@@ -7341,12 +7444,15 @@ function ConnectedAccountsScreen({
   onStartSchwabOAuth,
   onValidateBrokerCredential,
   onSyncBrokerCredential,
+  onUpdateBrokerCredential,
+  onRemoveBrokerCredential,
   brokerCredentialValidationStates,
   brokerCredentialSyncStates,
 }: {
   accounts: ConnectedAccount[];
   brokerCredentials: BrokerCredential[];
   brokerIntegrationSetups: BrokerIntegrationSetup[];
+  canManageBrokerCredentials: boolean;
   onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<BrokerCredential>;
   onConnectDiscoveredSchwab: (
     input: SchwabOAuthConnectDiscoveredInput,
@@ -7370,6 +7476,13 @@ function ConnectedAccountsScreen({
   onSyncBrokerCredential: (
     credential: BrokerCredential,
   ) => Promise<PortfolioSnapshot | null>;
+  onUpdateBrokerCredential: (
+    credential: BrokerCredential,
+    body: UpdateBrokerCredentialRequest,
+  ) => Promise<BrokerCredential>;
+  onRemoveBrokerCredential: (
+    credential: BrokerCredential,
+  ) => Promise<BrokerCredential>;
   brokerCredentialValidationStates: Readonly<
     Record<string, RequestState<BrokerCredentialValidation>>
   >;
@@ -7440,12 +7553,15 @@ function ConnectedAccountsScreen({
       />
       {activeAccountsView === "routing" && (
         <BrokerConnectionPanel
+          canManageBrokerCredentials={canManageBrokerCredentials}
           brokerCredentials={brokerCredentials}
           brokerIntegrationSetups={brokerIntegrationSetups}
           connectedAccounts={accounts}
           onOpenAddOverlay={() => setIsAddOverlayOpen(true)}
           onValidateBrokerCredential={onValidateBrokerCredential}
           onSyncBrokerCredential={onSyncBrokerCredential}
+          onUpdateBrokerCredential={onUpdateBrokerCredential}
+          onRemoveBrokerCredential={onRemoveBrokerCredential}
           brokerCredentialValidationStates={brokerCredentialValidationStates}
           brokerCredentialSyncStates={brokerCredentialSyncStates}
         />
@@ -7638,15 +7754,19 @@ function ConnectedAccountsScreen({
 }
 
 function BrokerConnectionPanel({
+  canManageBrokerCredentials,
   brokerCredentials,
   brokerIntegrationSetups,
   connectedAccounts,
   onOpenAddOverlay,
   onValidateBrokerCredential,
   onSyncBrokerCredential,
+  onUpdateBrokerCredential,
+  onRemoveBrokerCredential,
   brokerCredentialValidationStates,
   brokerCredentialSyncStates,
 }: {
+  canManageBrokerCredentials: boolean;
   brokerCredentials: BrokerCredential[];
   brokerIntegrationSetups: BrokerIntegrationSetup[];
   connectedAccounts: ConnectedAccount[];
@@ -7657,6 +7777,13 @@ function BrokerConnectionPanel({
   onSyncBrokerCredential: (
     credential: BrokerCredential,
   ) => Promise<PortfolioSnapshot | null>;
+  onUpdateBrokerCredential: (
+    credential: BrokerCredential,
+    body: UpdateBrokerCredentialRequest,
+  ) => Promise<BrokerCredential>;
+  onRemoveBrokerCredential: (
+    credential: BrokerCredential,
+  ) => Promise<BrokerCredential>;
   brokerCredentialValidationStates: Readonly<
     Record<string, RequestState<BrokerCredentialValidation>>
   >;
@@ -7668,6 +7795,10 @@ function BrokerConnectionPanel({
     tone: "good" | "warn" | "danger";
     message: string;
   } | null>(null);
+  const [editingCredential, setEditingCredential] =
+    useState<BrokerCredential | null>(null);
+  const [pendingRemovalId, setPendingRemovalId] = useState<string | null>(null);
+  const [isMutatingCredential, setIsMutatingCredential] = useState(false);
   const linkedRouteCount = connectedAccounts.length + brokerCredentials.length;
 
   async function validateCredential(credential: BrokerCredential) {
@@ -7712,6 +7843,76 @@ function BrokerConnectionPanel({
         tone: "danger",
         message: safeAccountOnboardingError(error),
       });
+    }
+  }
+
+  async function submitCredentialUpdate(
+    event: FormEvent<HTMLFormElement>,
+    credential: BrokerCredential,
+  ) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const body: UpdateBrokerCredentialRequest = {
+      isDefault: form.get("isDefault") === "on",
+    };
+    const fields = [
+      "apiKey",
+      "apiSecret",
+      "appKey",
+      "appSecret",
+      "refreshToken",
+      "redirectUri",
+      "base64PrivateKey",
+    ] as const;
+    for (const field of fields) {
+      const value = form.get(field);
+      if (typeof value === "string" && value.trim()) {
+        body[field] = value.trim();
+      }
+    }
+    setIsMutatingCredential(true);
+    setActionFeedback(null);
+    try {
+      await onUpdateBrokerCredential(credential, body);
+      setEditingCredential(null);
+      setActionFeedback({
+        tone: "good",
+        message: `${getBrokerCredentialAccountLabel(credential)} was updated. Validate the route again before syncing balances.`,
+      });
+    } catch (error) {
+      setActionFeedback({
+        tone: "danger",
+        message: safeAccountOnboardingError(error),
+      });
+    } finally {
+      setIsMutatingCredential(false);
+    }
+  }
+
+  async function removeCredential(credential: BrokerCredential) {
+    if (pendingRemovalId !== credential.id) {
+      setPendingRemovalId(credential.id);
+      return;
+    }
+    setIsMutatingCredential(true);
+    setActionFeedback(null);
+    try {
+      await onRemoveBrokerCredential(credential);
+      setEditingCredential((currentCredential) =>
+        clearRemovedBrokerCredentialEditor(currentCredential, credential),
+      );
+      setPendingRemovalId(null);
+      setActionFeedback({
+        tone: "good",
+        message: `${getBrokerCredentialAccountLabel(credential)} was removed from saved routes.`,
+      });
+    } catch (error) {
+      setActionFeedback({
+        tone: "danger",
+        message: safeAccountOnboardingError(error),
+      });
+    } finally {
+      setIsMutatingCredential(false);
     }
   }
 
@@ -7905,12 +8106,147 @@ function BrokerConnectionPanel({
                             </span>
                           )}
                         </span>
+                        {canManageBrokerCredentials && (
+                          <>
+                            <button
+                              aria-label={`Edit ${getBrokerCredentialAccountLabel(
+                                credential,
+                              )}`}
+                              className="secondary-action broker-route-action-button"
+                              disabled={isMutatingCredential}
+                              onClick={() => {
+                                setPendingRemovalId(null);
+                                setActionFeedback(null);
+                                setEditingCredential(credential);
+                              }}
+                              type="button"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              aria-label={`${pendingRemovalId === credential.id ? "Confirm remove" : "Remove"} ${getBrokerCredentialAccountLabel(credential)}`}
+                              className="secondary-action broker-route-action-button"
+                              disabled={isMutatingCredential}
+                              onClick={() => void removeCredential(credential)}
+                              type="button"
+                            >
+                              {pendingRemovalId === credential.id
+                                ? "Confirm remove"
+                                : "Remove"}
+                            </button>
+                          </>
+                        )}
                       </span>
                     </div>
                   );
                 })}
               </div>
             </div>
+          )}
+          {editingCredential && (
+            <form
+              key={getBrokerCredentialEditorKey(editingCredential.id)}
+              className="broker-credential-editor"
+              onSubmit={(event) =>
+                void submitCredentialUpdate(event, editingCredential)
+              }
+            >
+              <div className="panel-heading">
+                <div>
+                  <h4 className="broker-subsection-title">
+                    Edit {getBrokerCredentialAccountLabel(editingCredential)}
+                  </h4>
+                  <p className="body-copy">
+                    Leave secret fields blank to keep the stored value. New
+                    secrets are sent only to the authenticated API.
+                  </p>
+                </div>
+                <button
+                  className="secondary-action"
+                  onClick={() => setEditingCredential(null)}
+                  type="button"
+                >
+                  Cancel
+                </button>
+              </div>
+              <div className="broker-credential-editor-grid">
+                {editingCredential.provider === "alpaca" && (
+                  <>
+                    <label>
+                      API key
+                      <input name="apiKey" type="password" autoComplete="off" />
+                    </label>
+                    <label>
+                      API secret
+                      <input
+                        name="apiSecret"
+                        type="password"
+                        autoComplete="new-password"
+                      />
+                    </label>
+                  </>
+                )}
+                {editingCredential.provider === "schwab" && (
+                  <>
+                    <label>
+                      App key
+                      <input name="appKey" type="password" autoComplete="off" />
+                    </label>
+                    <label>
+                      App secret
+                      <input
+                        name="appSecret"
+                        type="password"
+                        autoComplete="new-password"
+                      />
+                    </label>
+                    <label>
+                      Refresh token
+                      <input
+                        name="refreshToken"
+                        type="password"
+                        autoComplete="new-password"
+                      />
+                    </label>
+                    <label>
+                      Redirect URI
+                      <input name="redirectUri" type="url" autoComplete="off" />
+                    </label>
+                  </>
+                )}
+                {editingCredential.provider === "robinhood" && (
+                  <>
+                    <label>
+                      API key
+                      <input name="apiKey" type="password" autoComplete="off" />
+                    </label>
+                    <label>
+                      Base64 private key
+                      <input
+                        name="base64PrivateKey"
+                        type="password"
+                        autoComplete="new-password"
+                      />
+                    </label>
+                  </>
+                )}
+                <label className="checkbox-field">
+                  <input
+                    defaultChecked={editingCredential.isDefault}
+                    name="isDefault"
+                    type="checkbox"
+                  />
+                  Make this the default route
+                </label>
+              </div>
+              <button
+                className="primary-action"
+                disabled={isMutatingCredential}
+                type="submit"
+              >
+                {isMutatingCredential ? "Saving" : "Save changes"}
+              </button>
+            </form>
           )}
           {actionFeedback && (
             <div

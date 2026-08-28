@@ -32,6 +32,7 @@ import type {
   RobinhoodCryptoAccountDiscoveryResponse,
   ValidateAlpacaBrokerCredentialRequest,
   UpdateBrokerFallbackPolicyRequest,
+  UpdateBrokerCredentialRequest,
   SchwabOAuthAccountDiscoveryRequest,
   SchwabOAuthAccountDiscoveryResponse,
   SchwabOAuthConnectDiscoveredAccountsRequest,
@@ -903,6 +904,25 @@ export const stakesApi = {
     apiFetch<BrokerCredential[]>(
       `/accounts/${accountId}/broker-credentials`,
       { token, responseSchema: z.array(BrokerCredentialSchema) },
+    ),
+  updateBrokerCredential: (
+    accountId: string,
+    brokerCredentialId: string,
+    body: UpdateBrokerCredentialRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<BrokerCredential>(
+      `/accounts/${accountId}/broker-credentials/${brokerCredentialId}`,
+      { method: "PATCH", token, body, responseSchema: BrokerCredentialSchema },
+    ),
+  removeBrokerCredential: (
+    accountId: string,
+    brokerCredentialId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<BrokerCredential>(
+      `/accounts/${accountId}/broker-credentials/${brokerCredentialId}`,
+      { method: "DELETE", token, responseSchema: BrokerCredentialSchema },
     ),
   syncBrokerCredential: (
     accountId: string,

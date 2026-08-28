@@ -18,6 +18,17 @@ ACTIVE_ACCOUNT_MIGRATION = (
     REPO_ROOT
     / "supabase/migrations/20260823000200_persist_active_platform_account.sql"
 )
+BROKER_CREDENTIAL_LIFECYCLE_MIGRATION = (
+    REPO_ROOT
+    / "supabase/migrations/20260828050000_add_broker_credential_lifecycle.sql"
+)
+BROKER_CREDENTIAL_MUTATION_SECRET_MIGRATION = (
+    REPO_ROOT
+    / (
+        "supabase/migrations/"
+        "20260828110000_allow_broker_credential_lifecycle_secret_material.sql"
+    )
+)
 WORKER_JOB_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202605270700_add_worker_job_request_keys.py"
@@ -165,6 +176,78 @@ class PersistenceSchemaTests(unittest.TestCase):
             "create or replace function public.set_active_platform_account"
         )
         self.assertLess(private_function, public_function)
+
+    def test_broker_replacement_promotions_clear_legacy_defaults(self) -> None:
+        migration = BROKER_CREDENTIAL_LIFECYCLE_MIGRATION.read_text().lower()
+
+        for marker in (
+            "if p_is_default is false and v_was_default then",
+            "if v_credential.is_default then",
+        ):
+            with self.subTest(marker=marker):
+                branch = migration[
+                    migration.index(marker) : migration.index(
+                        "insert into public.credential_audit_events",
+                        migration.index(marker),
+                    )
+                ]
+                self.assertIn("update public.connected_broker_accounts", branch)
+                self.assertIn("update public.broker_credentials", branch)
+                self.assertIn("set is_default = false", branch)
+                self.assertIn("status in ('pending_validation', 'active')", branch)
+
+    def test_broker_lifecycle_migration_exposes_only_service_role_rpcs(self) -> None:
+        migration = BROKER_CREDENTIAL_LIFECYCLE_MIGRATION.read_text().lower()
+        normalized_migration = " ".join(migration.split())
+
+        for function_name, signature in (
+            (
+                "update_broker_credential",
+                "( uuid, uuid, uuid, text, text, boolean, jsonb )",
+            ),
+            ("revoke_broker_credential", "(uuid, uuid, uuid)"),
+            (
+                "record_broker_credential_lifecycle",
+                "( uuid, uuid, uuid, uuid, text, text, text, jsonb )",
+            ),
+        ):
+            with self.subTest(function_name=function_name):
+                self.assertIn(
+                    f"revoke all on function public.{function_name}"
+                    f"{signature} from public,",
+                    normalized_migration,
+                )
+                self.assertIn(
+                    f"grant execute on function public.{function_name}"
+                    f"{signature} to service_role",
+                    normalized_migration,
+                )
+
+    def test_broker_mutation_secret_material_is_scoped_and_service_role_only(
+        self,
+    ) -> None:
+        migration = BROKER_CREDENTIAL_MUTATION_SECRET_MIGRATION.read_text().lower()
+        normalized_migration = " ".join(migration.split())
+
+        self.assertIn(
+            "broker_credentials.status in ('pending_validation', 'active', 'invalid')",
+            normalized_migration,
+        )
+        self.assertNotIn(
+            "status in ('pending_validation', 'active', 'invalid', 'revoked')",
+            normalized_migration,
+        )
+        function_name = "get_broker_credential_mutation_secret_material"
+        signature = "( uuid, uuid, uuid )"
+        self.assertIn(
+            f"revoke all on function public.{function_name}{signature} from public,",
+            normalized_migration,
+        )
+        self.assertIn(
+            f"grant execute on function public.{function_name}{signature}"
+            " to service_role",
+            normalized_migration,
+        )
 
     def test_worker_jobs_migration_adds_request_key_idempotency(self) -> None:
         migration = WORKER_JOB_MIGRATION.read_text()
