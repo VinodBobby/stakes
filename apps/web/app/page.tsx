@@ -85,6 +85,18 @@ import type {
   UpdatePredictionMarketWatchlistItemRequest,
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
+import {
+  accountOnboardingVisibilityMessage,
+  accountOnboardingValidationFailure,
+  canRestartAccountOnboarding,
+  canCloseAccountOnboarding,
+  idleAccountOnboardingValidation,
+  pendingAccountOnboardingValidation,
+  safeAccountOnboardingError,
+  accountOnboardingVisibilityState,
+  validateAccountOnboardingRoute,
+  type AccountOnboardingValidationState,
+} from "../features/accounts/accountOnboarding";
 import { PortfolioSnapshotsScreen as PortfolioSnapshotsFeature } from "../features/portfolio/PortfolioSnapshotsScreen";
 import { portfolioService } from "../features/portfolio/portfolioService";
 import {
@@ -2196,7 +2208,11 @@ function applyBrokerCredentialValidation(
   if (validation.outcome !== "validated") {
     return {
       ...credential,
+      status: "pending_validation",
+      readinessStatus: "stored",
       validationStatus: "failed",
+      syncStatus: "pending_validation",
+      executionStatus: "pending_validation",
     };
   }
 
@@ -3912,6 +3928,15 @@ export default function Home() {
     return activeAccountState.id === activeAccountId ? activeAccountState : null;
   }
 
+  function getActiveAccountForBrokerMutation(
+    credential: BrokerCredential,
+  ): PlatformAccountView | null {
+    if (!activeAccountId || credential.platformAccountId !== activeAccountId) {
+      return null;
+    }
+    return activeAccountState?.id === activeAccountId ? activeAccountState : null;
+  }
+
   const contextKillSwitch = activeAccount?.killSwitch ?? "unknown";
   const contextKillSwitchTone =
     activeAccount?.killSwitch === "inactive" ? "good" : "warn";
@@ -4636,9 +4661,11 @@ export default function Home() {
 
   async function connectAlpacaBrokerCredential(
     input: AlpacaBrokerCredentialInput,
-  ) {
+  ): Promise<BrokerCredential> {
     const mutationAccount = getActiveAccountForMutation();
-    if (!mutationAccount) return;
+    if (!mutationAccount) {
+      throw new Error("No active account selected.");
+    }
     try {
       const credential = await stakesApi.connectAlpacaBrokerCredential(
         mutationAccount.id,
@@ -4657,12 +4684,10 @@ export default function Home() {
           (currentCredential) => currentCredential.id !== credential.id,
         ),
       ]);
-      void loadAccountResources(mutationAccount.id, sessionToken);
+      return credential;
     } catch (error) {
       setDataError(
-        error instanceof Error
-          ? error.message
-          : "Unable to connect Alpaca credentials.",
+        safeAccountOnboardingError(error),
       );
       throw error;
     }
@@ -4865,7 +4890,7 @@ export default function Home() {
   }
 
   async function validateStoredBrokerCredential(credential: BrokerCredential) {
-    const mutationAccount = getActiveAccountForMutation();
+    const mutationAccount = getActiveAccountForBrokerMutation(credential);
     if (!mutationAccount) {
       throw new Error("No active account selected.");
     }
@@ -4901,10 +4926,7 @@ export default function Home() {
       }));
       return validation;
     } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "Unable to validate broker credentials.";
+      const message = accountOnboardingValidationFailure(error).message ?? "";
       if (brokerCredentialLatestValidationRequestRef.current[credential.id] !== requestId) {
         return null;
       }
@@ -4922,7 +4944,7 @@ export default function Home() {
   }
 
   async function syncStoredBrokerCredential(credential: BrokerCredential) {
-    const mutationAccount = getActiveAccountForMutation();
+    const mutationAccount = getActiveAccountForBrokerMutation(credential);
     if (!mutationAccount) {
       throw new Error("No active account selected.");
     }
@@ -4965,10 +4987,7 @@ export default function Home() {
       }));
       return snapshot;
     } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "Unable to sync broker credentials.";
+      const message = safeAccountOnboardingError(error);
       if (brokerCredentialLatestSyncRequestRef.current[credential.id] !== requestId) {
         return null;
       }
@@ -6700,7 +6719,7 @@ function PortfolioManagementScreen({
   connectedAccounts: ConnectedAccount[];
   deployments: Deployment[];
   jobs: Job[];
-  onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<void>;
+  onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<BrokerCredential>;
   onConnectDiscoveredSchwab: (
     input: SchwabOAuthConnectDiscoveredInput,
   ) => Promise<void>;
@@ -7302,6 +7321,7 @@ function PortfolioManagementScreen({
           onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
           onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
           onStartSchwabOAuth={onStartSchwabOAuth}
+          onValidateBrokerCredential={onValidateBrokerCredential}
         />
       )}
     </div>
@@ -7327,7 +7347,7 @@ function ConnectedAccountsScreen({
   accounts: ConnectedAccount[];
   brokerCredentials: BrokerCredential[];
   brokerIntegrationSetups: BrokerIntegrationSetup[];
-  onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<void>;
+  onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<BrokerCredential>;
   onConnectDiscoveredSchwab: (
     input: SchwabOAuthConnectDiscoveredInput,
   ) => Promise<void>;
@@ -7610,6 +7630,7 @@ function ConnectedAccountsScreen({
           onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
           onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
           onStartSchwabOAuth={onStartSchwabOAuth}
+          onValidateBrokerCredential={onValidateBrokerCredential}
         />
       )}
     </div>
@@ -7670,10 +7691,7 @@ function BrokerConnectionPanel({
     } catch (error) {
       setActionFeedback({
         tone: "danger",
-        message:
-          error instanceof Error
-            ? error.message
-            : "Unable to validate route. Check your connection and retry.",
+        message: accountOnboardingValidationFailure(error).message ?? "",
       });
     }
   }
@@ -7692,10 +7710,7 @@ function BrokerConnectionPanel({
     } catch (error) {
       setActionFeedback({
         tone: "danger",
-        message:
-          error instanceof Error
-            ? error.message
-            : "Unable to sync route. Validate the route first, then retry.",
+        message: safeAccountOnboardingError(error),
       });
     }
   }
@@ -7931,11 +7946,12 @@ function BrokerAccountOverlay({
   onDiscoverRobinhoodCrypto,
   onDiscoverSchwabOAuth,
   onStartSchwabOAuth,
+  onValidateBrokerCredential,
 }: {
   brokerCredentials: BrokerCredential[];
   brokerIntegrationSetups: BrokerIntegrationSetup[];
   onClose: () => void;
-  onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<void>;
+  onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<BrokerCredential>;
   onConnectDiscoveredSchwab: (
     input: SchwabOAuthConnectDiscoveredInput,
   ) => Promise<void>;
@@ -7952,11 +7968,21 @@ function BrokerAccountOverlay({
   onStartSchwabOAuth: (
     input: SchwabOAuthStartInput,
   ) => Promise<SchwabOAuthStartResponse>;
+  onValidateBrokerCredential: (
+    credential: BrokerCredential,
+  ) => Promise<BrokerCredentialValidation | null>;
 }) {
   const [selectedProvider, setSelectedProvider] =
     useState<BrokerProvider | null>(null);
   const [activeStep, setActiveStep] =
     useState<BrokerAccountOverlayStep>("provider");
+  const [savedCredential, setSavedCredential] =
+    useState<BrokerCredential | null>(null);
+  const [validationState, setValidationState] =
+    useState<AccountOnboardingValidationState>(
+      idleAccountOnboardingValidation,
+    );
+  const [isTabHidden, setIsTabHidden] = useState(false);
   const selectedSetup = selectedProvider
     ? brokerIntegrationSetups.find((setup) => setup.provider === selectedProvider)
     : null;
@@ -7980,6 +8006,17 @@ function BrokerAccountOverlay({
     completedSteps.add("credentials");
   }
 
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      setIsTabHidden(
+        accountOnboardingVisibilityState(document.visibilityState) === "hidden",
+      );
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () =>
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, []);
+
   function selectProvider(provider: BrokerProvider) {
     setSelectedProvider(provider);
     setActiveStep("safety");
@@ -7999,8 +8036,38 @@ function BrokerAccountOverlay({
   }
 
   function restartProviderSelection() {
+    if (
+      !canRestartAccountOnboarding(
+        Boolean(savedCredential),
+        validationState,
+      )
+    ) {
+      return;
+    }
     setSelectedProvider(null);
     setActiveStep("provider");
+    setSavedCredential(null);
+    setValidationState(idleAccountOnboardingValidation);
+  }
+
+  function handleAlpacaSaved(credential: BrokerCredential) {
+    setSavedCredential(credential);
+    setValidationState(idleAccountOnboardingValidation);
+    setActiveStep("activate");
+  }
+
+  async function validateAndClose() {
+    if (!savedCredential || validationState.status === "pending") {
+      return;
+    }
+
+    setValidationState(pendingAccountOnboardingValidation());
+    const result = await validateAccountOnboardingRoute(
+      getBrokerCredentialAccountLabel(savedCredential),
+      () => onValidateBrokerCredential(savedCredential),
+      describeValidationFailure,
+    );
+    setValidationState(result);
   }
 
   return (
@@ -8009,6 +8076,7 @@ function BrokerAccountOverlay({
         aria-labelledby="account-overlay-title"
         className="account-overlay"
         aria-modal="true"
+        data-tab-visibility={isTabHidden ? "hidden" : "visible"}
         role="dialog"
       >
         <div className="panel-heading">
@@ -8022,7 +8090,14 @@ function BrokerAccountOverlay({
           <button
             aria-label="Close add account"
             className="icon-button"
-            onClick={onClose}
+            disabled={Boolean(
+              savedCredential && !canCloseAccountOnboarding(validationState),
+            )}
+            onClick={() => {
+              if (!savedCredential || canCloseAccountOnboarding(validationState)) {
+                onClose();
+              }
+            }}
             type="button"
           >
             X
@@ -8338,7 +8413,7 @@ function BrokerAccountOverlay({
                     </div>
                     {selectedSetup.provider === "alpaca" && (
                       <AlpacaBrokerCredentialForm
-                        onSaved={() => setActiveStep("activate")}
+                        onSaved={handleAlpacaSaved}
                         onSubmit={onConnectAlpaca}
                       />
                     )}
@@ -8390,15 +8465,55 @@ function BrokerAccountOverlay({
                     <div className="action-row onboarding-step-actions">
                       <button
                         className="secondary-action"
+                        disabled={
+                          !canRestartAccountOnboarding(
+                            Boolean(savedCredential),
+                            validationState,
+                          )
+                        }
                         onClick={restartProviderSelection}
                         type="button"
                       >
                         Add another route
                       </button>
-                      <button onClick={onClose} type="button">
-                        Close and validate route
-                      </button>
+                      {savedCredential &&
+                      canCloseAccountOnboarding(validationState) ? (
+                        <button onClick={onClose} type="button">
+                          Close setup
+                        </button>
+                      ) : savedCredential ? (
+                        <button
+                          disabled={validationState.status === "pending"}
+                          onClick={() => void validateAndClose()}
+                          type="button"
+                        >
+                          {validationState.status === "pending"
+                            ? "Validating route"
+                            : validationState.status === "error"
+                              ? "Retry validation"
+                              : "Close and validate route"}
+                        </button>
+                      ) : (
+                        <button onClick={onClose} type="button">
+                          Close setup
+                        </button>
+                      )}
                     </div>
+                    {isTabHidden && (
+                      <p className="form-status" role="status">
+                        {accountOnboardingVisibilityMessage()}
+                      </p>
+                    )}
+                    {validationState.message && (
+                      <div
+                        className="form-status"
+                        role={
+                          validationState.status === "error" ? "alert" : "status"
+                        }
+                      >
+                        {validationState.message}
+                      </div>
+                    )}
                   </div>
                 )}
               </>
@@ -8640,8 +8755,8 @@ function AlpacaBrokerCredentialForm({
   onSaved,
   onSubmit,
 }: {
-  onSaved?: () => void;
-  onSubmit: (input: AlpacaBrokerCredentialInput) => Promise<void>;
+  onSaved?: (credential: BrokerCredential) => void;
+  onSubmit: (input: AlpacaBrokerCredentialInput) => Promise<BrokerCredential>;
 }) {
   const [form, setForm] = useState<AlpacaBrokerCredentialInput>({
     environment: "paper",
@@ -8658,12 +8773,12 @@ function AlpacaBrokerCredentialForm({
     setIsSubmitting(true);
     setStatus("");
     try {
-      await onSubmit(form);
+      const credential = await onSubmit(form);
       setStatus("Credential saved.");
       setForm((current) => ({ ...current, apiKey: "", apiSecret: "" }));
-      onSaved?.();
+      onSaved?.(credential);
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Unable to save.");
+      setStatus(safeAccountOnboardingError(error));
     } finally {
       setIsSubmitting(false);
     }
