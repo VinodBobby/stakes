@@ -289,6 +289,18 @@ def create_alpaca_broker_credential(
             platform_account_id,
             request,
         )
+    credential = _create_pending_broker_credential(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        provider="alpaca",
+        environment=request.environment,
+        nickname=request.nickname,
+        primary_key=request.api_key.get_secret_value(),
+        secondary_secret=request.api_secret.get_secret_value(),
+        provider_account_id=None,
+        display_metadata={"credential_kind": "alpaca_api_key"},
+        is_default=request.is_default,
+    )
     validation = _validate_alpaca_values(
         ValidateAlpacaBrokerCredentialRequest(
             environment=request.environment,
@@ -297,44 +309,33 @@ def create_alpaca_broker_credential(
         )
     )
     if validation["outcome"] != "validated":
-        attempt = _record_validation(
+        _record_validation(
             profile=profile,
             platform_account_id=platform_account_id,
-            connected_broker_account_id=None,
-            broker_credential_id=None,
+            connected_broker_account_id=credential.connected_broker_account_id,
+            broker_credential_id=credential.id,
             provider="alpaca",
             environment=request.environment,
             validation=validation,
         )
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "ALPACA_CREDENTIAL_VALIDATION_FAILED",
-                "validation_id": attempt.id,
-                "provider_status_code": attempt.provider_status_code,
-                "error_category": attempt.error_category,
-            },
-        )
+        return credential
 
-    _require_profile_store()
-    with _client() as client:
-        response = client.post(
-            "/rest/v1/rpc/create_alpaca_broker_credential",
-            json={
-                "p_supabase_user_id": profile.user_id,
-                "p_platform_account_id": platform_account_id,
-                "p_environment": request.environment,
-                "p_nickname": request.nickname,
-                "p_api_key": request.api_key.get_secret_value(),
-                "p_api_secret": request.api_secret.get_secret_value(),
-                "p_is_default": request.is_default,
-                "p_provider_account_id": validation["provider_account_id"],
-                "p_status": "active",
-                "p_last_validated_at": validation["requested_at"],
-            },
-        )
-    _raise_credential_store_error(response)
-    credential = _credential_from_row(_single_row(response.json()))
+    _mark_broker_credential_validated(
+        profile=profile,
+        platform_account_id=platform_account_id,
+        material=BrokerCredentialSecretMaterial(
+            broker_credential_id=credential.id,
+            connected_broker_account_id=credential.connected_broker_account_id,
+            provider="alpaca",
+            environment=request.environment,
+            provider_account_id=validation["provider_account_id"],
+            status="pending_validation",
+            is_default=credential.is_default,
+            primary_key=request.api_key.get_secret_value(),
+            secondary_secret=request.api_secret.get_secret_value(),
+        ),
+        validated_at=validation["requested_at"],
+    )
     _record_validation(
         profile=profile,
         platform_account_id=platform_account_id,
@@ -344,7 +345,17 @@ def create_alpaca_broker_credential(
         environment=request.environment,
         validation=validation,
     )
-    return credential
+    return credential.model_copy(
+        update={
+            "provider_account_id": validation["provider_account_id"],
+            "status": "active",
+            "readiness_status": "validated",
+            "validation_status": "validated",
+            "sync_status": "ready",
+            "execution_status": "ready",
+            "last_validated_at": validation["requested_at"],
+        }
+    )
 
 
 def create_schwab_broker_credential(
@@ -536,7 +547,7 @@ def _create_pending_broker_credential(
     nickname: str,
     primary_key: str,
     secondary_secret: str,
-    provider_account_id: str,
+    provider_account_id: str | None,
     display_metadata: dict[str, Any],
     is_default: bool,
 ) -> BrokerCredentialResponse:
@@ -781,6 +792,8 @@ def _mark_broker_credential_validated(
         "last_validated_at": validated_at,
         "updated_by": profile.user_id,
     }
+    if material.provider_account_id is not None:
+        update_body["provider_account_id"] = material.provider_account_id
     with _client() as client:
         credential_response = client.patch(
             "/rest/v1/broker_credentials",

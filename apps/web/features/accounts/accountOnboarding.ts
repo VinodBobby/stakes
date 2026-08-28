@@ -1,3 +1,5 @@
+import type { BrokerCredentialValidation } from "@stakes/contracts";
+
 export type AccountOnboardingStatus = "idle" | "pending" | "success" | "error";
 
 export type AccountOnboardingValidationState = {
@@ -35,6 +37,16 @@ export function networkAccountOnboardingValidationFailure(): AccountOnboardingVa
   );
 }
 
+export function isNetworkAccountOnboardingError(error: unknown): boolean {
+  if (error instanceof TypeError) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : "";
+  return /failed to fetch|network error|network request|load failed/i.test(
+    message,
+  );
+}
+
 export function canCloseAccountOnboarding(
   state: AccountOnboardingValidationState,
 ): boolean {
@@ -45,7 +57,16 @@ export function accountOnboardingVisibilityMessage(): string {
   return "This setup stays open while you switch tabs. Return to continue when you are ready.";
 }
 
+export function accountOnboardingVisibilityState(
+  visibilityState: DocumentVisibilityState,
+): "hidden" | "visible" {
+  return visibilityState === "hidden" ? "hidden" : "visible";
+}
+
 export function safeAccountOnboardingError(error: unknown): string {
+  if (isNetworkAccountOnboardingError(error)) {
+    return networkAccountOnboardingValidationFailure().message ?? "";
+  }
   const message = error instanceof Error ? error.message : "";
   if (!message) {
     return "Unable to save this route. Check the provider details and retry.";
@@ -57,4 +78,35 @@ export function safeAccountOnboardingError(error: unknown): string {
       "credential material",
     )
     .slice(0, 300);
+}
+
+export function accountOnboardingValidationFailure(
+  error: unknown,
+): AccountOnboardingValidationState {
+  return isNetworkAccountOnboardingError(error)
+    ? networkAccountOnboardingValidationFailure()
+    : failedAccountOnboardingValidation(safeAccountOnboardingError(error));
+}
+
+export async function validateAccountOnboardingRoute(
+  accountLabel: string,
+  validate: () => Promise<BrokerCredentialValidation | null>,
+  describeFailure: (validation: BrokerCredentialValidation) => string,
+): Promise<AccountOnboardingValidationState> {
+  try {
+    const validation = await validate();
+    if (!validation) {
+      return failedAccountOnboardingValidation(
+        "The active account changed before validation finished. Reopen the saved route and retry.",
+      );
+    }
+    if (validation.outcome !== "validated") {
+      return failedAccountOnboardingValidation(
+        `Validation failed. ${describeFailure(validation)}`,
+      );
+    }
+    return successfulAccountOnboardingValidation(accountLabel);
+  } catch (error) {
+    return accountOnboardingValidationFailure(error);
+  }
 }

@@ -87,13 +87,13 @@ import type {
 import { LoginScreen } from "../components/screens/LoginScreen";
 import {
   accountOnboardingVisibilityMessage,
+  accountOnboardingValidationFailure,
   canCloseAccountOnboarding,
-  failedAccountOnboardingValidation,
   idleAccountOnboardingValidation,
-  networkAccountOnboardingValidationFailure,
   pendingAccountOnboardingValidation,
   safeAccountOnboardingError,
-  successfulAccountOnboardingValidation,
+  accountOnboardingVisibilityState,
+  validateAccountOnboardingRoute,
   type AccountOnboardingValidationState,
 } from "../features/accounts/accountOnboarding";
 import { PortfolioSnapshotsScreen as PortfolioSnapshotsFeature } from "../features/portfolio/PortfolioSnapshotsScreen";
@@ -3923,6 +3923,15 @@ export default function Home() {
     return activeAccountState.id === activeAccountId ? activeAccountState : null;
   }
 
+  function getActiveAccountForBrokerMutation(
+    credential: BrokerCredential,
+  ): PlatformAccountView | null {
+    if (!activeAccountId || credential.platformAccountId !== activeAccountId) {
+      return null;
+    }
+    return activeAccountState?.id === activeAccountId ? activeAccountState : null;
+  }
+
   const contextKillSwitch = activeAccount?.killSwitch ?? "unknown";
   const contextKillSwitchTone =
     activeAccount?.killSwitch === "inactive" ? "good" : "warn";
@@ -4670,13 +4679,11 @@ export default function Home() {
           (currentCredential) => currentCredential.id !== credential.id,
         ),
       ]);
-      void loadAccountResources(mutationAccount.id, sessionToken);
+      await loadAccountResources(mutationAccount.id, sessionToken);
       return credential;
     } catch (error) {
       setDataError(
-        error instanceof Error
-          ? error.message
-          : "Unable to connect Alpaca credentials.",
+        safeAccountOnboardingError(error),
       );
       throw error;
     }
@@ -4879,7 +4886,7 @@ export default function Home() {
   }
 
   async function validateStoredBrokerCredential(credential: BrokerCredential) {
-    const mutationAccount = getActiveAccountForMutation();
+    const mutationAccount = getActiveAccountForBrokerMutation(credential);
     if (!mutationAccount) {
       throw new Error("No active account selected.");
     }
@@ -4915,10 +4922,7 @@ export default function Home() {
       }));
       return validation;
     } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "Unable to validate broker credentials.";
+      const message = accountOnboardingValidationFailure(error).message ?? "";
       if (brokerCredentialLatestValidationRequestRef.current[credential.id] !== requestId) {
         return null;
       }
@@ -4936,7 +4940,7 @@ export default function Home() {
   }
 
   async function syncStoredBrokerCredential(credential: BrokerCredential) {
-    const mutationAccount = getActiveAccountForMutation();
+    const mutationAccount = getActiveAccountForBrokerMutation(credential);
     if (!mutationAccount) {
       throw new Error("No active account selected.");
     }
@@ -4979,10 +4983,7 @@ export default function Home() {
       }));
       return snapshot;
     } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "Unable to sync broker credentials.";
+      const message = safeAccountOnboardingError(error);
       if (brokerCredentialLatestSyncRequestRef.current[credential.id] !== requestId) {
         return null;
       }
@@ -7686,10 +7687,7 @@ function BrokerConnectionPanel({
     } catch (error) {
       setActionFeedback({
         tone: "danger",
-        message:
-          error instanceof Error
-            ? error.message
-            : "Unable to validate route. Check your connection and retry.",
+        message: accountOnboardingValidationFailure(error).message ?? "",
       });
     }
   }
@@ -7708,10 +7706,7 @@ function BrokerConnectionPanel({
     } catch (error) {
       setActionFeedback({
         tone: "danger",
-        message:
-          error instanceof Error
-            ? error.message
-            : "Unable to sync route. Validate the route first, then retry.",
+        message: safeAccountOnboardingError(error),
       });
     }
   }
@@ -8009,7 +8004,9 @@ function BrokerAccountOverlay({
 
   useEffect(() => {
     const handleVisibilityChange = () => {
-      setIsTabHidden(document.visibilityState === "hidden");
+      setIsTabHidden(
+        accountOnboardingVisibilityState(document.visibilityState) === "hidden",
+      );
     };
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () =>
@@ -8053,36 +8050,12 @@ function BrokerAccountOverlay({
     }
 
     setValidationState(pendingAccountOnboardingValidation());
-    try {
-      const validation = await onValidateBrokerCredential(savedCredential);
-      if (!validation) {
-        setValidationState(
-          failedAccountOnboardingValidation(
-            "The active account changed before validation finished. Reopen the saved route and retry.",
-          ),
-        );
-        return;
-      }
-      if (validation.outcome !== "validated") {
-        setValidationState(
-          failedAccountOnboardingValidation(
-            `Validation failed. ${describeValidationFailure(validation)}`,
-          ),
-        );
-        return;
-      }
-      setValidationState(
-        successfulAccountOnboardingValidation(
-          getBrokerCredentialAccountLabel(savedCredential),
-        ),
-      );
-    } catch (error) {
-      setValidationState(
-        error instanceof Error
-          ? failedAccountOnboardingValidation(safeAccountOnboardingError(error))
-          : networkAccountOnboardingValidationFailure(),
-      );
-    }
+    const result = await validateAccountOnboardingRoute(
+      getBrokerCredentialAccountLabel(savedCredential),
+      () => onValidateBrokerCredential(savedCredential),
+      describeValidationFailure,
+    );
+    setValidationState(result);
   }
 
   return (
@@ -8105,7 +8078,14 @@ function BrokerAccountOverlay({
           <button
             aria-label="Close add account"
             className="icon-button"
-            onClick={onClose}
+            disabled={Boolean(
+              savedCredential && !canCloseAccountOnboarding(validationState),
+            )}
+            onClick={() => {
+              if (!savedCredential || canCloseAccountOnboarding(validationState)) {
+                onClose();
+              }
+            }}
             type="button"
           >
             X
