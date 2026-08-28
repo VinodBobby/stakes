@@ -492,7 +492,7 @@ def _build_update_material(
         )
 
     if provider == "schwab":
-        if request.api_key or request.base64_private_key:
+        if request.api_key or request.api_secret or request.base64_private_key:
             raise HTTPException(
                 status_code=422,
                 detail="BROKER_CREDENTIAL_FIELDS_DO_NOT_MATCH_PROVIDER",
@@ -538,7 +538,12 @@ def _build_update_material(
         )
 
     if provider == "robinhood":
-        if request.app_key or request.app_secret or request.refresh_token:
+        if (
+            request.api_secret
+            or request.app_key
+            or request.app_secret
+            or request.refresh_token
+        ):
             raise HTTPException(
                 status_code=422,
                 detail="BROKER_CREDENTIAL_FIELDS_DO_NOT_MATCH_PROVIDER",
@@ -574,11 +579,31 @@ def _get_mutation_secret_material(
     platform_account_id: str,
     broker_credential_id: str,
 ) -> BrokerCredentialSecretMaterial:
-    return get_broker_credential_secret_material(
-        profile,
-        platform_account_id,
-        broker_credential_id=broker_credential_id,
-    )
+    if _local_store_enabled():
+        return get_broker_credential_secret_material(
+            profile,
+            platform_account_id,
+            broker_credential_id=broker_credential_id,
+        )
+
+    _require_profile_store()
+    with _client() as client:
+        response = client.post(
+            "/rest/v1/rpc/get_broker_credential_mutation_secret_material",
+            json={
+                "p_supabase_user_id": profile.user_id,
+                "p_platform_account_id": platform_account_id,
+                "p_broker_credential_id": broker_credential_id,
+            },
+        )
+    _raise_credential_store_error(response)
+    row = _optional_single_row(response.json())
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail="BROKER_CREDENTIAL_SECRET_MATERIAL_NOT_FOUND",
+        )
+    return _secret_material_from_row(row)
 
 
 def _update_local_broker_credential(

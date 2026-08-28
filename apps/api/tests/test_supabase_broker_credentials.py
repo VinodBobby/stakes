@@ -21,6 +21,7 @@ from app.schemas import (
 )
 from app.supabase_broker_credentials import (
     BrokerCredentialSecretMaterial,
+    _build_update_material,
     _local_broker_credential_audit_events,
     _local_broker_credential_store,
     _record_lifecycle_event,
@@ -509,6 +510,112 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
             "credential_revoke_failed",
         )
         self.assertNotIn("raw-secret-value", str(remove_audit))
+
+    def test_invalid_supabase_credential_can_replace_secret_material(self) -> None:
+        class CredentialClientStub:
+            posts: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                path: str,
+                params: dict[str, str],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json=[_credential_row(status="invalid")],
+                    request=httpx.Request(
+                        "GET",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+            ) -> httpx.Response:
+                self.__class__.posts.append({"path": path, "json": json})
+                if path.endswith("get_broker_credential_mutation_secret_material"):
+                    return httpx.Response(
+                        200,
+                        json=[
+                            {
+                                "broker_credential_id": _credential_row()["id"],
+                                "connected_broker_account_id": _credential_row()[
+                                    "connected_broker_account_id"
+                                ],
+                                "provider": "alpaca",
+                                "environment": "paper",
+                                "provider_account_id": None,
+                                "status": "invalid",
+                                "is_default": True,
+                                "primary_key": "old-api-key",
+                                "secondary_secret": "old-api-secret",
+                                "display_metadata": {},
+                            }
+                        ],
+                        request=httpx.Request(
+                            "POST",
+                            f"https://project-ref.supabase.co{path}",
+                        ),
+                    )
+                return httpx.Response(
+                    200,
+                    json=_credential_row(status="pending_validation"),
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
+        ):
+            response = update_broker_credential(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                _credential_row(status="invalid")["id"],
+                UpdateBrokerCredentialRequest(api_key="new-api-key"),
+            )
+
+        self.assertEqual(response.status, "pending_validation")
+        self.assertEqual(
+            [post["path"] for post in CredentialClientStub.posts],
+            [
+                "/rest/v1/rpc/get_broker_credential_mutation_secret_material",
+                "/rest/v1/rpc/update_broker_credential",
+            ],
+        )
+        self.assertEqual(
+            CredentialClientStub.posts[1]["json"]["p_secondary_secret"],
+            "old-api-secret",
+        )
+
+    def test_update_rejects_incompatible_api_secret_for_non_alpaca_providers(
+        self,
+    ) -> None:
+        for provider in ("schwab", "robinhood"):
+            with self.subTest(provider=provider):
+                with self.assertRaisesRegex(
+                    HTTPException,
+                    "BROKER_CREDENTIAL_FIELDS_DO_NOT_MATCH_PROVIDER",
+                ):
+                    _build_update_material(
+                        PROFILE,
+                        "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                        _credential_row(provider=provider),
+                        UpdateBrokerCredentialRequest(api_secret="unsupported"),
+                    )
 
     def test_missing_supabase_credential_is_audited_without_secret_material(
         self,

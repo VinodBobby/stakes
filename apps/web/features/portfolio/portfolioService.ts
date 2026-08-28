@@ -2,6 +2,7 @@ import type {
   BrokerCredential,
   BrokerCredentialValidation,
   PortfolioSnapshot,
+  ProfileType,
   UpdateBrokerCredentialRequest,
 } from "@stakes/contracts";
 import {
@@ -20,6 +21,16 @@ export type PortfolioApiClient = Pick<
   | "updateBrokerCredential"
   | "removeBrokerCredential"
 >;
+
+export function canManageBrokerCredentialLifecycle(
+  profileType: ProfileType,
+): boolean {
+  return profileType === "admin";
+}
+
+export function getBrokerCredentialEditorKey(credentialId: string): string {
+  return `broker-credential-editor-${credentialId}`;
+}
 
 function isEligibleDefault(credential: BrokerCredential): boolean {
   return (

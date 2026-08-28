@@ -3,12 +3,26 @@ import test from "node:test";
 import type { BrokerCredential } from "@stakes/contracts";
 
 import {
+  canManageBrokerCredentialLifecycle,
   clearRemovedBrokerCredentialEditor,
   createPortfolioService,
+  getBrokerCredentialEditorKey,
   reconcileBrokerCredentialRemoval,
   reconcileBrokerCredentialUpdate,
   type PortfolioApiClient,
 } from "./portfolioService.ts";
+
+test("broker credential lifecycle controls follow the profile role", () => {
+  assert.equal(canManageBrokerCredentialLifecycle("admin"), true);
+  assert.equal(canManageBrokerCredentialLifecycle("regular_user"), false);
+});
+
+test("broker credential editors reset when the saved route changes", () => {
+  assert.notEqual(
+    getBrokerCredentialEditorKey("credential-1"),
+    getBrokerCredentialEditorKey("credential-2"),
+  );
+});
 
 const snapshot = {
   id: "snapshot-1",

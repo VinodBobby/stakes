@@ -67,6 +67,76 @@ class RbacTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()["detail"], "RBAC_ROLE_REQUIRED")
 
+    def test_regular_user_cannot_patch_broker_credential(self) -> None:
+        self.use_regular_user()
+        client = self.client()
+
+        with patch("app.routes.brokers.update_broker_credential") as update:
+            response = client.patch(
+                f"/accounts/{self.lab_account_id}/broker-credentials/credential-1",
+                json={"is_default": True},
+            )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["detail"], "RBAC_ROLE_REQUIRED")
+        update.assert_not_called()
+
+    def test_regular_user_cannot_delete_broker_credential(self) -> None:
+        self.use_regular_user()
+        client = self.client()
+
+        with patch("app.routes.brokers.remove_broker_credential") as remove:
+            response = client.delete(
+                f"/accounts/{self.lab_account_id}/broker-credentials/credential-1",
+            )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["detail"], "RBAC_ROLE_REQUIRED")
+        remove.assert_not_called()
+
+    def test_admin_broker_credential_mutations_reach_lifecycle_service(self) -> None:
+        self.use_admin_user()
+        client = self.client()
+        response_body = {
+            "id": "credential-1",
+            "connected_broker_account_id": "connected-1",
+            "platform_account_id": self.lab_account_id,
+            "provider": "alpaca",
+            "environment": "paper",
+            "credential_source": "user_supplied",
+            "secret_last4": "7890",
+            "provider_account_id": None,
+            "status": "active",
+            "readiness_status": "validated",
+            "validation_status": "validated",
+            "sync_status": "ready",
+            "execution_status": "ready",
+            "is_default": True,
+            "last_validated_at": None,
+            "last_used_at": None,
+            "created_at": "2026-05-27T04:00:00Z",
+        }
+        with patch(
+            "app.routes.brokers.update_broker_credential",
+            return_value=response_body,
+        ) as update:
+            response = client.patch(
+                f"/accounts/{self.lab_account_id}/broker-credentials/credential-1",
+                json={"is_default": True},
+            )
+        self.assertEqual(response.status_code, 200)
+        update.assert_called_once()
+
+        with patch(
+            "app.routes.brokers.remove_broker_credential",
+            return_value=response_body,
+        ) as remove:
+            response = client.delete(
+                f"/accounts/{self.lab_account_id}/broker-credentials/credential-1",
+            )
+        self.assertEqual(response.status_code, 200)
+        remove.assert_called_once()
+
     def test_regular_user_can_create_strategy_order_preview(self) -> None:
         self.use_regular_user()
         client = self.client()

@@ -102,6 +102,8 @@ import { PortfolioSnapshotsScreen as PortfolioSnapshotsFeature } from "../featur
 import {
   portfolioService,
   clearRemovedBrokerCredentialEditor,
+  canManageBrokerCredentialLifecycle,
+  getBrokerCredentialEditorKey,
   reconcileBrokerCredentialRemoval,
   reconcileBrokerCredentialUpdate,
 } from "../features/portfolio/portfolioService";
@@ -5313,6 +5315,9 @@ export default function Home() {
               {activeScreenId === "account-dashboard" && (
                 <PortfolioManagementScreen
                   account={activeAccount}
+                  canManageBrokerCredentials={canManageBrokerCredentialLifecycle(
+                    profile.profileType,
+                  )}
                   backtest={latestBacktest}
                   brokerCredentials={accountBrokerCredentials}
                   brokerIntegrationSetups={brokerIntegrationSetups}
@@ -5347,6 +5352,9 @@ export default function Home() {
                   accounts={accountConnectedAccounts}
                   brokerCredentials={accountBrokerCredentials}
                   brokerIntegrationSetups={brokerIntegrationSetups}
+                  canManageBrokerCredentials={canManageBrokerCredentialLifecycle(
+                    profile.profileType,
+                  )}
                   onConnectAlpaca={connectAlpacaBrokerCredential}
                   onConnectDiscoveredSchwab={connectDiscoveredSchwabAccounts}
                   onConnectDiscoveredRobinhood={connectDiscoveredRobinhoodAccounts}
@@ -6765,6 +6773,7 @@ function UnifiedStockTradeDesk({
 
 function PortfolioManagementScreen({
   account,
+  canManageBrokerCredentials,
   alerts,
   backtest,
   brokerCredentials,
@@ -6794,6 +6803,7 @@ function PortfolioManagementScreen({
   brokerCredentialSyncStates,
 }: {
   account?: PlatformAccountView;
+  canManageBrokerCredentials: boolean;
   alerts: AlertSummary[];
   backtest?: Backtest;
   brokerCredentials: BrokerCredential[];
@@ -7178,6 +7188,7 @@ function PortfolioManagementScreen({
       {activePortfolioView === "accounts" && (
         <>
           <BrokerConnectionPanel
+            canManageBrokerCredentials={canManageBrokerCredentials}
             brokerCredentials={brokerCredentials}
             brokerIntegrationSetups={brokerIntegrationSetups}
             connectedAccounts={connectedAccounts}
@@ -7423,6 +7434,7 @@ function ConnectedAccountsScreen({
   accounts,
   brokerCredentials,
   brokerIntegrationSetups,
+  canManageBrokerCredentials,
   onConnectAlpaca,
   onConnectDiscoveredSchwab,
   onConnectDiscoveredRobinhood,
@@ -7440,6 +7452,7 @@ function ConnectedAccountsScreen({
   accounts: ConnectedAccount[];
   brokerCredentials: BrokerCredential[];
   brokerIntegrationSetups: BrokerIntegrationSetup[];
+  canManageBrokerCredentials: boolean;
   onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<BrokerCredential>;
   onConnectDiscoveredSchwab: (
     input: SchwabOAuthConnectDiscoveredInput,
@@ -7540,6 +7553,7 @@ function ConnectedAccountsScreen({
       />
       {activeAccountsView === "routing" && (
         <BrokerConnectionPanel
+          canManageBrokerCredentials={canManageBrokerCredentials}
           brokerCredentials={brokerCredentials}
           brokerIntegrationSetups={brokerIntegrationSetups}
           connectedAccounts={accounts}
@@ -7740,6 +7754,7 @@ function ConnectedAccountsScreen({
 }
 
 function BrokerConnectionPanel({
+  canManageBrokerCredentials,
   brokerCredentials,
   brokerIntegrationSetups,
   connectedAccounts,
@@ -7751,6 +7766,7 @@ function BrokerConnectionPanel({
   brokerCredentialValidationStates,
   brokerCredentialSyncStates,
 }: {
+  canManageBrokerCredentials: boolean;
   brokerCredentials: BrokerCredential[];
   brokerIntegrationSetups: BrokerIntegrationSetup[];
   connectedAccounts: ConnectedAccount[];
@@ -8090,32 +8106,36 @@ function BrokerConnectionPanel({
                             </span>
                           )}
                         </span>
-                        <button
-                          aria-label={`Edit ${getBrokerCredentialAccountLabel(
-                            credential,
-                          )}`}
-                          className="secondary-action broker-route-action-button"
-                          disabled={isMutatingCredential}
-                          onClick={() => {
-                            setPendingRemovalId(null);
-                            setActionFeedback(null);
-                            setEditingCredential(credential);
-                          }}
-                          type="button"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          aria-label={`${pendingRemovalId === credential.id ? "Confirm remove" : "Remove"} ${getBrokerCredentialAccountLabel(credential)}`}
-                          className="secondary-action broker-route-action-button"
-                          disabled={isMutatingCredential}
-                          onClick={() => void removeCredential(credential)}
-                          type="button"
-                        >
-                          {pendingRemovalId === credential.id
-                            ? "Confirm remove"
-                            : "Remove"}
-                        </button>
+                        {canManageBrokerCredentials && (
+                          <>
+                            <button
+                              aria-label={`Edit ${getBrokerCredentialAccountLabel(
+                                credential,
+                              )}`}
+                              className="secondary-action broker-route-action-button"
+                              disabled={isMutatingCredential}
+                              onClick={() => {
+                                setPendingRemovalId(null);
+                                setActionFeedback(null);
+                                setEditingCredential(credential);
+                              }}
+                              type="button"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              aria-label={`${pendingRemovalId === credential.id ? "Confirm remove" : "Remove"} ${getBrokerCredentialAccountLabel(credential)}`}
+                              className="secondary-action broker-route-action-button"
+                              disabled={isMutatingCredential}
+                              onClick={() => void removeCredential(credential)}
+                              type="button"
+                            >
+                              {pendingRemovalId === credential.id
+                                ? "Confirm remove"
+                                : "Remove"}
+                            </button>
+                          </>
+                        )}
                       </span>
                     </div>
                   );
@@ -8125,6 +8145,7 @@ function BrokerConnectionPanel({
           )}
           {editingCredential && (
             <form
+              key={getBrokerCredentialEditorKey(editingCredential.id)}
               className="broker-credential-editor"
               onSubmit={(event) =>
                 void submitCredentialUpdate(event, editingCredential)

@@ -22,6 +22,13 @@ BROKER_CREDENTIAL_LIFECYCLE_MIGRATION = (
     REPO_ROOT
     / "supabase/migrations/20260828050000_add_broker_credential_lifecycle.sql"
 )
+BROKER_CREDENTIAL_MUTATION_SECRET_MIGRATION = (
+    REPO_ROOT
+    / (
+        "supabase/migrations/"
+        "20260828110000_allow_broker_credential_lifecycle_secret_material.sql"
+    )
+)
 WORKER_JOB_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202605270700_add_worker_job_request_keys.py"
@@ -215,6 +222,32 @@ class PersistenceSchemaTests(unittest.TestCase):
                     f"{signature} to service_role",
                     normalized_migration,
                 )
+
+    def test_broker_mutation_secret_material_is_scoped_and_service_role_only(
+        self,
+    ) -> None:
+        migration = BROKER_CREDENTIAL_MUTATION_SECRET_MIGRATION.read_text().lower()
+        normalized_migration = " ".join(migration.split())
+
+        self.assertIn(
+            "broker_credentials.status in ('pending_validation', 'active', 'invalid')",
+            normalized_migration,
+        )
+        self.assertNotIn(
+            "status in ('pending_validation', 'active', 'invalid', 'revoked')",
+            normalized_migration,
+        )
+        function_name = "get_broker_credential_mutation_secret_material"
+        signature = "( uuid, uuid, uuid )"
+        self.assertIn(
+            f"revoke all on function public.{function_name}{signature} from public,",
+            normalized_migration,
+        )
+        self.assertIn(
+            f"grant execute on function public.{function_name}{signature}"
+            " to service_role",
+            normalized_migration,
+        )
 
     def test_worker_jobs_migration_adds_request_key_idempotency(self) -> None:
         migration = WORKER_JOB_MIGRATION.read_text()
