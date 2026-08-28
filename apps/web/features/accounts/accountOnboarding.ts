@@ -53,6 +53,13 @@ export function canCloseAccountOnboarding(
   return state.status === "success";
 }
 
+export function canRestartAccountOnboarding(
+  hasSavedCredential: boolean,
+  state: AccountOnboardingValidationState,
+): boolean {
+  return !hasSavedCredential || canCloseAccountOnboarding(state);
+}
+
 export function accountOnboardingVisibilityMessage(): string {
   return "This setup stays open while you switch tabs. Return to continue when you are ready.";
 }

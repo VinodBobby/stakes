@@ -6,6 +6,7 @@ import {
   accountOnboardingVisibilityState,
   accountOnboardingValidationFailure,
   canCloseAccountOnboarding,
+  canRestartAccountOnboarding,
   failedAccountOnboardingValidation,
   idleAccountOnboardingValidation,
   networkAccountOnboardingValidationFailure,
@@ -73,6 +74,20 @@ test("provider and network failures remain retryable", () => {
   );
   assert.equal(
     canCloseAccountOnboarding(
+      successfulAccountOnboardingValidation("Alpaca Paper"),
+    ),
+    true,
+  );
+  assert.equal(
+    canRestartAccountOnboarding(
+      true,
+      failedAccountOnboardingValidation("Provider rejected"),
+    ),
+    false,
+  );
+  assert.equal(
+    canRestartAccountOnboarding(
+      true,
       successfulAccountOnboardingValidation("Alpaca Paper"),
     ),
     true,

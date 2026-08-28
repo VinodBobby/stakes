@@ -42,6 +42,7 @@ VALIDATION_COLUMNS = (
     "provider,environment,outcome,provider_account_id,provider_status,"
     "provider_status_code,error_category,request_metadata,created_at"
 )
+VALIDATION_STATUS_COLUMNS = "broker_credential_id,outcome,created_at"
 
 
 @dataclass(frozen=True)
@@ -132,7 +133,7 @@ def list_broker_credentials(
         ]
     _require_profile_store()
     with _client() as client:
-        response = client.get(
+        credentials_response = client.get(
             "/rest/v1/broker_credentials",
             params={
                 "supabase_user_id": f"eq.{profile.user_id}",
@@ -141,8 +142,33 @@ def list_broker_credentials(
                 "order": "created_at.desc",
             },
         )
-    _raise_credential_store_error(response)
-    return [_credential_from_row(row) for row in response.json()]
+        validations_response = client.get(
+            "/rest/v1/broker_credential_validations",
+            params={
+                "supabase_user_id": f"eq.{profile.user_id}",
+                "platform_account_id": f"eq.{platform_account_id}",
+                "broker_credential_id": "not.is.null",
+                "select": VALIDATION_STATUS_COLUMNS,
+                "order": "created_at.desc",
+            },
+        )
+    _raise_credential_store_error(credentials_response)
+    _raise_credential_store_error(validations_response)
+    latest_validation_outcomes: dict[str, str] = {}
+    for row in validations_response.json():
+        broker_credential_id = row.get("broker_credential_id")
+        if (
+            broker_credential_id
+            and broker_credential_id not in latest_validation_outcomes
+        ):
+            latest_validation_outcomes[broker_credential_id] = row["outcome"]
+    return [
+        _credential_from_row(
+            row,
+            latest_validation_outcome=latest_validation_outcomes.get(row["id"]),
+        )
+        for row in credentials_response.json()
+    ]
 
 
 def get_broker_credential_secret_material(
@@ -259,7 +285,7 @@ def validate_broker_credential(
             status_code=422,
             detail="BROKER_CREDENTIAL_VALIDATION_UNSUPPORTED",
         )
-    attempt = _record_validation(
+    return _record_stored_validation(
         profile=profile,
         platform_account_id=platform_account_id,
         connected_broker_account_id=material.connected_broker_account_id,
@@ -268,14 +294,6 @@ def validate_broker_credential(
         environment=material.environment,
         validation=validation,
     )
-    if validation["outcome"] == "validated":
-        _mark_broker_credential_validated(
-            profile=profile,
-            platform_account_id=platform_account_id,
-            material=material,
-            validated_at=validation["requested_at"],
-        )
-    return attempt
 
 
 def create_alpaca_broker_credential(
@@ -301,61 +319,7 @@ def create_alpaca_broker_credential(
         display_metadata={"credential_kind": "alpaca_api_key"},
         is_default=request.is_default,
     )
-    validation = _validate_alpaca_values(
-        ValidateAlpacaBrokerCredentialRequest(
-            environment=request.environment,
-            api_key=request.api_key.get_secret_value(),
-            api_secret=request.api_secret.get_secret_value(),
-        )
-    )
-    if validation["outcome"] != "validated":
-        _record_validation(
-            profile=profile,
-            platform_account_id=platform_account_id,
-            connected_broker_account_id=credential.connected_broker_account_id,
-            broker_credential_id=credential.id,
-            provider="alpaca",
-            environment=request.environment,
-            validation=validation,
-        )
-        return credential
-
-    _mark_broker_credential_validated(
-        profile=profile,
-        platform_account_id=platform_account_id,
-        material=BrokerCredentialSecretMaterial(
-            broker_credential_id=credential.id,
-            connected_broker_account_id=credential.connected_broker_account_id,
-            provider="alpaca",
-            environment=request.environment,
-            provider_account_id=validation["provider_account_id"],
-            status="pending_validation",
-            is_default=credential.is_default,
-            primary_key=request.api_key.get_secret_value(),
-            secondary_secret=request.api_secret.get_secret_value(),
-        ),
-        validated_at=validation["requested_at"],
-    )
-    _record_validation(
-        profile=profile,
-        platform_account_id=platform_account_id,
-        connected_broker_account_id=credential.connected_broker_account_id,
-        broker_credential_id=credential.id,
-        provider="alpaca",
-        environment=request.environment,
-        validation=validation,
-    )
-    return credential.model_copy(
-        update={
-            "provider_account_id": validation["provider_account_id"],
-            "status": "active",
-            "readiness_status": "validated",
-            "validation_status": "validated",
-            "sync_status": "ready",
-            "execution_status": "ready",
-            "last_validated_at": validation["requested_at"],
-        }
-    )
+    return credential
 
 
 def create_schwab_broker_credential(
@@ -780,41 +744,41 @@ def _record_validation(
     return _validation_from_row(_single_row(response.json()))
 
 
-def _mark_broker_credential_validated(
+def _record_stored_validation(
     *,
     profile: UserProfileResponse,
     platform_account_id: str,
-    material: BrokerCredentialSecretMaterial,
-    validated_at: str,
-) -> None:
-    update_body = {
-        "status": "active",
-        "last_validated_at": validated_at,
-        "updated_by": profile.user_id,
-    }
-    if material.provider_account_id is not None:
-        update_body["provider_account_id"] = material.provider_account_id
+    connected_broker_account_id: str,
+    broker_credential_id: str,
+    provider: str,
+    environment: str,
+    validation: dict[str, Any],
+) -> BrokerCredentialValidationResponse:
+    _require_profile_store()
+    metadata = validation["request_metadata"]
     with _client() as client:
-        credential_response = client.patch(
-            "/rest/v1/broker_credentials",
-            params={
-                "id": f"eq.{material.broker_credential_id}",
-                "supabase_user_id": f"eq.{profile.user_id}",
-                "platform_account_id": f"eq.{platform_account_id}",
+        response = client.post(
+            "/rest/v1/rpc/record_broker_credential_validation",
+            json={
+                "p_supabase_user_id": profile.user_id,
+                "p_platform_account_id": platform_account_id,
+                "p_connected_broker_account_id": connected_broker_account_id,
+                "p_broker_credential_id": broker_credential_id,
+                "p_provider": provider,
+                "p_environment": environment,
+                "p_outcome": validation["outcome"],
+                "p_provider_account_id": validation["provider_account_id"],
+                "p_provider_status": validation["provider_status"],
+                "p_provider_status_code": validation["provider_status_code"],
+                "p_error_category": validation["error_category"],
+                "p_request_metadata": metadata.model_dump(mode="json"),
+                "p_validated_at": validation["requested_at"]
+                if validation["outcome"] == "validated"
+                else None,
             },
-            json=update_body,
         )
-        account_response = client.patch(
-            "/rest/v1/connected_broker_accounts",
-            params={
-                "id": f"eq.{material.connected_broker_account_id}",
-                "supabase_user_id": f"eq.{profile.user_id}",
-                "platform_account_id": f"eq.{platform_account_id}",
-            },
-            json=update_body,
-        )
-    _raise_credential_store_error(credential_response)
-    _raise_credential_store_error(account_response)
+    _raise_credential_store_error(response)
+    return _validation_from_row(_single_row(response.json()))
 
 
 def _client() -> httpx.Client:
@@ -829,7 +793,11 @@ def _client() -> httpx.Client:
     )
 
 
-def _credential_from_row(row: dict[str, Any]) -> BrokerCredentialResponse:
+def _credential_from_row(
+    row: dict[str, Any],
+    *,
+    latest_validation_outcome: str | None = None,
+) -> BrokerCredentialResponse:
     provider = row["provider"]
     environment = row["environment"]
     status = row["status"]
@@ -845,7 +813,11 @@ def _credential_from_row(row: dict[str, Any]) -> BrokerCredentialResponse:
         provider_account_id=provider_account_id,
         status=status,
         readiness_status=_credential_readiness_status(provider, status),
-        validation_status=_credential_validation_status(provider, status),
+        validation_status=_credential_validation_status(
+            provider,
+            status,
+            latest_validation_outcome,
+        ),
         sync_status=_credential_sync_status(
             provider,
             environment,
@@ -872,7 +844,13 @@ def _credential_readiness_status(provider: str, status: str) -> str:
     return "stored"
 
 
-def _credential_validation_status(provider: str, status: str) -> str:
+def _credential_validation_status(
+    provider: str,
+    status: str,
+    latest_validation_outcome: str | None = None,
+) -> str:
+    if latest_validation_outcome == "failed":
+        return "failed"
     if status == "invalid":
         return "failed"
     if status in {"revoked", "rotated"}:

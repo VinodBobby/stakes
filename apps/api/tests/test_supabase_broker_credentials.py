@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import httpx
-from app.alpaca import AlpacaAccountRecord, AlpacaRequestError
+from app.alpaca import AlpacaAccountRecord
 from app.config import settings
 from app.robinhood_crypto import RobinhoodCryptoAccountDiscovery
 from app.schemas import (
@@ -86,19 +86,22 @@ def _validation_row(
     *,
     validation_id: str = "33333333-3333-3333-3333-333333333333",
 ) -> dict[str, object]:
+    def value(name: str) -> object:
+        return payload.get(name, payload.get(f"p_{name}"))
+
     return {
         "id": validation_id,
-        "platform_account_id": payload["platform_account_id"],
-        "connected_broker_account_id": payload.get("connected_broker_account_id"),
-        "broker_credential_id": payload.get("broker_credential_id"),
-        "provider": payload["provider"],
-        "environment": payload["environment"],
-        "outcome": payload["outcome"],
-        "provider_account_id": payload.get("provider_account_id"),
-        "provider_status": payload.get("provider_status"),
-        "provider_status_code": payload.get("provider_status_code"),
-        "error_category": payload.get("error_category"),
-        "request_metadata": payload["request_metadata"],
+        "platform_account_id": value("platform_account_id"),
+        "connected_broker_account_id": value("connected_broker_account_id"),
+        "broker_credential_id": value("broker_credential_id"),
+        "provider": value("provider"),
+        "environment": value("environment"),
+        "outcome": value("outcome"),
+        "provider_account_id": value("provider_account_id"),
+        "provider_status": value("provider_status"),
+        "provider_status_code": value("provider_status_code"),
+        "error_category": value("error_category"),
+        "request_metadata": value("request_metadata"),
         "created_at": "2026-05-27T04:00:01Z",
     }
 
@@ -145,7 +148,6 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
     def test_create_stores_raw_values_through_rpc_and_returns_metadata(self) -> None:
         class CredentialClientStub:
             posts: list[dict[str, object]] = []
-            patches: list[dict[str, object]] = []
 
             def __init__(self, **kwargs: object) -> None:
                 self.kwargs = kwargs
@@ -164,15 +166,6 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
                 headers: dict[str, str] | None = None,
             ) -> httpx.Response:
                 self.__class__.posts.append({"path": path, "json": json})
-                if path == "/rest/v1/broker_credential_validations":
-                    return httpx.Response(
-                        201,
-                        json=[_validation_row(json)],
-                        request=httpx.Request(
-                            "POST",
-                            f"https://project-ref.supabase.co{path}",
-                        ),
-                    )
                 return httpx.Response(
                     200,
                     json=_credential_row(
@@ -185,50 +178,9 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
                     ),
                 )
 
-            def patch(
-                self,
-                path: str,
-                params: dict[str, str],
-                json: dict[str, object],
-            ) -> httpx.Response:
-                self.__class__.patches.append(
-                    {"path": path, "params": params, "json": json}
-                )
-                return httpx.Response(
-                    204,
-                    request=httpx.Request(
-                        "PATCH",
-                        f"https://project-ref.supabase.co{path}",
-                    ),
-                )
-
-        def fake_validate(
-            *,
-            api_key: str,
-            api_secret: str,
-            environment: str,
-        ) -> tuple[AlpacaAccountRecord, AlpacaRequestMetadataResponse]:
-            return (
-                AlpacaAccountRecord(
-                    account_id="alpaca-account-id",
-                    currency="USD",
-                    equity=100,
-                    cash=100,
-                    buying_power=100,
-                    status="ACTIVE",
-                ),
-                _metadata(),
-            )
-
-        with (
-            patch(
-                "app.supabase_broker_credentials.httpx.Client",
-                CredentialClientStub,
-            ),
-            patch(
-                "app.supabase_broker_credentials.validate_alpaca_account_credentials",
-                fake_validate,
-            ),
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
         ):
             response = create_alpaca_broker_credential(
                 PROFILE,
@@ -242,12 +194,12 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
             )
 
         self.assertEqual(response.secret_last4, "7890")
-        self.assertEqual(response.status, "active")
-        self.assertEqual(response.readiness_status, "validated")
-        self.assertEqual(response.validation_status, "validated")
-        self.assertEqual(response.sync_status, "ready")
-        self.assertEqual(response.execution_status, "ready")
-        self.assertEqual(response.provider_account_id, "alpaca-account-id")
+        self.assertEqual(response.status, "pending_validation")
+        self.assertEqual(response.readiness_status, "stored")
+        self.assertEqual(response.validation_status, "pending")
+        self.assertEqual(response.sync_status, "pending_validation")
+        self.assertEqual(response.execution_status, "pending_validation")
+        self.assertIsNone(response.provider_account_id)
         self.assertNotIn("raw-secret-value", response.model_dump_json())
         self.assertEqual(
             CredentialClientStub.posts[0],
@@ -268,20 +220,7 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
                 },
             },
         )
-        validation_payload = CredentialClientStub.posts[1]["json"]
-        self.assertNotIn("raw-secret-value", str(validation_payload))
-        self.assertEqual(validation_payload["outcome"], "validated")
-        self.assertEqual(
-            [patch["path"] for patch in CredentialClientStub.patches],
-            ["/rest/v1/broker_credentials", "/rest/v1/connected_broker_accounts"],
-        )
-        self.assertEqual(
-            [
-                patch["json"]["provider_account_id"]
-                for patch in CredentialClientStub.patches
-            ],
-            ["alpaca-account-id", "alpaca-account-id"],
-        )
+        self.assertEqual(len(CredentialClientStub.posts), 1)
 
     def test_validate_records_attempt_without_saving_credentials(self) -> None:
         class CredentialClientStub:
@@ -471,15 +410,11 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         self.assertEqual(response.provider, "alpaca")
         self.assertEqual(response.outcome, "validated")
         self.assertEqual(response.provider_account_id, "alpaca-account-id")
-        self.assertEqual(CredentialClientStub.posts[0]["json"]["provider"], "alpaca")
+        self.assertEqual(CredentialClientStub.posts[0]["json"]["p_provider"], "alpaca")
         self.assertNotIn("raw-secret-value", str(CredentialClientStub.posts[0]))
         self.assertEqual(
-            [patch["path"] for patch in CredentialClientStub.patches],
-            ["/rest/v1/broker_credentials", "/rest/v1/connected_broker_accounts"],
-        )
-        self.assertEqual(
-            [patch["json"]["status"] for patch in CredentialClientStub.patches],
-            ["active", "active"],
+            CredentialClientStub.posts[0]["path"],
+            "/rest/v1/rpc/record_broker_credential_validation",
         )
 
     def test_validate_robinhood_stored_credential_records_and_marks_active(
@@ -602,15 +537,14 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         self.assertEqual(response.outcome, "validated")
         self.assertEqual(response.provider_account_id, "rh-crypto-account")
         self.assertEqual(response.provider_status, "active")
-        self.assertEqual(CredentialClientStub.posts[0]["json"]["provider"], "robinhood")
+        self.assertEqual(
+            CredentialClientStub.posts[0]["json"]["p_provider"],
+            "robinhood",
+        )
         self.assertNotIn("base64-private-key", str(CredentialClientStub.posts[0]))
         self.assertEqual(
-            [patch["path"] for patch in CredentialClientStub.patches],
-            ["/rest/v1/broker_credentials", "/rest/v1/connected_broker_accounts"],
-        )
-        self.assertEqual(
-            [patch["json"]["status"] for patch in CredentialClientStub.patches],
-            ["active", "active"],
+            CredentialClientStub.posts[0]["path"],
+            "/rest/v1/rpc/record_broker_credential_validation",
         )
 
     def test_validate_robinhood_stored_credential_records_missing_account(
@@ -1087,50 +1021,23 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
                 headers: dict[str, str] | None = None,
             ) -> httpx.Response:
                 self.__class__.posts.append({"path": path, "json": json})
-                if path == "/rest/v1/rpc/create_broker_credential":
-                    return httpx.Response(
-                        201,
-                        json=[
-                            _credential_row(
-                                provider_account_id=None,
-                                status="pending_validation",
-                            )
-                        ],
-                        request=httpx.Request(
-                            "POST",
-                            f"https://project-ref.supabase.co{path}",
-                        ),
-                    )
                 return httpx.Response(
                     201,
-                    json=[_validation_row(json, validation_id="validation-failed")],
+                    json=[
+                        _credential_row(
+                            provider_account_id=None,
+                            status="pending_validation",
+                        )
+                    ],
                     request=httpx.Request(
                         "POST",
                         f"https://project-ref.supabase.co{path}",
                     ),
                 )
 
-        def fake_validate(
-            *,
-            api_key: str,
-            api_secret: str,
-            environment: str,
-        ) -> tuple[AlpacaAccountRecord, AlpacaRequestMetadataResponse]:
-            raise AlpacaRequestError(
-                status_code=502,
-                detail="ALPACA_REQUEST_FAILED",
-                provider_status_code=401,
-            )
-
-        with (
-            patch(
-                "app.supabase_broker_credentials.httpx.Client",
-                CredentialClientStub,
-            ),
-            patch(
-                "app.supabase_broker_credentials.validate_alpaca_account_credentials",
-                fake_validate,
-            ),
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
         ):
             response = create_alpaca_broker_credential(
                 PROFILE,
@@ -1147,17 +1054,9 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         self.assertIsNone(response.provider_account_id)
         self.assertEqual(
             [post["path"] for post in CredentialClientStub.posts],
-            [
-                "/rest/v1/rpc/create_broker_credential",
-                "/rest/v1/broker_credential_validations",
-            ],
+            ["/rest/v1/rpc/create_broker_credential"],
         )
-        validation_payload = CredentialClientStub.posts[1]["json"]
-        self.assertEqual(
-            validation_payload["broker_credential_id"],
-            "11111111-1111-1111-1111-111111111111",
-        )
-        self.assertNotIn("raw-secret-value", str(validation_payload))
+        self.assertNotIn("raw-secret-value", response.model_dump_json())
 
     def test_lists_metadata_without_secret_references(self) -> None:
         class CredentialClientStub:
@@ -1175,9 +1074,8 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
                 path: str,
                 params: dict[str, str],
             ) -> httpx.Response:
-                return httpx.Response(
-                    200,
-                    json=[
+                payload = (
+                    [
                         {
                             "id": "11111111-1111-1111-1111-111111111111",
                             "connected_broker_account_id": (
@@ -1197,7 +1095,13 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
                             "last_used_at": None,
                             "created_at": "2026-05-27T04:00:00Z",
                         }
-                    ],
+                    ]
+                    if path == "/rest/v1/broker_credentials"
+                    else []
+                )
+                return httpx.Response(
+                    200,
+                    json=payload,
                     request=httpx.Request(
                         "GET",
                         f"https://project-ref.supabase.co{path}",
@@ -1217,6 +1121,55 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         self.assertEqual(response[0].secret_last4, "7890")
         self.assertNotIn("secret_ref", serialized)
         self.assertNotIn("raw-secret", serialized)
+
+    def test_lists_latest_failed_validation_as_retryable(self) -> None:
+        class CredentialClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                path: str,
+                params: dict[str, str],
+            ) -> httpx.Response:
+                if path == "/rest/v1/broker_credentials":
+                    payload: list[dict[str, object]] = [_credential_row(
+                        provider_account_id=None,
+                        status="pending_validation",
+                    )]
+                else:
+                    payload = [
+                        {
+                            "broker_credential_id": _credential_row()["id"],
+                            "outcome": "failed",
+                            "created_at": "2026-05-27T04:00:02Z",
+                        }
+                    ]
+                return httpx.Response(
+                    200,
+                    json=payload,
+                    request=httpx.Request(
+                        "GET",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
+        ):
+            response = list_broker_credentials(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+            )
+
+        self.assertEqual(response[0].validation_status, "failed")
 
     def test_get_secret_material_calls_service_role_rpc(self) -> None:
         class CredentialClientStub:

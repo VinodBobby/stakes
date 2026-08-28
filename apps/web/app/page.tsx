@@ -88,6 +88,7 @@ import { LoginScreen } from "../components/screens/LoginScreen";
 import {
   accountOnboardingVisibilityMessage,
   accountOnboardingValidationFailure,
+  canRestartAccountOnboarding,
   canCloseAccountOnboarding,
   idleAccountOnboardingValidation,
   pendingAccountOnboardingValidation,
@@ -4679,7 +4680,6 @@ export default function Home() {
           (currentCredential) => currentCredential.id !== credential.id,
         ),
       ]);
-      await loadAccountResources(mutationAccount.id, sessionToken);
       return credential;
     } catch (error) {
       setDataError(
@@ -8032,6 +8032,14 @@ function BrokerAccountOverlay({
   }
 
   function restartProviderSelection() {
+    if (
+      !canRestartAccountOnboarding(
+        Boolean(savedCredential),
+        validationState,
+      )
+    ) {
+      return;
+    }
     setSelectedProvider(null);
     setActiveStep("provider");
     setSavedCredential(null);
@@ -8453,6 +8461,12 @@ function BrokerAccountOverlay({
                     <div className="action-row onboarding-step-actions">
                       <button
                         className="secondary-action"
+                        disabled={
+                          !canRestartAccountOnboarding(
+                            Boolean(savedCredential),
+                            validationState,
+                          )
+                        }
                         onClick={restartProviderSelection}
                         type="button"
                       >
