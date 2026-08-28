@@ -143,6 +143,34 @@ test("portfolio service leaves refresh failures available to UI recovery", async
   );
 });
 
+test("portfolio service surfaces mutation failures for UI recovery", async () => {
+  const apiError = new Error("mutation failed");
+  const apiClient: PortfolioApiClient = {
+    connectedAccounts: async () => [],
+    brokerCredentials: async () => [],
+    currentPortfolio: async () => snapshot,
+    portfolioSnapshots: async () => [],
+    validateBrokerCredential: async () => ({}) as never,
+    syncBrokerCredential: async () => snapshot,
+    updateBrokerCredential: async () => {
+      throw apiError;
+    },
+    removeBrokerCredential: async () => {
+      throw apiError;
+    },
+  };
+  const service = createPortfolioService(apiClient);
+
+  await assert.rejects(
+    service.updateBrokerCredential("account-1", "credential-1", {} as never),
+    /mutation failed/,
+  );
+  await assert.rejects(
+    service.removeBrokerCredential("account-1", "credential-1"),
+    /mutation failed/,
+  );
+});
+
 const brokerCredential = (overrides = {}): BrokerCredential =>
   ({
     id: "credential-1",
@@ -200,5 +228,46 @@ test("broker mutation fallbacks reconcile scoped defaults", () => {
   assert.equal(
     clearRemovedBrokerCredentialEditor(previous, promoted),
     previous,
+  );
+  assert.equal(clearRemovedBrokerCredentialEditor(null, promoted), null);
+});
+
+test("broker mutation fallbacks clear legacy defaults when refreshing fails", () => {
+  const previous = brokerCredential();
+  const replacement = brokerCredential({
+    id: "credential-2",
+    isDefault: false,
+    status: "pending_validation",
+  });
+  const legacyInvalid = brokerCredential({
+    id: "credential-3",
+    isDefault: true,
+    status: "invalid",
+  });
+  const updated = { ...previous, isDefault: false };
+
+  assert.deepEqual(
+    reconcileBrokerCredentialUpdate(
+      [previous, replacement, legacyInvalid],
+      previous,
+      updated,
+    ).map((credential) => [credential.id, credential.isDefault]),
+    [
+      ["credential-1", false],
+      ["credential-2", true],
+      ["credential-3", false],
+    ],
+  );
+
+  assert.deepEqual(
+    reconcileBrokerCredentialRemoval(
+      [previous, replacement, legacyInvalid],
+      previous,
+      true,
+    ).map((credential) => [credential.id, credential.isDefault]),
+    [
+      ["credential-2", true],
+      ["credential-3", false],
+    ],
   );
 });

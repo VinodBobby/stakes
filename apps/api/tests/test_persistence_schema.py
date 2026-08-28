@@ -189,6 +189,33 @@ class PersistenceSchemaTests(unittest.TestCase):
                 self.assertIn("set is_default = false", branch)
                 self.assertIn("status in ('pending_validation', 'active')", branch)
 
+    def test_broker_lifecycle_migration_exposes_only_service_role_rpcs(self) -> None:
+        migration = BROKER_CREDENTIAL_LIFECYCLE_MIGRATION.read_text().lower()
+        normalized_migration = " ".join(migration.split())
+
+        for function_name, signature in (
+            (
+                "update_broker_credential",
+                "( uuid, uuid, uuid, text, text, boolean, jsonb )",
+            ),
+            ("revoke_broker_credential", "(uuid, uuid, uuid)"),
+            (
+                "record_broker_credential_lifecycle",
+                "( uuid, uuid, uuid, uuid, text, text, text, jsonb )",
+            ),
+        ):
+            with self.subTest(function_name=function_name):
+                self.assertIn(
+                    f"revoke all on function public.{function_name}"
+                    f"{signature} from public,",
+                    normalized_migration,
+                )
+                self.assertIn(
+                    f"grant execute on function public.{function_name}"
+                    f"{signature} to service_role",
+                    normalized_migration,
+                )
+
     def test_worker_jobs_migration_adds_request_key_idempotency(self) -> None:
         migration = WORKER_JOB_MIGRATION.read_text()
 

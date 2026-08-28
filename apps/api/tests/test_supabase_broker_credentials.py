@@ -411,6 +411,105 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
             "/rest/v1/rpc/revoke_broker_credential",
         )
 
+    def test_supabase_mutation_rpc_failures_record_failed_lifecycle_events(
+        self,
+    ) -> None:
+        class CredentialClientStub:
+            posts: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                path: str,
+                params: dict[str, str],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json=[_credential_row(status="active")],
+                    request=httpx.Request(
+                        "GET",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+            ) -> httpx.Response:
+                self.__class__.posts.append({"path": path, "json": json})
+                status_code = 500 if path.endswith(
+                    ("update_broker_credential", "revoke_broker_credential")
+                ) else 204
+                return httpx.Response(
+                    status_code,
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        credential_id = _credential_row()["id"]
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
+        ):
+            with self.assertRaisesRegex(
+                HTTPException,
+                "SUPABASE_CREDENTIAL_STORE_UNAVAILABLE",
+            ):
+                update_broker_credential(
+                    PROFILE,
+                    "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                    credential_id,
+                    UpdateBrokerCredentialRequest(is_default=True),
+                )
+
+        update_audit = CredentialClientStub.posts[-1]
+        self.assertEqual(
+            update_audit["path"],
+            "/rest/v1/rpc/record_broker_credential_lifecycle",
+        )
+        self.assertEqual(
+            update_audit["json"]["p_event_type"],
+            "credential_update_failed",
+        )
+        self.assertNotIn("raw-secret-value", str(update_audit))
+
+        CredentialClientStub.posts.clear()
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
+        ):
+            with self.assertRaisesRegex(
+                HTTPException,
+                "SUPABASE_CREDENTIAL_STORE_UNAVAILABLE",
+            ):
+                remove_broker_credential(
+                    PROFILE,
+                    "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                    credential_id,
+                )
+
+        remove_audit = CredentialClientStub.posts[-1]
+        self.assertEqual(
+            remove_audit["path"],
+            "/rest/v1/rpc/record_broker_credential_lifecycle",
+        )
+        self.assertEqual(
+            remove_audit["json"]["p_event_type"],
+            "credential_revoke_failed",
+        )
+        self.assertNotIn("raw-secret-value", str(remove_audit))
+
     def test_missing_supabase_credential_is_audited_without_secret_material(
         self,
     ) -> None:
