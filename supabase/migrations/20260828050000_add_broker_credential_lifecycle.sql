@@ -151,6 +151,23 @@ begin
     limit 1;
 
     if v_replacement_id is not null then
+      update public.connected_broker_accounts
+        set is_default = false
+      where supabase_user_id = p_supabase_user_id
+        and platform_account_id = p_platform_account_id
+        and provider = v_credential.provider
+        and environment = v_credential.environment
+        and id <> v_credential.connected_broker_account_id;
+
+      update public.broker_credentials
+        set is_default = false,
+            updated_by = p_supabase_user_id
+      where supabase_user_id = p_supabase_user_id
+        and platform_account_id = p_platform_account_id
+        and provider = v_credential.provider
+        and environment = v_credential.environment
+        and id <> v_credential.id;
+
       update public.broker_credentials
         set is_default = true,
             updated_by = p_supabase_user_id
@@ -271,6 +288,23 @@ begin
     limit 1;
 
     if v_replacement.id is not null then
+      update public.connected_broker_accounts
+        set is_default = false
+      where supabase_user_id = p_supabase_user_id
+        and platform_account_id = p_platform_account_id
+        and provider = v_credential.provider
+        and environment = v_credential.environment
+        and id <> v_credential.connected_broker_account_id;
+
+      update public.broker_credentials
+        set is_default = false,
+            updated_by = p_supabase_user_id
+      where supabase_user_id = p_supabase_user_id
+        and platform_account_id = p_platform_account_id
+        and provider = v_credential.provider
+        and environment = v_credential.environment
+        and id <> v_credential.id;
+
       update public.broker_credentials
         set is_default = true,
             updated_by = p_supabase_user_id

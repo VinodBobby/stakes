@@ -18,6 +18,10 @@ ACTIVE_ACCOUNT_MIGRATION = (
     REPO_ROOT
     / "supabase/migrations/20260823000200_persist_active_platform_account.sql"
 )
+BROKER_CREDENTIAL_LIFECYCLE_MIGRATION = (
+    REPO_ROOT
+    / "supabase/migrations/20260828050000_add_broker_credential_lifecycle.sql"
+)
 WORKER_JOB_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202605270700_add_worker_job_request_keys.py"
@@ -165,6 +169,25 @@ class PersistenceSchemaTests(unittest.TestCase):
             "create or replace function public.set_active_platform_account"
         )
         self.assertLess(private_function, public_function)
+
+    def test_broker_replacement_promotions_clear_legacy_defaults(self) -> None:
+        migration = BROKER_CREDENTIAL_LIFECYCLE_MIGRATION.read_text().lower()
+
+        for marker in (
+            "if p_is_default is false and v_was_default then",
+            "if v_credential.is_default then",
+        ):
+            with self.subTest(marker=marker):
+                branch = migration[
+                    migration.index(marker) : migration.index(
+                        "insert into public.credential_audit_events",
+                        migration.index(marker),
+                    )
+                ]
+                self.assertIn("update public.connected_broker_accounts", branch)
+                self.assertIn("update public.broker_credentials", branch)
+                self.assertIn("set is_default = false", branch)
+                self.assertIn("status in ('pending_validation', 'active')", branch)
 
     def test_worker_jobs_migration_adds_request_key_idempotency(self) -> None:
         migration = WORKER_JOB_MIGRATION.read_text()
