@@ -21,6 +21,86 @@ export type PortfolioApiClient = Pick<
   | "removeBrokerCredential"
 >;
 
+function isEligibleDefault(credential: BrokerCredential): boolean {
+  return (
+    credential.status === "pending_validation" || credential.status === "active"
+  );
+}
+
+function isSameBrokerRoute(
+  left: BrokerCredential,
+  right: BrokerCredential,
+): boolean {
+  return (
+    left.provider === right.provider && left.environment === right.environment
+  );
+}
+
+export function reconcileBrokerCredentialUpdate(
+  credentials: BrokerCredential[],
+  previous: BrokerCredential,
+  updated: BrokerCredential,
+): BrokerCredential[] {
+  const next = credentials.map((credential) =>
+    credential.id === updated.id ? updated : credential,
+  );
+  if (!isSameBrokerRoute(previous, updated)) {
+    return next;
+  }
+
+  if (updated.isDefault && isEligibleDefault(updated)) {
+    return next.map((credential) =>
+      isSameBrokerRoute(credential, updated)
+        ? { ...credential, isDefault: credential.id === updated.id }
+        : credential,
+    );
+  }
+
+  if (previous.isDefault && !updated.isDefault) {
+    const replacement = next.find(
+      (credential) =>
+        credential.id !== updated.id &&
+        isSameBrokerRoute(credential, updated) &&
+        isEligibleDefault(credential),
+    );
+    return next.map((credential) =>
+      isSameBrokerRoute(credential, updated)
+        ? { ...credential, isDefault: credential.id === replacement?.id }
+        : credential,
+    );
+  }
+
+  return next;
+}
+
+export function reconcileBrokerCredentialRemoval(
+  credentials: BrokerCredential[],
+  removed: BrokerCredential,
+): BrokerCredential[] {
+  const remaining = credentials.filter((credential) => credential.id !== removed.id);
+  if (!removed.isDefault) {
+    return remaining;
+  }
+  const replacement = remaining.find(
+    (credential) =>
+      isSameBrokerRoute(credential, removed) && isEligibleDefault(credential),
+  );
+  return remaining.map((credential) =>
+    isSameBrokerRoute(credential, removed)
+      ? { ...credential, isDefault: credential.id === replacement?.id }
+      : credential,
+  );
+}
+
+export function clearRemovedBrokerCredentialEditor(
+  editingCredential: BrokerCredential | null,
+  removedCredential: BrokerCredential,
+): BrokerCredential | null {
+  return editingCredential?.id === removedCredential.id
+    ? null
+    : editingCredential;
+}
+
 export function createPortfolioService(apiClient: PortfolioApiClient = stakesApi) {
   return {
     loadConnectedAccounts: async (

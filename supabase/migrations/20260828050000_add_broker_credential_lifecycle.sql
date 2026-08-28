@@ -17,6 +17,10 @@ alter table public.credential_audit_events
     'fallback_used'
   ));
 
+alter table public.credential_audit_events
+  alter column provider drop not null,
+  alter column environment drop not null;
+
 grant execute on function vault.update_secret(uuid, text, text, text) to service_role;
 
 create or replace function public.update_broker_credential(
@@ -369,8 +373,8 @@ begin
     p_connected_broker_account_id,
     p_broker_credential_id,
     p_event_type,
-    coalesce(p_provider, 'alpaca'),
-    coalesce(p_environment, 'paper'),
+    p_provider,
+    p_environment,
     coalesce(p_metadata, '{}'::jsonb)
   );
 end;

@@ -407,8 +407,8 @@ def _get_lifecycle_credential_metadata(
             row={
                 "id": None,
                 "connected_broker_account_id": None,
-                "provider": "alpaca",
-                "environment": "paper",
+                "provider": None,
+                "environment": None,
             },
             event_type=(
                 f"credential_{operation}_blocked"
@@ -635,6 +635,12 @@ def _remove_local_broker_credential(
 def _promote_local_default(
     rows: list[dict[str, Any]], removed_row: dict[str, Any]
 ) -> None:
+    for candidate in rows:
+        if (
+            candidate["provider"] == removed_row["provider"]
+            and candidate["environment"] == removed_row["environment"]
+        ):
+            candidate["is_default"] = False
     replacement = next(
         (
             candidate

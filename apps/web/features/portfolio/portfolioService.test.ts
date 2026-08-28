@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { BrokerCredential } from "@stakes/contracts";
 
 import {
+  clearRemovedBrokerCredentialEditor,
   createPortfolioService,
+  reconcileBrokerCredentialRemoval,
+  reconcileBrokerCredentialUpdate,
   type PortfolioApiClient,
 } from "./portfolioService.ts";
 
@@ -116,5 +120,80 @@ test("portfolio service refreshes broker credentials after a mutation", async ()
   assert.equal(
     await service.refreshBrokerCredentials("account-1", "token"),
     credentials,
+  );
+});
+
+test("portfolio service leaves refresh failures available to UI recovery", async () => {
+  const apiClient: PortfolioApiClient = {
+    connectedAccounts: async () => [],
+    brokerCredentials: async () => {
+      throw new Error("refresh failed");
+    },
+    currentPortfolio: async () => snapshot,
+    portfolioSnapshots: async () => [],
+    validateBrokerCredential: async () => ({}) as never,
+    syncBrokerCredential: async () => snapshot,
+    updateBrokerCredential: async () => ({}) as never,
+    removeBrokerCredential: async () => ({}) as never,
+  };
+
+  await assert.rejects(
+    createPortfolioService(apiClient).refreshBrokerCredentials("account-1"),
+    /refresh failed/,
+  );
+});
+
+const brokerCredential = (overrides = {}): BrokerCredential =>
+  ({
+    id: "credential-1",
+    connectedBrokerAccountId: "connected-1",
+    platformAccountId: "account-1",
+    provider: "alpaca",
+    environment: "paper",
+    credentialSource: "user_supplied",
+    secretLast4: "1234",
+    providerAccountId: null,
+    status: "active",
+    isDefault: true,
+    lastValidatedAt: null,
+    lastUsedAt: null,
+    createdAt: "2026-05-27T04:00:00Z",
+    readinessStatus: "validated",
+    validationStatus: "validated",
+    syncStatus: "ready",
+    executionStatus: "ready",
+    ...overrides,
+  }) as BrokerCredential;
+
+test("broker mutation fallbacks reconcile scoped defaults", () => {
+  const previous = brokerCredential();
+  const replacement = brokerCredential({
+    id: "credential-2",
+    isDefault: false,
+  });
+  const promoted = brokerCredential({
+    id: "credential-2",
+    isDefault: true,
+  });
+
+  const afterUpdate = reconcileBrokerCredentialUpdate(
+    [previous, replacement],
+    previous,
+    promoted,
+  );
+  assert.deepEqual(
+    afterUpdate.map((credential) => [credential.id, credential.isDefault]),
+    [
+      ["credential-1", false],
+      ["credential-2", true],
+    ],
+  );
+
+  const afterRemoval = reconcileBrokerCredentialRemoval(afterUpdate, promoted);
+  assert.deepEqual(afterRemoval, [{ ...previous, isDefault: true }]);
+  assert.equal(clearRemovedBrokerCredentialEditor(promoted, promoted), null);
+  assert.equal(
+    clearRemovedBrokerCredentialEditor(previous, promoted),
+    previous,
   );
 });

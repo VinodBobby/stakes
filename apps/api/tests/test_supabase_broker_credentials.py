@@ -279,6 +279,51 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
             "credential_update_blocked",
         )
 
+    def test_local_default_promotion_clears_legacy_invalid_default(self) -> None:
+        settings.auth_mode = "local"
+        _local_broker_credential_store.clear()
+        _local_broker_credential_audit_events.clear()
+        account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+        with patch.dict(
+            os.environ,
+            {
+                "STAKES_ENVIRONMENT": "local",
+                "STAKES_AUTH_MODE": "local",
+                "STAKES_DEMO_MODE": "true",
+            },
+        ):
+            first = create_alpaca_broker_credential(
+                PROFILE,
+                account_id,
+                CreateAlpacaBrokerCredentialRequest(
+                    environment="paper",
+                    nickname="First route",
+                    api_key="FIRST-KEY-1234",
+                    api_secret="FIRST-SECRET",
+                    is_default=True,
+                ),
+            )
+            second = create_alpaca_broker_credential(
+                PROFILE,
+                account_id,
+                CreateAlpacaBrokerCredentialRequest(
+                    environment="paper",
+                    nickname="Legacy invalid route",
+                    api_key="INVALID-KEY-5678",
+                    api_secret="INVALID-SECRET",
+                    is_default=False,
+                ),
+            )
+            rows = _local_broker_credential_store[(PROFILE.user_id, account_id)]
+            next(row for row in rows if row["id"] == first.id)["is_default"] = True
+            invalid_row = next(row for row in rows if row["id"] == second.id)
+            invalid_row["status"] = "invalid"
+            invalid_row["is_default"] = True
+
+            remove_broker_credential(PROFILE, account_id, first.id)
+
+        self.assertFalse(invalid_row["is_default"])
+
     def test_supabase_update_uses_rpc_without_returning_secret_material(self) -> None:
         class CredentialClientStub:
             posts: list[dict[str, object]] = []
@@ -340,6 +385,21 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         )
         self.assertIsNone(CredentialClientStub.posts[0]["json"]["p_primary_key"])
         self.assertIsNone(CredentialClientStub.posts[0]["json"]["p_secondary_secret"])
+
+        CredentialClientStub.posts.clear()
+        with patch(
+            "app.supabase_broker_credentials.httpx.Client",
+            CredentialClientStub,
+        ):
+            remove_broker_credential(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                _credential_row()["id"],
+            )
+        self.assertEqual(
+            CredentialClientStub.posts[0]["path"],
+            "/rest/v1/rpc/revoke_broker_credential",
+        )
 
     def test_missing_supabase_credential_is_audited_without_secret_material(
         self,

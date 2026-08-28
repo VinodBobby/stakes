@@ -99,7 +99,12 @@ import {
   type AccountOnboardingValidationState,
 } from "../features/accounts/accountOnboarding";
 import { PortfolioSnapshotsScreen as PortfolioSnapshotsFeature } from "../features/portfolio/PortfolioSnapshotsScreen";
-import { portfolioService } from "../features/portfolio/portfolioService";
+import {
+  portfolioService,
+  clearRemovedBrokerCredentialEditor,
+  reconcileBrokerCredentialRemoval,
+  reconcileBrokerCredentialUpdate,
+} from "../features/portfolio/portfolioService";
 import {
   idleRequestState,
   isRequestPending,
@@ -5029,9 +5034,7 @@ export default function Home() {
         );
       } catch {
         setAccountBrokerCredentialsState((currentCredentials) =>
-          currentCredentials.map((currentCredential) =>
-            currentCredential.id === updated.id ? updated : currentCredential,
-          ),
+          reconcileBrokerCredentialUpdate(currentCredentials, credential, updated),
         );
         setDataError(
           "Route updated, but the saved-route list could not be refreshed.",
@@ -5064,9 +5067,10 @@ export default function Home() {
         );
       } catch {
         setAccountBrokerCredentialsState((currentCredentials) =>
-          currentCredentials.filter(
-            (currentCredential) => currentCredential.id !== revoked.id,
-          ),
+          reconcileBrokerCredentialRemoval(currentCredentials, {
+            ...credential,
+            ...revoked,
+          }),
         );
         setDataError(
           "Route removed, but the saved-route list could not be refreshed.",
@@ -7882,7 +7886,7 @@ function BrokerConnectionPanel({
     try {
       await onRemoveBrokerCredential(credential);
       setEditingCredential((currentCredential) =>
-        currentCredential?.id === credential.id ? null : currentCredential,
+        clearRemovedBrokerCredentialEditor(currentCredential, credential),
       );
       setPendingRemovalId(null);
       setActionFeedback({
