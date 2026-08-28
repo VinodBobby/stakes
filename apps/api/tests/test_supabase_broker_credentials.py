@@ -315,10 +315,20 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
                 ),
             )
             rows = _local_broker_credential_store[(PROFILE.user_id, account_id)]
-            next(row for row in rows if row["id"] == first.id)["is_default"] = True
+            first_row = next(row for row in rows if row["id"] == first.id)
+            first_row["is_default"] = False
             invalid_row = next(row for row in rows if row["id"] == second.id)
             invalid_row["status"] = "invalid"
             invalid_row["is_default"] = True
+
+            update_broker_credential(
+                PROFILE,
+                account_id,
+                first.id,
+                UpdateBrokerCredentialRequest(is_default=True),
+            )
+            self.assertTrue(first_row["is_default"])
+            self.assertFalse(invalid_row["is_default"])
 
             remove_broker_credential(PROFILE, account_id, first.id)
 
