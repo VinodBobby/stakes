@@ -167,6 +167,20 @@ bash infra/scripts/smoke-check.sh
 docker compose -f infra/docker-compose.yml ps
 ```
 
+The disposable cross-service integration suite starts isolated Postgres and
+Redis containers, validates migration rollback and replay, exercises worker
+retry and recovery paths, and runs the shared contracts:
+
+```sh
+make setup-python
+pnpm install --frozen-lockfile
+bash infra/scripts/run-integration-tests.sh
+```
+
+Set `STAKES_TEST_POSTGRES_PORT` or `STAKES_TEST_REDIS_PORT` when the default
+local test ports are already in use. The runner removes its containers before
+it exits.
+
 `/health` only verifies that the API process is alive. `/health/ready` verifies Postgres, Redis, and Alpaca paper runtime configuration, and reports missing environment variable names when Doppler injection is not working. Docker Compose health checks use readiness, and the `autoheal` service restarts containers labeled `autoheal=true` when Docker marks them unhealthy.
 
 ## Database

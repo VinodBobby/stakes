@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   AuditEventSchema,
   AutomationDeploymentSummarySchema,
+  ConnectedAccountResponseSchema,
   MeResponseSchema,
   ErrorEnvelopeSchema,
   PaperOrderActionRecordSchema,
@@ -17,6 +18,47 @@ import {
   VerifiedTradeCallJobPayloadSchema,
   WorkerJobEnvelopeSchema,
 } from "./src/index.ts";
+
+test("API worker enqueue and web account responses share safe context contracts", () => {
+  const envelope = {
+    schema_version: 1,
+    job_id: "integration-job-1",
+    job_name: "account_sync",
+    queue_name: "stakes:stream:account_sync",
+    platform_account_id: "platform-account-1",
+    requested_by_user_id: "user-1",
+    trace_id: "trace-1",
+    request_key: "account-sync-1",
+    payload: {
+      connected_financial_account_id: "connected-account-1",
+      provider: "ALPACA",
+      provider_environment: "paper",
+    },
+  };
+  assert.equal(WorkerJobEnvelopeSchema.safeParse(envelope).success, true);
+
+  const account = ConnectedAccountResponseSchema.safeParse({
+    id: "connected-account-1",
+    platformAccountId: "platform-account-1",
+    provider: "Alpaca",
+    nickname: "Paper fixture",
+    kind: "paper",
+    status: "active",
+    equity: 100_000,
+    cash: 100_000,
+    buyingPower: 100_000,
+    freshness: "fresh",
+    reconciliationStatus: "reconciled",
+    syncStatus: "synced",
+    requestMetadata: [],
+    providerAccountId: "fixture-account",
+    capabilities: ["account_read"],
+    lastAttemptedRefreshAt: null,
+    lastSuccessfulRefreshAt: "2026-08-28T12:00:00Z",
+    syncError: null,
+  });
+  assert.equal(account.success, true);
+});
 
 test("error envelopes preserve stable categories and safe details", () => {
   const result = ErrorEnvelopeSchema.safeParse({
