@@ -54,6 +54,20 @@ begin
     where id = p_connected_broker_account_id
       and supabase_user_id = p_supabase_user_id
       and platform_account_id = p_platform_account_id;
+  else
+    update public.broker_credentials
+      set status = 'pending_validation',
+          updated_by = p_supabase_user_id
+    where id = p_broker_credential_id
+      and connected_broker_account_id = p_connected_broker_account_id
+      and supabase_user_id = p_supabase_user_id
+      and platform_account_id = p_platform_account_id;
+
+    update public.connected_broker_accounts
+      set status = 'pending_validation'
+    where id = p_connected_broker_account_id
+      and supabase_user_id = p_supabase_user_id
+      and platform_account_id = p_platform_account_id;
   end if;
 
   insert into public.broker_credential_validations (

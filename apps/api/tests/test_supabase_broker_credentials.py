@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import httpx
-from app.alpaca import AlpacaAccountRecord
+from app.alpaca import AlpacaAccountRecord, AlpacaRequestError
 from app.config import settings
 from app.robinhood_crypto import RobinhoodCryptoAccountDiscovery
 from app.schemas import (
@@ -545,6 +545,100 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         self.assertEqual(
             CredentialClientStub.posts[0]["path"],
             "/rest/v1/rpc/record_broker_credential_validation",
+        )
+
+    def test_failed_revalidation_uses_the_atomic_retryable_route_transition(
+        self,
+    ) -> None:
+        class CredentialClientStub:
+            posts: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "CredentialClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                path: str,
+                json: dict[str, object],
+                params: dict[str, str] | None = None,
+                headers: dict[str, str] | None = None,
+            ) -> httpx.Response:
+                self.__class__.posts.append({"path": path, "json": json})
+                return httpx.Response(
+                    200,
+                    json=[_validation_row(json)],
+                    request=httpx.Request(
+                        "POST",
+                        f"https://project-ref.supabase.co{path}",
+                    ),
+                )
+
+        def fake_material(
+            *args: object,
+            **kwargs: object,
+        ) -> BrokerCredentialSecretMaterial:
+            return BrokerCredentialSecretMaterial(
+                broker_credential_id="11111111-1111-1111-1111-111111111111",
+                connected_broker_account_id="22222222-2222-2222-2222-222222222222",
+                provider="alpaca",
+                environment="paper",
+                provider_account_id="alpaca-account-id",
+                status="active",
+                is_default=True,
+                primary_key="PK1234567890",
+                secondary_secret="raw-secret-value",
+            )
+
+        def fake_validate(
+            *,
+            api_key: str,
+            api_secret: str,
+            environment: str,
+        ) -> tuple[AlpacaAccountRecord, AlpacaRequestMetadataResponse]:
+            raise AlpacaRequestError(
+                status_code=502,
+                detail="ALPACA_REQUEST_FAILED",
+                provider_status_code=401,
+            )
+
+        with (
+            patch(
+                "app.supabase_broker_credentials.httpx.Client",
+                CredentialClientStub,
+            ),
+            patch(
+                "app.supabase_broker_credentials.get_broker_credential_secret_material",
+                fake_material,
+            ),
+            patch(
+                "app.supabase_broker_credentials.validate_alpaca_account_credentials",
+                fake_validate,
+            ),
+        ):
+            response = validate_broker_credential(
+                PROFILE,
+                "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
+                "11111111-1111-1111-1111-111111111111",
+            )
+
+        self.assertEqual(response.outcome, "failed")
+        self.assertEqual(response.error_category, "invalid_credentials")
+        self.assertEqual(
+            CredentialClientStub.posts[0]["path"],
+            "/rest/v1/rpc/record_broker_credential_validation",
+        )
+        self.assertEqual(
+            CredentialClientStub.posts[0]["json"]["p_outcome"],
+            "failed",
+        )
+        self.assertIsNone(
+            CredentialClientStub.posts[0]["json"]["p_validated_at"]
         )
 
     def test_validate_robinhood_stored_credential_records_missing_account(

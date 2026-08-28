@@ -2208,7 +2208,11 @@ function applyBrokerCredentialValidation(
   if (validation.outcome !== "validated") {
     return {
       ...credential,
+      status: "pending_validation",
+      readinessStatus: "stored",
       validationStatus: "failed",
+      syncStatus: "pending_validation",
+      executionStatus: "pending_validation",
     };
   }
 
