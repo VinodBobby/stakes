@@ -275,6 +275,13 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
             [patch["path"] for patch in CredentialClientStub.patches],
             ["/rest/v1/broker_credentials", "/rest/v1/connected_broker_accounts"],
         )
+        self.assertEqual(
+            [
+                patch["json"]["provider_account_id"]
+                for patch in CredentialClientStub.patches
+            ],
+            ["alpaca-account-id", "alpaca-account-id"],
+        )
 
     def test_validate_records_attempt_without_saving_credentials(self) -> None:
         class CredentialClientStub:
