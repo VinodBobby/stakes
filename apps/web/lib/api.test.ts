@@ -82,6 +82,58 @@ test("api responses are transformed and validated at the boundary", async () => 
   }
 });
 
+test("API requests use the versioned snake-case boundary", async () => {
+  const originalFetch = globalThis.fetch;
+  let captured: { input: RequestInfo | URL; init?: RequestInit } | undefined;
+  globalThis.fetch = async (input, init) => {
+    captured = { input, init };
+    return new Response(
+      JSON.stringify({
+        platform_account_id: "account-1",
+        symbols: ["AAPL"],
+        fallback_symbols: ["MSFT"],
+      }),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Stakes-Contract-Version": String(API_CONTRACT_VERSION),
+        },
+      },
+    );
+  };
+
+  try {
+    assert.deepEqual(
+      await stakesApi.updateSupportedStrategySymbols(
+        "account-1",
+        { symbols: ["AAPL"] },
+        "test-token",
+      ),
+      {
+        platformAccountId: "account-1",
+        symbols: ["AAPL"],
+        fallbackSymbols: ["MSFT"],
+      },
+    );
+    assert.ok(captured);
+    assert.equal(
+      String(captured.input),
+      "http://127.0.0.1:8000/accounts/account-1/supported-strategy-symbols",
+    );
+    assert.equal(captured.init?.method, "PATCH");
+    const headers = new Headers(captured.init?.headers);
+    assert.equal(headers.get("authorization"), "Bearer test-token");
+    assert.equal(
+      headers.get("x-stakes-contract-version"),
+      String(API_CONTRACT_VERSION),
+    );
+    assert.equal(captured.init?.body, JSON.stringify({ symbols: ["AAPL"] }));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("api responses reject a missing contract version", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
@@ -165,11 +217,14 @@ test("typed account responses reject unknown fields", async () => {
     );
 
   try {
-    await assert.rejects(stakesApi.platformAccount("account-1"), (error: unknown) => {
-      assert.ok(error instanceof ApiRequestError);
-      assert.equal(error.code, "API_CONTRACT_INVALID");
-      return true;
-    });
+    await assert.rejects(
+      stakesApi.platformAccount("account-1"),
+      (error: unknown) => {
+        assert.ok(error instanceof ApiRequestError);
+        assert.equal(error.code, "API_CONTRACT_INVALID");
+        return true;
+      },
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -240,7 +295,13 @@ test("version-compatible 204 responses return no content", async () => {
     });
 
   try {
-    assert.equal(await stakesApi.removePredictionMarketWatchlistItem("account-1", "item-1"), undefined);
+    assert.equal(
+      await stakesApi.removePredictionMarketWatchlistItem(
+        "account-1",
+        "item-1",
+      ),
+      undefined,
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }

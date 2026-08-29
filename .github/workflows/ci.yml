@@ -137,6 +137,33 @@ jobs:
       - name: Build
         run: pnpm build
 
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.23.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install web dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Python dependencies
+        run: make setup-python PYTHON=python
+
+      - name: Run disposable Postgres, Redis, and contract integration tests
+        run: bash infra/scripts/run-integration-tests.sh
+
   restore-smoke:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
