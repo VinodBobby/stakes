@@ -16,6 +16,14 @@ from nacl.exceptions import CryptoError
 from nacl.signing import SigningKey
 
 from app.config import settings
+from app.provider_adapters import (
+    ProviderRequestPolicy,
+    ProviderTransport,
+    ProviderTransportError,
+    ProviderTransportResponse,
+    decode_provider_json,
+    provider_http_detail,
+)
 from app.schemas import (
     ProviderRequestMetadataResponse,
     RobinhoodCryptoDiscoveredAccountResponse,
@@ -114,19 +122,49 @@ class RobinhoodCryptoGateway:
             path=path,
             json_body=json_body,
         )
-        with httpx.Client(timeout=self.timeout_seconds) as client:
-            response = client.request(
-                signed_request.method,
-                f"{self.base_url}{signed_request.path}",
-                content=signed_request.body if signed_request.body else None,
-                headers=signed_request.headers,
+        def send(request_context) -> ProviderTransportResponse:
+            with httpx.Client(timeout=request_context.timeout_seconds) as client:
+                response = client.request(
+                    request_context.method,
+                    f"{self.base_url}{signed_request.path}",
+                    content=signed_request.body if signed_request.body else None,
+                    headers=signed_request.headers,
+                )
+            return ProviderTransportResponse(
+                status_code=response.status_code,
+                body=response.content,
+                headers=dict(response.headers),
             )
-        if not response.is_success:
-            raise _robinhood_provider_error(
-                "ROBINHOOD_CRYPTO_REQUEST_FAILED",
-                response,
+
+        try:
+            result = ProviderTransport(
+                ProviderRequestPolicy(timeout_seconds=self.timeout_seconds),
+                now=self._now,
+            ).execute(
+                provider="robinhood",
+                environment="live",
+                method=signed_request.method,
+                endpoint=signed_request.path,
+                send=send,
+                request_id=signed_request.request_metadata.request_id,
+                failed_code="ROBINHOOD_CRYPTO_REQUEST_FAILED",
+                unavailable_code="ROBINHOOD_CRYPTO_REQUEST_UNAVAILABLE",
             )
-        return _json_response(response), signed_request.request_metadata
+            payload = decode_provider_json(
+                result.response,
+                invalid_response_code="ROBINHOOD_CRYPTO_RESPONSE_INVALID",
+            )
+        except ProviderTransportError as error:
+            raise HTTPException(
+                status_code=error.http_status,
+                detail=provider_http_detail(error),
+            ) from error
+        if not isinstance(payload, dict | list) and payload is not None:
+            raise HTTPException(
+                status_code=502,
+                detail="ROBINHOOD_CRYPTO_RESPONSE_INVALID",
+            )
+        return payload, result.request_metadata
 
     def fetch_accounts(
         self,

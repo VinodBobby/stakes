@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.provider_adapters import default_provider_registry
 from app.schemas import (
     BrokerCredentialFieldResponse,
     BrokerIntegrationSetupResponse,
@@ -7,6 +8,7 @@ from app.schemas import (
 
 
 def list_broker_integration_setups() -> list[BrokerIntegrationSetupResponse]:
+    registry = default_provider_registry()
     return [
         BrokerIntegrationSetupResponse(
             provider="alpaca",
@@ -17,14 +19,7 @@ def list_broker_integration_setups() -> list[BrokerIntegrationSetupResponse]:
             ),
             supported_environments=["paper", "live"],
             supported_asset_classes=["us_equity"],
-            capabilities=[
-                "credential_storage",
-                "credential_validation",
-                "portfolio_sync",
-                "order_preview",
-                "order_submit",
-                "paper_trading",
-            ],
+            capabilities=registry.exposed_capabilities("alpaca"),
             official_docs_url="https://docs.alpaca.markets/docs/trading-api",
             required_fields=[
                 BrokerCredentialFieldResponse(
@@ -67,12 +62,7 @@ def list_broker_integration_setups() -> list[BrokerIntegrationSetupResponse]:
             ),
             supported_environments=["live"],
             supported_asset_classes=["us_equity", "option"],
-            capabilities=[
-                "credential_storage",
-                "account_discovery",
-                "portfolio_sync",
-                "market_data",
-            ],
+            capabilities=registry.exposed_capabilities("schwab"),
             official_docs_url=(
                 "https://developer.schwab.com/products/"
                 "trader-api--individual/details/documentation/"
@@ -158,11 +148,7 @@ def list_broker_integration_setups() -> list[BrokerIntegrationSetupResponse]:
             ),
             supported_environments=["live"],
             supported_asset_classes=["crypto"],
-            capabilities=[
-                "credential_storage",
-                "credential_validation",
-                "account_discovery",
-            ],
+            capabilities=registry.exposed_capabilities("robinhood"),
             official_docs_url="https://docs.robinhood.com/crypto/trading/",
             required_fields=[
                 BrokerCredentialFieldResponse(

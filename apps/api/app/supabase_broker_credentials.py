@@ -16,6 +16,7 @@ from app.alpaca import (
 )
 from app.config import settings
 from app.demo import is_demo_mode_enabled
+from app.provider_adapters import default_provider_registry
 from app.robinhood_crypto import discover_robinhood_crypto_accounts
 from app.schemas import (
     AlpacaRequestMetadataResponse,
@@ -828,6 +829,17 @@ def validate_broker_credential(
         platform_account_id,
         broker_credential_id=broker_credential_id,
     )
+    try:
+        default_provider_registry().require(
+            material.provider,
+            material.environment,
+            "credential_validation",
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=422,
+            detail="BROKER_CREDENTIAL_VALIDATION_UNSUPPORTED",
+        ) from error
     if material.provider == "alpaca":
         validation = _validate_alpaca_secret_material(material)
     elif material.provider == "robinhood":

@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
@@ -16,6 +16,13 @@ from stakes_runtime.config import (
 )
 
 from app.demo import is_process_demo_mode_enabled
+from app.provider_adapters import (
+    ProviderRequestPolicy,
+    ProviderTransport,
+    ProviderTransportError,
+    ProviderTransportResponse,
+    decode_provider_json,
+)
 from app.schemas import (
     AlpacaRequestMetadataResponse,
     AssetValidationResponse,
@@ -299,6 +306,7 @@ def _alpaca_http_json(
     path: str,
     body: dict[str, Any] | None = None,
     query: dict[str, str] | None = None,
+    environment: Literal["paper", "live"] = "paper",
 ) -> Any:
     base_url = credentials.api_url.rstrip("/")
     url = f"{base_url}{path}"
@@ -313,32 +321,49 @@ def _alpaca_http_json(
     if payload is not None:
         headers["Content-Type"] = "application/json"
 
-    request = Request(url, data=payload, headers=headers, method=method)
-    timeout = credentials.request_timeout_seconds
+    def send(request_context) -> ProviderTransportResponse:
+        request = Request(
+            url,
+            data=payload,
+            headers=headers,
+            method=request_context.method,
+        )
+        try:
+            with urlopen(request, timeout=request_context.timeout_seconds) as response:
+                return ProviderTransportResponse(
+                    status_code=getattr(response, "status", 200),
+                    body=response.read(),
+                    headers=dict(getattr(response, "headers", {}) or {}),
+                )
+        except HTTPError as error:
+            return ProviderTransportResponse(
+                status_code=error.code,
+                headers=dict(error.headers or {}),
+            )
 
     try:
-        with urlopen(request, timeout=timeout) as response:
-            response_body = response.read().decode("utf-8")
-    except HTTPError as error:
+        result = ProviderTransport(
+            ProviderRequestPolicy(
+                timeout_seconds=credentials.request_timeout_seconds,
+            )
+        ).execute(
+            provider="alpaca",
+            environment=environment,
+            method=method,
+            endpoint=path,
+            send=send,
+            failed_code="ALPACA_REQUEST_FAILED",
+            unavailable_code="ALPACA_REQUEST_UNAVAILABLE",
+        )
+        return decode_provider_json(
+            result.response,
+            invalid_response_code="ALPACA_RESPONSE_INVALID",
+        )
+    except ProviderTransportError as error:
         raise AlpacaRequestError(
-            status_code=502,
-            detail="ALPACA_REQUEST_FAILED",
-            provider_status_code=error.code,
-        ) from error
-    except (TimeoutError, URLError, OSError) as error:
-        raise AlpacaRequestError(
-            status_code=503,
-            detail="ALPACA_REQUEST_UNAVAILABLE",
-        ) from error
-
-    if response_body == "":
-        return None
-    try:
-        return json.loads(response_body)
-    except json.JSONDecodeError as error:
-        raise AlpacaRequestError(
-            status_code=502,
-            detail="ALPACA_RESPONSE_INVALID",
+            status_code=error.http_status,
+            detail=error.code,
+            provider_status_code=error.provider_status_code,
         ) from error
 
 

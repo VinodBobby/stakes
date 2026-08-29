@@ -23,6 +23,7 @@ from app.alpaca import (
 )
 from app.config import settings
 from app.demo import DEMO_DATA_LABEL, DEMO_DATA_NOT_AVAILABLE, is_demo_mode_enabled
+from app.provider_adapters import default_provider_registry
 from app.schemas import (
     ConnectedAccountResponse,
     PortfolioHoldingResponse,
@@ -745,19 +746,7 @@ def _connected_account_from_snapshot(
 
 
 def _portfolio_capabilities(provider: str, environment: str) -> list[str]:
-    capabilities = [
-        "credential_storage",
-        "credential_validation",
-        "account_read",
-        "portfolio_sync",
-        "positions_read",
-        "orders_read",
-    ]
-    if provider == "Alpaca" and environment == "paper":
-        capabilities.extend(["order_submit", "paper_trading"])
-    if provider == "Charles Schwab":
-        capabilities.extend(["account_discovery", "market_data"])
-    return capabilities
+    return default_provider_registry().portfolio_capabilities(provider, environment)
 
 
 def _order_response(
@@ -1312,14 +1301,20 @@ def _broker_portfolio_sync_adapter(
     schwab_gateway: SchwabPortfolioGateway | None = None,
     store: PortfolioSnapshotRepository | None = None,
 ) -> BrokerPortfolioSyncAdapter | None:
-    adapters = sync_adapters or {
-        ("alpaca", "paper"): AlpacaBrokerPortfolioSyncAdapter(store=store),
-        ("schwab", "live"): SchwabBrokerPortfolioSyncAdapter(
-            gateway=schwab_gateway,
-            store=store,
-        )
-    }
-    return adapters.get((material.provider, material.environment))
+    if sync_adapters is not None:
+        return sync_adapters.get((material.provider, material.environment))
+
+    registry = default_provider_registry()
+    try:
+        registration = registry.resolve(material.provider, material.environment)
+    except ValueError:
+        return None
+    if not registration.supports("portfolio_sync"):
+        return None
+    return registration.build_portfolio_sync_adapter(
+        store=store,
+        schwab_gateway=schwab_gateway,
+    )
 
 
 def _schwab_oauth_secret_values(
