@@ -163,7 +163,10 @@ class RobinhoodCryptoGateway:
         if not isinstance(payload, dict | list) and payload is not None:
             raise HTTPException(
                 status_code=502,
-                detail="ROBINHOOD_CRYPTO_RESPONSE_INVALID",
+                detail=_response_detail(
+                    "ROBINHOOD_CRYPTO_RESPONSE_INVALID",
+                    result.request_metadata.request_id,
+                ),
             )
         return payload, result.request_metadata
 
@@ -182,7 +185,10 @@ class RobinhoodCryptoGateway:
             if path in visited_paths:
                 raise HTTPException(
                     status_code=502,
-                    detail="ROBINHOOD_CRYPTO_ACCOUNT_DISCOVERY_PAGINATION_INVALID",
+                    detail=_response_detail(
+                        "ROBINHOOD_CRYPTO_ACCOUNT_DISCOVERY_PAGINATION_INVALID",
+                        request_metadata[-1].request_id if request_metadata else None,
+                    ),
                 )
             visited_paths.add(path)
             payload, metadata = self.request(
@@ -191,14 +197,20 @@ class RobinhoodCryptoGateway:
                 path=path,
             )
             request_metadata.append(metadata)
-            parsed_accounts, next_path = _parse_accounts_payload(payload)
+            parsed_accounts, next_path = _parse_accounts_payload(
+                payload,
+                request_id=metadata.request_id,
+            )
             accounts.extend(parsed_accounts)
             path = next_path
 
         if not accounts:
             raise HTTPException(
                 status_code=502,
-                detail="ROBINHOOD_CRYPTO_ACCOUNT_DISCOVERY_EMPTY",
+                detail=_response_detail(
+                    "ROBINHOOD_CRYPTO_ACCOUNT_DISCOVERY_EMPTY",
+                    request_metadata[-1].request_id if request_metadata else None,
+                ),
             )
         return RobinhoodCryptoAccountDiscovery(
             accounts=accounts,
@@ -275,17 +287,25 @@ def _accounts_path(*, limit: int) -> str:
 
 def _parse_accounts_payload(
     payload: dict[str, Any] | list[Any] | None,
+    *,
+    request_id: str | None = None,
 ) -> tuple[list[RobinhoodCryptoDiscoveredAccountResponse], str | None]:
     if not isinstance(payload, dict):
         raise HTTPException(
             status_code=502,
-            detail="ROBINHOOD_CRYPTO_ACCOUNT_DISCOVERY_INVALID",
+            detail=_response_detail(
+                "ROBINHOOD_CRYPTO_ACCOUNT_DISCOVERY_INVALID",
+                request_id,
+            ),
         )
     results = payload.get("results")
     if not isinstance(results, list):
         raise HTTPException(
             status_code=502,
-            detail="ROBINHOOD_CRYPTO_ACCOUNT_DISCOVERY_INVALID",
+            detail=_response_detail(
+                "ROBINHOOD_CRYPTO_ACCOUNT_DISCOVERY_INVALID",
+                request_id,
+            ),
         )
 
     accounts: list[RobinhoodCryptoDiscoveredAccountResponse] = []
@@ -350,6 +370,16 @@ def _request_metadata(
         requested_at=_timestamp(requested_at),
         raw_payload_stored=False,
     )
+
+
+def _response_detail(
+    code: str,
+    request_id: str | None = None,
+) -> dict[str, str]:
+    detail = {"code": code}
+    if request_id is not None:
+        detail["request_id"] = request_id
+    return detail
 
 
 def _timestamp(value: datetime) -> str:

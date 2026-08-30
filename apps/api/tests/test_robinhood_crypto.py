@@ -216,6 +216,53 @@ class RobinhoodCryptoSigningTests(unittest.TestCase):
         self.assertEqual(error.exception.detail["provider_status_code"], 403)
         self.assertIsInstance(error.exception.detail["request_id"], str)
 
+    def test_gateway_includes_request_id_for_invalid_response_shape(self) -> None:
+        class RobinhoodClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "RobinhoodClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def request(
+                self,
+                method: str,
+                url: str,
+                content: str | None,
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json="unexpected-string-payload",
+                    request=httpx.Request(method, url),
+                )
+
+        gateway = RobinhoodCryptoGateway(
+            now=lambda: datetime(2026, 1, 1, tzinfo=UTC),
+        )
+
+        with (
+            patch("app.robinhood_crypto.httpx.Client", RobinhoodClientStub),
+            self.assertRaises(HTTPException) as error,
+        ):
+            gateway.request(
+                credentials=RobinhoodCryptoCredentials(
+                    api_key=API_KEY,
+                    base64_private_key=BASE64_PRIVATE_KEY,
+                ),
+                method="GET",
+                path="/api/v1/crypto/trading/accounts/",
+            )
+
+        self.assertEqual(
+            error.exception.detail["code"],
+            "ROBINHOOD_CRYPTO_RESPONSE_INVALID",
+        )
+        self.assertIsInstance(error.exception.detail["request_id"], str)
+
     def test_gateway_discovers_paginated_accounts(self) -> None:
         requested_at = datetime(2026, 1, 1, tzinfo=UTC)
 

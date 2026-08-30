@@ -257,11 +257,20 @@ def exchange_schwab_authorization_code(
     if not isinstance(payload, dict):
         raise HTTPException(
             status_code=502,
-            detail="SCHWAB_OAUTH_TOKEN_RESPONSE_INVALID",
+            detail=_response_detail(
+                "SCHWAB_OAUTH_TOKEN_RESPONSE_INVALID",
+                result.request_metadata.request_id,
+            ),
         )
     access_token = _string_or_none(payload.get("access_token"))
     if not access_token:
-        raise HTTPException(status_code=502, detail="SCHWAB_OAUTH_ACCESS_TOKEN_MISSING")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail(
+                "SCHWAB_OAUTH_ACCESS_TOKEN_MISSING",
+                result.request_metadata.request_id,
+            ),
+        )
 
     return SchwabOAuthTokens(
         access_token=access_token,
@@ -310,11 +319,20 @@ def refresh_schwab_access_token(
     if not isinstance(payload, dict):
         raise HTTPException(
             status_code=502,
-            detail="SCHWAB_OAUTH_TOKEN_RESPONSE_INVALID",
+            detail=_response_detail(
+                "SCHWAB_OAUTH_TOKEN_RESPONSE_INVALID",
+                result.request_metadata.request_id,
+            ),
         )
     access_token = _string_or_none(payload.get("access_token"))
     if not access_token:
-        raise HTTPException(status_code=502, detail="SCHWAB_OAUTH_ACCESS_TOKEN_MISSING")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail(
+                "SCHWAB_OAUTH_ACCESS_TOKEN_MISSING",
+                result.request_metadata.request_id,
+            ),
+        )
 
     return SchwabOAuthTokens(
         access_token=access_token,
@@ -330,6 +348,16 @@ def fetch_schwab_account_numbers(
     *,
     access_token: str,
 ) -> list[SchwabDiscoveredAccountResponse]:
+    accounts, _metadata = fetch_schwab_account_numbers_with_metadata(
+        access_token=access_token
+    )
+    return accounts
+
+
+def fetch_schwab_account_numbers_with_metadata(
+    *,
+    access_token: str,
+) -> tuple[list[SchwabDiscoveredAccountResponse], ProviderRequestMetadataResponse]:
     endpoint = "/accounts/accountNumbers"
     try:
         result = _schwab_transport_request(
@@ -354,10 +382,19 @@ def fetch_schwab_account_numbers(
             detail=provider_http_detail(error),
         ) from error
 
-    accounts = _parse_account_numbers_payload(payload)
+    accounts = _parse_account_numbers_payload(
+        payload,
+        request_id=result.request_metadata.request_id,
+    )
     if not accounts:
-        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_DISCOVERY_EMPTY")
-    return accounts
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail(
+                "SCHWAB_ACCOUNT_DISCOVERY_EMPTY",
+                result.request_metadata.request_id,
+            ),
+        )
+    return accounts, result.request_metadata
 
 
 class SchwabMarketDataGateway:
@@ -411,7 +448,11 @@ class SchwabMarketDataGateway:
             ) from error
 
         return (
-            _parse_price_history_payload(payload, normalized_symbol),
+            _parse_price_history_payload(
+                payload,
+                normalized_symbol,
+                request_id=result.request_metadata.request_id,
+            ),
             result.request_metadata,
         )
 
@@ -451,7 +492,10 @@ class SchwabPortfolioGateway:
             if error.provider_status_code == 404:
                 raise HTTPException(
                     status_code=404,
-                    detail="SCHWAB_ACCOUNT_NOT_FOUND",
+                    detail=_response_detail(
+                        "SCHWAB_ACCOUNT_NOT_FOUND",
+                        error.request_id,
+                    ),
                 ) from error
             raise HTTPException(
                 status_code=error.http_status,
@@ -461,6 +505,7 @@ class SchwabPortfolioGateway:
         account, positions, warnings = _account_positions_from_payload(
             payload,
             account_hash,
+            request_id=result.request_metadata.request_id,
         )
         return (
             account,
@@ -639,7 +684,10 @@ class SchwabTradingGateway:
             if error.provider_status_code == 404:
                 raise HTTPException(
                     status_code=404,
-                    detail="PROVIDER_ORDER_NOT_FOUND",
+                    detail=_response_detail(
+                        "PROVIDER_ORDER_NOT_FOUND",
+                        error.request_id,
+                    ),
                 ) from error
             raise HTTPException(
                 status_code=error.http_status,
@@ -647,7 +695,11 @@ class SchwabTradingGateway:
             ) from error
 
         return (
-            _order_from_payload(payload, account_hash),
+            _order_from_payload(
+                payload,
+                account_hash,
+                request_id=result.request_metadata.request_id,
+            ),
             result.request_metadata,
         )
 
@@ -714,9 +766,14 @@ def consume_schwab_oauth_exchange(
 
 def _parse_account_numbers_payload(
     payload: Any,
+    *,
+    request_id: str | None = None,
 ) -> list[SchwabDiscoveredAccountResponse]:
     if not isinstance(payload, list):
-        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_DISCOVERY_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ACCOUNT_DISCOVERY_INVALID", request_id),
+        )
 
     accounts: list[SchwabDiscoveredAccountResponse] = []
     for row in payload:
@@ -752,13 +809,21 @@ def _parse_account_numbers_payload(
 def _parse_price_history_payload(
     payload: Any,
     symbol: str,
+    *,
+    request_id: str | None = None,
 ) -> list[SchwabBarRecord]:
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=502, detail="SCHWAB_PRICE_HISTORY_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_PRICE_HISTORY_INVALID", request_id),
+        )
 
     candles = payload.get("candles")
     if not isinstance(candles, list):
-        raise HTTPException(status_code=502, detail="SCHWAB_PRICE_HISTORY_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_PRICE_HISTORY_INVALID", request_id),
+        )
 
     bars: list[SchwabBarRecord] = []
     for candle in candles:
@@ -782,13 +847,21 @@ def _parse_price_history_payload(
 def _account_positions_from_payload(
     payload: Any,
     account_hash: str,
+    *,
+    request_id: str | None = None,
 ) -> tuple[SchwabAccountRecord, list[SchwabPositionRecord], list[str]]:
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_RESPONSE_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ACCOUNT_RESPONSE_INVALID", request_id),
+        )
 
     securities_account = payload.get("securitiesAccount")
     if not isinstance(securities_account, dict):
-        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_RESPONSE_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ACCOUNT_RESPONSE_INVALID", request_id),
+        )
 
     balances = _account_balances(securities_account)
     account = SchwabAccountRecord(
@@ -814,7 +887,10 @@ def _account_positions_from_payload(
         ),
         status=str(securities_account.get("type") or "UNKNOWN"),
     )
-    positions, warnings = _positions_from_payload(securities_account)
+    positions, warnings = _positions_from_payload(
+        securities_account,
+        request_id=request_id,
+    )
     return account, positions, warnings
 
 
@@ -836,10 +912,15 @@ def _balance_value(balances: dict[str, Any], *keys: str) -> float:
 
 def _positions_from_payload(
     securities_account: dict[str, Any],
+    *,
+    request_id: str | None = None,
 ) -> tuple[list[SchwabPositionRecord], list[str]]:
     rows = securities_account.get("positions") or []
     if not isinstance(rows, list):
-        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_RESPONSE_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ACCOUNT_RESPONSE_INVALID", request_id),
+        )
 
     positions: list[SchwabPositionRecord] = []
     warnings: list[str] = []
@@ -902,11 +983,19 @@ def _equity_order_payload(
     }
 
 
-def _order_from_payload(payload: Any, account_hash: str) -> SchwabOrderRecord:
+def _order_from_payload(
+    payload: Any,
+    account_hash: str,
+    *,
+    request_id: str | None = None,
+) -> SchwabOrderRecord:
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=502, detail="SCHWAB_ORDER_RESPONSE_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ORDER_RESPONSE_INVALID", request_id),
+        )
 
-    leg = _first_order_leg(payload)
+    leg = _first_order_leg(payload, request_id=request_id)
     symbol = _normalize_symbol(str(_nested(leg, "instrument", "symbol") or ""))
     side = _side_from_instruction(str(leg.get("instruction") or ""))
     quantity = _float_or_none(leg.get("quantity")) or 0
@@ -931,10 +1020,15 @@ def _order_from_payload(payload: Any, account_hash: str) -> SchwabOrderRecord:
     )
 
 
-def _first_order_leg(payload: dict[str, Any]) -> dict[str, Any]:
+def _first_order_leg(
+    payload: dict[str, Any], *, request_id: str | None = None
+) -> dict[str, Any]:
     legs = payload.get("orderLegCollection")
     if not isinstance(legs, list) or not legs or not isinstance(legs[0], dict):
-        raise HTTPException(status_code=502, detail="SCHWAB_ORDER_RESPONSE_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ORDER_RESPONSE_INVALID", request_id),
+        )
     return legs[0]
 
 
@@ -993,7 +1087,21 @@ def _order_id_from_response(
             order_id = payload.get("orderId") or payload.get("order_id")
             if order_id is not None:
                 return str(order_id)
-    raise HTTPException(status_code=502, detail="SCHWAB_ORDER_ID_MISSING")
+    raise HTTPException(
+        status_code=502,
+        detail=_response_detail("SCHWAB_ORDER_ID_MISSING", request_id),
+    )
+
+
+def _response_detail(
+    code: str,
+    request_id: str | None = None,
+    **fields: str | int,
+) -> dict[str, str | int]:
+    detail: dict[str, str | int] = {"code": code, **fields}
+    if request_id is not None:
+        detail["request_id"] = request_id
+    return detail
 
 
 def _date_to_epoch_ms(value: str, *, end_of_day: bool = False) -> int:

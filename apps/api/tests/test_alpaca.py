@@ -1015,6 +1015,62 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(record.status, "accepted")
         self.assertEqual(metadata.endpoint, "/v2/orders")
 
+    def test_live_gateway_fails_closed_on_ambiguous_order_lookup(self) -> None:
+        requests = []
+
+        def fake_request_json(credentials, *, method, path, body=None, query=None):
+            requests.append({"method": method, "path": path})
+            return []
+
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+            },
+            clear=True,
+        ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
+            with self.assertRaises(HTTPException) as error:
+                AlpacaPaperTradingGateway().submit_order(
+                    client_order_id="co-ambiguous",
+                    symbol="AAPL",
+                    side="buy",
+                    notional=1000,
+                )
+
+        self.assertEqual(
+            requests,
+            [{
+                "method": "GET",
+                "path": "/v2/orders/by_client_order_id/co-ambiguous",
+            }],
+        )
+        self.assertEqual(error.exception.detail["code"], "ALPACA_ORDER_LOOKUP_INVALID")
+        self.assertEqual(
+            error.exception.detail["request_id"],
+            "alpaca-orders-fetch-paper-co-ambiguous",
+        )
+
+    def test_live_gateway_includes_request_id_for_malformed_account_response(
+        self,
+    ) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+            },
+            clear=True,
+        ), patch("app.alpaca._alpaca_http_json", return_value=[]):
+            with self.assertRaises(HTTPException) as error:
+                AlpacaPaperTradingGateway().fetch_account("cfa-paper-lab")
+
+        self.assertEqual(error.exception.detail["code"], "ALPACA_RESPONSE_INVALID")
+        self.assertEqual(
+            error.exception.detail["request_id"],
+            "alpaca-account-paper-cfa-paper-lab",
+        )
+
     def test_live_gateway_recovers_existing_order_after_duplicate_submit(self) -> None:
         existing_payload = {
             "id": "alpaca-order-id",

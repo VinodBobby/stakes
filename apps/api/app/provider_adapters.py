@@ -53,6 +53,20 @@ _PROVIDER_LABELS: Mapping[ProviderName, Literal["ALPACA", "SCHWAB", "ROBINHOOD"]
     "schwab": "SCHWAB",
     "robinhood": "ROBINHOOD",
 }
+def provider_safe_detail(
+    code: str,
+    *,
+    request_id: str | None = None,
+    provider_status_code: int | None = None,
+) -> dict[str, str | int]:
+    """Build a redacted provider error detail with correlation evidence."""
+
+    detail: dict[str, str | int] = {"code": code}
+    if provider_status_code is not None:
+        detail["provider_status_code"] = provider_status_code
+    if request_id is not None:
+        detail["request_id"] = request_id
+    return detail
 
 
 @dataclass(frozen=True)
@@ -196,10 +210,19 @@ class ProviderRequestPolicy:
             raise ValueError("max_attempts must be at least one")
         if self.backoff_seconds < 0:
             raise ValueError("backoff_seconds cannot be negative")
+        normalized_methods = frozenset(
+            method.upper() for method in self.retry_methods
+        )
+        unsafe_methods = normalized_methods - _SAFE_RETRY_METHODS
+        if unsafe_methods:
+            raise ValueError(
+                "retry_methods must contain only idempotent methods: "
+                + ", ".join(sorted(unsafe_methods))
+            )
         object.__setattr__(
             self,
             "retry_methods",
-            frozenset(method.upper() for method in self.retry_methods),
+            normalized_methods,
         )
 
 
@@ -239,6 +262,7 @@ class ProviderTransportError(Exception):
         provider_status_code: int | None = None,
         retryable: bool = False,
         request_id: str | None = None,
+        request_metadata: ProviderRequestMetadataResponse | None = None,
     ) -> None:
         super().__init__(code)
         self.code = code
@@ -246,15 +270,15 @@ class ProviderTransportError(Exception):
         self.provider_status_code = provider_status_code
         self.retryable = retryable
         self.request_id = request_id
+        self.request_metadata = request_metadata
 
     @property
     def safe_detail(self) -> dict[str, str | int]:
-        detail: dict[str, str | int] = {"code": self.code}
-        if self.provider_status_code is not None:
-            detail["provider_status_code"] = self.provider_status_code
-        if self.request_id is not None:
-            detail["request_id"] = self.request_id
-        return detail
+        return provider_safe_detail(
+            self.code,
+            request_id=self.request_id,
+            provider_status_code=self.provider_status_code,
+        )
 
 
 def build_provider_request_metadata(
@@ -315,6 +339,7 @@ class ProviderTransport:
         endpoint: str,
         send: Callable[[ProviderRequest], ProviderTransportResponse],
         request_id: str | None = None,
+        metadata_environment: Literal["paper", "live", "real"] | None = None,
         failed_code: str = "PROVIDER_REQUEST_FAILED",
         unavailable_code: str = "PROVIDER_REQUEST_UNAVAILABLE",
         invalid_response_code: str = "PROVIDER_RESPONSE_INVALID",
@@ -328,6 +353,7 @@ class ProviderTransport:
             endpoint=endpoint,
             requested_at=requested_at,
             request_id=request_id,
+            metadata_environment=metadata_environment,
         )
         resolved_request_id = metadata.request_id
         can_retry = normalized_method in self.policy.retry_methods
@@ -353,6 +379,7 @@ class ProviderTransport:
                     http_status=503,
                     retryable=can_retry,
                     request_id=resolved_request_id,
+                    request_metadata=metadata,
                 ) from error
 
             retryable = (
@@ -374,11 +401,14 @@ class ProviderTransport:
                 provider_status_code=response.status_code,
                 retryable=retryable,
                 request_id=resolved_request_id,
+                request_metadata=metadata,
             )
 
         raise ProviderTransportError(
             code=invalid_response_code,
             http_status=502,
+            request_id=resolved_request_id,
+            request_metadata=metadata,
         )
 
     def _retry_delay(self, attempt: int) -> float:
@@ -407,6 +437,14 @@ def provider_http_detail(error: ProviderTransportError) -> dict[str, str | int]:
     """Return the only provider failure fields safe to expose to API clients."""
 
     return error.safe_detail
+
+
+def _executable_adapter(adapter: Any, *methods: str) -> Any | None:
+    if adapter is None or any(
+        not callable(getattr(adapter, method, None)) for method in methods
+    ):
+        return None
+    return adapter
 
 
 @dataclass(frozen=True)
@@ -457,11 +495,11 @@ class ProviderRegistration:
 
     def _adapter_for(self, capability: ProviderCapability) -> Any:
         if capability == "credential_storage":
-            return self.credential_storage_adapter
+            return _executable_adapter(self.credential_storage_adapter, "load")
         if capability == "credential_validation":
-            return self.credential_adapter
+            return _executable_adapter(self.credential_adapter, "validate")
         if capability == "account_discovery":
-            return self.account_discovery_adapter
+            return _executable_adapter(self.account_discovery_adapter, "discover")
         if capability in {
             "account_read",
             "fills_read",
@@ -469,46 +507,29 @@ class ProviderRegistration:
             "portfolio_sync",
             "positions_read",
         }:
-            return self.portfolio_sync_factory
+            return (
+                self.portfolio_sync_factory
+                if callable(self.portfolio_sync_factory)
+                else None
+            )
         if capability == "market_data":
-            return self.market_data_adapter
-        if capability in {
-            "order_preview",
-            "order_submit",
-            "paper_trading",
-            "live_trading",
-        }:
-            return (
-                self.order_adapter
-                if self.order_adapter is not None
-                and all(
-                    hasattr(self.order_adapter, method)
-                    for method in {
-                        "preview" if capability == "order_preview" else "submit"
-                    }
-                )
-                else None
-            )
+            return _executable_adapter(self.market_data_adapter, "fetch")
+        if capability == "order_preview":
+            return _executable_adapter(self.order_adapter, "preview")
+        if capability in {"order_submit", "paper_trading", "live_trading"}:
+            return _executable_adapter(self.order_adapter, "submit")
         if capability == "order_modify":
-            return (
-                self.order_adapter
-                if self.order_adapter is not None
-                and hasattr(self.order_adapter, "modify")
-                else None
-            )
+            return _executable_adapter(self.order_adapter, "modify")
         if capability == "order_cancel":
-            return (
-                self.order_adapter
-                if self.order_adapter is not None
-                and hasattr(self.order_adapter, "cancel")
-                else None
-            )
+            return _executable_adapter(self.order_adapter, "cancel")
         if capability == "reconciliation":
-            return self.reconciliation_adapter
+            return _executable_adapter(self.reconciliation_adapter, "reconcile")
         return None
 
     def build_portfolio_sync_adapter(self, **kwargs: Any) -> Any:
-        if not self.supports("portfolio_sync") or self.portfolio_sync_factory is None:
+        if not self.supports("portfolio_sync") or not callable(
+            self.portfolio_sync_factory
+        ):
             raise UnsupportedProviderCapabilityError(
                 provider=self.provider,
                 environment=self.environment,
@@ -845,6 +866,16 @@ class _AlpacaCredentialValidationAdapter:
             return ProviderCredentialValidationResult(
                 valid=False,
                 provider_account_id=credentials.provider_account_id,
+                request_metadata=(
+                    error.request_metadata
+                    or _provider_failure_metadata(
+                        provider="alpaca",
+                        environment=self.environment,
+                        method="GET",
+                        endpoint="/v2/account",
+                        request_id=error.request_id,
+                    )
+                ),
                 error_code=error.detail,
             )
         return ProviderCredentialValidationResult(
@@ -860,6 +891,8 @@ class _RobinhoodCredentialValidationAdapter:
         *,
         credentials: ProviderCredentialMaterial,
     ) -> ProviderCredentialValidationResult:
+        from fastapi import HTTPException
+
         from app.robinhood_crypto import (
             RobinhoodCryptoCredentials,
             RobinhoodCryptoGateway,
@@ -872,11 +905,21 @@ class _RobinhoodCredentialValidationAdapter:
                     base64_private_key=credentials.secondary_secret,
                 )
             )
-        except Exception as error:
+        except HTTPException as error:
             return ProviderCredentialValidationResult(
                 valid=False,
                 provider_account_id=credentials.provider_account_id,
-                error_code=type(error).__name__,
+                request_metadata=_provider_failure_metadata(
+                    provider="robinhood",
+                    environment="live",
+                    method="GET",
+                    endpoint="/api/v2/crypto/trading/accounts/?limit=100",
+                    request_id=_http_exception_request_id(error),
+                ),
+                error_code=_http_exception_code(
+                    error,
+                    "ROBINHOOD_CREDENTIAL_VALIDATION_FAILED",
+                ),
             )
         account = next(
             (
@@ -915,11 +958,14 @@ class _SchwabAccountDiscoveryAdapter:
         *,
         credentials: ProviderCredentialMaterial,
     ) -> ProviderAccountDiscoveryResult:
-        from app.schwab import fetch_schwab_account_numbers
+        from app.schwab import fetch_schwab_account_numbers_with_metadata
 
-        accounts = fetch_schwab_account_numbers(access_token=credentials.primary_key)
+        accounts, metadata = fetch_schwab_account_numbers_with_metadata(
+            access_token=credentials.primary_key
+        )
         return ProviderAccountDiscoveryResult(
-            accounts=tuple(_model_dump(account) for account in accounts)
+            accounts=tuple(_model_dump(account) for account in accounts),
+            request_metadata=(metadata,),
         )
 
 
@@ -1105,6 +1151,48 @@ def _model_dump(value: Any) -> Mapping[str, Any]:
 
 def _default_credential_storage_adapter() -> CredentialStorageCapabilityAdapter:
     return _SupabaseCredentialStorageAdapter()
+
+
+def _provider_failure_metadata(
+    *,
+    provider: ProviderName,
+    environment: ProviderEnvironment,
+    method: str,
+    endpoint: str,
+    request_id: str | None,
+) -> ProviderRequestMetadataResponse:
+    metadata_environment: Literal["paper", "live", "real"] = environment
+    if provider == "alpaca" and environment == "live":
+        metadata_environment = "real"
+    return build_provider_request_metadata(
+        provider=provider,
+        environment=environment,
+        method=method,
+        endpoint=endpoint,
+        requested_at=datetime.now(UTC),
+        request_id=request_id,
+        metadata_environment=metadata_environment,
+    )
+
+
+def _http_exception_request_id(error: Any) -> str | None:
+    detail = getattr(error, "detail", None)
+    if isinstance(detail, Mapping):
+        request_id = detail.get("request_id")
+        if isinstance(request_id, str):
+            return request_id
+    return None
+
+
+def _http_exception_code(error: Any, fallback: str) -> str:
+    detail = getattr(error, "detail", None)
+    if isinstance(detail, Mapping):
+        code = detail.get("code")
+        if isinstance(code, str):
+            return code
+    if isinstance(detail, str) and detail:
+        return detail
+    return fallback
 
 
 def _alpaca_portfolio_sync_factory(**kwargs: Any) -> Any:

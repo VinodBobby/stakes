@@ -1,5 +1,7 @@
 import unittest
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from app.provider_adapters import (
     ProviderAccountDiscoveryResult,
@@ -13,9 +15,13 @@ from app.provider_adapters import (
     ProviderTransportResponse,
     ReconciliationCapabilityAdapter,
     UnsupportedProviderCapabilityError,
+    _AlpacaCredentialValidationAdapter,
+    _RobinhoodCredentialValidationAdapter,
+    _SchwabAccountDiscoveryAdapter,
     decode_provider_json,
     default_provider_registry,
 )
+from app.schemas import ProviderRequestMetadataResponse
 
 
 class StaticCredentialAdapter:
@@ -172,6 +178,119 @@ class ProviderAdapterContractTests(unittest.TestCase):
 
         registry = default_provider_registry()
         self.assertFalse(registry.supports("alpaca", "paper", "order_modify"))
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "provider capabilities require typed adapters: credential_validation",
+        ):
+            ProviderRegistration(
+                provider="alpaca",
+                environment="paper",
+                capabilities=frozenset({"credential_validation"}),
+                exposed_capabilities=(),
+                credential_adapter=SimpleNamespace(validate="not-callable"),
+            )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "provider capabilities require typed adapters: order_submit",
+        ):
+            ProviderRegistration(
+                provider="alpaca",
+                environment="paper",
+                capabilities=frozenset({"order_submit"}),
+                exposed_capabilities=(),
+                order_adapter=SimpleNamespace(
+                    preview=lambda **_kwargs: None,
+                ),
+            )
+
+    def test_retry_policy_rejects_non_idempotent_methods(self) -> None:
+        with self.assertRaisesRegex(ValueError, "idempotent"):
+            ProviderRequestPolicy(
+                timeout_seconds=2,
+                max_attempts=2,
+                retry_methods=frozenset({"GET", "POST"}),
+            )
+
+    def test_typed_adapters_preserve_request_metadata_on_failures_and_discovery(
+        self,
+    ) -> None:
+        credentials = ProviderCredentialMaterial(
+            primary_key="primary-key",
+            secondary_secret="secondary-secret",
+            provider_account_id="account-1",
+        )
+        alpaca_metadata = ProviderRequestMetadataResponse(
+            provider="ALPACA",
+            provider_environment="paper",
+            request_id="alpaca-validation-request",
+            endpoint="/v2/account",
+            requested_at="2026-08-29T23:00:00Z",
+            raw_payload_stored=False,
+        )
+        from app.alpaca import AlpacaRequestError
+
+        with patch(
+            "app.alpaca.validate_alpaca_account_credentials",
+            side_effect=AlpacaRequestError(
+                status_code=502,
+                detail="ALPACA_REQUEST_FAILED",
+                request_id=alpaca_metadata.request_id,
+                request_metadata=alpaca_metadata,
+            ),
+        ):
+            alpaca_result = _AlpacaCredentialValidationAdapter("paper").validate(
+                credentials=credentials
+            )
+
+        self.assertEqual(
+            alpaca_result.request_metadata.request_id,
+            alpaca_metadata.request_id,
+        )
+
+        from fastapi import HTTPException
+
+        robinhood_request_id = "robinhood-validation-request"
+        with patch(
+            "app.robinhood_crypto.RobinhoodCryptoGateway.fetch_accounts",
+            side_effect=HTTPException(
+                status_code=502,
+                detail={
+                    "code": "ROBINHOOD_CRYPTO_REQUEST_FAILED",
+                    "request_id": robinhood_request_id,
+                },
+            ),
+        ):
+            robinhood_result = _RobinhoodCredentialValidationAdapter().validate(
+                credentials=credentials
+            )
+
+        self.assertEqual(
+            robinhood_result.request_metadata.request_id,
+            robinhood_request_id,
+        )
+
+        schwab_metadata = ProviderRequestMetadataResponse(
+            provider="SCHWAB",
+            provider_environment="live",
+            request_id="schwab-discovery-request",
+            endpoint="/accounts/accountNumbers",
+            requested_at="2026-08-29T23:00:00Z",
+            raw_payload_stored=False,
+        )
+        with patch(
+            "app.schwab.fetch_schwab_account_numbers_with_metadata",
+            return_value=([SimpleNamespace(account_hash="hash-1")], schwab_metadata),
+        ):
+            schwab_result = _SchwabAccountDiscoveryAdapter().discover(
+                credentials=credentials
+            )
+
+        self.assertEqual(
+            schwab_result.request_metadata[0].request_id,
+            schwab_metadata.request_id,
+        )
 
     def test_static_doubles_cover_registered_capability_contracts(self) -> None:
         credentials = ProviderCredentialMaterial(
@@ -357,6 +476,10 @@ class ProviderAdapterContractTests(unittest.TestCase):
         )
         self.assertEqual(
             error.exception.safe_detail["request_id"],
+            error.exception.request_id,
+        )
+        self.assertEqual(
+            error.exception.request_metadata.request_id,
             error.exception.request_id,
         )
         self.assertNotIn("private-token", str(error.exception))

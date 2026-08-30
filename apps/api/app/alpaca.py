@@ -27,6 +27,7 @@ from app.provider_adapters import (
 from app.schemas import (
     AlpacaRequestMetadataResponse,
     AssetValidationResponse,
+    ProviderRequestMetadataResponse,
 )
 
 AlpacaMode = Literal["paper", "real"]
@@ -229,12 +230,14 @@ class AlpacaRequestError(Exception):
         detail: str,
         provider_status_code: int | None = None,
         request_id: str | None = None,
+        request_metadata: ProviderRequestMetadataResponse | None = None,
     ) -> None:
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
         self.provider_status_code = provider_status_code
         self.request_id = request_id
+        self.request_metadata = request_metadata
 
 
 def _to_float(value: Any, fallback: float = 0) -> float:
@@ -302,6 +305,7 @@ def validate_alpaca_account_credentials(
             status_code=502,
             detail="ALPACA_RESPONSE_INVALID",
             request_id=metadata.request_id,
+            request_metadata=metadata,
         )
     account = _account_from_payload(payload)
     if not account.account_id:
@@ -309,6 +313,7 @@ def validate_alpaca_account_credentials(
             status_code=502,
             detail="ALPACA_ACCOUNT_ID_MISSING",
             request_id=metadata.request_id,
+            request_metadata=metadata,
         )
     return (
         account,
@@ -338,6 +343,8 @@ def _alpaca_http_json(
     if payload is not None:
         headers["Content-Type"] = "application/json"
 
+    request_environment = environment or _alpaca_environment_context.get() or "paper"
+
     def send(request_context) -> ProviderTransportResponse:
         request = Request(
             url,
@@ -365,11 +372,14 @@ def _alpaca_http_json(
             )
         ).execute(
             provider="alpaca",
-            environment=environment or _alpaca_environment_context.get() or "paper",
+            environment=request_environment,
             method=method,
             endpoint=path,
             send=send,
             request_id=_alpaca_request_id_context.get(),
+            metadata_environment=(
+                "real" if request_environment == "live" else "paper"
+            ),
             failed_code="ALPACA_REQUEST_FAILED",
             unavailable_code="ALPACA_REQUEST_UNAVAILABLE",
         )
@@ -384,6 +394,7 @@ def _alpaca_http_json(
             detail=error.code,
             provider_status_code=error.provider_status_code,
             request_id=error.request_id,
+            request_metadata=error.request_metadata,
         ) from error
 
 
@@ -418,6 +429,27 @@ def _provider_error(error: AlpacaRequestError) -> HTTPException:
         detail["provider_status_code"] = error.provider_status_code
     if error.request_id is not None:
         detail["request_id"] = error.request_id
+    return HTTPException(status_code=error.status_code, detail=detail)
+
+
+def _response_error(
+    code: str,
+    request_id: str | None,
+    *,
+    status_code: int = 502,
+    **fields: str | int,
+) -> HTTPException:
+    detail: dict[str, str | int] = {"code": code, **fields}
+    if request_id is not None:
+        detail["request_id"] = request_id
+    return HTTPException(status_code=status_code, detail=detail)
+
+
+def _with_request_id(error: HTTPException, request_id: str) -> HTTPException:
+    if isinstance(error.detail, dict):
+        detail: dict[str, Any] = {**error.detail, "request_id": request_id}
+    else:
+        detail = {"code": str(error.detail), "request_id": request_id}
     return HTTPException(status_code=error.status_code, detail=detail)
 
 
@@ -479,52 +511,67 @@ def _position_from_payload(payload: dict[str, Any]) -> AlpacaPositionRecord:
     )
 
 
-def _required_order_string(payload: dict[str, Any], key: str) -> str:
+def _required_order_string(
+    payload: dict[str, Any],
+    key: str,
+    *,
+    request_id: str | None = None,
+) -> str:
     value = payload.get(key)
     if not isinstance(value, str) or not value.strip():
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_ORDER_RECORD_INVALID", "field": key},
+        raise _response_error(
+            "ALPACA_ORDER_RECORD_INVALID",
+            request_id,
+            field=key,
         )
     return value
 
 
-def _required_order_timestamp(payload: dict[str, Any], key: str) -> str:
-    value = _required_order_string(payload, key)
+def _required_order_timestamp(
+    payload: dict[str, Any],
+    key: str,
+    *,
+    request_id: str | None = None,
+) -> str:
+    value = _required_order_string(payload, key, request_id=request_id)
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as error:
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_ORDER_RECORD_INVALID", "field": key},
+        raise _response_error(
+            "ALPACA_ORDER_RECORD_INVALID",
+            request_id,
+            field=key,
         ) from error
     if parsed.tzinfo is None or "T" not in value:
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_ORDER_RECORD_INVALID", "field": key},
+        raise _response_error(
+            "ALPACA_ORDER_RECORD_INVALID",
+            request_id,
+            field=key,
         )
     return value
 
 
-def _activity_timestamp(payload: dict[str, Any]) -> str:
+def _activity_timestamp(
+    payload: dict[str, Any], *, request_id: str | None = None
+) -> str:
     value = payload.get("transaction_time") or payload.get("date")
     if not isinstance(value, str) or not value.strip():
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_ACTIVITY_TIMESTAMP_MISSING"},
+        raise _response_error(
+            "ALPACA_ACTIVITY_TIMESTAMP_MISSING",
+            request_id,
         )
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as error:
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_ACTIVITY_TIMESTAMP_INVALID"},
+        raise _response_error(
+            "ALPACA_ACTIVITY_TIMESTAMP_INVALID",
+            request_id,
         ) from error
     if parsed.tzinfo is None:
         if "T" in value:
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_ACTIVITY_TIMESTAMP_INVALID"},
+            raise _response_error(
+                "ALPACA_ACTIVITY_TIMESTAMP_INVALID",
+                request_id,
             )
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC).isoformat().replace("+00:00", "Z")
@@ -552,7 +599,9 @@ def _activity_created_at(source_id: str, payload: dict[str, Any]) -> str | None:
     return parsed.replace(tzinfo=UTC).isoformat().replace("+00:00", "Z")
 
 
-def _activity_from_payload(payload: dict[str, Any]) -> AlpacaAccountActivityRecord:
+def _activity_from_payload(
+    payload: dict[str, Any], *, request_id: str | None = None
+) -> AlpacaAccountActivityRecord:
     activity_type = payload.get("activity_type")
     source_id = payload.get("id")
     if (
@@ -561,9 +610,9 @@ def _activity_from_payload(payload: dict[str, Any]) -> AlpacaAccountActivityReco
         or not isinstance(source_id, str)
         or not source_id.strip()
     ):
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_ACTIVITY_RECORD_INVALID"},
+        raise _response_error(
+            "ALPACA_ACTIVITY_RECORD_INVALID",
+            request_id,
         )
 
     normalized_type = activity_type.upper()
@@ -586,7 +635,7 @@ def _activity_from_payload(payload: dict[str, Any]) -> AlpacaAccountActivityReco
     else:
         evidence_type = "other_adjustment"
 
-    source_timestamp = _activity_timestamp(payload)
+    source_timestamp = _activity_timestamp(payload, request_id=request_id)
     provider_created_at = _activity_created_at(source_id, payload)
     if evidence_type == "fill":
         side = payload.get("side")
@@ -601,19 +650,19 @@ def _activity_from_payload(payload: dict[str, Any]) -> AlpacaAccountActivityReco
             or quantity is None
             or quantity <= 0
         ):
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_ACTIVITY_RECORD_INVALID"},
+            raise _response_error(
+                "ALPACA_ACTIVITY_RECORD_INVALID",
+                request_id,
             )
         if unit_price is None or unit_price <= 0:
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_ACTIVITY_RECORD_INVALID"},
+            raise _response_error(
+                "ALPACA_ACTIVITY_RECORD_INVALID",
+                request_id,
             )
         if not isinstance(order_id, str) or not order_id.strip():
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_ACTIVITY_RECORD_INVALID"},
+            raise _response_error(
+                "ALPACA_ACTIVITY_RECORD_INVALID",
+                request_id,
             )
         return AlpacaAccountActivityRecord(
             source_id=source_id,
@@ -655,24 +704,32 @@ def _activity_from_payload(payload: dict[str, Any]) -> AlpacaAccountActivityReco
     )
 
 
-def _bar_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaBarRecord:
+def _bar_from_payload(
+    payload: dict[str, Any],
+    symbol: str,
+    *,
+    request_id: str | None = None,
+) -> AlpacaBarRecord:
     timestamp = payload.get("t")
     if not isinstance(timestamp, str) or not timestamp.strip():
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_BAR_TIMESTAMP_MISSING", "symbol": symbol},
+        raise _response_error(
+            "ALPACA_BAR_TIMESTAMP_MISSING",
+            request_id,
+            symbol=symbol,
         )
     try:
         parsed_timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
     except ValueError as error:
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_BAR_TIMESTAMP_INVALID", "symbol": symbol},
+        raise _response_error(
+            "ALPACA_BAR_TIMESTAMP_INVALID",
+            request_id,
+            symbol=symbol,
         ) from error
     if parsed_timestamp.tzinfo is None:
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_BAR_TIMESTAMP_INVALID", "symbol": symbol},
+        raise _response_error(
+            "ALPACA_BAR_TIMESTAMP_INVALID",
+            request_id,
+            symbol=symbol,
         )
 
     try:
@@ -683,35 +740,39 @@ def _bar_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaBarRecord:
             "close": _to_optional_float(payload.get("c")),
         }
     except (TypeError, ValueError) as error:
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_BAR_OHLC_INVALID", "symbol": symbol},
+        raise _response_error(
+            "ALPACA_BAR_OHLC_INVALID",
+            request_id,
+            symbol=symbol,
         ) from error
     if any(
         value is None or not math.isfinite(value) or value <= 0
         for value in numeric_fields.values()
     ):
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_BAR_OHLC_INVALID", "symbol": symbol},
+        raise _response_error(
+            "ALPACA_BAR_OHLC_INVALID",
+            request_id,
+            symbol=symbol,
         )
 
     raw_volume = payload.get("v")
     try:
         volume_value = float(raw_volume)
     except (TypeError, ValueError) as error:
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_BAR_VOLUME_INVALID", "symbol": symbol},
+        raise _response_error(
+            "ALPACA_BAR_VOLUME_INVALID",
+            request_id,
+            symbol=symbol,
         ) from error
     if (
         not math.isfinite(volume_value)
         or volume_value < 0
         or not volume_value.is_integer()
     ):
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_BAR_VOLUME_INVALID", "symbol": symbol},
+        raise _response_error(
+            "ALPACA_BAR_VOLUME_INVALID",
+            request_id,
+            symbol=symbol,
         )
 
     open_price = numeric_fields["open"]
@@ -723,9 +784,10 @@ def _bar_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaBarRecord:
     assert low_price is not None
     assert close is not None
     if high_price < max(open_price, close) or low_price > min(open_price, close):
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_BAR_OHLC_INVALID", "symbol": symbol},
+        raise _response_error(
+            "ALPACA_BAR_OHLC_INVALID",
+            request_id,
+            symbol=symbol,
         )
 
     return AlpacaBarRecord(
@@ -905,13 +967,19 @@ def _validate_historical_bar_coverage(
         )
 
 
-def _quote_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaQuoteRecord:
+def _quote_from_payload(
+    payload: dict[str, Any],
+    symbol: str,
+    *,
+    request_id: str | None = None,
+) -> AlpacaQuoteRecord:
     bid_price = _to_optional_float(payload.get("bp"))
     ask_price = _to_optional_float(payload.get("ap"))
     if bid_price is None or ask_price is None:
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_QUOTE_BID_ASK_MISSING", "symbol": symbol},
+        raise _response_error(
+            "ALPACA_QUOTE_BID_ASK_MISSING",
+            request_id,
+            symbol=symbol,
         )
     return AlpacaQuoteRecord(
         symbol=symbol,
@@ -921,29 +989,42 @@ def _quote_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaQuoteReco
     )
 
 
-def _order_from_payload(payload: dict[str, Any]) -> AlpacaOrderRecord:
+def _order_from_payload(
+    payload: dict[str, Any], *, request_id: str | None = None
+) -> AlpacaOrderRecord:
     try:
         side = payload.get("side")
         if side not in {"buy", "sell"}:
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_ORDER_RECORD_INVALID", "field": "side"},
+            raise _response_error(
+                "ALPACA_ORDER_RECORD_INVALID",
+                request_id,
+                field="side",
             )
         filled_at = payload.get("filled_at")
         if filled_at is not None:
             if not isinstance(filled_at, str):
-                raise HTTPException(
-                    status_code=502,
-                    detail={
-                        "code": "ALPACA_ORDER_RECORD_INVALID",
-                        "field": "filled_at",
-                    },
+                raise _response_error(
+                    "ALPACA_ORDER_RECORD_INVALID",
+                    request_id,
+                    field="filled_at",
                 )
-            filled_at = _required_order_timestamp(payload, "filled_at")
+            filled_at = _required_order_timestamp(
+                payload,
+                "filled_at",
+                request_id=request_id,
+            )
         return AlpacaOrderRecord(
-            provider_order_id=_required_order_string(payload, "id"),
+            provider_order_id=_required_order_string(
+                payload,
+                "id",
+                request_id=request_id,
+            ),
             client_order_id=str(payload.get("client_order_id") or ""),
-            symbol=_required_order_string(payload, "symbol"),
+            symbol=_required_order_string(
+                payload,
+                "symbol",
+                request_id=request_id,
+            ),
             side=side,
             notional=_to_float(payload.get("notional")),
             quantity=_to_optional_float(payload.get("qty")),
@@ -951,17 +1032,31 @@ def _order_from_payload(payload: dict[str, Any]) -> AlpacaOrderRecord:
             filled_average_price=_to_optional_float(
                 payload.get("filled_avg_price")
             ),
-            status=_map_order_status(_required_order_string(payload, "status")),
-            provider_status=_required_order_string(payload, "status"),
-            submitted_at=_required_order_timestamp(payload, "submitted_at"),
+            status=_map_order_status(
+                _required_order_string(
+                    payload,
+                    "status",
+                    request_id=request_id,
+                )
+            ),
+            provider_status=_required_order_string(
+                payload,
+                "status",
+                request_id=request_id,
+            ),
+            submitted_at=_required_order_timestamp(
+                payload,
+                "submitted_at",
+                request_id=request_id,
+            ),
             filled_at=filled_at,
         )
     except HTTPException:
         raise
     except (TypeError, ValueError) as error:
-        raise HTTPException(
-            status_code=502,
-            detail={"code": "ALPACA_ORDER_RECORD_INVALID"},
+        raise _response_error(
+            "ALPACA_ORDER_RECORD_INVALID",
+            request_id,
         ) from error
 
 
@@ -1037,9 +1132,9 @@ class AlpacaPaperTradingGateway:
             raise _provider_error(error) from error
 
         if not isinstance(payload, dict):
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_RESPONSE_INVALID"},
+            raise _response_error(
+                "ALPACA_RESPONSE_INVALID",
+                request_metadata.request_id,
             )
 
         record = _asset_from_payload(payload, normalized_symbol)
@@ -1088,9 +1183,9 @@ class AlpacaPaperTradingGateway:
         except AlpacaRequestError as error:
             raise _provider_error(error) from error
         if not isinstance(payload, dict):
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_RESPONSE_INVALID"},
+            raise _response_error(
+                "ALPACA_RESPONSE_INVALID",
+                request_metadata.request_id,
             )
         return (
             _account_from_payload(payload),
@@ -1122,9 +1217,9 @@ class AlpacaPaperTradingGateway:
         except AlpacaRequestError as error:
             raise _provider_error(error) from error
         if not isinstance(payload, list):
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_RESPONSE_INVALID"},
+            raise _response_error(
+                "ALPACA_RESPONSE_INVALID",
+                request_metadata.request_id,
             )
         return (
             [_position_from_payload(position) for position in payload],
@@ -1170,32 +1265,35 @@ class AlpacaPaperTradingGateway:
                 raise _provider_error(error) from error
 
             if not isinstance(payload, list):
-                raise HTTPException(
-                    status_code=502,
-                    detail={"code": "ALPACA_RESPONSE_INVALID"},
+                raise _response_error(
+                    "ALPACA_RESPONSE_INVALID",
+                    request_metadata.request_id,
                 )
             page_orders = payload
             if not all(isinstance(order, dict) for order in page_orders):
-                raise HTTPException(
-                    status_code=502,
-                    detail={"code": "ALPACA_ORDER_RECORD_INVALID"},
+                raise _response_error(
+                    "ALPACA_ORDER_RECORD_INVALID",
+                    request_metadata.request_id,
                 )
-            page_records = [_order_from_payload(order) for order in page_orders]
+            page_records = [
+                _order_from_payload(order, request_id=request_metadata.request_id)
+                for order in page_orders
+            ]
             orders.extend(page_records)
             if len(page_records) < 500:
                 break
             next_cursor = page_records[-1].provider_order_id
             if next_cursor in seen_cursors:
-                raise HTTPException(
-                    status_code=502,
-                    detail={"code": "ALPACA_ORDER_PAGINATION_CURSOR_INVALID"},
+                raise _response_error(
+                    "ALPACA_ORDER_PAGINATION_CURSOR_INVALID",
+                    request_metadata.request_id,
                 )
             seen_cursors.add(next_cursor)
             before_order_id = next_cursor
         else:
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_ORDER_PAGINATION_LIMIT"},
+            raise _response_error(
+                "ALPACA_ORDER_PAGINATION_LIMIT",
+                request_metadata.request_id,
             )
         return (
             orders,
@@ -1248,32 +1346,38 @@ class AlpacaPaperTradingGateway:
             if not isinstance(payload, list) or not all(
                 isinstance(activity, dict) for activity in payload
             ):
-                raise HTTPException(
-                    status_code=502,
-                    detail={"code": "ALPACA_ACTIVITY_RESPONSE_INVALID"},
+                raise _response_error(
+                    "ALPACA_ACTIVITY_RESPONSE_INVALID",
+                    request_metadata.request_id,
                 )
-            page_records = [_activity_from_payload(activity) for activity in payload]
+            page_records = [
+                _activity_from_payload(
+                    activity,
+                    request_id=request_metadata.request_id,
+                )
+                for activity in payload
+            ]
             activities.extend(page_records)
             if len(page_records) < 100:
                 break
             next_page_token = page_records[-1].source_id
             if next_page_token in seen_page_tokens:
-                raise HTTPException(
-                    status_code=502,
-                    detail={"code": "ALPACA_ACTIVITY_PAGINATION_INVALID"},
+                raise _response_error(
+                    "ALPACA_ACTIVITY_PAGINATION_INVALID",
+                    request_metadata.request_id,
                 )
             seen_page_tokens.add(next_page_token)
             page_token = next_page_token
         else:
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_ACTIVITY_PAGINATION_LIMIT"},
+            raise _response_error(
+                "ALPACA_ACTIVITY_PAGINATION_LIMIT",
+                request_metadata.request_id,
             )
 
         if len({activity.source_id for activity in activities}) != len(activities):
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_ACTIVITY_DUPLICATE"},
+            raise _response_error(
+                "ALPACA_ACTIVITY_DUPLICATE",
+                request_metadata.request_id,
             )
         return (
             activities,
@@ -1350,38 +1454,39 @@ class AlpacaPaperTradingGateway:
             if not isinstance(payload, dict) or not isinstance(
                 payload.get("bars"), dict
             ):
-                raise HTTPException(
-                    status_code=502,
-                    detail={"code": "ALPACA_RESPONSE_INVALID"},
+                raise _response_error(
+                    "ALPACA_RESPONSE_INVALID",
+                    request_metadata.request_id,
                 )
 
             raw_bars = payload["bars"].get(normalized_symbol, [])
             if not isinstance(raw_bars, list):
-                raise HTTPException(
-                    status_code=502,
-                    detail={"code": "ALPACA_RESPONSE_INVALID"},
+                raise _response_error(
+                    "ALPACA_RESPONSE_INVALID",
+                    request_metadata.request_id,
                 )
             if any(not isinstance(bar, dict) for bar in raw_bars):
-                raise HTTPException(
-                    status_code=502,
-                    detail={
-                        "code": "ALPACA_BAR_RECORD_INVALID",
-                        "symbol": normalized_symbol,
-                    },
+                raise _response_error(
+                    "ALPACA_BAR_RECORD_INVALID",
+                    request_metadata.request_id,
+                    symbol=normalized_symbol,
                 )
             normalized_bars = [
-                _bar_from_payload(bar, normalized_symbol) for bar in raw_bars
+                _bar_from_payload(
+                    bar,
+                    normalized_symbol,
+                    request_id=request_metadata.request_id,
+                )
+                for bar in raw_bars
             ]
             if any(
                 not (start <= date.fromisoformat(bar.timestamp[:10]) <= end)
                 for bar in normalized_bars
             ):
-                raise HTTPException(
-                    status_code=502,
-                    detail={
-                        "code": "ALPACA_MARKET_DATA_BAR_OUT_OF_RANGE",
-                        "symbol": normalized_symbol,
-                    },
+                raise _response_error(
+                    "ALPACA_MARKET_DATA_BAR_OUT_OF_RANGE",
+                    request_metadata.request_id,
+                    symbol=normalized_symbol,
                 )
             bars.extend(normalized_bars)
 
@@ -1392,27 +1497,25 @@ class AlpacaPaperTradingGateway:
                 not isinstance(next_page_token, str)
                 or next_page_token in seen_page_tokens
             ):
-                raise HTTPException(
-                    status_code=502,
-                    detail={"code": "ALPACA_MARKET_DATA_PAGINATION_INVALID"},
+                raise _response_error(
+                    "ALPACA_MARKET_DATA_PAGINATION_INVALID",
+                    request_metadata.request_id,
                 )
             seen_page_tokens.add(next_page_token)
             page_token = next_page_token
         else:
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_MARKET_DATA_PAGINATION_LIMIT"},
+            raise _response_error(
+                "ALPACA_MARKET_DATA_PAGINATION_LIMIT",
+                request_metadata.request_id,
             )
 
         bars.sort(key=lambda bar: bar.timestamp)
         timestamps = [bar.timestamp for bar in bars]
         if len(timestamps) != len(set(timestamps)):
-            raise HTTPException(
-                status_code=502,
-                detail={
-                    "code": "ALPACA_MARKET_DATA_DUPLICATE_BAR",
-                    "symbol": normalized_symbol,
-                },
+            raise _response_error(
+                "ALPACA_MARKET_DATA_DUPLICATE_BAR",
+                request_metadata.request_id,
+                symbol=normalized_symbol,
             )
         _validate_historical_bar_coverage(
             bars,
@@ -1464,24 +1567,26 @@ class AlpacaPaperTradingGateway:
         if not isinstance(payload, dict) or not isinstance(
             payload.get("quotes"), dict
         ):
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_RESPONSE_INVALID"},
+            raise _response_error(
+                "ALPACA_RESPONSE_INVALID",
+                request_metadata.request_id,
             )
 
 
         raw_quote = payload["quotes"].get(normalized_symbol)
         if not isinstance(raw_quote, dict):
-            raise HTTPException(
-                status_code=502,
-                detail={
-                    "code": "ALPACA_QUOTE_NOT_FOUND",
-                    "symbol": normalized_symbol,
-                },
+            raise _response_error(
+                "ALPACA_QUOTE_NOT_FOUND",
+                request_metadata.request_id,
+                symbol=normalized_symbol,
             )
 
         return (
-            _quote_from_payload(raw_quote, normalized_symbol),
+            _quote_from_payload(
+                raw_quote,
+                normalized_symbol,
+                request_id=request_metadata.request_id,
+            ),
             request_metadata,
         )
 
@@ -1541,12 +1646,12 @@ class AlpacaPaperTradingGateway:
                     return existing
             raise _provider_error(error) from error
         if not isinstance(payload, dict):
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_RESPONSE_INVALID"},
+            raise _response_error(
+                "ALPACA_RESPONSE_INVALID",
+                request_metadata.request_id,
             )
         return (
-            _order_from_payload(payload),
+            _order_from_payload(payload, request_id=request_metadata.request_id),
             request_metadata,
         )
 
@@ -1576,9 +1681,12 @@ class AlpacaPaperTradingGateway:
                 return None
             raise _provider_error(error) from error
         if not isinstance(payload, dict):
-            return None
+            raise _response_error(
+                "ALPACA_ORDER_LOOKUP_INVALID",
+                request_metadata.request_id,
+            )
         return (
-            _order_from_payload(payload),
+            _order_from_payload(payload, request_id=request_metadata.request_id),
             request_metadata,
         )
 
@@ -1608,16 +1716,19 @@ class AlpacaPaperTradingGateway:
             if error.provider_status_code == 404:
                 raise HTTPException(
                     status_code=404,
-                    detail="PROVIDER_ORDER_NOT_FOUND",
+                    detail={
+                        "code": "PROVIDER_ORDER_NOT_FOUND",
+                        "request_id": error.request_id or request_metadata.request_id,
+                    },
                 ) from error
             raise _provider_error(error) from error
         if not isinstance(payload, dict):
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "ALPACA_RESPONSE_INVALID"},
+            raise _response_error(
+                "ALPACA_RESPONSE_INVALID",
+                request_metadata.request_id,
             )
         return (
-            _order_from_payload(payload),
+            _order_from_payload(payload, request_id=request_metadata.request_id),
             request_metadata,
         )
 
