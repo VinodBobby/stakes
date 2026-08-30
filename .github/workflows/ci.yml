@@ -349,6 +349,7 @@ jobs:
           }
 
       - name: Generate image SBOM
+        if: runner.os != 'Windows'
         uses: anchore/sbom-action@v0
         with:
           image: ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
@@ -357,10 +358,63 @@ jobs:
           output-file: ${{ matrix.app.name }}-${{ github.sha }}.spdx.json
           upload-artifact: true
 
+      - name: Install Syft on Windows
+        if: runner.os == 'Windows'
+        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
+        run: |
+          $version = '1.42.3'
+          $archive = "syft_${version}_windows_amd64.zip"
+          $downloadUri = "https://github.com/anchore/syft/releases/download/v$version/$archive"
+          $checksumUri = "https://github.com/anchore/syft/releases/download/v$version/syft_${version}_checksums.txt"
+          $archivePath = Join-Path $env:RUNNER_TEMP $archive
+          $checksumPath = Join-Path $env:RUNNER_TEMP "syft_${version}_checksums.txt"
+          $installPath = Join-Path $env:RUNNER_TEMP 'syft-bin'
+
+          New-Item -ItemType Directory -Force -Path $installPath | Out-Null
+          Invoke-WebRequest -Uri $downloadUri -OutFile $archivePath
+          Invoke-WebRequest -Uri $checksumUri -OutFile $checksumPath
+
+          $checksumEntry = Get-Content $checksumPath | Where-Object {
+            $parts = $_ -split '\s+'
+            $parts.Length -ge 2 -and $parts[-1].TrimStart('*') -eq $archive
+          } | Select-Object -First 1
+          if (-not $checksumEntry) {
+            throw "No checksum found for $archive"
+          }
+          $expectedHash = (($checksumEntry -split '\s+')[0]).ToLowerInvariant()
+          $actualHash = (Get-FileHash $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) {
+            throw "Syft checksum mismatch for $archive"
+          }
+
+          Expand-Archive -Path $archivePath -DestinationPath $installPath -Force
+          Remove-Item $archivePath, $checksumPath -Force
+          & (Join-Path $installPath 'syft.exe') version
+
+      - name: Generate image SBOM on Windows
+        if: runner.os == 'Windows'
+        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
+        run: |
+          $syft = Join-Path $env:RUNNER_TEMP 'syft-bin\syft.exe'
+          $outputFile = Join-Path $env:GITHUB_WORKSPACE "${{ matrix.app.name }}-${{ github.sha }}.spdx.json"
+          & $syft "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}" --output "spdx-json=$outputFile"
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Upload image SBOM on Windows
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.app.name }}-${{ github.sha }}.spdx.json
+          path: ${{ matrix.app.name }}-${{ github.sha }}.spdx.json
+          if-no-files-found: error
+
       - name: Install Cosign
         uses: sigstore/cosign-installer@v3.7.0
 
       - name: Sign immutable image
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           image_ref="ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
@@ -371,6 +425,31 @@ jobs:
             exit 1
           fi
           cosign sign --yes "${image_ref}@${image_digest}"
+
+      - name: Sign immutable image on Windows
+        if: runner.os == 'Windows'
+        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
+        run: |
+          $imageRef = "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
+          $inspectOutput = @(docker buildx imagetools inspect $imageRef)
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+          $imageDigest = $null
+          foreach ($line in $inspectOutput) {
+            if ([string]$line -match '^\s*Digest:\s+(sha256:[0-9a-f]{64})\s*$') {
+              $imageDigest = $matches[1]
+              break
+            }
+          }
+          if (-not $imageDigest) {
+            throw "Unable to resolve the published image digest for $imageRef."
+          }
+          & cosign sign --yes "$imageRef@$imageDigest"
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
 
       - name: Clean Docker cache after build
         if: always() && runner.os != 'Windows'
@@ -441,14 +520,25 @@ jobs:
           IMAGE_PREFIX: ghcr.io/vinodbobby/stakes
           DEPLOY_API: ${{ needs.changes.outputs.api }}
           DEPLOY_WORKER: ${{ needs.changes.outputs.worker }}
-        shell: bash
+        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
         run: |
-          deploy_services=""
-          if [[ "${DEPLOY_API}" == "true" ]]; then
-            deploy_services="${deploy_services} api"
+          $deployServices = @()
+          if ($env:DEPLOY_API -eq 'true') {
+            $deployServices += 'api'
+          }
+          if ($env:DEPLOY_WORKER -eq 'true') {
+            $deployServices += 'worker'
           fi
-          if [[ "${DEPLOY_WORKER}" == "true" ]]; then
-            deploy_services="${deploy_services} worker"
-          fi
-          export DEPLOY_SERVICES="${deploy_services# }"
-          bash ./infra/scripts/deploy.sh
+          $env:DEPLOY_SERVICES = $deployServices -join ' '
+          if (-not (Get-Command doppler -ErrorAction SilentlyContinue)) {
+            throw 'doppler CLI is required when REQUIRE_DOPPLER=true'
+          }
+          $deployScript = Join-Path $env:GITHUB_WORKSPACE 'infra\scripts\deploy.ps1'
+          & doppler run `
+            --project $env:DOPPLER_PROJECT `
+            --config $env:DOPPLER_CONFIG `
+            -- powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass `
+            -File $deployScript -DopplerContextLoaded
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }

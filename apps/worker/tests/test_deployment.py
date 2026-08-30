@@ -52,7 +52,12 @@ class DeploymentScriptTests(unittest.TestCase):
             workflow,
         )
         self.assertIn("anchore/sbom-action@v0", workflow)
+        self.assertIn("Install Syft on Windows", workflow)
+        self.assertIn("Generate image SBOM on Windows", workflow)
+        self.assertIn("actions/upload-artifact@v4", workflow)
         self.assertIn("sigstore/cosign-installer@v3.7.0", workflow)
+        self.assertIn("Sign immutable image on Windows", workflow)
+        self.assertIn("infra\\scripts\\deploy.ps1", workflow)
         self.assertIn('cron: "0 3 1 * *"', workflow)
         self.assertIn("STAKES_RUN_REDIS_INTEGRATION: \"1\"", workflow)
         self.assertNotIn("docker system prune -af", workflow)
