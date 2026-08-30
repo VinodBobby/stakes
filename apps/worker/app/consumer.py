@@ -395,7 +395,10 @@ class RedisQueueConsumer:
                         f"Worker job {envelope.job_name} belongs to queue class "
                         f"{expected_queue_class.value}, not {self.queue_class.value}"
                     )
-            if reclaimed and self._queue_is_at_backpressure_limit(queue_name):
+            if reclaimed and self._queue_is_at_backpressure_limit(
+                queue_name,
+                current_queue_name=queue_name,
+            ):
                 self.logger.warning(
                     "worker retry deferred by backpressure job_id=%s "
                     "job_name=%s queue=%s limit=%s",

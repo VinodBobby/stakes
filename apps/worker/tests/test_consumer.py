@@ -220,6 +220,28 @@ class RedisQueueConsumerTests(unittest.TestCase):
         self.assertEqual(store.records["retry"].attempts, 1)
         self.assertEqual(store.records["retry"].status, "queued")
 
+    def test_reclaimed_retry_with_only_current_entry_can_dispatch(self) -> None:
+        client = FakeRedisClient([])
+        client.pending["1-0"] = (
+            "stakes:stream:backtest",
+            json.dumps(_job_payload("backtest")),
+        )
+        client.expired_pending_ids.add("1-0")
+        handled: list[str] = []
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:backtest"],
+            handlers={"backtest": lambda envelope: handled.append(envelope.job_id)},
+            poll_timeout_seconds=1,
+            queue_backpressure_limit=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(handled, ["job-backtest"])
+        self.assertEqual(client.pending, {})
+
     def test_polling_rotates_queue_order_for_fair_scheduling(self) -> None:
         client = FakeRedisClient(
             [
