@@ -214,9 +214,17 @@ class PostgresArchitectureIntegrationTests(unittest.TestCase):
             (Response(b"[]"), "ALPACA_RESPONSE_INVALID", 502),
         )
         for provider_failure, code, status_code in failures:
-            def provider_call(*_args, failure=provider_failure, **_kwargs):
+            def provider_call(request, failure=provider_failure, **_kwargs):
                 if isinstance(failure, Exception):
                     raise failure
+                if request.get_method() == "GET":
+                    raise HTTPError(
+                        request.full_url,
+                        404,
+                        "order not found",
+                        {},
+                        None,
+                    )
                 return failure
 
             with self.subTest(code=code), patch(
