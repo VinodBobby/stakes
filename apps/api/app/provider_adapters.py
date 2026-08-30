@@ -13,9 +13,16 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
-from app.schemas import BrokerCapability, ProviderRequestMetadataResponse
+from app.schemas import (
+    BrokerCapability,
+    PortfolioSnapshotResponse,
+    ProviderRequestMetadataResponse,
+)
+
+if TYPE_CHECKING:
+    from app.supabase_broker_credentials import BrokerCredentialSecretMaterial
 
 ProviderName = Literal["alpaca", "schwab", "robinhood"]
 ProviderEnvironment = Literal["paper", "live"]
@@ -118,13 +125,14 @@ class AccountDiscoveryCapabilityAdapter(Protocol):
     ) -> ProviderAccountDiscoveryResult: ...
 
 
+@runtime_checkable
 class PortfolioSyncCapabilityAdapter(Protocol):
     def refresh(
         self,
         *,
-        credentials: ProviderCredentialMaterial,
+        material: BrokerCredentialSecretMaterial,
         platform_account_id: str,
-    ) -> Any: ...
+    ) -> PortfolioSnapshotResponse: ...
 
 
 class MarketDataCapabilityAdapter(Protocol):
@@ -450,9 +458,11 @@ def _executable_adapter(adapter: Any, *methods: str) -> Any | None:
 def _typed_portfolio_sync_adapter(
     adapter: Any,
 ) -> PortfolioSyncCapabilityAdapter | None:
-    if not callable(getattr(adapter, "refresh", None)):
+    if not isinstance(adapter, PortfolioSyncCapabilityAdapter) or not callable(
+        getattr(adapter, "refresh", None)
+    ):
         return None
-    return cast(PortfolioSyncCapabilityAdapter, adapter)
+    return adapter
 
 
 @dataclass(frozen=True)
@@ -507,7 +517,7 @@ class ProviderRegistration:
             return False
         try:
             adapter = factory()
-        except Exception:
+        except TypeError:
             return False
         return _typed_portfolio_sync_adapter(adapter) is not None
 

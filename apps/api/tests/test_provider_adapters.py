@@ -22,6 +22,8 @@ from app.provider_adapters import (
     default_provider_registry,
 )
 from app.schemas import ProviderRequestMetadataResponse
+from app.supabase_broker_credentials import BrokerCredentialSecretMaterial
+from fastapi import HTTPException
 
 
 class StaticCredentialAdapter:
@@ -51,12 +53,12 @@ class StaticPortfolioSyncAdapter:
     def refresh(
         self,
         *,
-        credentials: ProviderCredentialMaterial,
+        material: BrokerCredentialSecretMaterial,
         platform_account_id: str,
     ) -> dict[str, str | None]:
         return {
             "platform_account_id": platform_account_id,
-            "provider_account_id": credentials.provider_account_id,
+            "provider_account_id": material.provider_account_id,
         }
 
 
@@ -163,6 +165,32 @@ class ProviderAdapterContractTests(unittest.TestCase):
 
         self.assertEqual(error.exception.code, "PROVIDER_CAPABILITY_NOT_SUPPORTED")
         self.assertNotIn("secret", str(error.exception).lower())
+
+    def test_default_registry_portfolio_adapter_uses_material_contract(self) -> None:
+        adapter = (
+            default_provider_registry()
+            .resolve("alpaca", "paper")
+            .build_portfolio_sync_adapter()
+        )
+        material = BrokerCredentialSecretMaterial(
+            broker_credential_id="credential-1",
+            connected_broker_account_id="connected-1",
+            provider="alpaca",
+            environment="paper",
+            provider_account_id=None,
+            status="pending_validation",
+            is_default=True,
+            primary_key="paper-key",
+            secondary_secret="paper-secret",
+        )
+
+        with self.assertRaises(HTTPException) as error:
+            adapter.refresh(
+                material=material,
+                platform_account_id="platform-1",
+            )
+
+        self.assertEqual(error.exception.detail, "ALPACA_CREDENTIAL_NOT_READY")
 
     def test_registry_rejects_capabilities_without_executable_adapters(self) -> None:
         with self.assertRaisesRegex(
@@ -310,6 +338,17 @@ class ProviderAdapterContractTests(unittest.TestCase):
             secondary_secret="static-secret",
             provider_account_id="account-1",
         )
+        portfolio_material = BrokerCredentialSecretMaterial(
+            broker_credential_id="credential-1",
+            connected_broker_account_id="connected-1",
+            provider="alpaca",
+            environment="paper",
+            provider_account_id="account-1",
+            status="active",
+            is_default=True,
+            primary_key="static-key",
+            secondary_secret="static-secret",
+        )
         credential_adapter = StaticCredentialAdapter()
         account_adapter = StaticAccountDiscoveryAdapter()
         portfolio_adapter = StaticPortfolioSyncAdapter()
@@ -350,7 +389,7 @@ class ProviderAdapterContractTests(unittest.TestCase):
         )
         self.assertEqual(
             portfolio_adapter.refresh(
-                credentials=credentials,
+                material=portfolio_material,
                 platform_account_id="platform-1",
             )["platform_account_id"],
             "platform-1",
