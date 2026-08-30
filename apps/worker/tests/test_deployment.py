@@ -28,7 +28,13 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertIn("bash ./infra/scripts/deploy.sh", workflow)
         self.assertNotIn(
             "name: Prepare repository-scoped Buildx builder\n"
-            "        if: runner.os != 'Windows'",
+            "        if: runner.os == 'Windows'",
+            workflow,
+        )
+        self.assertIn(
+            "name: Prepare repository-scoped Buildx builder on Windows\n"
+            "        if: runner.os == 'Windows'\n"
+            "        shell: cmd",
             workflow,
         )
         self.assertIn("aquasecurity/trivy-action@v0.32.0", workflow)
