@@ -158,6 +158,21 @@ class ProviderAdapterContractTests(unittest.TestCase):
         self.assertEqual(error.exception.code, "PROVIDER_CAPABILITY_NOT_SUPPORTED")
         self.assertNotIn("secret", str(error.exception).lower())
 
+    def test_registry_rejects_capabilities_without_executable_adapters(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError,
+            "provider capabilities require typed adapters: order_modify",
+        ):
+            ProviderRegistration(
+                provider="alpaca",
+                environment="paper",
+                capabilities=frozenset({"order_modify"}),
+                exposed_capabilities=(),
+            )
+
+        registry = default_provider_registry()
+        self.assertFalse(registry.supports("alpaca", "paper", "order_modify"))
+
     def test_static_doubles_cover_registered_capability_contracts(self) -> None:
         credentials = ProviderCredentialMaterial(
             primary_key="static-key",
@@ -351,11 +366,15 @@ class ProviderAdapterContractTests(unittest.TestCase):
             decode_provider_json(
                 ProviderTransportResponse(status_code=200, body=b"not-json"),
                 invalid_response_code="SCHWAB_RESPONSE_INVALID",
+                request_id="request-json-invalid",
             )
 
         self.assertEqual(
             error.exception.safe_detail,
-            {"code": "SCHWAB_RESPONSE_INVALID"},
+            {
+                "code": "SCHWAB_RESPONSE_INVALID",
+                "request_id": "request-json-invalid",
+            },
         )
 
 
