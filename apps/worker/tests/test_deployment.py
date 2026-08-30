@@ -26,7 +26,7 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertIn("Deploy locally on Windows", workflow)
         self.assertIn("shell: bash", workflow)
         self.assertIn("bash ./infra/scripts/deploy.sh", workflow)
-        self.assertIn("aquasecurity/trivy-action@v0.28.0", workflow)
+        self.assertIn("aquasecurity/trivy-action@v0.32.0", workflow)
         self.assertIn("anchore/sbom-action@v0", workflow)
         self.assertIn("sigstore/cosign-installer@v3.7.0", workflow)
         self.assertIn('cron: "0 3 1 * *"', workflow)
