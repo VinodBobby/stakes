@@ -244,7 +244,7 @@ jobs:
           docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
 
       - name: Check Docker disk capacity
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && runner.environment == 'self-hosted'
         shell: bash
         run: |
           docker_root="$(docker info --format '{{.DockerRootDir}}')"
