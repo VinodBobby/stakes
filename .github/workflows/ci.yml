@@ -411,7 +411,34 @@ jobs:
           if-no-files-found: error
 
       - name: Install Cosign
+        if: runner.os != 'Windows'
         uses: sigstore/cosign-installer@v3.7.0
+
+      - name: Install Cosign on Windows
+        if: runner.os == 'Windows'
+        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
+        run: |
+          $version = '2.4.1'
+          $asset = 'cosign-windows-amd64.exe'
+          $downloadUri = "https://github.com/sigstore/cosign/releases/download/v$version/$asset"
+          $checksumUri = "https://github.com/sigstore/cosign/releases/download/v$version/cosign_checksums.txt"
+          $binaryPath = Join-Path $env:RUNNER_TEMP 'cosign-bin\cosign.exe'
+          $checksumPath = Join-Path $env:RUNNER_TEMP 'cosign_checksums.txt'
+
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $binaryPath) | Out-Null
+          Invoke-WebRequest -Uri $downloadUri -OutFile $binaryPath
+          Invoke-WebRequest -Uri $checksumUri -OutFile $checksumPath
+          $checksumEntry = Get-Content $checksumPath | Where-Object { $_ -match "\s$([regex]::Escape($asset))$" } | Select-Object -First 1
+          if (-not $checksumEntry) {
+            throw "No checksum found for $asset"
+          }
+          $expectedHash = (($checksumEntry -split '\s+')[0]).ToLowerInvariant()
+          $actualHash = (Get-FileHash $binaryPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) {
+            throw "Cosign checksum mismatch for $asset"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent $binaryPath)
+          & $binaryPath version
 
       - name: Sign immutable image
         if: runner.os != 'Windows'
@@ -493,6 +520,33 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: sigstore/cosign-installer@v3.7.0
+        if: runner.os != 'Windows'
+
+      - name: Install Cosign on Windows
+        if: runner.os == 'Windows'
+        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
+        run: |
+          $version = '2.4.1'
+          $asset = 'cosign-windows-amd64.exe'
+          $downloadUri = "https://github.com/sigstore/cosign/releases/download/v$version/$asset"
+          $checksumUri = "https://github.com/sigstore/cosign/releases/download/v$version/cosign_checksums.txt"
+          $binaryPath = Join-Path $env:RUNNER_TEMP 'cosign-bin\cosign.exe'
+          $checksumPath = Join-Path $env:RUNNER_TEMP 'cosign_checksums.txt'
+
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $binaryPath) | Out-Null
+          Invoke-WebRequest -Uri $downloadUri -OutFile $binaryPath
+          Invoke-WebRequest -Uri $checksumUri -OutFile $checksumPath
+          $checksumEntry = Get-Content $checksumPath | Where-Object { $_ -match "\s$([regex]::Escape($asset))$" } | Select-Object -First 1
+          if (-not $checksumEntry) {
+            throw "No checksum found for $asset"
+          }
+          $expectedHash = (($checksumEntry -split '\s+')[0]).ToLowerInvariant()
+          $actualHash = (Get-FileHash $binaryPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) {
+            throw "Cosign checksum mismatch for $asset"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent $binaryPath)
+          & $binaryPath version
 
       - name: Deploy locally
         if: runner.os != 'Windows'
@@ -528,7 +582,7 @@ jobs:
           }
           if ($env:DEPLOY_WORKER -eq 'true') {
             $deployServices += 'worker'
-          fi
+          }
           $env:DEPLOY_SERVICES = $deployServices -join ' '
           if (-not (Get-Command doppler -ErrorAction SilentlyContinue)) {
             throw 'doppler CLI is required when REQUIRE_DOPPLER=true'
