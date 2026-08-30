@@ -17,13 +17,17 @@ from app.portfolio import (
     PostgresPortfolioSnapshotStore,
     build_portfolio_snapshot,
     get_current_portfolio,
+    maintain_portfolio_snapshot_history,
     refresh_alpaca_portfolio,
     refresh_broker_credential_portfolio,
     refresh_schwab_portfolio,
 )
 from app.schemas import (
+    PortfolioSnapshotHistoryPageResponse,
+    PortfolioSnapshotMaintenanceResponse,
     PortfolioSnapshotResponse,
     ProviderRequestMetadataResponse,
+    RetentionPolicyResponse,
     UserProfileResponse,
 )
 from app.schwab import SchwabAccountRecord, SchwabOAuthTokens, SchwabPositionRecord
@@ -759,6 +763,509 @@ class PortfolioTests(unittest.TestCase):
         self.assertIsNotNone(current)
         self.assertEqual(current.as_of, "2026-08-19T04:00:00Z")
 
+    def test_memory_store_preserves_history_for_corrections_and_point_in_time_reads(
+        self,
+    ) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        platform_account_id = PROFILE.accessible_platform_account_ids[0]
+
+        def snapshot(
+            *,
+            observed_at: datetime,
+            sync_started_at: datetime,
+            total_equity: float,
+        ) -> PortfolioSnapshotResponse:
+            return build_portfolio_snapshot(
+                platform_account_id=platform_account_id,
+                connected_financial_account_id="cfa-history",
+                provider_environment="paper",
+                total_equity=total_equity,
+                cash_balance=100,
+                positions=[PortfolioPosition("SPY", 1, total_equity - 100)],
+                as_of=observed_at,
+                sync_started_at=sync_started_at,
+            )
+
+        first = snapshot(
+            observed_at=datetime(2026, 8, 19, 3, tzinfo=UTC),
+            sync_started_at=datetime(2026, 8, 19, 3, tzinfo=UTC),
+            total_equity=1000,
+        )
+        second = snapshot(
+            observed_at=datetime(2026, 8, 19, 4, tzinfo=UTC),
+            sync_started_at=datetime(2026, 8, 19, 4, tzinfo=UTC),
+            total_equity=1100,
+        )
+        correction = snapshot(
+            observed_at=datetime(2026, 8, 19, 4, tzinfo=UTC),
+            sync_started_at=datetime(2026, 8, 19, 5, tzinfo=UTC),
+            total_equity=1200,
+        )
+
+        for item in (second, first, correction, correction):
+            store.upsert(
+                item,
+                nickname="Alpaca Paper",
+                last_attempted_refresh_at=item.sync_started_at or item.as_of,
+                sync_error=None,
+            )
+        other_platform_snapshot = first.model_copy(
+            update={"platform_account_id": "other-platform-account"}
+        )
+        store.upsert(
+            other_platform_snapshot,
+            nickname="Other Platform",
+            last_attempted_refresh_at=other_platform_snapshot.as_of,
+            sync_error=None,
+        )
+
+        history = store.list_snapshot_history(
+            platform_account_id,
+            "cfa-history",
+        )
+        self.assertEqual([item.total_equity for item in history], [1200, 1100, 1000])
+        self.assertEqual(
+            len(store.list_snapshot_history("other-platform-account")),
+            1,
+        )
+        self.assertEqual(
+            store.get_snapshot_at(
+                platform_account_id,
+                "cfa-history",
+                datetime(2026, 8, 19, 3, 30, tzinfo=UTC),
+            ).total_equity,
+            1000,
+        )
+        self.assertEqual(
+            store.get_snapshot_at(
+                platform_account_id,
+                "cfa-history",
+                datetime(2026, 8, 19, 4, tzinfo=UTC),
+            ).total_equity,
+            1200,
+        )
+        self.assertEqual(
+            store.get_snapshot(
+                platform_account_id,
+                "cfa-history",
+            ).total_equity,
+            1200,
+        )
+
+    def test_memory_store_deduplicates_capture_time_only_changes(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        platform_account_id = PROFILE.accessible_platform_account_ids[0]
+        first = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id="cfa-dedup",
+            provider_environment="paper",
+            total_equity=1000,
+            cash_balance=100,
+            positions=[PortfolioPosition("SPY", 1, 900)],
+            as_of=datetime(2026, 8, 19, 3, tzinfo=UTC),
+            sync_started_at=datetime(2026, 8, 19, 3, tzinfo=UTC),
+            provider_observation_id="provider-observation-1",
+        )
+        duplicate = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id="cfa-dedup",
+            provider_environment="paper",
+            total_equity=1000,
+            cash_balance=100,
+            positions=[PortfolioPosition("SPY", 1, 900)],
+            as_of=datetime(2026, 8, 19, 4, tzinfo=UTC),
+            sync_started_at=datetime(2026, 8, 19, 4, tzinfo=UTC),
+            provider_observation_id="provider-observation-1",
+        )
+
+        for item in (first, duplicate):
+            store.upsert(
+                item,
+                nickname="Alpaca Paper",
+                last_attempted_refresh_at=item.sync_started_at or item.as_of,
+                sync_error=None,
+            )
+
+        self.assertEqual(
+            len(store.list_snapshot_history(platform_account_id, "cfa-dedup")),
+            1,
+        )
+        self.assertEqual(
+            store.get_snapshot(platform_account_id, "cfa-dedup").as_of,
+            duplicate.as_of,
+        )
+
+    def test_memory_store_preserves_equal_state_at_distinct_observations(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        platform_account_id = PROFILE.accessible_platform_account_ids[0]
+        snapshots = [
+            build_portfolio_snapshot(
+                platform_account_id=platform_account_id,
+                connected_financial_account_id="cfa-observation-history",
+                provider_environment="paper",
+                total_equity=1000,
+                cash_balance=100,
+                positions=[PortfolioPosition("SPY", 1, 900)],
+                as_of=datetime(2026, 8, 19, hour, tzinfo=UTC),
+                sync_started_at=datetime(2026, 8, 19, hour, tzinfo=UTC),
+            )
+            for hour in (3, 4)
+        ]
+
+        for snapshot in snapshots:
+            store.upsert(
+                snapshot,
+                nickname="Alpaca Paper",
+                last_attempted_refresh_at=snapshot.as_of,
+                sync_error=None,
+            )
+
+        first_page = store.list_snapshot_history_page(
+            platform_account_id,
+            "cfa-observation-history",
+            limit=1,
+        )
+        self.assertEqual(len(first_page.items), 1)
+        self.assertTrue(first_page.has_more)
+        self.assertEqual(first_page.items[0].as_of, "2026-08-19T04:00:00Z")
+        second_page = store.list_snapshot_history_page(
+            platform_account_id,
+            "cfa-observation-history",
+            limit=1,
+            cursor=first_page.next_cursor,
+        )
+        self.assertEqual(
+            second_page.items[0].as_of,
+            "2026-08-19T03:00:00Z",
+        )
+        self.assertFalse(second_page.has_more)
+        self.assertEqual(
+            store.get_snapshot_at(
+                platform_account_id,
+                "cfa-observation-history",
+                datetime(2026, 8, 19, 4, tzinfo=UTC),
+            ).as_of,
+            "2026-08-19T04:00:00Z",
+        )
+
+    def test_memory_history_cursor_keeps_same_time_provider_corrections(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        platform_account_id = PROFILE.accessible_platform_account_ids[0]
+        observation_at = datetime(2026, 8, 19, 4, tzinfo=UTC)
+        snapshots = [
+            build_portfolio_snapshot(
+                platform_account_id=platform_account_id,
+                connected_financial_account_id="cfa-same-time-corrections",
+                provider_environment="paper",
+                total_equity=equity,
+                cash_balance=100,
+                positions=[PortfolioPosition("SPY", 1, equity - 100)],
+                as_of=observation_at,
+                sync_started_at=observation_at,
+                provider_observation_id="provider-correction-1",
+            )
+            for equity in (1000, 1100)
+        ]
+        for snapshot in snapshots:
+            store.upsert(
+                snapshot,
+                nickname="Alpaca Paper",
+                last_attempted_refresh_at=snapshot.as_of,
+                sync_error=None,
+            )
+
+        first_page = store.list_snapshot_history_page(
+            platform_account_id,
+            "cfa-same-time-corrections",
+            limit=1,
+        )
+        second_page = store.list_snapshot_history_page(
+            platform_account_id,
+            "cfa-same-time-corrections",
+            limit=1,
+            cursor=first_page.next_cursor,
+        )
+
+        self.assertTrue(first_page.has_more)
+        self.assertFalse(second_page.has_more)
+        self.assertEqual(
+            {first_page.items[0].total_equity, second_page.items[0].total_equity},
+            {1000, 1100},
+        )
+
+    def test_memory_history_cursor_rejects_malformed_values(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+
+        with self.assertRaises(HTTPException) as error:
+            store.list_snapshot_history_page(
+                PROFILE.accessible_platform_account_ids[0],
+                cursor="not-a-cursor",
+            )
+
+        self.assertEqual(error.exception.status_code, 400)
+        self.assertEqual(
+            error.exception.detail["code"],
+            "PORTFOLIO_SNAPSHOT_HISTORY_CURSOR_INVALID",
+        )
+
+    def test_memory_maintenance_uses_configured_retention_policy(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        platform_account_id = PROFILE.accessible_platform_account_ids[0]
+        old = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id="cfa-configured-retention",
+            provider_environment="paper",
+            total_equity=1000,
+            cash_balance=100,
+            positions=[PortfolioPosition("SPY", 1, 900)],
+            as_of=datetime(2026, 8, 1, tzinfo=UTC),
+            sync_started_at=datetime(2026, 8, 1, tzinfo=UTC),
+        )
+        current = old.model_copy(
+            update={
+                "as_of": "2026-08-29T00:00:00Z",
+                "sync_started_at": "2026-08-29T00:00:00Z",
+                "total_equity": 1200,
+                "stock_market_value": 1100,
+            }
+        )
+        for snapshot in (old, current):
+            store.upsert(
+                snapshot,
+                nickname="Alpaca Paper",
+                last_attempted_refresh_at=snapshot.as_of,
+                sync_error=None,
+            )
+        policy = RetentionPolicyResponse(
+            platform_account_id=platform_account_id,
+            decision_runs_days=90,
+            backtest_results_days=180,
+            audit_events_days=365,
+            provider_request_metadata_days=365,
+            raw_debug_payload_days=7,
+            portfolio_snapshot_history_days=10,
+            raw_debug_payloads_enabled=False,
+            full_historical_ohlcv_persisted=True,
+        )
+
+        with patch("app.operations.get_retention_policy", return_value=policy):
+            result = maintain_portfolio_snapshot_history(
+                platform_account_id,
+                now=datetime(2026, 8, 30, tzinfo=UTC),
+                store=store,
+            )
+
+        self.assertEqual(result.retention_days, 10)
+        self.assertEqual(result.pruned_rows, 1)
+
+    def test_memory_store_retains_performance_only_corrections(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        platform_account_id = PROFILE.accessible_platform_account_ids[0]
+        first = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id="cfa-performance-correction",
+            provider_environment="paper",
+            total_equity=1000,
+            cash_balance=100,
+            positions=[PortfolioPosition("SPY", 1, 900)],
+            as_of=datetime(2026, 8, 19, 3, tzinfo=UTC),
+            sync_started_at=datetime(2026, 8, 19, 3, tzinfo=UTC),
+            day_equity=950,
+        )
+        correction = first.model_copy(
+            update={
+                "performance": first.performance.model_copy(
+                    update={"day_change": 75}
+                )
+            }
+        )
+
+        for item in (first, correction):
+            store.upsert(
+                item,
+                nickname="Alpaca Paper",
+                last_attempted_refresh_at=item.sync_started_at or item.as_of,
+                sync_error=None,
+            )
+
+        self.assertEqual(
+            len(
+                store.list_snapshot_history(
+                    platform_account_id,
+                    "cfa-performance-correction",
+                )
+            ),
+            2,
+        )
+
+    def test_memory_store_rebuilds_current_projection_from_history(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        platform_account_id = PROFILE.accessible_platform_account_ids[0]
+        older = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id="cfa-rebuild-a",
+            provider_environment="paper",
+            total_equity=1000,
+            cash_balance=100,
+            positions=[PortfolioPosition("SPY", 1, 900)],
+            as_of=datetime(2026, 8, 19, 3, tzinfo=UTC),
+            sync_started_at=datetime(2026, 8, 19, 3, tzinfo=UTC),
+        )
+        newer = older.model_copy(
+            update={
+                "as_of": "2026-08-19T04:00:00Z",
+                "sync_started_at": "2026-08-19T04:00:00Z",
+                "total_equity": 1100,
+                "stock_market_value": 1000,
+                "cash_balance": 100,
+            }
+        )
+        other_account = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id="cfa-rebuild-b",
+            provider_environment="paper",
+            total_equity=500,
+            cash_balance=100,
+            positions=[PortfolioPosition("SPY", 1, 400)],
+            as_of=datetime(2026, 8, 19, 3, tzinfo=UTC),
+            sync_started_at=datetime(2026, 8, 19, 3, tzinfo=UTC),
+        )
+        for item in (older, newer, other_account):
+            store.upsert(
+                item,
+                nickname=f"{item.connected_financial_account_id} nickname",
+                last_attempted_refresh_at=item.sync_started_at or item.as_of,
+                sync_error=None,
+            )
+
+        store.snapshots.clear()
+        store.connected_accounts.clear()
+        store.rebuild_current_projection(platform_account_id)
+
+        self.assertEqual(
+            store.get_snapshot(platform_account_id, "cfa-rebuild-a").total_equity,
+            1100,
+        )
+        self.assertEqual(
+            store.get_snapshot(platform_account_id, "cfa-rebuild-b").total_equity,
+            500,
+        )
+        accounts = store.list_connected_accounts(platform_account_id)
+        self.assertEqual(
+            {account.nickname for account in accounts},
+            {"cfa-rebuild-a nickname", "cfa-rebuild-b nickname"},
+        )
+
+    def test_memory_store_prunes_history_without_removing_current_projection(
+        self,
+    ) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        platform_account_id = PROFILE.accessible_platform_account_ids[0]
+        old = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id="cfa-retention",
+            provider_environment="paper",
+            total_equity=1000,
+            cash_balance=100,
+            positions=[PortfolioPosition("SPY", 1, 900)],
+            as_of=datetime(2026, 8, 1, tzinfo=UTC),
+            sync_started_at=datetime(2026, 8, 1, tzinfo=UTC),
+        )
+        current = old.model_copy(
+            update={
+                "as_of": "2026-08-29T00:00:00Z",
+                "sync_started_at": "2026-08-29T00:00:00Z",
+                "total_equity": 1200,
+                "stock_market_value": 1100,
+            }
+        )
+        store.upsert(
+            old,
+            nickname="Alpaca Paper",
+            last_attempted_refresh_at=old.as_of,
+            sync_error=None,
+        )
+        store.upsert(
+            current,
+            nickname="Alpaca Paper",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+        other_platform_snapshot = old.model_copy(
+            update={"platform_account_id": "other-platform-account"}
+        )
+        store.upsert(
+            other_platform_snapshot,
+            nickname="Other Platform",
+            last_attempted_refresh_at=other_platform_snapshot.as_of,
+            sync_error=None,
+        )
+
+        removed = store.prune_snapshot_history(
+            platform_account_id,
+            retention_days=10,
+            now=datetime(2026, 8, 30, tzinfo=UTC),
+        )
+
+        self.assertEqual(removed, 1)
+        self.assertEqual(
+            [
+                item.total_equity
+                for item in store.list_snapshot_history(platform_account_id)
+            ],
+            [1200],
+        )
+        self.assertEqual(
+            store.get_snapshot(platform_account_id, "cfa-retention").total_equity,
+            1200,
+        )
+        self.assertEqual(
+            len(store.list_snapshot_history("other-platform-account")),
+            1,
+        )
+
+    def test_memory_retention_preserves_current_history_anchor_for_rebuild(
+        self,
+    ) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        platform_account_id = PROFILE.accessible_platform_account_ids[0]
+        current = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id="cfa-retention-anchor",
+            provider_environment="paper",
+            total_equity=1000,
+            cash_balance=100,
+            positions=[PortfolioPosition("SPY", 1, 900)],
+            as_of=datetime(2026, 8, 1, tzinfo=UTC),
+            sync_started_at=datetime(2026, 8, 1, tzinfo=UTC),
+        )
+        store.upsert(
+            current,
+            nickname="Alpaca Paper",
+            last_attempted_refresh_at=current.as_of,
+            sync_error=None,
+        )
+
+        self.assertEqual(
+            store.prune_snapshot_history(
+                platform_account_id,
+                retention_days=10,
+                now=datetime(2026, 8, 30, tzinfo=UTC),
+            ),
+            0,
+        )
+        store.snapshots.clear()
+        store.connected_accounts.clear()
+        store.rebuild_current_projection(platform_account_id)
+
+        self.assertEqual(
+            store.get_snapshot(
+                platform_account_id,
+                "cfa-retention-anchor",
+            ).total_equity,
+            1000,
+        )
+
     def test_refresh_rejects_provider_account_mismatch_before_persisting(self) -> None:
         store = MemoryPortfolioSnapshotStore()
         gateway = StaticAlpacaPortfolioGateway(
@@ -803,8 +1310,14 @@ class PortfolioTests(unittest.TestCase):
             def __exit__(self, *args: object) -> None:
                 return None
 
-            def execute(self, statement: str, parameters: object) -> None:
+            def execute(self, statement: str, parameters: object = None) -> None:
                 self.executions.append((statement, parameters))
+
+            def fetchone(self):
+                statement = self.executions[-1][0].lower()
+                if "portfolio_snapshot_history_identities" in statement:
+                    return ("inserted",)
+                return None
 
         class ConnectionStub:
             def __init__(self, cursor: CursorStub) -> None:
@@ -837,14 +1350,229 @@ class PortfolioTests(unittest.TestCase):
             sync_error=None,
         )
 
-        snapshot_statement, snapshot_parameters = cursor.executions[1]
+        history_statement, history_parameters = next(
+            execution
+            for execution in cursor.executions
+            if "insert into portfolio_snapshot_history (" in execution[0]
+        )
+        self.assertIn("snapshot_hash", history_statement)
+        self.assertIn("provider_evidence", history_statement)
+        self.assertIn("recorded_at", history_statement)
+        self.assertTrue(history_parameters["request_hash"])
+        self.assertEqual(history_parameters["snapshot_hash"], "inserted")
+        self.assertIsInstance(history_parameters["recorded_at"], datetime)
+        self.assertIn("portfolio_snapshot_history_identities", cursor.executions[1][0])
+
+        snapshot_statement, snapshot_parameters = next(
+            execution
+            for execution in cursor.executions
+            if "insert into portfolio_snapshots (" in execution[0]
+        )
         self.assertIn("sync_started_at", snapshot_statement)
         self.assertIn("portfolio_snapshots.sync_started_at", snapshot_statement)
         self.assertIn("excluded.sync_started_at", snapshot_statement)
+        self.assertIn("portfolio_snapshots.as_of", snapshot_statement)
+        self.assertIn("excluded.as_of", snapshot_statement)
+        self.assertIn("portfolio_snapshots.updated_at", snapshot_statement)
+        self.assertIn("excluded.updated_at", snapshot_statement)
+        self.assertNotIn(
+            "where portfolio_snapshots.sync_started_at is null",
+            snapshot_statement,
+        )
+        self.assertIsInstance(snapshot_parameters["recorded_at"], datetime)
+        self.assertEqual(snapshot_parameters["snapshot_hash"], "inserted")
         self.assertEqual(
             snapshot_parameters["sync_started_at"],
             datetime.fromisoformat(snapshot.sync_started_at.replace("Z", "+00:00")),
         )
+
+    def test_postgres_duplicate_history_uses_database_snapshot_hash(self) -> None:
+        class CursorStub:
+            def __init__(self) -> None:
+                self.executions: list[tuple[str, object]] = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def execute(self, statement: str, parameters: object = None) -> None:
+                self.executions.append((statement, parameters))
+
+            def fetchone(self):
+                statement = self.executions[-1][0].lower()
+                if "portfolio_snapshot_history_identities" in statement:
+                    return None
+                if "select recorded_at, snapshot_hash" in statement:
+                    return (datetime(2026, 8, 19, 12, tzinfo=UTC), "db-hash")
+                return None
+
+        class ConnectionStub:
+            def __init__(self, cursor: CursorStub) -> None:
+                self.cursor_stub = cursor
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def cursor(self) -> CursorStub:
+                return self.cursor_stub
+
+        cursor = CursorStub()
+        connection = ConnectionStub(cursor)
+
+        class Store(PostgresPortfolioSnapshotStore):
+            def _connect(self):
+                return connection
+
+        snapshot = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-postgres-duplicate",
+        )
+        Store("postgres://unused").upsert(
+            snapshot,
+            nickname="Alpaca Paper",
+            last_attempted_refresh_at=snapshot.sync_started_at or snapshot.as_of,
+            sync_error=None,
+        )
+
+        duplicate_statement, duplicate_parameters = cursor.executions[2]
+        self.assertIn(
+            "snapshot_hash = portfolio_snapshot_content_hash(%s)",
+            duplicate_statement,
+        )
+        self.assertEqual(len(duplicate_parameters), 6)
+        self.assertFalse(
+            any(
+                "insert into portfolio_snapshot_history (" in statement
+                for statement, _ in cursor.executions
+            )
+        )
+        snapshot_statement, snapshot_parameters = next(
+            execution
+            for execution in cursor.executions
+            if "insert into portfolio_snapshots (" in execution[0]
+        )
+        self.assertEqual(snapshot_parameters["snapshot_hash"], "db-hash")
+
+    def test_postgres_history_reads_use_bounded_cursor_queries(self) -> None:
+        class CursorStub:
+            def __init__(self) -> None:
+                self.statement = ""
+                self.parameters: tuple[object, ...] = ()
+
+            def execute(self, statement: str, parameters: object = None) -> None:
+                self.statement = statement
+                self.parameters = tuple(parameters or ())
+
+            def fetchall(self) -> list[tuple[object, ...]]:
+                return []
+
+        cursor = CursorStub()
+        observed_at = datetime(2026, 8, 25, tzinfo=UTC)
+        memory_store = MemoryPortfolioSnapshotStore()
+        for hour in (3, 4):
+            snapshot = build_portfolio_snapshot(
+                platform_account_id="platform-account",
+                connected_financial_account_id="connected-account",
+                provider_environment="paper",
+                total_equity=1000 + hour,
+                cash_balance=100,
+                positions=[PortfolioPosition("SPY", 1, 900 + hour)],
+                as_of=datetime(2026, 8, 19, hour, tzinfo=UTC),
+                sync_started_at=datetime(2026, 8, 19, hour, tzinfo=UTC),
+            )
+            memory_store.upsert(
+                snapshot,
+                nickname="Alpaca Paper",
+                last_attempted_refresh_at=snapshot.as_of,
+                sync_error=None,
+            )
+        first_page = memory_store.list_snapshot_history_page(
+            "platform-account",
+            "connected-account",
+            limit=1,
+        )
+        cursor_record = next(
+            record
+            for record in memory_store.history.values()
+            if record.snapshot.as_of == first_page.items[-1].as_of
+        )
+
+        PostgresPortfolioSnapshotStore("postgres://unused")._fetch_history_records(
+            cursor,
+            "platform-account",
+            "connected-account",
+            observed_at,
+            limit=1,
+            history_cursor=first_page.next_cursor,
+        )
+
+        self.assertIn("observation_at <= %s", cursor.statement)
+        self.assertIn("coalesce(sync_started_at", cursor.statement)
+        self.assertIn("id desc", cursor.statement.lower())
+        self.assertNotIn("recorded_at desc", cursor.statement.lower())
+        self.assertIn("limit %s", cursor.statement.lower())
+        self.assertEqual(
+            cursor.parameters,
+            (
+                "platform-account",
+                "connected-account",
+                observed_at,
+                datetime(2026, 8, 19, 4, tzinfo=UTC),
+                datetime(2026, 8, 19, 4, tzinfo=UTC),
+                cursor_record.history_id,
+                1,
+            ),
+        )
+
+    def test_postgres_partition_maintenance_uses_restricted_function(self) -> None:
+        class CursorStub:
+            def __init__(self) -> None:
+                self.executions: list[tuple[str, object]] = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def execute(self, statement: str, parameters: object = None) -> None:
+                self.executions.append((statement, parameters))
+
+            def fetchone(self):
+                if "ensure_partitions" in self.executions[-1][0]:
+                    return (3,)
+                return None
+
+        class ConnectionStub:
+            def __init__(self, cursor: CursorStub) -> None:
+                self.cursor_stub = cursor
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def cursor(self) -> CursorStub:
+                return self.cursor_stub
+
+        cursor = CursorStub()
+        store = PostgresPortfolioSnapshotStore("postgres://unused")
+        store._connect = lambda: ConnectionStub(cursor)
+
+        created = store.ensure_snapshot_history_partitions(
+            now=datetime(2026, 8, 19, 12, tzinfo=UTC),
+        )
+
+        self.assertEqual(created, 3)
+        statement, parameters = cursor.executions[-1]
+        self.assertIn("portfolio_snapshot_history_ensure_partitions", statement)
+        self.assertEqual(parameters, (datetime(2026, 8, 1, tzinfo=UTC),))
 
     def test_slower_refresh_cannot_overwrite_newer_started_refresh(self) -> None:
         store = MemoryPortfolioSnapshotStore()
@@ -1674,6 +2402,100 @@ class PortfolioTests(unittest.TestCase):
                     error.exception.detail,
                     "SCHWAB_CREDENTIAL_MATERIAL_INVALID",
                 )
+
+    def test_history_routes_are_authorized_and_reach_durable_operations(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        platform_account_id = PROFILE.accessible_platform_account_ids[0]
+        snapshot = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id="cfa-paper-lab",
+            provider_environment="paper",
+            total_equity=1000,
+            cash_balance=100,
+            positions=[PortfolioPosition("SPY", 1, 900)],
+            as_of=datetime(2026, 8, 19, 3, tzinfo=UTC),
+        )
+        maintenance = PortfolioSnapshotMaintenanceResponse(
+            platform_account_id=platform_account_id,
+            retention_days=730,
+            pruned_rows=0,
+            partitions_created=1,
+        )
+        with (
+            patch("app.main.list_portfolio_snapshot_history", return_value=[snapshot]),
+            patch("app.main.get_portfolio_snapshot_at", return_value=snapshot),
+            patch(
+                "app.main.rebuild_current_portfolio_projection",
+                return_value=None,
+            ) as rebuild_operation,
+            patch(
+                "app.main.maintain_portfolio_snapshot_history",
+                return_value=maintenance,
+            ),
+        ):
+            history_response = client.get(
+                f"/accounts/{platform_account_id}/portfolio/snapshot-history"
+                "?connected_financial_account_id=cfa-paper-lab"
+            )
+            point_in_time_response = client.get(
+                f"/accounts/{platform_account_id}/portfolio/snapshot-history/at"
+                "?connected_financial_account_id=cfa-paper-lab"
+                "&observed_at=2026-08-19T04:00:00Z"
+            )
+            rebuild_response = client.post(
+                f"/accounts/{platform_account_id}/portfolio/snapshot-history/rebuild"
+                "?connected_financial_account_id=cfa-paper-lab"
+            )
+            maintenance_response = client.post(
+                f"/accounts/{platform_account_id}/portfolio/snapshot-history/maintenance"
+            )
+
+        self.assertEqual(history_response.status_code, 200)
+        self.assertEqual(point_in_time_response.status_code, 200)
+        self.assertEqual(rebuild_response.status_code, 200)
+        self.assertEqual(maintenance_response.status_code, 200)
+        rebuild_operation.assert_called_once_with(
+            platform_account_id,
+            "cfa-paper-lab",
+        )
+
+    def test_history_route_returns_cursor_page_when_requested(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        platform_account_id = PROFILE.accessible_platform_account_ids[0]
+        snapshot = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id="cfa-paper-lab",
+            provider_environment="paper",
+            total_equity=1000,
+            cash_balance=100,
+            positions=[PortfolioPosition("SPY", 1, 900)],
+            as_of=datetime(2026, 8, 19, 3, tzinfo=UTC),
+        )
+        page = PortfolioSnapshotHistoryPageResponse(
+            items=[snapshot],
+            next_cursor="cursor-1",
+            has_more=True,
+        )
+        with patch("app.main.list_portfolio_snapshot_history", return_value=page):
+            response = client.get(
+                f"/accounts/{platform_account_id}/portfolio/snapshot-history"
+                "?connected_financial_account_id=cfa-paper-lab&limit=1"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["items"][0]["id"], snapshot.id)
+        self.assertEqual(response.json()["next_cursor"], "cursor-1")
+        self.assertTrue(response.json()["has_more"])
+
+    def test_history_route_rejects_a_connected_account_outside_context(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        response = client.get(
+            f"/accounts/{PROFILE.accessible_platform_account_ids[0]}"
+            "/portfolio/snapshot-history"
+            "?connected_financial_account_id=not-authorized"
+        )
+
+        self.assertIn(response.status_code, {403, 404})
 
     def test_sync_broker_credential_endpoint_returns_portfolio_snapshot(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})

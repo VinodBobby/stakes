@@ -146,6 +146,16 @@ EXPECTED_ROUTES = frozenset(
         ),
         ("GET", "/accounts/{platform_account_id}/portfolio/current"),
         ("GET", "/accounts/{platform_account_id}/portfolio/snapshots"),
+        ("GET", "/accounts/{platform_account_id}/portfolio/snapshot-history"),
+        ("GET", "/accounts/{platform_account_id}/portfolio/snapshot-history/at"),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/portfolio/snapshot-history/rebuild",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/portfolio/snapshot-history/maintenance",
+        ),
         (
             "POST",
             "/accounts/{platform_account_id}/connected-accounts/{connected_financial_account_id}/sync",
@@ -463,6 +473,19 @@ EXPECTED_ROUTE_MODULES = {
     ): "portfolio",
     ("GET", "/accounts/{platform_account_id}/portfolio/current"): "portfolio",
     ("GET", "/accounts/{platform_account_id}/portfolio/snapshots"): "portfolio",
+    ("GET", "/accounts/{platform_account_id}/portfolio/snapshot-history"): "portfolio",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/portfolio/snapshot-history/at",
+    ): "portfolio",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/portfolio/snapshot-history/rebuild",
+    ): "portfolio",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/portfolio/snapshot-history/maintenance",
+    ): "portfolio",
     (
         "POST",
         "/accounts/{platform_account_id}/connected-accounts/{connected_financial_account_id}/sync",
@@ -794,6 +817,16 @@ EXPECTED_AUTH_POLICY = {
     ): "read",
     ("GET", "/accounts/{platform_account_id}/portfolio/current"): "read",
     ("GET", "/accounts/{platform_account_id}/portfolio/snapshots"): "read",
+    ("GET", "/accounts/{platform_account_id}/portfolio/snapshot-history"): "read",
+    ("GET", "/accounts/{platform_account_id}/portfolio/snapshot-history/at"): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/portfolio/snapshot-history/rebuild",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/portfolio/snapshot-history/maintenance",
+    ): "admin",
     (
         "POST",
         "/accounts/{platform_account_id}/connected-accounts/{connected_financial_account_id}/sync",

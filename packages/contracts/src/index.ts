@@ -195,6 +195,7 @@ export const PortfolioSnapshotSchema = z.object({
   freshnessStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
   reconciliationStatus: z.enum(["reconciled", "unreconciled"]),
   asOf: z.string().datetime(),
+  providerObservationId: z.string().min(1).nullable().default(null),
   syncStartedAt: z.string().datetime().nullable().default(null),
   performance: PortfolioPerformanceSchema,
   source: z.enum([
@@ -220,6 +221,15 @@ export const PortfolioSnapshotSchema = z.object({
   transactionEvidenceWatermark: z.string().datetime().nullable().default(null),
 }).strict();
 export type PortfolioSnapshot = z.infer<typeof PortfolioSnapshotSchema>;
+
+export const PortfolioSnapshotHistoryPageSchema = z.object({
+  items: z.array(PortfolioSnapshotSchema),
+  nextCursor: z.string().min(1).nullable(),
+  hasMore: z.boolean(),
+});
+export type PortfolioSnapshotHistoryPage = z.infer<
+  typeof PortfolioSnapshotHistoryPageSchema
+>;
 
 export const ConnectedAccountSchema = z.object({
   id: z.string().min(1),
@@ -3641,6 +3651,7 @@ export const RetentionPolicySchema = z
     auditEventsDays: z.number().int().nonnegative(),
     providerRequestMetadataDays: z.number().int().nonnegative(),
     rawDebugPayloadDays: z.number().int().nonnegative(),
+    portfolioSnapshotHistoryDays: z.number().int().positive().default(730),
     rawDebugPayloadsEnabled: z.boolean(),
     fullHistoricalOhlcvPersisted: z.boolean(),
   })

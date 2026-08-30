@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
 import psycopg
 from fastapi import HTTPException
@@ -30,6 +33,8 @@ from app.schemas import (
     PortfolioOrderFillResponse,
     PortfolioOrderResponse,
     PortfolioPerformanceResponse,
+    PortfolioSnapshotHistoryPageResponse,
+    PortfolioSnapshotMaintenanceResponse,
     PortfolioSnapshotResponse,
     ProviderRequestMetadataResponse,
     ProviderTransactionEvidenceResponse,
@@ -44,6 +49,11 @@ from app.supabase_broker_credentials import (
     get_broker_credential_secret_material,
 )
 
+DEFAULT_PORTFOLIO_SNAPSHOT_RETENTION_DAYS = 730
+DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE = 100
+MAX_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE = 500
+SNAPSHOT_HASH_VERSION = "v1-"
+
 
 @dataclass(frozen=True)
 class PortfolioPosition:
@@ -52,6 +62,26 @@ class PortfolioPosition:
     market_value: float
     average_entry_price: float | None = None
     data_status: str = "fresh"
+
+
+@dataclass(frozen=True)
+class _PortfolioSnapshotHistoryRecord:
+    snapshot: PortfolioSnapshotResponse
+    history_id: str
+    nickname: str
+    last_attempted_refresh_at: str
+    sync_error: str | None
+    request_hash: str
+    snapshot_hash: str
+    recorded_at: datetime
+    sequence: int
+
+
+@dataclass(frozen=True)
+class _PortfolioSnapshotHistoryCursor:
+    observation_at: datetime
+    sync_started_at: datetime | None
+    history_id: str
 
 
 class BrokerPortfolioSyncAdapter(Protocol):
@@ -75,6 +105,59 @@ class PortfolioSnapshotRepository(Protocol):
         platform_account_id: str,
     ) -> list[PortfolioSnapshotResponse]: ...
 
+    def list_snapshot_history(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+        *,
+        limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> list[PortfolioSnapshotResponse]: ...
+
+    def list_snapshot_history_page(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+        *,
+        limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> PortfolioSnapshotHistoryPageResponse: ...
+
+    def get_snapshot_at(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str,
+        observed_at: datetime,
+    ) -> PortfolioSnapshotResponse | None: ...
+
+    def rebuild_current_projection(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+    ) -> None: ...
+
+    def prune_snapshot_history(
+        self,
+        platform_account_id: str,
+        *,
+        retention_days: int,
+        now: datetime | None = None,
+    ) -> int: ...
+
+    def prune_configured_snapshot_history(
+        self,
+        platform_account_id: str,
+        *,
+        now: datetime | None = None,
+        retention_days: int | None = None,
+    ) -> tuple[int, int]: ...
+
+    def ensure_snapshot_history_partitions(
+        self,
+        *,
+        now: datetime | None = None,
+    ) -> int: ...
+
     def list_connected_accounts(
         self,
         platform_account_id: str,
@@ -93,7 +176,388 @@ class PortfolioSnapshotRepository(Protocol):
 def _database_timestamp(value: str | None) -> datetime | None:
     if value is None:
         return None
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _normalise_datetime(value: datetime) -> datetime:
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _database_timestamp_value(value: object) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return _normalise_datetime(value)
+    if isinstance(value, str):
+        return _database_timestamp(value)
+    raise TypeError(f"Unsupported database timestamp value: {type(value).__name__}")
+
+
+def _timestamp_iso(value: object) -> str | None:
+    timestamp = _database_timestamp_value(value)
+    return timestamp.isoformat().replace("+00:00", "Z") if timestamp else None
+
+
+def _canonical_hash(value: object) -> str:
+    encoded = json.dumps(
+        value,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _snapshot_request_hash(snapshot: PortfolioSnapshotResponse) -> str:
+    request_metadata = []
+    for item in snapshot.request_metadata:
+        metadata = item.model_dump(mode="json")
+        metadata.pop("requested_at", None)
+        request_metadata.append(metadata)
+    return _canonical_hash(
+        {
+            "provider": snapshot.provider,
+            "provider_environment": snapshot.provider_environment,
+            "source": snapshot.source,
+            "requests": request_metadata,
+        }
+    )
+
+
+def _snapshot_content_hash(snapshot: PortfolioSnapshotResponse) -> str:
+    payload = snapshot.model_dump(mode="json")
+    for field in (
+        "id",
+        "as_of",
+        "sync_started_at",
+        "last_successful_refresh_at",
+        "request_metadata",
+        "transaction_evidence_watermark",
+        "provider_observation_id",
+    ):
+        payload.pop(field, None)
+    performance = payload.get("performance")
+    if isinstance(performance, dict):
+        performance.pop("period_start", None)
+        performance.pop("period_end", None)
+    transaction_evidence = payload.get("transaction_evidence")
+    if isinstance(transaction_evidence, list):
+        for evidence in transaction_evidence:
+            if isinstance(evidence, dict):
+                evidence.pop("evaluated_period_start", None)
+                evidence.pop("evaluated_period_end", None)
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return SNAPSHOT_HASH_VERSION + hashlib.md5(
+        encoded, usedforsecurity=False
+    ).hexdigest()
+
+
+def _snapshot_observation_identity(snapshot: PortfolioSnapshotResponse) -> str:
+    provider_observation_id = snapshot.provider_observation_id
+    if provider_observation_id and provider_observation_id.strip():
+        return provider_observation_id.strip()
+    observation_at = _snapshot_observation_at(snapshot)
+    return f"capture:{observation_at.strftime('%Y-%m-%dT%H:%M:%S.%f+00:00')}"
+
+
+def _snapshot_history_id(
+    snapshot: PortfolioSnapshotResponse,
+    snapshot_hash: str,
+) -> str:
+    identity = {
+        "platform_account_id": snapshot.platform_account_id,
+        "connected_financial_account_id": snapshot.connected_financial_account_id,
+        "provider": snapshot.provider,
+        "provider_environment": snapshot.provider_environment,
+        "provider_observation_id": _snapshot_observation_identity(snapshot),
+        "snapshot_hash": snapshot_hash,
+    }
+    return f"ph-{_canonical_hash(identity)}"
+
+
+def _encode_snapshot_history_cursor(
+    record: _PortfolioSnapshotHistoryRecord,
+) -> str:
+    payload = {
+        "observation_at": _timestamp_iso(_snapshot_observation_at(record.snapshot)),
+        "sync_started_at": _timestamp_iso(record.snapshot.sync_started_at),
+        "history_id": record.history_id,
+    }
+    encoded = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(encoded).decode("ascii").rstrip("=")
+
+
+def _decode_snapshot_history_cursor(
+    cursor: str,
+) -> _PortfolioSnapshotHistoryCursor:
+    try:
+        if not isinstance(cursor, str) or not cursor:
+            raise ValueError
+        padded_cursor = cursor + "=" * (-len(cursor) % 4)
+        payload = json.loads(
+            base64.urlsafe_b64decode(padded_cursor).decode("utf-8")
+        )
+        if not isinstance(payload, dict):
+            raise ValueError
+        observation_value = payload.get("observation_at")
+        sync_started_value = payload.get("sync_started_at")
+        history_id = payload.get("history_id")
+        if not isinstance(observation_value, str):
+            raise ValueError
+        if sync_started_value is not None and not isinstance(
+            sync_started_value, str
+        ):
+            raise ValueError
+        if not isinstance(history_id, str) or not history_id.strip():
+            raise ValueError
+        observation_at = _database_timestamp(observation_value)
+        if observation_at is None:
+            raise ValueError
+        return _PortfolioSnapshotHistoryCursor(
+            observation_at=observation_at,
+            sync_started_at=(
+                _database_timestamp(sync_started_value)
+                if sync_started_value is not None
+                else None
+            ),
+            history_id=history_id,
+        )
+    except (
+        AttributeError,
+        binascii.Error,
+        json.JSONDecodeError,
+        TypeError,
+        UnicodeDecodeError,
+        ValueError,
+    ) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "PORTFOLIO_SNAPSHOT_HISTORY_CURSOR_INVALID",
+                "message": (
+                    "The portfolio snapshot history cursor is invalid or expired."
+                ),
+            },
+        ) from exc
+
+
+def _snapshot_observation_at(snapshot: PortfolioSnapshotResponse) -> datetime:
+    timestamp = _database_timestamp(snapshot.as_of)
+    if timestamp is None:
+        raise ValueError("Portfolio snapshots require an observation timestamp")
+    return timestamp
+
+
+def _snapshot_order_key(
+    snapshot: PortfolioSnapshotResponse,
+) -> tuple[datetime, datetime]:
+    observation_at = _snapshot_observation_at(snapshot)
+    sync_started_at = _database_timestamp(snapshot.sync_started_at) or observation_at
+    return sync_started_at, observation_at
+
+
+def _snapshot_projection_order_key(
+    record: _PortfolioSnapshotHistoryRecord,
+) -> tuple[datetime, datetime, datetime, str]:
+    return (
+        *_snapshot_order_key(record.snapshot),
+        record.recorded_at,
+        record.snapshot_hash,
+    )
+
+
+def _snapshot_history_sort_key(
+    record: _PortfolioSnapshotHistoryRecord,
+) -> tuple[datetime, datetime, str]:
+    observation_at = _snapshot_observation_at(record.snapshot)
+    sync_started_at = _database_timestamp(record.snapshot.sync_started_at)
+    return (
+        observation_at,
+        sync_started_at or datetime.min.replace(tzinfo=UTC),
+        record.history_id,
+    )
+
+
+def _snapshot_history_cursor_sort_key(
+    cursor: _PortfolioSnapshotHistoryCursor,
+) -> tuple[datetime, datetime, str]:
+    return (
+        cursor.observation_at,
+        cursor.sync_started_at or datetime.min.replace(tzinfo=UTC),
+        cursor.history_id,
+    )
+
+
+def _validate_snapshot_history_limit(limit: int) -> None:
+    if not 1 <= limit <= MAX_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE:
+        raise ValueError(
+            "snapshot history limit must be between 1 and "
+            f"{MAX_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE}"
+        )
+
+
+def _snapshot_history_page(
+    records: list[_PortfolioSnapshotHistoryRecord],
+    *,
+    limit: int,
+) -> PortfolioSnapshotHistoryPageResponse:
+    _validate_snapshot_history_limit(limit)
+    has_more = len(records) > limit
+    items = records[:limit]
+    return PortfolioSnapshotHistoryPageResponse(
+        items=[record.snapshot for record in items],
+        next_cursor=_encode_snapshot_history_cursor(items[-1])
+        if has_more and items
+        else None,
+        has_more=has_more,
+    )
+
+
+def _month_start(value: datetime) -> datetime:
+    normalized = _normalise_datetime(value)
+    return normalized.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _provider_evidence(snapshot: PortfolioSnapshotResponse) -> dict[str, object]:
+    return {
+        "holdings": [item.model_dump(mode="json") for item in snapshot.holdings],
+        "orders": [item.model_dump(mode="json") for item in snapshot.orders],
+        "performance": snapshot.performance.model_dump(mode="json"),
+        "transaction_evidence_status": snapshot.transaction_evidence_status,
+        "transaction_evidence": [
+            item.model_dump(mode="json") for item in snapshot.transaction_evidence
+        ],
+        "transaction_evidence_limitations": snapshot.transaction_evidence_limitations,
+        "transaction_evidence_watermark": snapshot.transaction_evidence_watermark,
+    }
+
+
+def _reconciliation_metadata(snapshot: PortfolioSnapshotResponse) -> dict[str, object]:
+    return {
+        "status": snapshot.reconciliation_status,
+        "warnings": snapshot.warnings,
+        "sync_errors": snapshot.sync_errors,
+        "transaction_evidence_status": snapshot.transaction_evidence_status,
+        "transaction_evidence_limitations": snapshot.transaction_evidence_limitations,
+    }
+
+
+_HISTORY_SELECT_COLUMNS = """
+    id,
+    snapshot_id,
+    platform_account_id,
+    connected_financial_account_id,
+    provider,
+    provider_environment,
+    provider_account_id,
+    source,
+    currency,
+    total_equity,
+    stock_market_value,
+    cash_balance,
+    buying_power,
+    cash_allocation_pct,
+    freshness_status,
+    reconciliation_status,
+    sync_status,
+    observation_at,
+    sync_started_at,
+    last_successful_refresh_at,
+    last_attempted_refresh_at,
+    account_nickname,
+    sync_error,
+    request_hash,
+    request_metadata,
+    warnings,
+    sync_errors,
+    reconciliation_metadata,
+    broker_capabilities,
+    provider_evidence,
+    snapshot_hash,
+    provider_observation_id,
+    recorded_at
+"""
+
+
+def _history_record_from_row(
+    row: tuple[Any, ...],
+) -> _PortfolioSnapshotHistoryRecord:
+    evidence = row[29] if isinstance(row[29], Mapping) else {}
+    performance = evidence.get("performance")
+    request_metadata = row[24] if isinstance(row[24], list) else []
+    warnings = row[25] if isinstance(row[25], list) else []
+    sync_errors = row[26] if isinstance(row[26], list) else []
+    broker_capabilities = row[28] if isinstance(row[28], list) else []
+    observation_at = _timestamp_iso(row[17])
+    if observation_at is None:
+        raise ValueError("Portfolio history rows require an observation timestamp")
+    recorded_at = _database_timestamp_value(row[32])
+    if recorded_at is None:
+        raise ValueError("Portfolio history rows require a recorded timestamp")
+    snapshot = PortfolioSnapshotResponse.model_validate(
+        {
+            "id": row[1],
+            "platform_account_id": row[2],
+            "connected_financial_account_id": row[3],
+            "provider": row[4],
+            "provider_environment": row[5],
+            "provider_account_id": row[6],
+            "source": row[7],
+            "currency": row[8],
+            "total_equity": row[9],
+            "stock_market_value": row[10],
+            "cash_balance": row[11],
+            "buying_power": row[12],
+            "cash_allocation_pct": row[13],
+            "freshness_status": row[14],
+            "reconciliation_status": row[15],
+            "sync_status": row[16],
+            "as_of": observation_at,
+            "sync_started_at": _timestamp_iso(row[18]),
+            "last_successful_refresh_at": _timestamp_iso(row[19]),
+            "performance": performance if isinstance(performance, Mapping) else {},
+            "request_metadata": request_metadata,
+            "warnings": warnings,
+            "broker_capabilities": broker_capabilities,
+            "orders": evidence.get("orders", []),
+            "holdings": evidence.get("holdings", []),
+            "transaction_evidence_status": evidence.get(
+                "transaction_evidence_status", "unavailable"
+            ),
+            "transaction_evidence": evidence.get("transaction_evidence", []),
+            "transaction_evidence_limitations": evidence.get(
+                "transaction_evidence_limitations", []
+            ),
+            "transaction_evidence_watermark": evidence.get(
+                "transaction_evidence_watermark"
+            ),
+            "sync_errors": sync_errors,
+            "provider_observation_id": row[31],
+        }
+    )
+    return _PortfolioSnapshotHistoryRecord(
+        snapshot=snapshot,
+        history_id=str(row[0]),
+        nickname=row[21] or "Connected Account",
+        last_attempted_refresh_at=(
+            _timestamp_iso(row[20]) or snapshot.sync_started_at or snapshot.as_of
+        ),
+        sync_error=row[22],
+        request_hash=row[23],
+        snapshot_hash=row[30],
+        recorded_at=recorded_at,
+        sequence=0,
+    )
 
 
 class MemoryPortfolioSnapshotStore:
@@ -102,6 +566,10 @@ class MemoryPortfolioSnapshotStore:
         self.connected_accounts: dict[
             tuple[str, str], ConnectedAccountResponse
         ] = {}
+        self.history: dict[
+            tuple[str, str, str, str, str, str], _PortfolioSnapshotHistoryRecord
+        ] = {}
+        self._history_sequence = 0
 
     def get_snapshot(
         self,
@@ -123,6 +591,187 @@ class MemoryPortfolioSnapshotStore:
             key=lambda snapshot: snapshot.sync_started_at or snapshot.as_of,
             reverse=True,
         )
+
+    def list_snapshot_history(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+        *,
+        limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> list[PortfolioSnapshotResponse]:
+        return self.list_snapshot_history_page(
+            platform_account_id,
+            connected_financial_account_id,
+            limit=limit,
+            cursor=cursor,
+        ).items
+
+    def list_snapshot_history_page(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+        *,
+        limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> PortfolioSnapshotHistoryPageResponse:
+        _validate_snapshot_history_limit(limit)
+        decoded_cursor = _decode_snapshot_history_cursor(cursor) if cursor else None
+        cursor_key = (
+            _snapshot_history_cursor_sort_key(decoded_cursor)
+            if decoded_cursor is not None
+            else None
+        )
+        records = [
+            record
+            for record in self.history.values()
+            if record.snapshot.platform_account_id == platform_account_id
+            and (
+                connected_financial_account_id is None
+                or record.snapshot.connected_financial_account_id
+                == connected_financial_account_id
+            )
+            and (
+                cursor_key is None or _snapshot_history_sort_key(record) < cursor_key
+            )
+        ]
+        records.sort(key=_snapshot_history_sort_key, reverse=True)
+        return _snapshot_history_page(records[: limit + 1], limit=limit)
+
+    def get_snapshot_at(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str,
+        observed_at: datetime,
+    ) -> PortfolioSnapshotResponse | None:
+        target = _normalise_datetime(observed_at)
+        candidates = [
+            record
+            for record in self.history.values()
+            if record.snapshot.platform_account_id == platform_account_id
+            and record.snapshot.connected_financial_account_id
+            == connected_financial_account_id
+            and _snapshot_observation_at(record.snapshot) <= target
+        ]
+        if not candidates:
+            return None
+        return max(candidates, key=_snapshot_history_sort_key).snapshot
+
+    def rebuild_current_projection(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+    ) -> None:
+        scope = (
+            platform_account_id,
+            connected_financial_account_id,
+        )
+        self.snapshots = {
+            key: snapshot
+            for key, snapshot in self.snapshots.items()
+            if key[0] != platform_account_id
+            or (
+                connected_financial_account_id is not None
+                and key[1] != connected_financial_account_id
+            )
+        }
+        self.connected_accounts = {
+            key: account
+            for key, account in self.connected_accounts.items()
+            if key[0] != platform_account_id
+            or (
+                connected_financial_account_id is not None
+                and key[1] != connected_financial_account_id
+            )
+        }
+        records = [
+            record
+            for record in self.history.values()
+            if record.snapshot.platform_account_id == scope[0]
+            and (
+                scope[1] is None
+                or record.snapshot.connected_financial_account_id == scope[1]
+            )
+        ]
+        latest_by_account: dict[str, _PortfolioSnapshotHistoryRecord] = {}
+        for record in records:
+            account_id = record.snapshot.connected_financial_account_id
+            existing = latest_by_account.get(account_id)
+            if existing is None or _snapshot_projection_order_key(
+                record
+            ) > _snapshot_projection_order_key(existing):
+                latest_by_account[account_id] = record
+        for record in latest_by_account.values():
+            key = (
+                record.snapshot.platform_account_id,
+                record.snapshot.connected_financial_account_id,
+            )
+            self.snapshots[key] = record.snapshot
+            self.connected_accounts[key] = _connected_account_from_snapshot(
+                record.snapshot,
+                nickname=record.nickname,
+                last_attempted_refresh_at=record.last_attempted_refresh_at,
+                sync_error=record.sync_error,
+            )
+
+    def prune_snapshot_history(
+        self,
+        platform_account_id: str,
+        *,
+        retention_days: int,
+        now: datetime | None = None,
+    ) -> int:
+        if retention_days < 1:
+            raise ValueError("retention_days must be at least 1")
+        cutoff = _normalise_datetime(now or datetime.now(UTC)) - timedelta(
+            days=retention_days
+        )
+        keys = [
+            key
+            for key, record in self.history.items()
+            if record.snapshot.platform_account_id == platform_account_id
+            and _snapshot_observation_at(record.snapshot) < cutoff
+            and not (
+                (current := self.snapshots.get(
+                    (
+                        record.snapshot.platform_account_id,
+                        record.snapshot.connected_financial_account_id,
+                    )
+                ))
+                is not None
+                and _snapshot_content_hash(current) == record.snapshot_hash
+            )
+        ]
+        for key in keys:
+            del self.history[key]
+        return len(keys)
+
+    def prune_configured_snapshot_history(
+        self,
+        platform_account_id: str,
+        *,
+        now: datetime | None = None,
+        retention_days: int | None = None,
+    ) -> tuple[int, int]:
+        resolved_retention_days = (
+            DEFAULT_PORTFOLIO_SNAPSHOT_RETENTION_DAYS
+            if retention_days is None
+            else retention_days
+        )
+        removed = self.prune_snapshot_history(
+            platform_account_id,
+            retention_days=resolved_retention_days,
+            now=now,
+        )
+        return resolved_retention_days, removed
+
+    def ensure_snapshot_history_partitions(
+        self,
+        *,
+        now: datetime | None = None,
+    ) -> int:
+        del now
+        return 0
 
     def list_connected_accounts(
         self,
@@ -146,19 +795,32 @@ class MemoryPortfolioSnapshotStore:
         sync_error: str | None,
     ) -> None:
         key = (snapshot.platform_account_id, snapshot.connected_financial_account_id)
+        snapshot_hash = _snapshot_content_hash(snapshot)
+        history_key = (
+            snapshot.platform_account_id,
+            snapshot.connected_financial_account_id,
+            snapshot.provider,
+            snapshot.provider_environment,
+            _snapshot_observation_identity(snapshot),
+            snapshot_hash,
+        )
+        if history_key not in self.history:
+            self._history_sequence += 1
+            self.history[history_key] = _PortfolioSnapshotHistoryRecord(
+                snapshot=snapshot,
+                history_id=_snapshot_history_id(snapshot, snapshot_hash),
+                nickname=nickname,
+                last_attempted_refresh_at=last_attempted_refresh_at,
+                sync_error=sync_error,
+                request_hash=_snapshot_request_hash(snapshot),
+                snapshot_hash=snapshot_hash,
+                recorded_at=datetime.now(UTC),
+                sequence=self._history_sequence,
+            )
+
         existing = self.snapshots.get(key)
-        existing_as_of = (
-            _database_timestamp(existing.sync_started_at or existing.as_of)
-            if existing
-            else None
-        )
-        snapshot_as_of = _database_timestamp(
-            snapshot.sync_started_at or snapshot.as_of
-        )
-        if (
-            existing_as_of is not None
-            and snapshot_as_of is not None
-            and existing_as_of > snapshot_as_of
+        if existing is not None and _snapshot_order_key(existing) > _snapshot_order_key(
+            snapshot
         ):
             return
         self.snapshots[key] = snapshot
@@ -181,6 +843,477 @@ class PostgresPortfolioSnapshotStore:
         if self.pool is not None:
             return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
+
+    @staticmethod
+    def _acquire_projection_lock(cursor, platform_account_id: str) -> None:
+        cursor.execute(
+            "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (f"portfolio-snapshot:{platform_account_id}",),
+        )
+
+    @staticmethod
+    def _acquire_partition_lock(cursor) -> None:
+        cursor.execute(
+            "select pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            ("portfolio-snapshot-partitions",),
+        )
+
+    def _upsert_current_projection(
+        self,
+        cursor,
+        snapshot: PortfolioSnapshotResponse,
+        *,
+        nickname: str,
+        last_attempted_refresh_at: str,
+        sync_error: str | None,
+        snapshot_hash: str,
+        recorded_at: datetime,
+    ) -> None:
+        recorded_at = _normalise_datetime(recorded_at)
+        account = _connected_account_from_snapshot(
+            snapshot,
+            nickname=nickname,
+            last_attempted_refresh_at=last_attempted_refresh_at,
+            sync_error=sync_error,
+        )
+        account_payload = account.model_dump(mode="json")
+        snapshot_payload = snapshot.model_dump(mode="json")
+        cursor.execute(
+            """
+            insert into connected_financial_accounts (
+              id, platform_account_id, connected_financial_account_id,
+              provider, provider_environment, provider_account_id,
+              nickname, kind, capabilities, status, sync_status,
+              freshness_status, reconciliation_status, equity, cash,
+              buying_power, last_attempted_refresh_at,
+              last_successful_refresh_at, last_snapshot_as_of, sync_error,
+              account_payload, updated_at
+            )
+            values (
+              %(id)s, %(platform_account_id)s,
+              %(connected_financial_account_id)s, %(provider)s,
+              %(provider_environment)s, %(provider_account_id)s,
+              %(nickname)s, %(kind)s, %(capabilities)s, %(status)s,
+              %(sync_status)s, %(freshness_status)s,
+              %(reconciliation_status)s, %(equity)s, %(cash)s,
+              %(buying_power)s, %(last_attempted_refresh_at)s,
+              %(last_successful_refresh_at)s, %(last_snapshot_as_of)s,
+              %(sync_error)s, %(account_payload)s, %(recorded_at)s
+            )
+            on conflict (platform_account_id, connected_financial_account_id)
+            do update set
+              id = excluded.id,
+              provider = excluded.provider,
+              provider_environment = excluded.provider_environment,
+              provider_account_id = excluded.provider_account_id,
+              nickname = excluded.nickname,
+              kind = excluded.kind,
+              capabilities = excluded.capabilities,
+              status = excluded.status,
+              sync_status = excluded.sync_status,
+              freshness_status = excluded.freshness_status,
+              reconciliation_status = excluded.reconciliation_status,
+              equity = excluded.equity,
+              cash = excluded.cash,
+              buying_power = excluded.buying_power,
+              last_attempted_refresh_at = excluded.last_attempted_refresh_at,
+              last_successful_refresh_at = excluded.last_successful_refresh_at,
+              last_snapshot_as_of = excluded.last_snapshot_as_of,
+              sync_error = excluded.sync_error,
+              account_payload = excluded.account_payload,
+              updated_at = excluded.updated_at
+            where (
+                    coalesce(
+                      connected_financial_accounts.last_attempted_refresh_at,
+                      connected_financial_accounts.last_snapshot_as_of,
+                      '-infinity'::timestamptz
+                    ),
+                    coalesce(
+                      connected_financial_accounts.last_snapshot_as_of,
+                      '-infinity'::timestamptz
+                    ),
+                    connected_financial_accounts.updated_at
+                  ) <= (
+                    coalesce(
+                      excluded.last_attempted_refresh_at,
+                      excluded.last_snapshot_as_of,
+                      '-infinity'::timestamptz
+                    ),
+                    coalesce(
+                      excluded.last_snapshot_as_of,
+                      '-infinity'::timestamptz
+                    ),
+                    excluded.updated_at
+                  )
+            """,
+            {
+                "id": account.id,
+                "platform_account_id": account.platform_account_id,
+                "connected_financial_account_id": account.id,
+                "provider": account.provider,
+                "provider_environment": snapshot.provider_environment,
+                "provider_account_id": account.provider_account_id,
+                "nickname": account.nickname,
+                "kind": account.kind,
+                "capabilities": Jsonb(account.capabilities),
+                "status": account.status,
+                "sync_status": account.sync_status,
+                "freshness_status": account.freshness,
+                "reconciliation_status": account.reconciliation_status,
+                "equity": account.equity,
+                "cash": account.cash,
+                "buying_power": account.buying_power,
+                "last_attempted_refresh_at": _database_timestamp(
+                    account.last_attempted_refresh_at
+                ),
+                "last_successful_refresh_at": _database_timestamp(
+                    account.last_successful_refresh_at
+                ),
+                "last_snapshot_as_of": _database_timestamp(snapshot.as_of),
+                "sync_error": account.sync_error,
+                "account_payload": Jsonb(account_payload),
+                "recorded_at": recorded_at,
+            },
+        )
+        cursor.execute(
+            """
+            insert into portfolio_snapshots (
+              id, platform_account_id, connected_financial_account_id,
+              provider, provider_environment, provider_observation_id,
+              provider_account_id,
+              source, currency, total_equity, stock_market_value,
+              cash_balance, buying_power, cash_allocation_pct,
+              freshness_status, reconciliation_status, sync_status,
+              as_of, last_successful_refresh_at, warnings, sync_errors,
+              sync_started_at, request_hash, request_metadata,
+              reconciliation_metadata, snapshot_hash, snapshot_payload,
+              updated_at
+            )
+            values (
+              %(id)s, %(platform_account_id)s,
+              %(connected_financial_account_id)s, %(provider)s,
+              %(provider_environment)s, %(provider_observation_id)s,
+              %(provider_account_id)s,
+              %(source)s, %(currency)s, %(total_equity)s,
+              %(stock_market_value)s, %(cash_balance)s,
+              %(buying_power)s, %(cash_allocation_pct)s,
+              %(freshness_status)s, %(reconciliation_status)s,
+              %(sync_status)s, %(as_of)s, %(last_successful_refresh_at)s,
+              %(warnings)s, %(sync_errors)s, %(sync_started_at)s,
+              %(request_hash)s, %(request_metadata)s,
+              %(reconciliation_metadata)s,
+              %(snapshot_hash)s,
+              %(snapshot_payload)s, %(recorded_at)s
+            )
+            on conflict (platform_account_id, connected_financial_account_id)
+            do update set
+              id = excluded.id,
+              provider = excluded.provider,
+              provider_environment = excluded.provider_environment,
+              provider_observation_id = excluded.provider_observation_id,
+              provider_account_id = excluded.provider_account_id,
+              source = excluded.source,
+              currency = excluded.currency,
+              total_equity = excluded.total_equity,
+              stock_market_value = excluded.stock_market_value,
+              cash_balance = excluded.cash_balance,
+              buying_power = excluded.buying_power,
+              cash_allocation_pct = excluded.cash_allocation_pct,
+              freshness_status = excluded.freshness_status,
+              reconciliation_status = excluded.reconciliation_status,
+              sync_status = excluded.sync_status,
+              as_of = excluded.as_of,
+              last_successful_refresh_at = excluded.last_successful_refresh_at,
+              warnings = excluded.warnings,
+              sync_errors = excluded.sync_errors,
+              sync_started_at = excluded.sync_started_at,
+              request_hash = excluded.request_hash,
+              request_metadata = excluded.request_metadata,
+              reconciliation_metadata = excluded.reconciliation_metadata,
+              snapshot_hash = excluded.snapshot_hash,
+              snapshot_payload = excluded.snapshot_payload,
+              updated_at = excluded.updated_at
+            where (
+                    coalesce(
+                      portfolio_snapshots.sync_started_at,
+                      portfolio_snapshots.as_of
+                    ),
+                    portfolio_snapshots.as_of,
+                    portfolio_snapshots.updated_at,
+                    portfolio_snapshots.snapshot_hash
+                  ) <= (
+                    coalesce(excluded.sync_started_at, excluded.as_of),
+                    excluded.as_of,
+                    excluded.updated_at,
+                    excluded.snapshot_hash
+                  )
+            """,
+            {
+                "id": snapshot.id,
+                "platform_account_id": snapshot.platform_account_id,
+                "connected_financial_account_id": (
+                    snapshot.connected_financial_account_id
+                ),
+                "provider": snapshot.provider,
+                "provider_environment": snapshot.provider_environment,
+                "provider_observation_id": snapshot.provider_observation_id,
+                "provider_account_id": snapshot.provider_account_id,
+                "source": snapshot.source,
+                "currency": snapshot.currency,
+                "total_equity": snapshot.total_equity,
+                "stock_market_value": snapshot.stock_market_value,
+                "cash_balance": snapshot.cash_balance,
+                "buying_power": snapshot.buying_power,
+                "cash_allocation_pct": snapshot.cash_allocation_pct,
+                "freshness_status": snapshot.freshness_status,
+                "reconciliation_status": snapshot.reconciliation_status,
+                "sync_status": snapshot.sync_status,
+                "as_of": _database_timestamp(snapshot.as_of),
+                "last_successful_refresh_at": _database_timestamp(
+                    snapshot.last_successful_refresh_at
+                ),
+                "warnings": Jsonb(snapshot.warnings),
+                "sync_errors": Jsonb(snapshot.sync_errors),
+                "sync_started_at": _database_timestamp(snapshot.sync_started_at),
+                "request_hash": _snapshot_request_hash(snapshot),
+                "request_metadata": Jsonb(
+                    [item.model_dump(mode="json") for item in snapshot.request_metadata]
+                ),
+                "reconciliation_metadata": Jsonb(_reconciliation_metadata(snapshot)),
+                "snapshot_hash": snapshot_hash,
+                "snapshot_payload": Jsonb(snapshot_payload),
+                "recorded_at": recorded_at,
+            },
+        )
+
+    def _insert_history(
+        self,
+        cursor,
+        snapshot: PortfolioSnapshotResponse,
+        *,
+        nickname: str,
+        last_attempted_refresh_at: str,
+        sync_error: str | None,
+        recorded_at: datetime,
+    ) -> tuple[datetime, str]:
+        snapshot_payload = snapshot.model_dump(mode="json")
+        observation_identity = _snapshot_observation_identity(snapshot)
+        cursor.execute(
+            """
+            insert into portfolio_snapshot_history_identities (
+              platform_account_id, connected_financial_account_id,
+              provider, provider_environment, provider_observation_id,
+              snapshot_hash,
+              first_observation_at
+            )
+            values (
+              %s, %s, %s, %s, %s,
+              portfolio_snapshot_content_hash(%s), %s
+            )
+            on conflict (
+              platform_account_id, connected_financial_account_id, provider,
+              provider_environment, provider_observation_id, snapshot_hash
+            ) do nothing
+            returning snapshot_hash
+            """,
+            (
+                snapshot.platform_account_id,
+                snapshot.connected_financial_account_id,
+                snapshot.provider,
+                snapshot.provider_environment,
+                observation_identity,
+                Jsonb(snapshot_payload),
+                _snapshot_observation_at(snapshot),
+            ),
+        )
+        identity_row = cursor.fetchone()
+        if identity_row is None:
+            cursor.execute(
+                """
+                select recorded_at, snapshot_hash
+                from portfolio_snapshot_history
+                where platform_account_id = %s
+                  and connected_financial_account_id = %s
+                  and provider = %s
+                  and provider_environment = %s
+                  and provider_observation_id = %s
+                  and snapshot_hash = portfolio_snapshot_content_hash(%s)
+                limit 1
+                """,
+                (
+                    snapshot.platform_account_id,
+                    snapshot.connected_financial_account_id,
+                    snapshot.provider,
+                    snapshot.provider_environment,
+                    observation_identity,
+                    Jsonb(snapshot_payload),
+                ),
+            )
+            existing_row = cursor.fetchone()
+            existing_recorded_at = (
+                _database_timestamp_value(existing_row[0])
+                if existing_row
+                else None
+            )
+            if existing_recorded_at is None:
+                raise RuntimeError(
+                    "Portfolio snapshot history identity exists without a history row"
+                )
+            existing_snapshot_hash = existing_row[1]
+            if (
+                not isinstance(existing_snapshot_hash, str)
+                or not existing_snapshot_hash
+            ):
+                raise RuntimeError(
+                    "Portfolio snapshot history row returned no snapshot hash"
+                )
+            return existing_recorded_at, existing_snapshot_hash
+        snapshot_hash = identity_row[0]
+        if not isinstance(snapshot_hash, str) or not snapshot_hash:
+            raise RuntimeError(
+                "Portfolio snapshot history identity returned no snapshot hash"
+            )
+        cursor.execute(
+            """
+            insert into portfolio_snapshot_history (
+              id, snapshot_id, platform_account_id,
+              connected_financial_account_id, provider, provider_environment,
+              provider_observation_id,
+              provider_account_id, source, currency, total_equity,
+              stock_market_value, cash_balance, buying_power,
+              cash_allocation_pct, freshness_status, reconciliation_status,
+              sync_status, observation_at, sync_started_at,
+              last_successful_refresh_at, last_attempted_refresh_at,
+              account_nickname, sync_error, request_hash, request_metadata,
+              warnings, sync_errors, reconciliation_metadata,
+              broker_capabilities, provider_evidence, snapshot_hash,
+              recorded_at
+            )
+            values (
+              %(id)s, %(snapshot_id)s, %(platform_account_id)s,
+              %(connected_financial_account_id)s, %(provider)s,
+              %(provider_environment)s, %(provider_observation_id)s,
+              %(provider_account_id)s,
+              %(source)s, %(currency)s, %(total_equity)s,
+              %(stock_market_value)s, %(cash_balance)s, %(buying_power)s,
+              %(cash_allocation_pct)s, %(freshness_status)s,
+              %(reconciliation_status)s, %(sync_status)s,
+              %(observation_at)s, %(sync_started_at)s,
+              %(last_successful_refresh_at)s, %(last_attempted_refresh_at)s,
+              %(account_nickname)s, %(sync_error)s, %(request_hash)s,
+              %(request_metadata)s, %(warnings)s, %(sync_errors)s,
+              %(reconciliation_metadata)s, %(broker_capabilities)s,
+              %(provider_evidence)s, %(snapshot_hash)s, %(recorded_at)s
+            )
+            on conflict (
+              platform_account_id, connected_financial_account_id, provider,
+              provider_environment, provider_observation_id,
+              observation_at, snapshot_hash
+            ) do nothing
+            """,
+            {
+                "id": _snapshot_history_id(snapshot, snapshot_hash),
+                "snapshot_id": snapshot.id,
+                "platform_account_id": snapshot.platform_account_id,
+                "connected_financial_account_id": (
+                    snapshot.connected_financial_account_id
+                ),
+                "provider": snapshot.provider,
+                "provider_environment": snapshot.provider_environment,
+                "provider_observation_id": observation_identity,
+                "provider_account_id": snapshot.provider_account_id,
+                "source": snapshot.source,
+                "currency": snapshot.currency,
+                "total_equity": snapshot.total_equity,
+                "stock_market_value": snapshot.stock_market_value,
+                "cash_balance": snapshot.cash_balance,
+                "buying_power": snapshot.buying_power,
+                "cash_allocation_pct": snapshot.cash_allocation_pct,
+                "freshness_status": snapshot.freshness_status,
+                "reconciliation_status": snapshot.reconciliation_status,
+                "sync_status": snapshot.sync_status,
+                "observation_at": _snapshot_observation_at(snapshot),
+                "sync_started_at": _database_timestamp(snapshot.sync_started_at),
+                "last_successful_refresh_at": _database_timestamp(
+                    snapshot.last_successful_refresh_at
+                ),
+                "last_attempted_refresh_at": _database_timestamp(
+                    last_attempted_refresh_at
+                ),
+                "account_nickname": nickname,
+                "sync_error": sync_error,
+                "request_hash": _snapshot_request_hash(snapshot),
+                "request_metadata": Jsonb(
+                    [item.model_dump(mode="json") for item in snapshot.request_metadata]
+                ),
+                "warnings": Jsonb(snapshot.warnings),
+                "sync_errors": Jsonb(snapshot.sync_errors),
+                "reconciliation_metadata": Jsonb(_reconciliation_metadata(snapshot)),
+                "broker_capabilities": Jsonb(snapshot.broker_capabilities),
+                "provider_evidence": Jsonb(_provider_evidence(snapshot)),
+                "snapshot_hash": snapshot_hash,
+                "recorded_at": _normalise_datetime(recorded_at),
+            },
+        )
+        return _normalise_datetime(recorded_at), snapshot_hash
+
+    def _fetch_history_records(
+        self,
+        cursor,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+        observed_at: datetime | None = None,
+        *,
+        limit: int | None = None,
+        history_cursor: str | None = None,
+    ) -> list[_PortfolioSnapshotHistoryRecord]:
+        conditions = ["platform_account_id = %s"]
+        parameters: list[object] = [platform_account_id]
+        if connected_financial_account_id is not None:
+            conditions.append("connected_financial_account_id = %s")
+            parameters.append(connected_financial_account_id)
+        if observed_at is not None:
+            conditions.append("observation_at <= %s")
+            parameters.append(_normalise_datetime(observed_at))
+        if history_cursor is not None:
+            decoded_cursor = _decode_snapshot_history_cursor(history_cursor)
+            conditions.append(
+                """
+                (
+                  observation_at,
+                  coalesce(sync_started_at, '-infinity'::timestamptz),
+                  id
+                ) < (
+                  %s::timestamptz,
+                  coalesce(%s::timestamptz, '-infinity'::timestamptz),
+                  %s::text
+                )
+                """
+            )
+            parameters.extend(
+                (
+                    decoded_cursor.observation_at,
+                    decoded_cursor.sync_started_at,
+                    decoded_cursor.history_id,
+                )
+            )
+        limit_clause = ""
+        if limit is not None:
+            limit_clause = "\n            limit %s"
+            parameters.append(limit)
+        cursor.execute(
+            f"""
+            select {_HISTORY_SELECT_COLUMNS}
+            from portfolio_snapshot_history
+            where {' and '.join(conditions)}
+            order by observation_at desc,
+                     coalesce(sync_started_at, '-infinity'::timestamptz) desc,
+                     id desc
+            {limit_clause}
+            """,
+            tuple(parameters),
+        )
+        return [_history_record_from_row(row) for row in cursor.fetchall()]
 
     def get_snapshot(
         self,
@@ -237,6 +1370,215 @@ class PostgresPortfolioSnapshotStore:
                 rows = cursor.fetchall()
         return [ConnectedAccountResponse.model_validate(row[0]) for row in rows]
 
+    def list_snapshot_history(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+        *,
+        limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> list[PortfolioSnapshotResponse]:
+        return self.list_snapshot_history_page(
+            platform_account_id,
+            connected_financial_account_id,
+            limit=limit,
+            cursor=cursor,
+        ).items
+
+    def list_snapshot_history_page(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+        *,
+        limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> PortfolioSnapshotHistoryPageResponse:
+        _validate_snapshot_history_limit(limit)
+        with self._connect() as connection:
+            with connection.cursor() as db_cursor:
+                records = self._fetch_history_records(
+                    db_cursor,
+                    platform_account_id,
+                    connected_financial_account_id,
+                    limit=limit + 1,
+                    history_cursor=cursor,
+                )
+        return _snapshot_history_page(records, limit=limit)
+
+    def get_snapshot_at(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str,
+        observed_at: datetime,
+    ) -> PortfolioSnapshotResponse | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                records = self._fetch_history_records(
+                    cursor,
+                    platform_account_id,
+                    connected_financial_account_id,
+                    observed_at,
+                    limit=1,
+                )
+        return records[0].snapshot if records else None
+
+    def rebuild_current_projection(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+    ) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                self._acquire_projection_lock(cursor, platform_account_id)
+                records = self._fetch_history_records(
+                    cursor,
+                    platform_account_id,
+                    connected_financial_account_id,
+                )
+                latest_by_account: dict[str, _PortfolioSnapshotHistoryRecord] = {}
+                for record in records:
+                    account_id = record.snapshot.connected_financial_account_id
+                    existing = latest_by_account.get(account_id)
+                    if existing is None or _snapshot_projection_order_key(
+                        record
+                    ) > _snapshot_projection_order_key(existing):
+                        latest_by_account[account_id] = record
+
+                conditions = ["platform_account_id = %s"]
+                parameters: list[object] = [platform_account_id]
+                if connected_financial_account_id is not None:
+                    conditions.append("connected_financial_account_id = %s")
+                    parameters.append(connected_financial_account_id)
+                scope = " and ".join(conditions)
+                cursor.execute(
+                    f"delete from portfolio_snapshots where {scope}",
+                    tuple(parameters),
+                )
+                cursor.execute(
+                    f"delete from connected_financial_accounts where {scope}",
+                    tuple(parameters),
+                )
+                for record in latest_by_account.values():
+                    self._upsert_current_projection(
+                        cursor,
+                        record.snapshot,
+                        nickname=record.nickname,
+                        last_attempted_refresh_at=record.last_attempted_refresh_at,
+                        sync_error=record.sync_error,
+                        snapshot_hash=record.snapshot_hash,
+                        recorded_at=record.recorded_at,
+                    )
+
+    def prune_snapshot_history(
+        self,
+        platform_account_id: str,
+        *,
+        retention_days: int,
+        now: datetime | None = None,
+    ) -> int:
+        if retention_days < 1:
+            raise ValueError("retention_days must be at least 1")
+        cutoff = _normalise_datetime(now or datetime.now(UTC)) - timedelta(
+            days=retention_days
+        )
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                self._acquire_projection_lock(cursor, platform_account_id)
+                return self._prune_history_rows(
+                    cursor,
+                    platform_account_id,
+                    cutoff,
+                )
+
+    @staticmethod
+    def _prune_history_rows(
+        cursor,
+        platform_account_id: str,
+        cutoff: datetime,
+    ) -> int:
+        cursor.execute(
+            """
+            select portfolio_snapshot_history_maintenance(%s::text, %s::timestamptz)
+            """,
+            (platform_account_id, cutoff),
+        )
+        row = cursor.fetchone()
+        return int(row[0]) if row and row[0] is not None else 0
+
+    def prune_configured_snapshot_history(
+        self,
+        platform_account_id: str,
+        *,
+        now: datetime | None = None,
+        retention_days: int | None = None,
+    ) -> tuple[int, int]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                self._acquire_projection_lock(cursor, platform_account_id)
+                if retention_days is None:
+                    cursor.execute(
+                        """
+                        select coalesce(
+                          (
+                            select retention_days
+                            from retention_policies
+                            where platform_account_id = %s
+                              and data_domain = 'portfolio_snapshot_history'
+                              and status = 'active'
+                          ),
+                          (
+                            select (
+                              policy ->> 'portfolio_snapshot_history_days'
+                            )::integer
+                            from retention_policies
+                            where platform_account_id = %s
+                              and data_domain = 'account_retention'
+                              and status = 'active'
+                          ),
+                          %s
+                        )
+                        """,
+                        (
+                            platform_account_id,
+                            platform_account_id,
+                            DEFAULT_PORTFOLIO_SNAPSHOT_RETENTION_DAYS,
+                        ),
+                    )
+                    row = cursor.fetchone()
+                    retention_days = (
+                        int(row[0]) if row and row[0] is not None else 0
+                    )
+                if retention_days < 1:
+                    raise ValueError("configured retention_days must be at least 1")
+                cutoff = _normalise_datetime(now or datetime.now(UTC)) - timedelta(
+                    days=retention_days
+                )
+                return retention_days, self._prune_history_rows(
+                    cursor,
+                    platform_account_id,
+                    cutoff,
+                )
+
+    def ensure_snapshot_history_partitions(
+        self,
+        *,
+        now: datetime | None = None,
+    ) -> int:
+        current_month = _month_start(now or datetime.now(UTC))
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                self._acquire_partition_lock(cursor)
+                cursor.execute(
+                    """
+                    select portfolio_snapshot_history_ensure_partitions(
+                        %s::timestamptz
+                    )
+                    """,
+                    (current_month,),
+                )
+                row = cursor.fetchone()
+        return int(row[0]) if row and row[0] is not None else 0
+
     def upsert(
         self,
         snapshot: PortfolioSnapshotResponse,
@@ -245,177 +1587,29 @@ class PostgresPortfolioSnapshotStore:
         last_attempted_refresh_at: str,
         sync_error: str | None,
     ) -> None:
-        account = _connected_account_from_snapshot(
-            snapshot,
-            nickname=nickname,
-            last_attempted_refresh_at=last_attempted_refresh_at,
-            sync_error=sync_error,
-        )
-        account_payload = account.model_dump(mode="json")
-        snapshot_payload = snapshot.model_dump(mode="json")
+        recorded_at = datetime.now(UTC)
         with self._connect() as connection:
             with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    insert into connected_financial_accounts (
-                      id, platform_account_id, connected_financial_account_id,
-                      provider, provider_environment, provider_account_id,
-                      nickname, kind, capabilities, status, sync_status,
-                      freshness_status, reconciliation_status, equity, cash,
-                      buying_power, last_attempted_refresh_at,
-                      last_successful_refresh_at, sync_error, account_payload
-                    )
-                    values (
-                      %(id)s, %(platform_account_id)s,
-                      %(connected_financial_account_id)s, %(provider)s,
-                      %(provider_environment)s, %(provider_account_id)s,
-                      %(nickname)s, %(kind)s, %(capabilities)s, %(status)s,
-                      %(sync_status)s, %(freshness_status)s,
-                      %(reconciliation_status)s, %(equity)s, %(cash)s,
-                      %(buying_power)s, %(last_attempted_refresh_at)s,
-                      %(last_successful_refresh_at)s, %(sync_error)s,
-                      %(account_payload)s
-                    )
-                    on conflict (platform_account_id, connected_financial_account_id)
-                    do update set
-                      id = excluded.id,
-                      provider = excluded.provider,
-                      provider_environment = excluded.provider_environment,
-                      provider_account_id = excluded.provider_account_id,
-                      nickname = excluded.nickname,
-                      kind = excluded.kind,
-                      capabilities = excluded.capabilities,
-                      status = excluded.status,
-                      sync_status = excluded.sync_status,
-                      freshness_status = excluded.freshness_status,
-                      reconciliation_status = excluded.reconciliation_status,
-                      equity = excluded.equity,
-                      cash = excluded.cash,
-                      buying_power = excluded.buying_power,
-                      last_attempted_refresh_at = excluded.last_attempted_refresh_at,
-                      last_successful_refresh_at = excluded.last_successful_refresh_at,
-                      sync_error = excluded.sync_error,
-                      account_payload = excluded.account_payload,
-                      updated_at = now()
-                    where connected_financial_accounts.last_attempted_refresh_at is null
-                       or connected_financial_accounts.last_attempted_refresh_at
-                          <= excluded.last_attempted_refresh_at
-                    """,
-                    {
-                        "id": account.id,
-                        "platform_account_id": account.platform_account_id,
-                        "connected_financial_account_id": account.id,
-                        "provider": account.provider,
-                        "provider_environment": snapshot.provider_environment,
-                        "provider_account_id": account.provider_account_id,
-                        "nickname": account.nickname,
-                        "kind": account.kind,
-                        "capabilities": Jsonb(account.capabilities),
-                        "status": account.status,
-                        "sync_status": account.sync_status,
-                        "freshness_status": account.freshness,
-                        "reconciliation_status": account.reconciliation_status,
-                        "equity": account.equity,
-                        "cash": account.cash,
-                        "buying_power": account.buying_power,
-                        "last_attempted_refresh_at": _database_timestamp(
-                            account.last_attempted_refresh_at
-                        ),
-                        "last_successful_refresh_at": (
-                            _database_timestamp(account.last_successful_refresh_at)
-                        ),
-                        "sync_error": account.sync_error,
-                        "account_payload": Jsonb(account_payload),
-                    },
+                self._acquire_projection_lock(
+                    cursor,
+                    snapshot.platform_account_id,
                 )
-                cursor.execute(
-                    """
-                    insert into portfolio_snapshots (
-                      id, platform_account_id, connected_financial_account_id,
-                      provider, provider_environment, provider_account_id,
-                      source, currency, total_equity, stock_market_value,
-                      cash_balance, buying_power, cash_allocation_pct,
-                      freshness_status, reconciliation_status, sync_status,
-                      as_of, last_successful_refresh_at, warnings, sync_errors,
-                      sync_started_at, request_metadata, snapshot_payload
-                    )
-                    values (
-                      %(id)s, %(platform_account_id)s,
-                      %(connected_financial_account_id)s, %(provider)s,
-                      %(provider_environment)s, %(provider_account_id)s,
-                      %(source)s, %(currency)s, %(total_equity)s,
-                      %(stock_market_value)s, %(cash_balance)s,
-                      %(buying_power)s, %(cash_allocation_pct)s,
-                      %(freshness_status)s, %(reconciliation_status)s,
-                      %(sync_status)s, %(as_of)s, %(last_successful_refresh_at)s,
-                      %(warnings)s, %(sync_errors)s, %(sync_started_at)s,
-                      %(request_metadata)s,
-                      %(snapshot_payload)s
-                    )
-                    on conflict (platform_account_id, connected_financial_account_id)
-                    do update set
-                      id = excluded.id,
-                      provider = excluded.provider,
-                      provider_environment = excluded.provider_environment,
-                      provider_account_id = excluded.provider_account_id,
-                      source = excluded.source,
-                      currency = excluded.currency,
-                      total_equity = excluded.total_equity,
-                      stock_market_value = excluded.stock_market_value,
-                      cash_balance = excluded.cash_balance,
-                      buying_power = excluded.buying_power,
-                      cash_allocation_pct = excluded.cash_allocation_pct,
-                      freshness_status = excluded.freshness_status,
-                      reconciliation_status = excluded.reconciliation_status,
-                      sync_status = excluded.sync_status,
-                      as_of = excluded.as_of,
-                      last_successful_refresh_at = excluded.last_successful_refresh_at,
-                      warnings = excluded.warnings,
-                      sync_errors = excluded.sync_errors,
-                      request_metadata = excluded.request_metadata,
-                      snapshot_payload = excluded.snapshot_payload,
-                      sync_started_at = excluded.sync_started_at,
-                      updated_at = now()
-                    where portfolio_snapshots.sync_started_at is null
-                       or portfolio_snapshots.sync_started_at
-                          <= excluded.sync_started_at
-                    """,
-                    {
-                        "id": snapshot.id,
-                        "platform_account_id": snapshot.platform_account_id,
-                        "connected_financial_account_id": (
-                            snapshot.connected_financial_account_id
-                        ),
-                        "provider": snapshot.provider,
-                        "provider_environment": snapshot.provider_environment,
-                        "provider_account_id": snapshot.provider_account_id,
-                        "source": snapshot.source,
-                        "currency": snapshot.currency,
-                        "total_equity": snapshot.total_equity,
-                        "stock_market_value": snapshot.stock_market_value,
-                        "cash_balance": snapshot.cash_balance,
-                        "buying_power": snapshot.buying_power,
-                        "cash_allocation_pct": snapshot.cash_allocation_pct,
-                        "freshness_status": snapshot.freshness_status,
-                        "reconciliation_status": snapshot.reconciliation_status,
-                        "sync_status": snapshot.sync_status,
-                        "as_of": _database_timestamp(snapshot.as_of),
-                        "last_successful_refresh_at": (
-                            _database_timestamp(snapshot.last_successful_refresh_at)
-                        ),
-                        "sync_started_at": _database_timestamp(
-                            snapshot.sync_started_at
-                        ),
-                        "warnings": Jsonb(snapshot.warnings),
-                        "sync_errors": Jsonb(snapshot.sync_errors),
-                        "request_metadata": Jsonb(
-                            [
-                                item.model_dump(mode="json")
-                                for item in snapshot.request_metadata
-                            ]
-                        ),
-                        "snapshot_payload": Jsonb(snapshot_payload),
-                    },
+                history_recorded_at, snapshot_hash = self._insert_history(
+                    cursor,
+                    snapshot,
+                    nickname=nickname,
+                    last_attempted_refresh_at=last_attempted_refresh_at,
+                    sync_error=sync_error,
+                    recorded_at=recorded_at,
+                )
+                self._upsert_current_projection(
+                    cursor,
+                    snapshot,
+                    nickname=nickname,
+                    last_attempted_refresh_at=last_attempted_refresh_at,
+                    sync_error=sync_error,
+                    snapshot_hash=snapshot_hash,
+                    recorded_at=history_recorded_at,
                 )
 
 
@@ -549,6 +1743,7 @@ def build_portfolio_snapshot(
     currency: str = "USD",
     source: str = "alpaca_account_sync",
     provider_account_id: str | None = None,
+    provider_observation_id: str | None = None,
     buying_power: float = 0,
     broker_capabilities: list[str] | None = None,
     orders: list[PortfolioOrderResponse] | None = None,
@@ -695,6 +1890,7 @@ def build_portfolio_snapshot(
         request_metadata=request_metadata or [],
         warnings=warnings,
         provider_account_id=provider_account_id,
+        provider_observation_id=provider_observation_id,
         buying_power=buying_power,
         broker_capabilities=broker_capabilities or [],
         orders=orders or [],
@@ -1408,6 +2604,79 @@ def list_portfolio_snapshots(
     if snapshots or not include_sample or not is_demo_mode_enabled():
         return snapshots
     return [sample_current_portfolio(platform_account_id)]
+
+
+def list_portfolio_snapshot_history(
+    platform_account_id: str,
+    connected_financial_account_id: str | None = None,
+    *,
+    limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+    cursor: str | None = None,
+    store: PortfolioSnapshotRepository | None = None,
+) -> PortfolioSnapshotHistoryPageResponse:
+    active_store = store or default_portfolio_snapshot_store()
+    return active_store.list_snapshot_history_page(
+        platform_account_id,
+        connected_financial_account_id,
+        limit=limit,
+        cursor=cursor,
+    )
+
+
+def get_portfolio_snapshot_at(
+    platform_account_id: str,
+    connected_financial_account_id: str,
+    observed_at: datetime,
+    *,
+    store: PortfolioSnapshotRepository | None = None,
+) -> PortfolioSnapshotResponse | None:
+    active_store = store or default_portfolio_snapshot_store()
+    return active_store.get_snapshot_at(
+        platform_account_id,
+        connected_financial_account_id,
+        observed_at,
+    )
+
+
+def rebuild_current_portfolio_projection(
+    platform_account_id: str,
+    connected_financial_account_id: str | None = None,
+    *,
+    store: PortfolioSnapshotRepository | None = None,
+) -> None:
+    active_store = store or default_portfolio_snapshot_store()
+    active_store.rebuild_current_projection(
+        platform_account_id,
+        connected_financial_account_id,
+    )
+
+
+def maintain_portfolio_snapshot_history(
+    platform_account_id: str,
+    *,
+    now: datetime | None = None,
+    store: PortfolioSnapshotRepository | None = None,
+) -> PortfolioSnapshotMaintenanceResponse:
+    active_store = store or default_portfolio_snapshot_store()
+    partitions_created = active_store.ensure_snapshot_history_partitions(now=now)
+    configured_retention_days: int | None = None
+    if isinstance(active_store, MemoryPortfolioSnapshotStore):
+        from app.operations import get_retention_policy
+
+        configured_retention_days = get_retention_policy(
+            platform_account_id
+        ).portfolio_snapshot_history_days
+    retention_days, pruned_rows = active_store.prune_configured_snapshot_history(
+        platform_account_id,
+        now=now,
+        retention_days=configured_retention_days,
+    )
+    return PortfolioSnapshotMaintenanceResponse(
+        platform_account_id=platform_account_id,
+        retention_days=retention_days,
+        pruned_rows=pruned_rows,
+        partitions_created=partitions_created,
+    )
 
 
 def list_connected_account_summaries(

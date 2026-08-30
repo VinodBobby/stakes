@@ -43,6 +43,7 @@ import type {
   PaperOrderPreview,
   PriceHistory,
   PortfolioSnapshot,
+  PortfolioSnapshotHistoryPage,
   PerformanceAttribution,
   PilotEnrollment,
   ProviderRequestMetadata,
@@ -112,6 +113,7 @@ import {
   MeResponseSchema,
   PerformanceAttributionSchema,
   PlatformAccountViewSchema,
+  PortfolioSnapshotHistoryPageSchema,
   PortfolioSnapshotSchema,
   PaperOrderPreviewSchema,
   PaperOrderRecoverySchema,
@@ -315,6 +317,7 @@ export type RetentionPolicy = {
   auditEventsDays: number;
   providerRequestMetadataDays: number;
   rawDebugPayloadDays: number;
+  portfolioSnapshotHistoryDays: number;
   rawDebugPayloadsEnabled: boolean;
   fullHistoricalOhlcvPersisted: boolean;
 };
@@ -1097,6 +1100,31 @@ export const stakesApi = {
       token,
       responseSchema: z.array(PortfolioSnapshotSchema),
     }),
+  portfolioSnapshotHistory: (
+    accountId: string,
+    params: {
+      connectedFinancialAccountId?: string | null;
+      limit?: number;
+      cursor?: string | null;
+    } = {},
+    token?: string | null,
+  ) => {
+    const searchParams = new URLSearchParams();
+    searchParams.set("limit", String(params.limit ?? 100));
+    if (params.connectedFinancialAccountId) {
+      searchParams.set(
+        "connected_financial_account_id",
+        params.connectedFinancialAccountId,
+      );
+    }
+    if (params.cursor) {
+      searchParams.set("cursor", params.cursor);
+    }
+    return apiFetch<PortfolioSnapshotHistoryPage>(
+      `/accounts/${accountId}/portfolio/snapshot-history?${searchParams.toString()}`,
+      { token, responseSchema: PortfolioSnapshotHistoryPageSchema },
+    );
+  },
   performanceAttribution: (accountId: string, token?: string | null) =>
     apiFetch<PerformanceAttribution>(
       `/accounts/${accountId}/performance/attribution`,

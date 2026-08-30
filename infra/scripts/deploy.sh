@@ -181,6 +181,9 @@ if [[ "${MIGRATION_COMPATIBILITY_CHECK:-true}" == "true" ]]; then
   compose run --rm --no-deps "${migration_env[@]}" api alembic history >/dev/null
 fi
 compose run --rm --no-deps "${migration_env[@]}" api alembic upgrade head
+# Re-apply the application role restrictions after migrations create the history
+# tables and their security-definer maintenance function.
+compose exec -T postgres /usr/local/bin/provision-production.sh
 # Start the new application pair without edge traffic. This is the canary
 # promotion gate: both containers and the queue must pass health checks before
 # Caddy receives traffic.

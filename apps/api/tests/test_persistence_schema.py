@@ -55,6 +55,12 @@ PORTFOLIO_SYNC_ORDERING_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608190002_add_portfolio_sync_ordering.py"
 )
+PORTFOLIO_SNAPSHOT_HISTORY_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202608300001_add_portfolio_snapshot_history.py"
+)
+PRODUCTION_PROVISION_SCRIPT = REPO_ROOT / "infra/postgres/provision-production.sh"
+POSTGRES_RESTORE_SCRIPT = REPO_ROOT / "infra/scripts/restore-postgres.sh"
 RISK_LIMIT_OVERRIDES_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608190005_add_risk_limit_overrides.py"
@@ -124,6 +130,100 @@ class PersistenceSchemaTests(unittest.TestCase):
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, migration)
+
+    def test_portfolio_snapshot_history_is_partitioned_and_redacted(self) -> None:
+        migration = PORTFOLIO_SNAPSHOT_HISTORY_MIGRATION.read_text()
+
+        for expected in (
+            '"portfolio_snapshot_history"',
+            '"portfolio_snapshot_history_identities"',
+            '"observation_at"',
+            '"request_hash"',
+            '"snapshot_hash"',
+            '"provider_evidence"',
+            '"reconciliation_metadata"',
+            "portfolio_snapshot_history_observation_key",
+            "portfolio_snapshot_history_identity_pkey",
+            "portfolio_snapshot_history_platform_observation_idx",
+            "portfolio_snapshot_history_account_observation_idx",
+            "RANGE (observation_at)",
+            "portfolio_snapshot_history_2026_11",
+            "portfolio_snapshot_history_default",
+            "prevent_portfolio_snapshot_history_update",
+            "portfolio_snapshot_history_identity_append_only",
+            "portfolio_history_maintenance",
+            "portfolio_snapshot_history_ensure_partitions",
+            "detach partition",
+            "attach partition",
+            "portfolio_snapshot_history_default",
+            "updated_at = history.recorded_at",
+            'op.drop_table("portfolio_snapshot_history")',
+            'op.drop_table("portfolio_snapshot_history_identities")',
+            'op.drop_column("portfolio_snapshots", "snapshot_hash")',
+            'op.drop_column("portfolio_snapshots", "provider_observation_id")',
+            'op.drop_column("portfolio_snapshots", "reconciliation_metadata")',
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+        migration_lower = migration.lower()
+        partition_function = migration_lower[
+            migration_lower.index(
+                "create function portfolio_snapshot_history_ensure_partitions"
+            ) : migration_lower.index("def downgrade")
+        ]
+        for expected in (
+            "set_config(",
+            "'stakes.portfolio_history_maintenance'",
+            "'on'",
+        ):
+            self.assertIn(expected, partition_function)
+        for disallowed in (
+            "api_key",
+            "api_secret",
+            "raw_secret",
+            "secret_ref",
+            "raw_payload",
+        ):
+            with self.subTest(disallowed=disallowed):
+                self.assertNotIn(disallowed, migration_lower)
+        self.assertNotIn("md5(snapshot_payload::text)", migration_lower)
+        self.assertNotIn("md5(s.snapshot_payload::text)", migration_lower)
+
+    def test_portfolio_history_hash_and_delete_paths_are_restricted(self) -> None:
+        migration = PORTFOLIO_SNAPSHOT_HISTORY_MIGRATION.read_text().lower()
+        for expected in (
+            "portfolio_snapshot_content_hash",
+            "immutable",
+            "security definer",
+            "set search_path = pg_catalog, public",
+            "revoke all on function",
+            "portfolio_snapshot_history_ensure_partitions(timestamptz)",
+            "current_user <> pg_get_userbyid",
+            "to_char(",
+            "nullif(btrim(s.snapshot_payload ->> 'provider_observation_id'), '')",
+            "provider_observation_id",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+        for script_path in (PRODUCTION_PROVISION_SCRIPT, POSTGRES_RESTORE_SCRIPT):
+            script = script_path.read_text()
+            with self.subTest(script=script_path.name):
+                self.assertIn(
+                    "REVOKE DELETE ON TABLE public.portfolio_snapshot_history",
+                    script,
+                )
+                self.assertIn(
+                    "REVOKE DELETE ON TABLE public."
+                    "portfolio_snapshot_history_identities",
+                    script,
+                )
+                self.assertIn("GRANT EXECUTE ON FUNCTION", script)
+                self.assertIn(
+                    "portfolio_snapshot_history_ensure_partitions(timestamptz)",
+                    script,
+                )
 
     def test_local_migration_keeps_broker_secrets_out(self) -> None:
         migration = ALEMBIC_MIGRATION.read_text().lower()

@@ -59,5 +59,52 @@ SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'app_us
 GRANT USAGE ON SCHEMA public TO :"app_user";
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO :"app_user";
 GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO :"app_user";
+
+DO $portfolio_history$
+DECLARE
+  app_role name := :'app_user';
+  maintenance_function regprocedure := to_regprocedure(
+    'public.portfolio_snapshot_history_maintenance(text,timestamptz)'
+  );
+  partition_function regprocedure := to_regprocedure(
+    'public.portfolio_snapshot_history_ensure_partitions(timestamptz)'
+  );
+BEGIN
+  IF to_regclass('public.portfolio_snapshot_history') IS NOT NULL THEN
+    EXECUTE format(
+      'REVOKE DELETE ON TABLE public.portfolio_snapshot_history FROM %I',
+      app_role
+    );
+  END IF;
+  IF to_regclass('public.portfolio_snapshot_history_identities') IS NOT NULL THEN
+    EXECUTE format(
+      'REVOKE DELETE ON TABLE public.portfolio_snapshot_history_identities FROM %I',
+      app_role
+    );
+  END IF;
+  IF maintenance_function IS NOT NULL THEN
+    EXECUTE format(
+      'REVOKE ALL ON FUNCTION %s FROM PUBLIC',
+      maintenance_function
+    );
+    EXECUTE format(
+      'GRANT EXECUTE ON FUNCTION %s TO %I',
+      maintenance_function,
+      app_role
+    );
+  END IF;
+  IF partition_function IS NOT NULL THEN
+    EXECUTE format(
+      'REVOKE ALL ON FUNCTION %s FROM PUBLIC',
+      partition_function
+    );
+    EXECUTE format(
+      'GRANT EXECUTE ON FUNCTION %s TO %I',
+      partition_function,
+      app_role
+    );
+  END IF;
+END
+$portfolio_history$;
 SQL
 fi
