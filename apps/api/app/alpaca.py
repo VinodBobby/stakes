@@ -520,14 +520,22 @@ def _account_from_payload(
         ) from error
 
 
-def _position_from_payload(payload: dict[str, Any]) -> AlpacaPositionRecord:
-    return AlpacaPositionRecord(
-        symbol=str(payload.get("symbol") or ""),
-        quantity=_to_float(payload.get("qty")),
-        market_value=_to_float(payload.get("market_value")),
-        average_entry_price=_to_optional_float(payload.get("avg_entry_price")),
-        data_status="fresh",
-    )
+def _position_from_payload(
+    payload: dict[str, Any], *, request_id: str | None = None
+) -> AlpacaPositionRecord:
+    try:
+        return AlpacaPositionRecord(
+            symbol=str(payload.get("symbol") or ""),
+            quantity=_to_float(payload.get("qty")),
+            market_value=_to_float(payload.get("market_value")),
+            average_entry_price=_to_optional_float(payload.get("avg_entry_price")),
+            data_status="fresh",
+        )
+    except (TypeError, ValueError) as error:
+        raise _response_error(
+            "ALPACA_POSITION_RECORD_INVALID",
+            request_id,
+        ) from error
 
 
 def _required_order_string(
@@ -981,8 +989,15 @@ def _quote_from_payload(
     *,
     request_id: str | None = None,
 ) -> AlpacaQuoteRecord:
-    bid_price = _to_optional_float(payload.get("bp"))
-    ask_price = _to_optional_float(payload.get("ap"))
+    try:
+        bid_price = _to_optional_float(payload.get("bp"))
+        ask_price = _to_optional_float(payload.get("ap"))
+    except (TypeError, ValueError) as error:
+        raise _response_error(
+            "ALPACA_QUOTE_RESPONSE_INVALID",
+            request_id,
+            symbol=symbol,
+        ) from error
     if bid_price is None or ask_price is None:
         raise _response_error(
             "ALPACA_QUOTE_BID_ASK_MISSING",
@@ -1234,8 +1249,19 @@ class AlpacaPaperTradingGateway:
                 "ALPACA_RESPONSE_INVALID",
                 request_metadata.request_id,
             )
+        if not all(isinstance(position, dict) for position in payload):
+            raise _response_error(
+                "ALPACA_POSITION_RECORD_INVALID",
+                request_metadata.request_id,
+            )
         return (
-            [_position_from_payload(position) for position in payload],
+            [
+                _position_from_payload(
+                    position,
+                    request_id=request_metadata.request_id,
+                )
+                for position in payload
+            ],
             request_metadata,
         )
 

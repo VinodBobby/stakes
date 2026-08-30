@@ -1129,6 +1129,71 @@ class AlpacaSettingsTests(unittest.TestCase):
             "alpaca-account-paper-cfa-paper-lab",
         )
 
+    def test_live_gateway_rejects_malformed_position_number_with_request_id(
+        self,
+    ) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+            },
+            clear=True,
+        ), patch(
+            "app.alpaca._alpaca_http_json",
+            return_value=[
+                {
+                    "symbol": "AAPL",
+                    "qty": "not-a-number",
+                    "market_value": "100",
+                }
+            ],
+        ):
+            with self.assertRaises(HTTPException) as error:
+                AlpacaPaperTradingGateway().fetch_positions("cfa-paper-lab")
+
+        self.assertEqual(
+            error.exception.detail["code"],
+            "ALPACA_POSITION_RECORD_INVALID",
+        )
+        self.assertEqual(
+            error.exception.detail["request_id"],
+            "alpaca-positions-paper-cfa-paper-lab",
+        )
+
+    def test_live_gateway_rejects_malformed_quote_number_with_request_id(
+        self,
+    ) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
+            },
+            clear=True,
+        ), patch(
+            "app.alpaca._alpaca_http_json",
+            return_value={
+                "quotes": {
+                    "AAPL": {
+                        "bp": "not-a-number",
+                        "ap": "193.20",
+                    }
+                }
+            },
+        ):
+            with self.assertRaises(HTTPException) as error:
+                AlpacaPaperTradingGateway().fetch_latest_quote("aapl")
+
+        self.assertEqual(
+            error.exception.detail["code"],
+            "ALPACA_QUOTE_RESPONSE_INVALID",
+        )
+        self.assertEqual(
+            error.exception.detail["request_id"],
+            "alpaca-quote-paper-aapl",
+        )
+
     def test_live_gateway_recovers_existing_order_after_duplicate_submit(self) -> None:
         existing_payload = {
             "id": "alpaca-order-id",

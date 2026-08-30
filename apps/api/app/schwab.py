@@ -828,11 +828,17 @@ def _parse_price_history_payload(
     bars: list[SchwabBarRecord] = []
     for candle in candles:
         if not isinstance(candle, dict):
-            continue
+            raise HTTPException(
+                status_code=502,
+                detail=_response_detail("SCHWAB_PRICE_HISTORY_INVALID", request_id),
+            )
         timestamp_ms = _int_or_none(candle.get("datetime"))
         close = _float_or_none(candle.get("close"))
         if timestamp_ms is None or close is None:
-            continue
+            raise HTTPException(
+                status_code=502,
+                detail=_response_detail("SCHWAB_PRICE_HISTORY_INVALID", request_id),
+            )
         timestamp = datetime.fromtimestamp(timestamp_ms / 1000, UTC)
         bars.append(
             SchwabBarRecord(
@@ -1005,7 +1011,7 @@ def _order_from_payload(
         and not isinstance(raw_provider_order_id, bool)
         else None
     )
-    if provider_order_id is None:
+    if not provider_order_id:
         raise HTTPException(
             status_code=502,
             detail=_response_detail("SCHWAB_ORDER_ID_MISSING", request_id),
