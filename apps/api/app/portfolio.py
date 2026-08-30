@@ -73,6 +73,7 @@ class _PortfolioSnapshotHistoryRecord:
     sync_error: str | None
     request_hash: str
     snapshot_hash: str
+    recorded_at: datetime
     sequence: int
 
 
@@ -365,6 +366,16 @@ def _snapshot_order_key(
     return sync_started_at, observation_at
 
 
+def _snapshot_projection_order_key(
+    record: _PortfolioSnapshotHistoryRecord,
+) -> tuple[datetime, datetime, datetime, str]:
+    return (
+        *_snapshot_order_key(record.snapshot),
+        record.recorded_at,
+        record.snapshot_hash,
+    )
+
+
 def _snapshot_history_sort_key(
     record: _PortfolioSnapshotHistoryRecord,
 ) -> tuple[datetime, datetime, str]:
@@ -490,6 +501,9 @@ def _history_record_from_row(
     observation_at = _timestamp_iso(row[17])
     if observation_at is None:
         raise ValueError("Portfolio history rows require an observation timestamp")
+    recorded_at = _database_timestamp_value(row[32])
+    if recorded_at is None:
+        raise ValueError("Portfolio history rows require a recorded timestamp")
     snapshot = PortfolioSnapshotResponse.model_validate(
         {
             "id": row[1],
@@ -541,6 +555,7 @@ def _history_record_from_row(
         sync_error=row[22],
         request_hash=row[23],
         snapshot_hash=row[30],
+        recorded_at=recorded_at,
         sequence=0,
     )
 
@@ -682,13 +697,9 @@ class MemoryPortfolioSnapshotStore:
         for record in records:
             account_id = record.snapshot.connected_financial_account_id
             existing = latest_by_account.get(account_id)
-            if existing is None or (
-                *_snapshot_order_key(record.snapshot),
-                record.sequence,
-            ) > (
-                *_snapshot_order_key(existing.snapshot),
-                existing.sequence,
-            ):
+            if existing is None or _snapshot_projection_order_key(
+                record
+            ) > _snapshot_projection_order_key(existing):
                 latest_by_account[account_id] = record
         for record in latest_by_account.values():
             key = (
@@ -803,6 +814,7 @@ class MemoryPortfolioSnapshotStore:
                 sync_error=sync_error,
                 request_hash=_snapshot_request_hash(snapshot),
                 snapshot_hash=snapshot_hash,
+                recorded_at=datetime.now(UTC),
                 sequence=self._history_sequence,
             )
 
@@ -854,7 +866,9 @@ class PostgresPortfolioSnapshotStore:
         nickname: str,
         last_attempted_refresh_at: str,
         sync_error: str | None,
+        recorded_at: datetime,
     ) -> None:
+        recorded_at = _normalise_datetime(recorded_at)
         account = _connected_account_from_snapshot(
             snapshot,
             nickname=nickname,
@@ -872,7 +886,7 @@ class PostgresPortfolioSnapshotStore:
               freshness_status, reconciliation_status, equity, cash,
               buying_power, last_attempted_refresh_at,
               last_successful_refresh_at, last_snapshot_as_of, sync_error,
-              account_payload
+              account_payload, updated_at
             )
             values (
               %(id)s, %(platform_account_id)s,
@@ -883,7 +897,7 @@ class PostgresPortfolioSnapshotStore:
               %(reconciliation_status)s, %(equity)s, %(cash)s,
               %(buying_power)s, %(last_attempted_refresh_at)s,
               %(last_successful_refresh_at)s, %(last_snapshot_as_of)s,
-              %(sync_error)s, %(account_payload)s
+              %(sync_error)s, %(account_payload)s, %(recorded_at)s
             )
             on conflict (platform_account_id, connected_financial_account_id)
             do update set
@@ -906,19 +920,30 @@ class PostgresPortfolioSnapshotStore:
               last_snapshot_as_of = excluded.last_snapshot_as_of,
               sync_error = excluded.sync_error,
               account_payload = excluded.account_payload,
-              updated_at = now()
-            where connected_financial_accounts.last_attempted_refresh_at is null
-               or connected_financial_accounts.last_attempted_refresh_at
-                  < excluded.last_attempted_refresh_at
-               or (
-                    connected_financial_accounts.last_attempted_refresh_at =
-                      excluded.last_attempted_refresh_at
-                and (
-                    connected_financial_accounts.last_snapshot_as_of is null
-                    or connected_financial_accounts.last_snapshot_as_of <=
-                      excluded.last_snapshot_as_of
-                )
-               )
+              updated_at = excluded.updated_at
+            where (
+                    coalesce(
+                      connected_financial_accounts.last_attempted_refresh_at,
+                      connected_financial_accounts.last_snapshot_as_of,
+                      '-infinity'::timestamptz
+                    ),
+                    coalesce(
+                      connected_financial_accounts.last_snapshot_as_of,
+                      '-infinity'::timestamptz
+                    ),
+                    connected_financial_accounts.updated_at
+                  ) <= (
+                    coalesce(
+                      excluded.last_attempted_refresh_at,
+                      excluded.last_snapshot_as_of,
+                      '-infinity'::timestamptz
+                    ),
+                    coalesce(
+                      excluded.last_snapshot_as_of,
+                      '-infinity'::timestamptz
+                    ),
+                    excluded.updated_at
+                  )
             """,
             {
                 "id": account.id,
@@ -946,6 +971,7 @@ class PostgresPortfolioSnapshotStore:
                 "last_snapshot_as_of": _database_timestamp(snapshot.as_of),
                 "sync_error": account.sync_error,
                 "account_payload": Jsonb(account_payload),
+                "recorded_at": recorded_at,
             },
         )
         cursor.execute(
@@ -959,7 +985,8 @@ class PostgresPortfolioSnapshotStore:
               freshness_status, reconciliation_status, sync_status,
               as_of, last_successful_refresh_at, warnings, sync_errors,
               sync_started_at, request_hash, request_metadata,
-              reconciliation_metadata, snapshot_hash, snapshot_payload
+              reconciliation_metadata, snapshot_hash, snapshot_payload,
+              updated_at
             )
             values (
               %(id)s, %(platform_account_id)s,
@@ -975,7 +1002,7 @@ class PostgresPortfolioSnapshotStore:
               %(request_hash)s, %(request_metadata)s,
               %(reconciliation_metadata)s,
               portfolio_snapshot_content_hash(%(snapshot_payload)s),
-              %(snapshot_payload)s
+              %(snapshot_payload)s, %(recorded_at)s
             )
             on conflict (platform_account_id, connected_financial_account_id)
             do update set
@@ -1004,17 +1031,21 @@ class PostgresPortfolioSnapshotStore:
               reconciliation_metadata = excluded.reconciliation_metadata,
               snapshot_hash = excluded.snapshot_hash,
               snapshot_payload = excluded.snapshot_payload,
-              updated_at = now()
-            where portfolio_snapshots.sync_started_at is null
-               or coalesce(portfolio_snapshots.sync_started_at,
-                           portfolio_snapshots.as_of)
-                  < coalesce(excluded.sync_started_at, excluded.as_of)
-               or (
-                    coalesce(portfolio_snapshots.sync_started_at,
-                             portfolio_snapshots.as_of) =
-                    coalesce(excluded.sync_started_at, excluded.as_of)
-                and portfolio_snapshots.as_of <= excluded.as_of
-               )
+              updated_at = excluded.updated_at
+            where (
+                    coalesce(
+                      portfolio_snapshots.sync_started_at,
+                      portfolio_snapshots.as_of
+                    ),
+                    portfolio_snapshots.as_of,
+                    portfolio_snapshots.updated_at,
+                    portfolio_snapshots.snapshot_hash
+                  ) <= (
+                    coalesce(excluded.sync_started_at, excluded.as_of),
+                    excluded.as_of,
+                    excluded.updated_at,
+                    excluded.snapshot_hash
+                  )
             """,
             {
                 "id": snapshot.id,
@@ -1049,6 +1080,7 @@ class PostgresPortfolioSnapshotStore:
                 ),
                 "reconciliation_metadata": Jsonb(_reconciliation_metadata(snapshot)),
                 "snapshot_payload": Jsonb(snapshot_payload),
+                "recorded_at": recorded_at,
             },
         )
 
@@ -1060,9 +1092,11 @@ class PostgresPortfolioSnapshotStore:
         nickname: str,
         last_attempted_refresh_at: str,
         sync_error: str | None,
-    ) -> None:
+        recorded_at: datetime,
+    ) -> datetime:
         snapshot_payload = snapshot.model_dump(mode="json")
         observation_identity = _snapshot_observation_identity(snapshot)
+        snapshot_hash = _snapshot_content_hash(snapshot)
         cursor.execute(
             """
             insert into portfolio_snapshot_history_identities (
@@ -1093,8 +1127,38 @@ class PostgresPortfolioSnapshotStore:
         )
         identity_row = cursor.fetchone()
         if identity_row is None:
-            return
-        snapshot_hash = identity_row[0]
+            cursor.execute(
+                """
+                select recorded_at
+                from portfolio_snapshot_history
+                where platform_account_id = %s
+                  and connected_financial_account_id = %s
+                  and provider = %s
+                  and provider_environment = %s
+                  and provider_observation_id = %s
+                  and snapshot_hash = %s
+                limit 1
+                """,
+                (
+                    snapshot.platform_account_id,
+                    snapshot.connected_financial_account_id,
+                    snapshot.provider,
+                    snapshot.provider_environment,
+                    observation_identity,
+                    snapshot_hash,
+                ),
+            )
+            existing_row = cursor.fetchone()
+            existing_recorded_at = (
+                _database_timestamp_value(existing_row[0])
+                if existing_row
+                else None
+            )
+            if existing_recorded_at is None:
+                raise RuntimeError(
+                    "Portfolio snapshot history identity exists without a history row"
+                )
+            return existing_recorded_at
         cursor.execute(
             """
             insert into portfolio_snapshot_history (
@@ -1108,7 +1172,8 @@ class PostgresPortfolioSnapshotStore:
               last_successful_refresh_at, last_attempted_refresh_at,
               account_nickname, sync_error, request_hash, request_metadata,
               warnings, sync_errors, reconciliation_metadata,
-              broker_capabilities, provider_evidence, snapshot_hash
+              broker_capabilities, provider_evidence, snapshot_hash,
+              recorded_at
             )
             values (
               %(id)s, %(snapshot_id)s, %(platform_account_id)s,
@@ -1124,7 +1189,7 @@ class PostgresPortfolioSnapshotStore:
               %(account_nickname)s, %(sync_error)s, %(request_hash)s,
               %(request_metadata)s, %(warnings)s, %(sync_errors)s,
               %(reconciliation_metadata)s, %(broker_capabilities)s,
-              %(provider_evidence)s, %(snapshot_hash)s
+              %(provider_evidence)s, %(snapshot_hash)s, %(recorded_at)s
             )
             on conflict (
               platform_account_id, connected_financial_account_id, provider,
@@ -1173,8 +1238,10 @@ class PostgresPortfolioSnapshotStore:
                 "broker_capabilities": Jsonb(snapshot.broker_capabilities),
                 "provider_evidence": Jsonb(_provider_evidence(snapshot)),
                 "snapshot_hash": snapshot_hash,
+                "recorded_at": _normalise_datetime(recorded_at),
             },
         )
+        return _normalise_datetime(recorded_at)
 
     def _fetch_history_records(
         self,
@@ -1358,13 +1425,9 @@ class PostgresPortfolioSnapshotStore:
                 for record in records:
                     account_id = record.snapshot.connected_financial_account_id
                     existing = latest_by_account.get(account_id)
-                    if existing is None or (
-                        *_snapshot_order_key(record.snapshot),
-                        record.sequence,
-                    ) > (
-                        *_snapshot_order_key(existing.snapshot),
-                        existing.sequence,
-                    ):
+                    if existing is None or _snapshot_projection_order_key(
+                        record
+                    ) > _snapshot_projection_order_key(existing):
                         latest_by_account[account_id] = record
 
                 conditions = ["platform_account_id = %s"]
@@ -1388,6 +1451,7 @@ class PostgresPortfolioSnapshotStore:
                         nickname=record.nickname,
                         last_attempted_refresh_at=record.last_attempted_refresh_at,
                         sync_error=record.sync_error,
+                        recorded_at=record.recorded_at,
                     )
 
     def prune_snapshot_history(
@@ -1508,18 +1572,20 @@ class PostgresPortfolioSnapshotStore:
         last_attempted_refresh_at: str,
         sync_error: str | None,
     ) -> None:
+        recorded_at = datetime.now(UTC)
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 self._acquire_projection_lock(
                     cursor,
                     snapshot.platform_account_id,
                 )
-                self._insert_history(
+                history_recorded_at = self._insert_history(
                     cursor,
                     snapshot,
                     nickname=nickname,
                     last_attempted_refresh_at=last_attempted_refresh_at,
                     sync_error=sync_error,
+                    recorded_at=recorded_at,
                 )
                 self._upsert_current_projection(
                     cursor,
@@ -1527,6 +1593,7 @@ class PostgresPortfolioSnapshotStore:
                     nickname=nickname,
                     last_attempted_refresh_at=last_attempted_refresh_at,
                     sync_error=sync_error,
+                    recorded_at=history_recorded_at,
                 )
 
 

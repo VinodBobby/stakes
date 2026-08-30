@@ -1357,7 +1357,9 @@ class PortfolioTests(unittest.TestCase):
         )
         self.assertIn("snapshot_hash", history_statement)
         self.assertIn("provider_evidence", history_statement)
+        self.assertIn("recorded_at", history_statement)
         self.assertTrue(history_parameters["request_hash"])
+        self.assertIsInstance(history_parameters["recorded_at"], datetime)
         self.assertIn("portfolio_snapshot_history_identities", cursor.executions[1][0])
 
         snapshot_statement, snapshot_parameters = next(
@@ -1370,6 +1372,13 @@ class PortfolioTests(unittest.TestCase):
         self.assertIn("excluded.sync_started_at", snapshot_statement)
         self.assertIn("portfolio_snapshots.as_of", snapshot_statement)
         self.assertIn("excluded.as_of", snapshot_statement)
+        self.assertIn("portfolio_snapshots.updated_at", snapshot_statement)
+        self.assertIn("excluded.updated_at", snapshot_statement)
+        self.assertNotIn(
+            "where portfolio_snapshots.sync_started_at is null",
+            snapshot_statement,
+        )
+        self.assertIsInstance(snapshot_parameters["recorded_at"], datetime)
         self.assertEqual(
             snapshot_parameters["sync_started_at"],
             datetime.fromisoformat(snapshot.sync_started_at.replace("Z", "+00:00")),

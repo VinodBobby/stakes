@@ -435,6 +435,28 @@ def upgrade() -> None:
             """
         )
     )
+    op.execute(
+        sa.text(
+            """
+            update portfolio_snapshots snapshot
+            set updated_at = history.recorded_at
+            from portfolio_snapshot_history history
+            where history.snapshot_id = snapshot.id
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            """
+            update connected_financial_accounts account
+            set updated_at = history.recorded_at
+            from portfolio_snapshot_history history
+            where history.platform_account_id = account.platform_account_id
+              and history.connected_financial_account_id =
+                  account.connected_financial_account_id
+            """
+        )
+    )
 
     op.execute(
         sa.text(
@@ -570,6 +592,9 @@ def upgrade() -> None:
               perform pg_advisory_xact_lock(
                 hashtextextended('portfolio-snapshot-partitions', 0)
               );
+              perform set_config(
+                'stakes.portfolio_history_maintenance', 'on', true
+              );
               normalized_month := date_trunc(
                 'month', requested_month at time zone 'UTC'
               ) at time zone 'UTC';
@@ -585,6 +610,10 @@ def upgrade() -> None:
                   )
                 );
                 if to_regclass(format('public.%I', partition_name)) is null then
+                  execute
+                    'alter table public.portfolio_snapshot_history '
+                    'detach partition '
+                    'public.portfolio_snapshot_history_default';
                   execute format(
                     'create table public.%I partition of '
                     'public.portfolio_snapshot_history '
@@ -593,6 +622,24 @@ def upgrade() -> None:
                     partition_start,
                     partition_end
                   );
+                  execute format(
+                    'insert into public.%I '
+                    'select * from public.portfolio_snapshot_history_default '
+                    'where observation_at >= %L and observation_at < %L',
+                    partition_name,
+                    partition_start,
+                    partition_end
+                  );
+                  execute format(
+                    'delete from public.portfolio_snapshot_history_default '
+                    'where observation_at >= %L and observation_at < %L',
+                    partition_start,
+                    partition_end
+                  );
+                  execute
+                    'alter table public.portfolio_snapshot_history '
+                    'attach partition '
+                    'public.portfolio_snapshot_history_default default';
                   created_count := created_count + 1;
                 end if;
               end loop;

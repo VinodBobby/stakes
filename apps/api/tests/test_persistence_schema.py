@@ -153,6 +153,10 @@ class PersistenceSchemaTests(unittest.TestCase):
             "portfolio_snapshot_history_identity_append_only",
             "portfolio_history_maintenance",
             "portfolio_snapshot_history_ensure_partitions",
+            "detach partition",
+            "attach partition",
+            "portfolio_snapshot_history_default",
+            "updated_at = history.recorded_at",
             'op.drop_table("portfolio_snapshot_history")',
             'op.drop_table("portfolio_snapshot_history_identities")',
             'op.drop_column("portfolio_snapshots", "snapshot_hash")',
@@ -163,6 +167,17 @@ class PersistenceSchemaTests(unittest.TestCase):
                 self.assertIn(expected, migration)
 
         migration_lower = migration.lower()
+        partition_function = migration_lower[
+            migration_lower.index(
+                "create function portfolio_snapshot_history_ensure_partitions"
+            ) : migration_lower.index("def downgrade")
+        ]
+        for expected in (
+            "set_config(",
+            "'stakes.portfolio_history_maintenance'",
+            "'on'",
+        ):
+            self.assertIn(expected, partition_function)
         for disallowed in (
             "api_key",
             "api_secret",
