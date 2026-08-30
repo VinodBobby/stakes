@@ -66,6 +66,9 @@ DECLARE
   maintenance_function regprocedure := to_regprocedure(
     'public.portfolio_snapshot_history_maintenance(text,timestamptz)'
   );
+  partition_function regprocedure := to_regprocedure(
+    'public.portfolio_snapshot_history_ensure_partitions(timestamptz)'
+  );
 BEGIN
   IF to_regclass('public.portfolio_snapshot_history') IS NOT NULL THEN
     EXECUTE format(
@@ -87,6 +90,17 @@ BEGIN
     EXECUTE format(
       'GRANT EXECUTE ON FUNCTION %s TO %I',
       maintenance_function,
+      app_role
+    );
+  END IF;
+  IF partition_function IS NOT NULL THEN
+    EXECUTE format(
+      'REVOKE ALL ON FUNCTION %s FROM PUBLIC',
+      partition_function
+    );
+    EXECUTE format(
+      'GRANT EXECUTE ON FUNCTION %s TO %I',
+      partition_function,
       app_role
     );
   END IF;

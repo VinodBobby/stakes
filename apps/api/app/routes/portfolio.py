@@ -57,6 +57,7 @@ from app.routes.dependencies import (
 )
 from app.schemas import (
     ConnectedAccountPositionResponse,
+    PortfolioSnapshotHistoryPageResponse,
     PortfolioSnapshotMaintenanceResponse,
     PortfolioSnapshotProjectionRebuildResponse,
     PortfolioSnapshotResponse,
@@ -215,27 +216,34 @@ def _require_portfolio_context(
 
 @router.get(
     "/accounts/{platform_account_id}/portfolio/snapshot-history",
-    response_model=list[PortfolioSnapshotResponse],
+    response_model=(
+        PortfolioSnapshotHistoryPageResponse | list[PortfolioSnapshotResponse]
+    ),
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def portfolio_snapshot_history(
     platform_account_id: str,
     request: Request,
     connected_financial_account_id: str | None = Query(default=None),
-    limit: int = Query(default=100, ge=1, le=500),
-    before: datetime | None = Query(default=None),  # noqa: B008
-) -> list[PortfolioSnapshotResponse]:
+    limit: int | None = Query(default=None, ge=1, le=500),
+    cursor: str | None = Query(default=None, max_length=512),
+) -> PortfolioSnapshotHistoryPageResponse | list[PortfolioSnapshotResponse]:
     _require_portfolio_context(
         request,
         platform_account_id,
         connected_financial_account_id,
     )
-    return list_portfolio_snapshot_history(
+    page = list_portfolio_snapshot_history(
         platform_account_id,
         connected_financial_account_id,
-        limit=limit,
-        before=before,
+        limit=limit or 100,
+        cursor=cursor,
     )
+    if isinstance(page, list):
+        return page
+    if limit is None and cursor is None:
+        return page.items
+    return page
 
 
 @router.get(

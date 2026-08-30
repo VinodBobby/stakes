@@ -545,6 +545,72 @@ def upgrade() -> None:
             """
         )
     )
+    op.execute(
+        sa.text(
+            """
+            create function portfolio_snapshot_history_ensure_partitions(
+              requested_month timestamptz
+            )
+            returns integer
+            language plpgsql
+            security definer
+            set search_path = pg_catalog, public
+            as $$
+            declare
+              normalized_month timestamptz;
+              partition_start timestamptz;
+              partition_end timestamptz;
+              partition_name text;
+              month_offset integer;
+              created_count integer := 0;
+            begin
+              if requested_month is null then
+                raise exception 'requested partition month is required';
+              end if;
+              perform pg_advisory_xact_lock(
+                hashtextextended('portfolio-snapshot-partitions', 0)
+              );
+              normalized_month := date_trunc(
+                'month', requested_month at time zone 'UTC'
+              ) at time zone 'UTC';
+              for month_offset in 0..3 loop
+                partition_start := normalized_month
+                  + (month_offset * interval '1 month');
+                partition_end := partition_start + interval '1 month';
+                partition_name := format(
+                  'portfolio_snapshot_history_%s',
+                  to_char(
+                    partition_start at time zone 'UTC',
+                    'YYYY_MM'
+                  )
+                );
+                if to_regclass(format('public.%I', partition_name)) is null then
+                  execute format(
+                    'create table public.%I partition of '
+                    'public.portfolio_snapshot_history '
+                    'for values from (%L) to (%L)',
+                    partition_name,
+                    partition_start,
+                    partition_end
+                  );
+                  created_count := created_count + 1;
+                end if;
+              end loop;
+              return created_count;
+            end;
+            $$
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            """
+            revoke all on function
+              portfolio_snapshot_history_ensure_partitions(timestamptz)
+              from public
+            """
+        )
+    )
 
 
 def downgrade() -> None:
@@ -573,6 +639,12 @@ def downgrade() -> None:
         sa.text(
             "drop function if exists "
             "portfolio_snapshot_history_maintenance(text, timestamptz)"
+        )
+    )
+    op.execute(
+        sa.text(
+            "drop function if exists "
+            "portfolio_snapshot_history_ensure_partitions(timestamptz)"
         )
     )
     op.execute(

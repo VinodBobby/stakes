@@ -222,6 +222,15 @@ export const PortfolioSnapshotSchema = z.object({
 }).strict();
 export type PortfolioSnapshot = z.infer<typeof PortfolioSnapshotSchema>;
 
+export const PortfolioSnapshotHistoryPageSchema = z.object({
+  items: z.array(PortfolioSnapshotSchema),
+  nextCursor: z.string().min(1).nullable(),
+  hasMore: z.boolean(),
+});
+export type PortfolioSnapshotHistoryPage = z.infer<
+  typeof PortfolioSnapshotHistoryPageSchema
+>;
+
 export const ConnectedAccountSchema = z.object({
   id: z.string().min(1),
   platformAccountId: z.string().min(1),

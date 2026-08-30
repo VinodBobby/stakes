@@ -152,6 +152,7 @@ class PersistenceSchemaTests(unittest.TestCase):
             "prevent_portfolio_snapshot_history_update",
             "portfolio_snapshot_history_identity_append_only",
             "portfolio_history_maintenance",
+            "portfolio_snapshot_history_ensure_partitions",
             'op.drop_table("portfolio_snapshot_history")',
             'op.drop_table("portfolio_snapshot_history_identities")',
             'op.drop_column("portfolio_snapshots", "snapshot_hash")',
@@ -182,6 +183,7 @@ class PersistenceSchemaTests(unittest.TestCase):
             "security definer",
             "set search_path = pg_catalog, public",
             "revoke all on function",
+            "portfolio_snapshot_history_ensure_partitions(timestamptz)",
             "current_user <> pg_get_userbyid",
             "to_char(",
             "nullif(btrim(s.snapshot_payload ->> 'provider_observation_id'), '')",
@@ -203,6 +205,10 @@ class PersistenceSchemaTests(unittest.TestCase):
                     script,
                 )
                 self.assertIn("GRANT EXECUTE ON FUNCTION", script)
+                self.assertIn(
+                    "portfolio_snapshot_history_ensure_partitions(timestamptz)",
+                    script,
+                )
 
     def test_local_migration_keeps_broker_secrets_out(self) -> None:
         migration = ALEMBIC_MIGRATION.read_text().lower()

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 from collections.abc import Mapping
@@ -31,6 +33,7 @@ from app.schemas import (
     PortfolioOrderFillResponse,
     PortfolioOrderResponse,
     PortfolioPerformanceResponse,
+    PortfolioSnapshotHistoryPageResponse,
     PortfolioSnapshotMaintenanceResponse,
     PortfolioSnapshotResponse,
     ProviderRequestMetadataResponse,
@@ -64,12 +67,20 @@ class PortfolioPosition:
 @dataclass(frozen=True)
 class _PortfolioSnapshotHistoryRecord:
     snapshot: PortfolioSnapshotResponse
+    history_id: str
     nickname: str
     last_attempted_refresh_at: str
     sync_error: str | None
     request_hash: str
     snapshot_hash: str
     sequence: int
+
+
+@dataclass(frozen=True)
+class _PortfolioSnapshotHistoryCursor:
+    observation_at: datetime
+    sync_started_at: datetime | None
+    history_id: str
 
 
 class BrokerPortfolioSyncAdapter(Protocol):
@@ -99,8 +110,17 @@ class PortfolioSnapshotRepository(Protocol):
         connected_financial_account_id: str | None = None,
         *,
         limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
-        before: datetime | None = None,
+        cursor: str | None = None,
     ) -> list[PortfolioSnapshotResponse]: ...
+
+    def list_snapshot_history_page(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+        *,
+        limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> PortfolioSnapshotHistoryPageResponse: ...
 
     def get_snapshot_at(
         self,
@@ -260,6 +280,76 @@ def _snapshot_history_id(
     return f"ph-{_canonical_hash(identity)}"
 
 
+def _encode_snapshot_history_cursor(
+    record: _PortfolioSnapshotHistoryRecord,
+) -> str:
+    payload = {
+        "observation_at": _timestamp_iso(_snapshot_observation_at(record.snapshot)),
+        "sync_started_at": _timestamp_iso(record.snapshot.sync_started_at),
+        "history_id": record.history_id,
+    }
+    encoded = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(encoded).decode("ascii").rstrip("=")
+
+
+def _decode_snapshot_history_cursor(
+    cursor: str,
+) -> _PortfolioSnapshotHistoryCursor:
+    try:
+        if not isinstance(cursor, str) or not cursor:
+            raise ValueError
+        padded_cursor = cursor + "=" * (-len(cursor) % 4)
+        payload = json.loads(
+            base64.urlsafe_b64decode(padded_cursor).decode("utf-8")
+        )
+        if not isinstance(payload, dict):
+            raise ValueError
+        observation_value = payload.get("observation_at")
+        sync_started_value = payload.get("sync_started_at")
+        history_id = payload.get("history_id")
+        if not isinstance(observation_value, str):
+            raise ValueError
+        if sync_started_value is not None and not isinstance(
+            sync_started_value, str
+        ):
+            raise ValueError
+        if not isinstance(history_id, str) or not history_id.strip():
+            raise ValueError
+        observation_at = _database_timestamp(observation_value)
+        if observation_at is None:
+            raise ValueError
+        return _PortfolioSnapshotHistoryCursor(
+            observation_at=observation_at,
+            sync_started_at=(
+                _database_timestamp(sync_started_value)
+                if sync_started_value is not None
+                else None
+            ),
+            history_id=history_id,
+        )
+    except (
+        AttributeError,
+        binascii.Error,
+        json.JSONDecodeError,
+        TypeError,
+        UnicodeDecodeError,
+        ValueError,
+    ) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "PORTFOLIO_SNAPSHOT_HISTORY_CURSOR_INVALID",
+                "message": (
+                    "The portfolio snapshot history cursor is invalid or expired."
+                ),
+            },
+        ) from exc
+
+
 def _snapshot_observation_at(snapshot: PortfolioSnapshotResponse) -> datetime:
     timestamp = _database_timestamp(snapshot.as_of)
     if timestamp is None:
@@ -275,6 +365,28 @@ def _snapshot_order_key(
     return sync_started_at, observation_at
 
 
+def _snapshot_history_sort_key(
+    record: _PortfolioSnapshotHistoryRecord,
+) -> tuple[datetime, datetime, str]:
+    observation_at = _snapshot_observation_at(record.snapshot)
+    sync_started_at = _database_timestamp(record.snapshot.sync_started_at)
+    return (
+        observation_at,
+        sync_started_at or datetime.min.replace(tzinfo=UTC),
+        record.history_id,
+    )
+
+
+def _snapshot_history_cursor_sort_key(
+    cursor: _PortfolioSnapshotHistoryCursor,
+) -> tuple[datetime, datetime, str]:
+    return (
+        cursor.observation_at,
+        cursor.sync_started_at or datetime.min.replace(tzinfo=UTC),
+        cursor.history_id,
+    )
+
+
 def _validate_snapshot_history_limit(limit: int) -> None:
     if not 1 <= limit <= MAX_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE:
         raise ValueError(
@@ -283,15 +395,26 @@ def _validate_snapshot_history_limit(limit: int) -> None:
         )
 
 
+def _snapshot_history_page(
+    records: list[_PortfolioSnapshotHistoryRecord],
+    *,
+    limit: int,
+) -> PortfolioSnapshotHistoryPageResponse:
+    _validate_snapshot_history_limit(limit)
+    has_more = len(records) > limit
+    items = records[:limit]
+    return PortfolioSnapshotHistoryPageResponse(
+        items=[record.snapshot for record in items],
+        next_cursor=_encode_snapshot_history_cursor(items[-1])
+        if has_more and items
+        else None,
+        has_more=has_more,
+    )
+
+
 def _month_start(value: datetime) -> datetime:
     normalized = _normalise_datetime(value)
     return normalized.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-
-
-def _add_months(value: datetime, months: int) -> datetime:
-    month_index = value.year * 12 + value.month - 1 + months
-    year, month_index = divmod(month_index, 12)
-    return value.replace(year=year, month=month_index + 1)
 
 
 def _provider_evidence(snapshot: PortfolioSnapshotResponse) -> dict[str, object]:
@@ -410,6 +533,7 @@ def _history_record_from_row(
     )
     return _PortfolioSnapshotHistoryRecord(
         snapshot=snapshot,
+        history_id=str(row[0]),
         nickname=row[21] or "Connected Account",
         last_attempted_refresh_at=(
             _timestamp_iso(row[20]) or snapshot.sync_started_at or snapshot.as_of
@@ -459,10 +583,30 @@ class MemoryPortfolioSnapshotStore:
         connected_financial_account_id: str | None = None,
         *,
         limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
-        before: datetime | None = None,
+        cursor: str | None = None,
     ) -> list[PortfolioSnapshotResponse]:
+        return self.list_snapshot_history_page(
+            platform_account_id,
+            connected_financial_account_id,
+            limit=limit,
+            cursor=cursor,
+        ).items
+
+    def list_snapshot_history_page(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+        *,
+        limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> PortfolioSnapshotHistoryPageResponse:
         _validate_snapshot_history_limit(limit)
-        normalized_before = _normalise_datetime(before) if before else None
+        decoded_cursor = _decode_snapshot_history_cursor(cursor) if cursor else None
+        cursor_key = (
+            _snapshot_history_cursor_sort_key(decoded_cursor)
+            if decoded_cursor is not None
+            else None
+        )
         records = [
             record
             for record in self.history.values()
@@ -473,21 +617,11 @@ class MemoryPortfolioSnapshotStore:
                 == connected_financial_account_id
             )
             and (
-                normalized_before is None
-                or _snapshot_observation_at(record.snapshot) < normalized_before
+                cursor_key is None or _snapshot_history_sort_key(record) < cursor_key
             )
         ]
-        return [
-            record.snapshot
-            for record in sorted(
-                records,
-                key=lambda record: (
-                    *_snapshot_order_key(record.snapshot),
-                    record.sequence,
-                ),
-                reverse=True,
-            )
-        ][:limit]
+        records.sort(key=_snapshot_history_sort_key, reverse=True)
+        return _snapshot_history_page(records[: limit + 1], limit=limit)
 
     def get_snapshot_at(
         self,
@@ -506,14 +640,7 @@ class MemoryPortfolioSnapshotStore:
         ]
         if not candidates:
             return None
-        return max(
-            candidates,
-            key=lambda record: (
-                _snapshot_observation_at(record.snapshot),
-                *_snapshot_order_key(record.snapshot),
-                record.sequence,
-            ),
-        ).snapshot
+        return max(candidates, key=_snapshot_history_sort_key).snapshot
 
     def rebuild_current_projection(
         self,
@@ -670,6 +797,7 @@ class MemoryPortfolioSnapshotStore:
             self._history_sequence += 1
             self.history[history_key] = _PortfolioSnapshotHistoryRecord(
                 snapshot=snapshot,
+                history_id=_snapshot_history_id(snapshot, snapshot_hash),
                 nickname=nickname,
                 last_attempted_refresh_at=last_attempted_refresh_at,
                 sync_error=sync_error,
@@ -1056,10 +1184,8 @@ class PostgresPortfolioSnapshotStore:
         observed_at: datetime | None = None,
         *,
         limit: int | None = None,
-        before: datetime | None = None,
+        history_cursor: str | None = None,
     ) -> list[_PortfolioSnapshotHistoryRecord]:
-        if limit is not None:
-            _validate_snapshot_history_limit(limit)
         conditions = ["platform_account_id = %s"]
         parameters: list[object] = [platform_account_id]
         if connected_financial_account_id is not None:
@@ -1068,9 +1194,28 @@ class PostgresPortfolioSnapshotStore:
         if observed_at is not None:
             conditions.append("observation_at <= %s")
             parameters.append(_normalise_datetime(observed_at))
-        if before is not None:
-            conditions.append("observation_at < %s")
-            parameters.append(_normalise_datetime(before))
+        if history_cursor is not None:
+            decoded_cursor = _decode_snapshot_history_cursor(history_cursor)
+            conditions.append(
+                """
+                (
+                  observation_at,
+                  coalesce(sync_started_at, '-infinity'::timestamptz),
+                  id
+                ) < (
+                  %s::timestamptz,
+                  coalesce(%s::timestamptz, '-infinity'::timestamptz),
+                  %s::text
+                )
+                """
+            )
+            parameters.extend(
+                (
+                    decoded_cursor.observation_at,
+                    decoded_cursor.sync_started_at,
+                    decoded_cursor.history_id,
+                )
+            )
         limit_clause = ""
         if limit is not None:
             limit_clause = "\n            limit %s"
@@ -1080,8 +1225,9 @@ class PostgresPortfolioSnapshotStore:
             select {_HISTORY_SELECT_COLUMNS}
             from portfolio_snapshot_history
             where {' and '.join(conditions)}
-            order by observation_at desc, sync_started_at desc nulls last,
-                     recorded_at desc, id desc
+            order by observation_at desc,
+                     coalesce(sync_started_at, '-infinity'::timestamptz) desc,
+                     id desc
             {limit_clause}
             """,
             tuple(parameters),
@@ -1149,18 +1295,34 @@ class PostgresPortfolioSnapshotStore:
         connected_financial_account_id: str | None = None,
         *,
         limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
-        before: datetime | None = None,
+        cursor: str | None = None,
     ) -> list[PortfolioSnapshotResponse]:
+        return self.list_snapshot_history_page(
+            platform_account_id,
+            connected_financial_account_id,
+            limit=limit,
+            cursor=cursor,
+        ).items
+
+    def list_snapshot_history_page(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+        *,
+        limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> PortfolioSnapshotHistoryPageResponse:
+        _validate_snapshot_history_limit(limit)
         with self._connect() as connection:
-            with connection.cursor() as cursor:
+            with connection.cursor() as db_cursor:
                 records = self._fetch_history_records(
-                    cursor,
+                    db_cursor,
                     platform_account_id,
                     connected_financial_account_id,
-                    limit=limit,
-                    before=before,
+                    limit=limit + 1,
+                    history_cursor=cursor,
                 )
-        return [record.snapshot for record in records]
+        return _snapshot_history_page(records, limit=limit)
 
     def get_snapshot_at(
         self,
@@ -1324,31 +1486,19 @@ class PostgresPortfolioSnapshotStore:
         now: datetime | None = None,
     ) -> int:
         current_month = _month_start(now or datetime.now(UTC))
-        created = 0
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 self._acquire_partition_lock(cursor)
-                for offset in range(4):
-                    start = _add_months(current_month, offset)
-                    end = _add_months(start, 1)
-                    partition_suffix = start.strftime("%Y_%m")
-                    partition_name = (
-                        f"portfolio_snapshot_history_{partition_suffix}"
+                cursor.execute(
+                    """
+                    select portfolio_snapshot_history_ensure_partitions(
+                        %s::timestamptz
                     )
-                    cursor.execute("select to_regclass(%s)", (partition_name,))
-                    if cursor.fetchone()[0] is not None:
-                        continue
-                    start_literal = start.strftime("%Y-%m-%d 00:00:00+00")
-                    end_literal = end.strftime("%Y-%m-%d 00:00:00+00")
-                    cursor.execute(
-                        f"""
-                        create table {partition_name}
-                        partition of portfolio_snapshot_history
-                        for values from ('{start_literal}') to ('{end_literal}')
-                        """
-                    )
-                    created += 1
-        return created
+                    """,
+                    (current_month,),
+                )
+                row = cursor.fetchone()
+        return int(row[0]) if row and row[0] is not None else 0
 
     def upsert(
         self,
@@ -2378,15 +2528,15 @@ def list_portfolio_snapshot_history(
     connected_financial_account_id: str | None = None,
     *,
     limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
-    before: datetime | None = None,
+    cursor: str | None = None,
     store: PortfolioSnapshotRepository | None = None,
-) -> list[PortfolioSnapshotResponse]:
+) -> PortfolioSnapshotHistoryPageResponse:
     active_store = store or default_portfolio_snapshot_store()
-    return active_store.list_snapshot_history(
+    return active_store.list_snapshot_history_page(
         platform_account_id,
         connected_financial_account_id,
         limit=limit,
-        before=before,
+        cursor=cursor,
     )
 
 

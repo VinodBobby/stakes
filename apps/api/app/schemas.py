@@ -1522,6 +1522,12 @@ class PortfolioSnapshotResponse(ContractResponseModel):
     transaction_evidence_watermark: str | None = None
 
 
+class PortfolioSnapshotHistoryPageResponse(ContractResponseModel):
+    items: list[PortfolioSnapshotResponse]
+    next_cursor: str | None = None
+    has_more: bool = False
+
+
 class PortfolioSnapshotProjectionRebuildResponse(ContractResponseModel):
     platform_account_id: str
     connected_financial_account_id: str | None = None
