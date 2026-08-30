@@ -354,6 +354,7 @@ class SchwabOAuthTests(unittest.TestCase):
             "https://api.schwabapi.com/marketdata/v1/pricehistory",
         )
         self.assertEqual(get["headers"]["Authorization"], "Bearer access-token")
+        self.assertEqual(get["headers"]["X-Request-ID"], metadata.request_id)
         self.assertEqual(get["params"]["symbol"], "AAPL")
         self.assertEqual(get["params"]["frequencyType"], "daily")
         self.assertEqual(get["params"]["frequency"], "1")
@@ -401,12 +402,11 @@ class SchwabOAuthTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 502)
         self.assertEqual(
-            error.exception.detail,
-            {
-                "code": "SCHWAB_PRICE_HISTORY_FAILED",
-                "provider_status_code": 401,
-            },
+            error.exception.detail["code"],
+            "SCHWAB_PRICE_HISTORY_FAILED",
         )
+        self.assertEqual(error.exception.detail["provider_status_code"], 401)
+        self.assertIsInstance(error.exception.detail["request_id"], str)
 
     def test_market_data_gateway_maps_rate_limit_without_retry_or_body_leak(
         self,
@@ -448,12 +448,11 @@ class SchwabOAuthTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 502)
         self.assertEqual(
-            error.exception.detail,
-            {
-                "code": "SCHWAB_PRICE_HISTORY_FAILED",
-                "provider_status_code": 429,
-            },
+            error.exception.detail["code"],
+            "SCHWAB_PRICE_HISTORY_FAILED",
         )
+        self.assertEqual(error.exception.detail["provider_status_code"], 429)
+        self.assertIsInstance(error.exception.detail["request_id"], str)
         self.assertNotIn("Retry-After", str(error.exception.detail))
         self.assertNotIn("access-token", str(error.exception.detail))
         self.assertEqual(SchwabClientStub.calls, 1)
@@ -591,12 +590,11 @@ class SchwabOAuthTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 502)
         self.assertEqual(
-            error.exception.detail,
-            {
-                "code": "SCHWAB_ACCOUNT_SYNC_FAILED",
-                "provider_status_code": 403,
-            },
+            error.exception.detail["code"],
+            "SCHWAB_ACCOUNT_SYNC_FAILED",
         )
+        self.assertEqual(error.exception.detail["provider_status_code"], 403)
+        self.assertIsInstance(error.exception.detail["request_id"], str)
 
     def test_trading_gateway_submits_equity_market_order(self) -> None:
         class SchwabClientStub:
@@ -828,12 +826,11 @@ class SchwabOAuthTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 502)
         self.assertEqual(
-            error.exception.detail,
-            {
-                "code": "SCHWAB_ORDER_SUBMIT_FAILED",
-                "provider_status_code": 403,
-            },
+            error.exception.detail["code"],
+            "SCHWAB_ORDER_SUBMIT_FAILED",
         )
+        self.assertEqual(error.exception.detail["provider_status_code"], 403)
+        self.assertIsInstance(error.exception.detail["request_id"], str)
 
     def test_oauth_connect_exchanges_code_and_stores_selected_accounts(self) -> None:
         client = TestClient(

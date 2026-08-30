@@ -893,6 +893,39 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(metadata.endpoint, "/v2/account")
         self.assertFalse(metadata.raw_payload_stored)
 
+    def test_validates_live_credentials_with_live_evidence_and_request_id(self) -> None:
+        requests = []
+
+        def fake_urlopen(request, *, timeout):
+            requests.append((request, timeout))
+            return _MockAlpacaResponse(
+                {
+                    "id": "alpaca-live-account",
+                    "currency": "USD",
+                    "equity": "100000.50",
+                    "cash": "25000.25",
+                    "buying_power": "50000.50",
+                    "status": "ACTIVE",
+                }
+            )
+
+        with patch("app.alpaca.urlopen", side_effect=fake_urlopen):
+            account, metadata = validate_alpaca_account_credentials(
+                api_key="user-live-key",
+                api_secret="user-live-secret",
+                environment="live",
+            )
+
+        request, timeout = requests[0]
+        self.assertEqual(
+            request.full_url,
+            f"{ALPACA_REAL_API_URL_DEFAULT}/v2/account",
+        )
+        self.assertEqual(request.get_header("X-request-id"), metadata.request_id)
+        self.assertEqual(metadata.provider_environment, "real")
+        self.assertEqual(account.account_id, "alpaca-live-account")
+        self.assertEqual(timeout, 10.0)
+
     def test_rejects_alpaca_account_without_provider_account_id(self) -> None:
         with patch("app.alpaca._alpaca_http_json", return_value={}):
             with self.assertRaises(AlpacaRequestError) as context:

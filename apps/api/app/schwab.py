@@ -120,7 +120,9 @@ def _schwab_transport_request(
     unavailable_code: str,
 ) -> ProviderTransportResult:
     def send(request_context) -> ProviderTransportResponse:
-        request_kwargs: dict[str, Any] = {"headers": headers}
+        request_kwargs: dict[str, Any] = {
+            "headers": {**headers, **request_context.headers}
+        }
         if params is not None:
             request_kwargs["params"] = params
         if json_body is not None:
@@ -245,6 +247,7 @@ def exchange_schwab_authorization_code(
         payload = decode_provider_json(
             result.response,
             invalid_response_code="SCHWAB_OAUTH_TOKEN_RESPONSE_INVALID",
+            request_id=result.request_metadata.request_id,
         )
     except ProviderTransportError as error:
         raise HTTPException(
@@ -297,6 +300,7 @@ def refresh_schwab_access_token(
         payload = decode_provider_json(
             result.response,
             invalid_response_code="SCHWAB_OAUTH_TOKEN_RESPONSE_INVALID",
+            request_id=result.request_metadata.request_id,
         )
     except ProviderTransportError as error:
         raise HTTPException(
@@ -342,6 +346,7 @@ def fetch_schwab_account_numbers(
         payload = decode_provider_json(
             result.response,
             invalid_response_code="SCHWAB_ACCOUNT_DISCOVERY_INVALID",
+            request_id=result.request_metadata.request_id,
         )
     except ProviderTransportError as error:
         raise HTTPException(
@@ -397,6 +402,7 @@ class SchwabMarketDataGateway:
             payload = decode_provider_json(
                 result.response,
                 invalid_response_code="SCHWAB_PRICE_HISTORY_RESPONSE_INVALID",
+                request_id=result.request_metadata.request_id,
             )
         except ProviderTransportError as error:
             raise HTTPException(
@@ -406,13 +412,7 @@ class SchwabMarketDataGateway:
 
         return (
             _parse_price_history_payload(payload, normalized_symbol),
-            _price_history_request_metadata(
-                normalized_symbol,
-                start_date,
-                end_date,
-                frequency_type,
-                frequency,
-            ),
+            result.request_metadata,
         )
 
 
@@ -445,6 +445,7 @@ class SchwabPortfolioGateway:
             payload = decode_provider_json(
                 result.response,
                 invalid_response_code="SCHWAB_ACCOUNT_RESPONSE_INVALID",
+                request_id=result.request_metadata.request_id,
             )
         except ProviderTransportError as error:
             if error.provider_status_code == 404:
@@ -515,7 +516,10 @@ class SchwabTradingGateway:
                 detail=provider_http_detail(error),
             ) from error
 
-        provider_order_id = _order_id_from_response(result.response)
+        provider_order_id = _order_id_from_response(
+            result.response,
+            request_id=result.request_metadata.request_id,
+        )
         record = SchwabOrderRecord(
             provider_order_id=provider_order_id,
             client_order_id=client_order_id,
@@ -529,10 +533,7 @@ class SchwabTradingGateway:
             submitted_at=_timestamp(datetime.now(UTC)),
             filled_at=None,
         )
-        return (
-            record,
-            _order_request_metadata("submit", account_hash, provider_order_id),
-        )
+        return record, result.request_metadata
 
     def replace_order(
         self,
@@ -559,7 +560,7 @@ class SchwabTradingGateway:
             session=session,
         )
         try:
-            _schwab_transport_request(
+            result = _schwab_transport_request(
                 method="PUT",
                 url=f"{settings.schwab_trader_api_url}{endpoint}",
                 endpoint=endpoint,
@@ -578,7 +579,7 @@ class SchwabTradingGateway:
                 status_code=error.http_status,
                 detail=provider_http_detail(error),
             ) from error
-        return _order_request_metadata("replace", account_hash, provider_order_id)
+        return result.request_metadata
 
     def cancel_order(
         self,
@@ -589,7 +590,7 @@ class SchwabTradingGateway:
     ) -> ProviderRequestMetadataResponse:
         endpoint = f"/accounts/{account_hash}/orders/{provider_order_id}"
         try:
-            _schwab_transport_request(
+            result = _schwab_transport_request(
                 method="DELETE",
                 url=f"{settings.schwab_trader_api_url}{endpoint}",
                 endpoint=endpoint,
@@ -606,7 +607,7 @@ class SchwabTradingGateway:
                 status_code=error.http_status,
                 detail=provider_http_detail(error),
             ) from error
-        return _order_request_metadata("cancel", account_hash, provider_order_id)
+        return result.request_metadata
 
     def fetch_order(
         self,
@@ -632,6 +633,7 @@ class SchwabTradingGateway:
             payload = decode_provider_json(
                 result.response,
                 invalid_response_code="SCHWAB_ORDER_RESPONSE_INVALID",
+                request_id=result.request_metadata.request_id,
             )
         except ProviderTransportError as error:
             if error.provider_status_code == 404:
@@ -646,7 +648,7 @@ class SchwabTradingGateway:
 
         return (
             _order_from_payload(payload, account_hash),
-            _order_request_metadata("fetch", account_hash, provider_order_id),
+            result.request_metadata,
         )
 
 
@@ -967,7 +969,11 @@ def _map_order_status(
     return "accepted"
 
 
-def _order_id_from_response(response: ProviderTransportResponse) -> str:
+def _order_id_from_response(
+    response: ProviderTransportResponse,
+    *,
+    request_id: str | None = None,
+) -> str:
     location = response.headers.get("Location") or response.headers.get("location")
     if location:
         return location.rstrip("/").split("/")[-1]
@@ -976,67 +982,18 @@ def _order_id_from_response(response: ProviderTransportResponse) -> str:
             payload = decode_provider_json(
                 response,
                 invalid_response_code="SCHWAB_ORDER_RESPONSE_INVALID",
+                request_id=request_id,
             )
         except ProviderTransportError as error:
-            raise HTTPException(status_code=502, detail=error.code) from error
+            raise HTTPException(
+                status_code=error.http_status,
+                detail=provider_http_detail(error),
+            ) from error
         if isinstance(payload, dict):
             order_id = payload.get("orderId") or payload.get("order_id")
             if order_id is not None:
                 return str(order_id)
     raise HTTPException(status_code=502, detail="SCHWAB_ORDER_ID_MISSING")
-
-
-def _price_history_request_metadata(
-    symbol: str,
-    start_date: str,
-    end_date: str,
-    frequency_type: str,
-    frequency: int,
-) -> ProviderRequestMetadataResponse:
-    normalized_start = start_date.replace("-", "")
-    normalized_end = end_date.replace("-", "")
-    return ProviderRequestMetadataResponse(
-        provider="SCHWAB",
-        provider_environment="live",
-        request_id=(
-            f"schwab-price-history-live-{symbol.lower()}-"
-            f"{frequency_type.lower()}-{frequency}-{normalized_start}-{normalized_end}"
-        ),
-        endpoint="/pricehistory",
-        requested_at=_timestamp(datetime.now(UTC)),
-        raw_payload_stored=False,
-    )
-
-
-def _order_request_metadata(
-    action: Literal["submit", "replace", "cancel", "fetch"],
-    account_hash: str,
-    provider_order_id: str,
-) -> ProviderRequestMetadataResponse:
-    endpoint = (
-        f"/accounts/{account_hash}/orders"
-        if action == "submit"
-        else f"/accounts/{account_hash}/orders/{provider_order_id}"
-    )
-    return ProviderRequestMetadataResponse(
-        provider="SCHWAB",
-        provider_environment="live",
-        request_id=f"schwab-orders-{action}-live-{provider_order_id}",
-        endpoint=endpoint,
-        requested_at=_timestamp(datetime.now(UTC)),
-        raw_payload_stored=False,
-    )
-
-
-def _account_request_metadata(account_hash: str) -> ProviderRequestMetadataResponse:
-    return ProviderRequestMetadataResponse(
-        provider="SCHWAB",
-        provider_environment="live",
-        request_id=f"schwab-account-live-{account_hash}",
-        endpoint=f"/accounts/{account_hash}",
-        requested_at=_timestamp(datetime.now(UTC)),
-        raw_payload_stored=False,
-    )
 
 
 def _date_to_epoch_ms(value: str, *, end_of_day: bool = False) -> int:

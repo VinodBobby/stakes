@@ -128,7 +128,7 @@ class RobinhoodCryptoGateway:
                     request_context.method,
                     f"{self.base_url}{signed_request.path}",
                     content=signed_request.body if signed_request.body else None,
-                    headers=signed_request.headers,
+                    headers={**signed_request.headers, **request_context.headers},
                 )
             return ProviderTransportResponse(
                 status_code=response.status_code,
@@ -153,6 +153,7 @@ class RobinhoodCryptoGateway:
             payload = decode_provider_json(
                 result.response,
                 invalid_response_code="ROBINHOOD_CRYPTO_RESPONSE_INVALID",
+                request_id=result.request_metadata.request_id,
             )
         except ProviderTransportError as error:
             raise HTTPException(

@@ -154,6 +154,7 @@ class RobinhoodCryptoSigningTests(unittest.TestCase):
         self.assertEqual(headers["x-api-key"], API_KEY)
         self.assertEqual(headers["x-timestamp"], "1767225600")
         self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertEqual(headers["X-Request-ID"], metadata.request_id)
         self.assertEqual(payload, {"id": "provider-order-id"})
         self.assertEqual(metadata.provider, "ROBINHOOD")
         self.assertEqual(metadata.provider_environment, "live")
@@ -209,12 +210,11 @@ class RobinhoodCryptoSigningTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 502)
         self.assertEqual(
-            error.exception.detail,
-            {
-                "code": "ROBINHOOD_CRYPTO_REQUEST_FAILED",
-                "provider_status_code": 403,
-            },
+            error.exception.detail["code"],
+            "ROBINHOOD_CRYPTO_REQUEST_FAILED",
         )
+        self.assertEqual(error.exception.detail["provider_status_code"], 403)
+        self.assertIsInstance(error.exception.detail["request_id"], str)
 
     def test_gateway_discovers_paginated_accounts(self) -> None:
         requested_at = datetime(2026, 1, 1, tzinfo=UTC)

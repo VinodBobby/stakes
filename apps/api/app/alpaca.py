@@ -1,6 +1,7 @@
 import json
 import math
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
@@ -35,6 +36,15 @@ ALPACA_REAL_API_URL_DEFAULT = "https://api.alpaca.markets"
 ALPACA_MARKET_DATA_API_URL_DEFAULT = "https://data.alpaca.markets"
 ALPACA_ALLOWED_MARKET_DATA_HOSTS = frozenset({"data.alpaca.markets"})
 SUPPORTED_US_SYMBOL_PATTERN = re.compile(r"^[A-Z]{1,5}$")
+
+_alpaca_request_id_context: ContextVar[str | None] = ContextVar(
+    "alpaca_request_id_context",
+    default=None,
+)
+_alpaca_environment_context: ContextVar[Literal["paper", "live"] | None] = ContextVar(
+    "alpaca_environment_context",
+    default=None,
+)
 
 
 @dataclass(frozen=True)
@@ -218,11 +228,13 @@ class AlpacaRequestError(Exception):
         status_code: int,
         detail: str,
         provider_status_code: int | None = None,
+        request_id: str | None = None,
     ) -> None:
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
         self.provider_status_code = provider_status_code
+        self.request_id = request_id
 
 
 def _to_float(value: Any, fallback: float = 0) -> float:
@@ -273,29 +285,34 @@ def validate_alpaca_account_credentials(
         api_url=api_url,
     )
     requested_at = _now_timestamp()
-    payload = _alpaca_http_json(
+    metadata = _account_request_metadata(
+        "credential-validation",
+        mode,
+        requested_at=requested_at,
+    )
+    payload = _alpaca_http_json_with_context(
         credentials,
         method="GET",
         path="/v2/account",
+        environment=environment,
+        request_id=metadata.request_id,
     )
     if not isinstance(payload, dict):
         raise AlpacaRequestError(
             status_code=502,
             detail="ALPACA_RESPONSE_INVALID",
+            request_id=metadata.request_id,
         )
     account = _account_from_payload(payload)
     if not account.account_id:
         raise AlpacaRequestError(
             status_code=502,
             detail="ALPACA_ACCOUNT_ID_MISSING",
+            request_id=metadata.request_id,
         )
     return (
         account,
-        _account_request_metadata(
-            "credential-validation",
-            mode,
-            requested_at=requested_at,
-        ),
+        metadata,
     )
 
 
@@ -306,7 +323,7 @@ def _alpaca_http_json(
     path: str,
     body: dict[str, Any] | None = None,
     query: dict[str, str] | None = None,
-    environment: Literal["paper", "live"] = "paper",
+    environment: Literal["paper", "live"] | None = None,
 ) -> Any:
     base_url = credentials.api_url.rstrip("/")
     url = f"{base_url}{path}"
@@ -325,7 +342,7 @@ def _alpaca_http_json(
         request = Request(
             url,
             data=payload,
-            headers=headers,
+            headers={**headers, **request_context.headers},
             method=request_context.method,
         )
         try:
@@ -348,29 +365,59 @@ def _alpaca_http_json(
             )
         ).execute(
             provider="alpaca",
-            environment=environment,
+            environment=environment or _alpaca_environment_context.get() or "paper",
             method=method,
             endpoint=path,
             send=send,
+            request_id=_alpaca_request_id_context.get(),
             failed_code="ALPACA_REQUEST_FAILED",
             unavailable_code="ALPACA_REQUEST_UNAVAILABLE",
         )
         return decode_provider_json(
             result.response,
             invalid_response_code="ALPACA_RESPONSE_INVALID",
+            request_id=result.request_metadata.request_id,
         )
     except ProviderTransportError as error:
         raise AlpacaRequestError(
             status_code=error.http_status,
             detail=error.code,
             provider_status_code=error.provider_status_code,
+            request_id=error.request_id,
         ) from error
+
+
+def _alpaca_http_json_with_context(
+    credentials: AlpacaCredentials,
+    *,
+    method: str,
+    path: str,
+    request_id: str,
+    environment: Literal["paper", "live"],
+    body: dict[str, Any] | None = None,
+    query: dict[str, str] | None = None,
+) -> Any:
+    request_id_token = _alpaca_request_id_context.set(request_id)
+    environment_token = _alpaca_environment_context.set(environment)
+    try:
+        return _alpaca_http_json(
+            credentials,
+            method=method,
+            path=path,
+            body=body,
+            query=query,
+        )
+    finally:
+        _alpaca_request_id_context.reset(request_id_token)
+        _alpaca_environment_context.reset(environment_token)
 
 
 def _provider_error(error: AlpacaRequestError) -> HTTPException:
     detail: dict[str, str | int] = {"code": error.detail}
     if error.provider_status_code is not None:
         detail["provider_status_code"] = error.provider_status_code
+    if error.request_id is not None:
+        detail["request_id"] = error.request_id
     return HTTPException(status_code=error.status_code, detail=detail)
 
 
@@ -934,6 +981,8 @@ class AlpacaPaperTradingGateway:
         return credentials
 
     def _market_data_credentials(self) -> AlpacaCredentials:
+        if self.credentials is not None:
+            return self.credentials
         credentials = _configured_market_data_credentials()
         if credentials is None:
             raise HTTPException(
@@ -952,11 +1001,18 @@ class AlpacaPaperTradingGateway:
 
         normalized_symbol = normalize_alpaca_symbol(symbol)
         requested_at = _now_timestamp()
+        request_metadata = _request_metadata(
+            normalized_symbol,
+            mode,
+            requested_at=requested_at,
+        )
         try:
-            payload = _alpaca_http_json(
+            payload = _alpaca_http_json_with_context(
                 self._credentials(),
                 method="GET",
                 path=f"/v2/assets/{quote(normalized_symbol)}",
+                environment="paper",
+                request_id=request_metadata.request_id,
             )
         except AlpacaRequestError as error:
             if error.provider_status_code == 404:
@@ -975,11 +1031,7 @@ class AlpacaPaperTradingGateway:
                     shortable=False,
                     easy_to_borrow=False,
                     validated_at=requested_at,
-                    request_metadata=_request_metadata(
-                        normalized_symbol,
-                        mode,
-                        requested_at=requested_at,
-                    ),
+                    request_metadata=request_metadata,
                     warnings=["ALPACA_ASSET_NOT_FOUND"],
                 )
             raise _provider_error(error) from error
@@ -1007,11 +1059,7 @@ class AlpacaPaperTradingGateway:
             shortable=record.shortable,
             easy_to_borrow=record.easy_to_borrow,
             validated_at=requested_at,
-            request_metadata=_request_metadata(
-                normalized_symbol,
-                mode,
-                requested_at=requested_at,
-            ),
+            request_metadata=request_metadata,
             warnings=warnings,
         )
 
@@ -1024,11 +1072,18 @@ class AlpacaPaperTradingGateway:
             raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
 
         requested_at = _now_timestamp()
+        request_metadata = _account_request_metadata(
+            connected_financial_account_id,
+            mode,
+            requested_at=requested_at,
+        )
         try:
-            payload = _alpaca_http_json(
+            payload = _alpaca_http_json_with_context(
                 self._credentials(),
                 method="GET",
                 path="/v2/account",
+                environment="paper",
+                request_id=request_metadata.request_id,
             )
         except AlpacaRequestError as error:
             raise _provider_error(error) from error
@@ -1039,11 +1094,7 @@ class AlpacaPaperTradingGateway:
             )
         return (
             _account_from_payload(payload),
-            _account_request_metadata(
-                connected_financial_account_id,
-                mode,
-                requested_at=requested_at,
-            ),
+            request_metadata,
         )
 
     def fetch_positions(
@@ -1055,11 +1106,18 @@ class AlpacaPaperTradingGateway:
             raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
 
         requested_at = _now_timestamp()
+        request_metadata = _positions_request_metadata(
+            connected_financial_account_id,
+            mode,
+            requested_at=requested_at,
+        )
         try:
-            payload = _alpaca_http_json(
+            payload = _alpaca_http_json_with_context(
                 self._credentials(),
                 method="GET",
                 path="/v2/positions",
+                environment="paper",
+                request_id=request_metadata.request_id,
             )
         except AlpacaRequestError as error:
             raise _provider_error(error) from error
@@ -1070,11 +1128,7 @@ class AlpacaPaperTradingGateway:
             )
         return (
             [_position_from_payload(position) for position in payload],
-            _positions_request_metadata(
-                connected_financial_account_id,
-                mode,
-                requested_at=requested_at,
-            ),
+            request_metadata,
         )
 
     def fetch_orders(
@@ -1086,6 +1140,11 @@ class AlpacaPaperTradingGateway:
             raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
 
         requested_at = _now_timestamp()
+        request_metadata = _orders_list_request_metadata(
+            connected_financial_account_id,
+            mode,
+            requested_at=requested_at,
+        )
         credentials = self._credentials()
         before_order_id: str | None = None
         orders: list[AlpacaOrderRecord] = []
@@ -1099,11 +1158,13 @@ class AlpacaPaperTradingGateway:
             if before_order_id:
                 query["before_order_id"] = before_order_id
             try:
-                payload = _alpaca_http_json(
+                payload = _alpaca_http_json_with_context(
                     credentials,
                     method="GET",
                     path="/v2/orders",
                     query=query,
+                    environment="paper",
+                    request_id=request_metadata.request_id,
                 )
             except AlpacaRequestError as error:
                 raise _provider_error(error) from error
@@ -1138,11 +1199,7 @@ class AlpacaPaperTradingGateway:
             )
         return (
             orders,
-            _orders_list_request_metadata(
-                connected_financial_account_id,
-                mode,
-                requested_at=requested_at,
-            ),
+            request_metadata,
         )
 
     def fetch_activities(
@@ -1157,6 +1214,11 @@ class AlpacaPaperTradingGateway:
             raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
 
         requested_at = _now_timestamp()
+        request_metadata = _activities_request_metadata(
+            connected_financial_account_id,
+            mode,
+            requested_at=requested_at,
+        )
         credentials = self._credentials()
         page_token: str | None = None
         seen_page_tokens: set[str] = set()
@@ -1173,11 +1235,13 @@ class AlpacaPaperTradingGateway:
             if page_token is not None:
                 query["page_token"] = page_token
             try:
-                payload = _alpaca_http_json(
+                payload = _alpaca_http_json_with_context(
                     credentials,
                     method="GET",
                     path="/v2/account/activities",
                     query=query,
+                    environment="paper",
+                    request_id=request_metadata.request_id,
                 )
             except AlpacaRequestError as error:
                 raise _provider_error(error) from error
@@ -1213,11 +1277,7 @@ class AlpacaPaperTradingGateway:
             )
         return (
             activities,
-            _activities_request_metadata(
-                connected_financial_account_id,
-                mode,
-                requested_at=requested_at,
-            ),
+            request_metadata,
         )
 
     def fetch_bars(
@@ -1243,6 +1303,15 @@ class AlpacaPaperTradingGateway:
             )
 
         requested_at = _now_timestamp()
+        request_metadata = _historical_bars_request_metadata(
+            normalized_symbol,
+            start_date,
+            end_date,
+            timeframe,
+            adjustment,
+            mode,
+            requested_at=requested_at,
+        )
         market_data_api_url = load_alpaca_settings().market_data_api_url
         if not is_allowed_alpaca_market_data_url(market_data_api_url):
             raise HTTPException(
@@ -1267,11 +1336,13 @@ class AlpacaPaperTradingGateway:
             if page_token is not None:
                 query["page_token"] = page_token
             try:
-                payload = _alpaca_http_json(
+                payload = _alpaca_http_json_with_context(
                     market_data_credentials,
                     method="GET",
                     path="/v2/stocks/bars",
                     query=query,
+                    environment="paper",
+                    request_id=request_metadata.request_id,
                 )
             except AlpacaRequestError as error:
                 raise _provider_error(error) from error
@@ -1353,15 +1424,7 @@ class AlpacaPaperTradingGateway:
 
         return (
             bars,
-            _historical_bars_request_metadata(
-                normalized_symbol,
-                start_date,
-                end_date,
-                timeframe,
-                adjustment,
-                mode,
-                requested_at=requested_at,
-            ),
+            request_metadata,
         )
 
     def fetch_latest_quote(
@@ -1374,6 +1437,11 @@ class AlpacaPaperTradingGateway:
 
         normalized_symbol = normalize_alpaca_symbol(symbol)
         requested_at = _now_timestamp()
+        request_metadata = _latest_quote_request_metadata(
+            normalized_symbol,
+            mode,
+            requested_at=requested_at,
+        )
         market_data_api_url = load_alpaca_settings().market_data_api_url
         if not is_allowed_alpaca_market_data_url(market_data_api_url):
             raise HTTPException(
@@ -1382,11 +1450,13 @@ class AlpacaPaperTradingGateway:
             )
         market_data_credentials = self._market_data_credentials()
         try:
-            payload = _alpaca_http_json(
+            payload = _alpaca_http_json_with_context(
                 market_data_credentials,
                 method="GET",
                 path="/v2/stocks/quotes/latest",
                 query={"symbols": normalized_symbol, "feed": "iex"},
+                environment="paper",
+                request_id=request_metadata.request_id,
             )
         except AlpacaRequestError as error:
             raise _provider_error(error) from error
@@ -1412,11 +1482,7 @@ class AlpacaPaperTradingGateway:
 
         return (
             _quote_from_payload(raw_quote, normalized_symbol),
-            _latest_quote_request_metadata(
-                normalized_symbol,
-                mode,
-                requested_at=requested_at,
-            ),
+            request_metadata,
         )
 
     def submit_order(
@@ -1432,6 +1498,11 @@ class AlpacaPaperTradingGateway:
             raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
 
         requested_at = _now_timestamp()
+        request_metadata = _orders_submit_request_metadata(
+            client_order_id,
+            mode,
+            requested_at=requested_at,
+        )
         credentials = self._credentials()
         existing = self._existing_order(
             credentials,
@@ -1443,7 +1514,7 @@ class AlpacaPaperTradingGateway:
             return existing
 
         try:
-            payload = _alpaca_http_json(
+            payload = _alpaca_http_json_with_context(
                 credentials,
                 method="POST",
                 path="/v2/orders",
@@ -1455,6 +1526,8 @@ class AlpacaPaperTradingGateway:
                     "time_in_force": "day",
                     "client_order_id": client_order_id,
                 },
+                environment="paper",
+                request_id=request_metadata.request_id,
             )
         except AlpacaRequestError as error:
             if error.provider_status_code in {409, 422}:
@@ -1474,11 +1547,7 @@ class AlpacaPaperTradingGateway:
             )
         return (
             _order_from_payload(payload),
-            _orders_submit_request_metadata(
-                client_order_id,
-                mode,
-                requested_at=requested_at,
-            ),
+            request_metadata,
         )
 
     def _existing_order(
@@ -1489,11 +1558,18 @@ class AlpacaPaperTradingGateway:
         *,
         requested_at: str,
     ) -> tuple[AlpacaOrderRecord, AlpacaRequestMetadataResponse] | None:
+        request_metadata = _orders_fetch_request_metadata(
+            client_order_id,
+            mode,
+            requested_at=requested_at,
+        )
         try:
-            payload = _alpaca_http_json(
+            payload = _alpaca_http_json_with_context(
                 credentials,
                 method="GET",
                 path=f"/v2/orders/by_client_order_id/{quote(client_order_id)}",
+                environment="paper",
+                request_id=request_metadata.request_id,
             )
         except AlpacaRequestError as error:
             if error.provider_status_code == 404:
@@ -1503,11 +1579,7 @@ class AlpacaPaperTradingGateway:
             return None
         return (
             _order_from_payload(payload),
-            _orders_fetch_request_metadata(
-                client_order_id,
-                mode,
-                requested_at=requested_at,
-            ),
+            request_metadata,
         )
 
     def fetch_order(
@@ -1519,11 +1591,18 @@ class AlpacaPaperTradingGateway:
             raise HTTPException(status_code=422, detail="ALPACA_PAPER_REQUIRED")
 
         requested_at = _now_timestamp()
+        request_metadata = _orders_fetch_request_metadata(
+            client_order_id,
+            mode,
+            requested_at=requested_at,
+        )
         try:
-            payload = _alpaca_http_json(
+            payload = _alpaca_http_json_with_context(
                 self._credentials(),
                 method="GET",
                 path=f"/v2/orders/by_client_order_id/{quote(client_order_id)}",
+                environment="paper",
+                request_id=request_metadata.request_id,
             )
         except AlpacaRequestError as error:
             if error.provider_status_code == 404:
@@ -1539,11 +1618,7 @@ class AlpacaPaperTradingGateway:
             )
         return (
             _order_from_payload(payload),
-            _orders_fetch_request_metadata(
-                client_order_id,
-                mode,
-                requested_at=requested_at,
-            ),
+            request_metadata,
         )
 
     def cancel_order(
@@ -1556,21 +1631,24 @@ class AlpacaPaperTradingGateway:
 
         current, _ = self.fetch_order(client_order_id, mode)
         requested_at = _now_timestamp()
+        request_metadata = _orders_cancel_request_metadata(
+            client_order_id,
+            mode,
+            requested_at=requested_at,
+        )
         try:
-            _alpaca_http_json(
+            _alpaca_http_json_with_context(
                 self._credentials(),
                 method="DELETE",
                 path=f"/v2/orders/{quote(current.provider_order_id)}",
+                environment="paper",
+                request_id=request_metadata.request_id,
             )
         except AlpacaRequestError as error:
             raise _provider_error(error) from error
         return (
             replace(current, status="cancelled"),
-            _orders_cancel_request_metadata(
-                client_order_id,
-                mode,
-                requested_at=requested_at,
-            ),
+            request_metadata,
         )
 
 

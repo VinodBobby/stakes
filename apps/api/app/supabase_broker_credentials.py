@@ -1121,7 +1121,10 @@ def _validate_alpaca_values(
             environment=request.environment,
         )
     except AlpacaRequestError as error:
-        metadata = _validation_request_metadata(request.environment)
+        metadata = _validation_request_metadata(
+            request.environment,
+            request_id=error.request_id,
+        )
         return {
             "outcome": "failed",
             "provider_account_id": None,
@@ -1179,6 +1182,9 @@ def _validate_robinhood_secret_material(
         if discovery.request_metadata:
             metadata = discovery.request_metadata[-1]
     except HTTPException as error:
+        metadata = _robinhood_validation_request_metadata(
+            request_id=_request_id_from_http_exception(error)
+        )
         provider_status_code = _provider_status_code_from_http_exception(error)
         return {
             "outcome": "failed",
@@ -1234,11 +1240,14 @@ def _validate_robinhood_secret_material(
     }
 
 
-def _robinhood_validation_request_metadata() -> ProviderRequestMetadataResponse:
+def _robinhood_validation_request_metadata(
+    *,
+    request_id: str | None = None,
+) -> ProviderRequestMetadataResponse:
     return ProviderRequestMetadataResponse(
         provider="ROBINHOOD",
         provider_environment="live",
-        request_id="robinhood-crypto-live-get-credential-validation",
+        request_id=request_id or "robinhood-crypto-live-get-credential-validation",
         endpoint="/api/v2/crypto/trading/accounts/?limit=100",
         requested_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         raw_payload_stored=False,
@@ -1250,6 +1259,14 @@ def _provider_status_code_from_http_exception(error: HTTPException) -> int | Non
         provider_status_code = error.detail.get("provider_status_code")
         if isinstance(provider_status_code, int):
             return provider_status_code
+    return None
+
+
+def _request_id_from_http_exception(error: HTTPException) -> str | None:
+    if isinstance(error.detail, dict):
+        request_id = error.detail.get("request_id")
+        if isinstance(request_id, str):
+            return request_id
     return None
 
 
@@ -1270,12 +1287,17 @@ def _robinhood_validation_error_category(
 
 def _validation_request_metadata(
     environment: str,
+    *,
+    request_id: str | None = None,
 ) -> AlpacaRequestMetadataResponse:
     provider_environment = "paper" if environment == "paper" else "real"
     return AlpacaRequestMetadataResponse(
         provider="ALPACA",
         provider_environment=provider_environment,
-        request_id=f"alpaca-account-{provider_environment}-credential-validation",
+        request_id=(
+            request_id
+            or f"alpaca-account-{provider_environment}-credential-validation"
+        ),
         endpoint="/v2/account",
         requested_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         raw_payload_stored=False,

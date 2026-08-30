@@ -64,6 +64,16 @@ class ProviderCredentialMaterial:
     provider_account_id: str | None = None
 
 
+class CredentialStorageCapabilityAdapter(Protocol):
+    def load(
+        self,
+        *,
+        profile: Any,
+        platform_account_id: str,
+        broker_credential_id: str,
+    ) -> ProviderCredentialMaterial: ...
+
+
 @dataclass(frozen=True)
 class ProviderCredentialValidationResult:
     valid: bool
@@ -115,6 +125,13 @@ class MarketDataCapabilityAdapter(Protocol):
 
 
 class OrderCapabilityAdapter(Protocol):
+    def preview(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+        order: Mapping[str, Any],
+    ) -> Any: ...
+
     def submit(
         self,
         *,
@@ -134,6 +151,14 @@ class OrderCapabilityAdapter(Protocol):
         *,
         credentials: ProviderCredentialMaterial,
         provider_order_id: str,
+    ) -> Any: ...
+
+    def modify(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+        provider_order_id: str,
+        order: Mapping[str, Any],
     ) -> Any: ...
 
 
@@ -186,6 +211,7 @@ class ProviderRequest:
     endpoint: str
     timeout_seconds: float
     request_id: str
+    headers: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -212,18 +238,22 @@ class ProviderTransportError(Exception):
         http_status: int,
         provider_status_code: int | None = None,
         retryable: bool = False,
+        request_id: str | None = None,
     ) -> None:
         super().__init__(code)
         self.code = code
         self.http_status = http_status
         self.provider_status_code = provider_status_code
         self.retryable = retryable
+        self.request_id = request_id
 
     @property
     def safe_detail(self) -> dict[str, str | int]:
         detail: dict[str, str | int] = {"code": self.code}
         if self.provider_status_code is not None:
             detail["provider_status_code"] = self.provider_status_code
+        if self.request_id is not None:
+            detail["request_id"] = self.request_id
         return detail
 
 
@@ -310,6 +340,7 @@ class ProviderTransport:
                 endpoint=endpoint,
                 timeout_seconds=self.policy.timeout_seconds,
                 request_id=resolved_request_id,
+                headers={"X-Request-ID": resolved_request_id},
             )
             try:
                 response = send(request)
@@ -321,9 +352,13 @@ class ProviderTransport:
                     code=unavailable_code,
                     http_status=503,
                     retryable=can_retry,
+                    request_id=resolved_request_id,
                 ) from error
 
-            retryable = response.status_code in self.policy.retry_status_codes
+            retryable = (
+                normalized_method in self.policy.retry_methods
+                and response.status_code in self.policy.retry_status_codes
+            )
             if 200 <= response.status_code < 300:
                 return ProviderTransportResult(
                     response=response,
@@ -338,6 +373,7 @@ class ProviderTransport:
                 http_status=502,
                 provider_status_code=response.status_code,
                 retryable=retryable,
+                request_id=resolved_request_id,
             )
 
         raise ProviderTransportError(
@@ -353,6 +389,7 @@ def decode_provider_json(
     response: ProviderTransportResponse,
     *,
     invalid_response_code: str,
+    request_id: str | None = None,
 ) -> Any:
     if not response.body:
         return None
@@ -362,6 +399,7 @@ def decode_provider_json(
         raise ProviderTransportError(
             code=invalid_response_code,
             http_status=502,
+            request_id=request_id,
         ) from error
 
 
@@ -378,6 +416,7 @@ class ProviderRegistration:
     capabilities: frozenset[ProviderCapability]
     exposed_capabilities: tuple[BrokerCapability, ...]
     portfolio_capabilities: tuple[BrokerCapability, ...] = ()
+    credential_storage_adapter: CredentialStorageCapabilityAdapter | None = None
     credential_adapter: CredentialCapabilityAdapter | None = None
     account_discovery_adapter: AccountDiscoveryCapabilityAdapter | None = None
     portfolio_sync_factory: Callable[..., Any] | None = None
@@ -385,8 +424,88 @@ class ProviderRegistration:
     order_adapter: OrderCapabilityAdapter | None = None
     reconciliation_adapter: ReconciliationCapabilityAdapter | None = None
 
+    def __post_init__(self) -> None:
+        missing_adapters = sorted(
+            capability
+            for capability in self.capabilities
+            if self._adapter_for(capability) is None
+        )
+        if missing_adapters:
+            raise ValueError(
+                "provider capabilities require typed adapters: "
+                + ", ".join(missing_adapters)
+            )
+        declared_capabilities = set(self.capabilities)
+        undeclared = sorted(
+            {
+                *self.exposed_capabilities,
+                *self.portfolio_capabilities,
+            }
+            - declared_capabilities
+        )
+        if undeclared:
+            raise ValueError(
+                "exposed capabilities must be declared: "
+                + ", ".join(undeclared)
+            )
+
     def supports(self, capability: ProviderCapability) -> bool:
-        return capability in self.capabilities
+        return (
+            capability in self.capabilities
+            and self._adapter_for(capability) is not None
+        )
+
+    def _adapter_for(self, capability: ProviderCapability) -> Any:
+        if capability == "credential_storage":
+            return self.credential_storage_adapter
+        if capability == "credential_validation":
+            return self.credential_adapter
+        if capability == "account_discovery":
+            return self.account_discovery_adapter
+        if capability in {
+            "account_read",
+            "fills_read",
+            "orders_read",
+            "portfolio_sync",
+            "positions_read",
+        }:
+            return self.portfolio_sync_factory
+        if capability == "market_data":
+            return self.market_data_adapter
+        if capability in {
+            "order_preview",
+            "order_submit",
+            "paper_trading",
+            "live_trading",
+        }:
+            return (
+                self.order_adapter
+                if self.order_adapter is not None
+                and all(
+                    hasattr(self.order_adapter, method)
+                    for method in {
+                        "preview" if capability == "order_preview" else "submit"
+                    }
+                )
+                else None
+            )
+        if capability == "order_modify":
+            return (
+                self.order_adapter
+                if self.order_adapter is not None
+                and hasattr(self.order_adapter, "modify")
+                else None
+            )
+        if capability == "order_cancel":
+            return (
+                self.order_adapter
+                if self.order_adapter is not None
+                and hasattr(self.order_adapter, "cancel")
+                else None
+            )
+        if capability == "reconciliation":
+            return self.reconciliation_adapter
+        return None
 
     def build_portfolio_sync_adapter(self, **kwargs: Any) -> Any:
         if not self.supports("portfolio_sync") or self.portfolio_sync_factory is None:
@@ -593,7 +712,12 @@ def default_provider_registry() -> ProviderAdapterRegistry:
                     "order_submit",
                     "paper_trading",
                 ),
+                credential_storage_adapter=_default_credential_storage_adapter(),
+                credential_adapter=_AlpacaCredentialValidationAdapter("paper"),
                 portfolio_sync_factory=_alpaca_portfolio_sync_factory,
+                market_data_adapter=_AlpacaMarketDataAdapter("paper"),
+                order_adapter=_AlpacaOrderAdapter("paper"),
+                reconciliation_adapter=_StateReconciliationAdapter(),
             ),
             ProviderRegistration(
                 provider="alpaca",
@@ -612,6 +736,8 @@ def default_provider_registry() -> ProviderAdapterRegistry:
                     "credential_storage",
                     "credential_validation",
                 ),
+                credential_storage_adapter=_default_credential_storage_adapter(),
+                credential_adapter=_AlpacaCredentialValidationAdapter("live"),
             ),
             ProviderRegistration(
                 provider="schwab",
@@ -641,7 +767,11 @@ def default_provider_registry() -> ProviderAdapterRegistry:
                     "account_discovery",
                     "market_data",
                 ),
+                credential_storage_adapter=_default_credential_storage_adapter(),
+                account_discovery_adapter=_SchwabAccountDiscoveryAdapter(),
                 portfolio_sync_factory=_schwab_portfolio_sync_factory,
+                market_data_adapter=_SchwabMarketDataAdapter(),
+                reconciliation_adapter=_StateReconciliationAdapter(),
             ),
             ProviderRegistration(
                 provider="robinhood",
@@ -659,9 +789,322 @@ def default_provider_registry() -> ProviderAdapterRegistry:
                     "account_discovery",
                 ),
                 portfolio_capabilities=(),
+                credential_storage_adapter=_default_credential_storage_adapter(),
+                credential_adapter=_RobinhoodCredentialValidationAdapter(),
+                account_discovery_adapter=_RobinhoodAccountDiscoveryAdapter(),
             ),
         )
     )
+
+
+class _SupabaseCredentialStorageAdapter:
+    def load(
+        self,
+        *,
+        profile: Any,
+        platform_account_id: str,
+        broker_credential_id: str,
+    ) -> ProviderCredentialMaterial:
+        from app.supabase_broker_credentials import (
+            get_broker_credential_secret_material,
+        )
+
+        material = get_broker_credential_secret_material(
+            profile,
+            platform_account_id,
+            broker_credential_id=broker_credential_id,
+        )
+        return ProviderCredentialMaterial(
+            primary_key=material.primary_key,
+            secondary_secret=material.secondary_secret,
+            provider_account_id=material.provider_account_id,
+        )
+
+
+class _AlpacaCredentialValidationAdapter:
+    def __init__(self, environment: ProviderEnvironment) -> None:
+        self.environment = environment
+
+    def validate(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+    ) -> ProviderCredentialValidationResult:
+        from app.alpaca import (
+            AlpacaRequestError,
+            validate_alpaca_account_credentials,
+        )
+
+        try:
+            account, metadata = validate_alpaca_account_credentials(
+                api_key=credentials.primary_key,
+                api_secret=credentials.secondary_secret,
+                environment=self.environment,
+            )
+        except AlpacaRequestError as error:
+            return ProviderCredentialValidationResult(
+                valid=False,
+                provider_account_id=credentials.provider_account_id,
+                error_code=error.detail,
+            )
+        return ProviderCredentialValidationResult(
+            valid=True,
+            provider_account_id=account.account_id,
+            request_metadata=metadata,
+        )
+
+
+class _RobinhoodCredentialValidationAdapter:
+    def validate(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+    ) -> ProviderCredentialValidationResult:
+        from app.robinhood_crypto import (
+            RobinhoodCryptoCredentials,
+            RobinhoodCryptoGateway,
+        )
+
+        try:
+            discovery = RobinhoodCryptoGateway().fetch_accounts(
+                credentials=RobinhoodCryptoCredentials(
+                    api_key=credentials.primary_key,
+                    base64_private_key=credentials.secondary_secret,
+                )
+            )
+        except Exception as error:
+            return ProviderCredentialValidationResult(
+                valid=False,
+                provider_account_id=credentials.provider_account_id,
+                error_code=type(error).__name__,
+            )
+        account = next(
+            (
+                account
+                for account in discovery.accounts
+                if credentials.provider_account_id is None
+                or account.account_number == credentials.provider_account_id
+            ),
+            None,
+        )
+        if account is None or account.status.lower() != "active":
+            return ProviderCredentialValidationResult(
+                valid=False,
+                provider_account_id=credentials.provider_account_id,
+                request_metadata=(
+                    discovery.request_metadata[-1]
+                    if discovery.request_metadata
+                    else None
+                ),
+                error_code="ROBINHOOD_ACCOUNT_NOT_VALID",
+            )
+        return ProviderCredentialValidationResult(
+            valid=True,
+            provider_account_id=account.account_number,
+            request_metadata=(
+                discovery.request_metadata[-1]
+                if discovery.request_metadata
+                else None
+            ),
+        )
+
+
+class _SchwabAccountDiscoveryAdapter:
+    def discover(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+    ) -> ProviderAccountDiscoveryResult:
+        from app.schwab import fetch_schwab_account_numbers
+
+        accounts = fetch_schwab_account_numbers(access_token=credentials.primary_key)
+        return ProviderAccountDiscoveryResult(
+            accounts=tuple(_model_dump(account) for account in accounts)
+        )
+
+
+class _RobinhoodAccountDiscoveryAdapter:
+    def discover(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+    ) -> ProviderAccountDiscoveryResult:
+        from app.robinhood_crypto import (
+            RobinhoodCryptoCredentials,
+            RobinhoodCryptoGateway,
+        )
+
+        discovery = RobinhoodCryptoGateway().fetch_accounts(
+            credentials=RobinhoodCryptoCredentials(
+                api_key=credentials.primary_key,
+                base64_private_key=credentials.secondary_secret,
+            )
+        )
+        return ProviderAccountDiscoveryResult(
+            accounts=tuple(_model_dump(account) for account in discovery.accounts),
+            request_metadata=tuple(discovery.request_metadata),
+        )
+
+
+class _SchwabMarketDataAdapter:
+    def fetch(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+        symbol: str,
+        start_date: str,
+        end_date: str,
+    ) -> Any:
+        from app.schwab import SchwabMarketDataGateway
+
+        return SchwabMarketDataGateway().fetch_price_history(
+            access_token=credentials.primary_key,
+            symbol=symbol,
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+
+class _AlpacaMarketDataAdapter:
+    def __init__(self, environment: ProviderEnvironment) -> None:
+        self.environment = environment
+
+    def fetch(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+        symbol: str,
+        start_date: str,
+        end_date: str,
+    ) -> Any:
+        from app.alpaca import (
+            ALPACA_MARKET_DATA_API_URL_DEFAULT,
+            AlpacaCredentials,
+            AlpacaPaperTradingGateway,
+        )
+
+        return AlpacaPaperTradingGateway(
+            AlpacaCredentials(
+                api_key=credentials.primary_key,
+                api_secret=credentials.secondary_secret,
+                api_url=ALPACA_MARKET_DATA_API_URL_DEFAULT,
+            )
+        ).fetch_bars(
+            symbol=symbol,
+            start_date=start_date,
+            end_date=end_date,
+            mode="paper",
+        )
+
+
+class _AlpacaOrderAdapter:
+    def __init__(self, environment: ProviderEnvironment) -> None:
+        self.environment = environment
+
+    def _gateway(self, credentials: ProviderCredentialMaterial) -> Any:
+        from app.alpaca import (
+            ALPACA_PAPER_API_URL_DEFAULT,
+            ALPACA_REAL_API_URL_DEFAULT,
+            AlpacaCredentials,
+            AlpacaPaperTradingGateway,
+        )
+
+        if self.environment != "paper":
+            raise UnsupportedProviderCapabilityError(
+                provider="alpaca",
+                environment=self.environment,
+                capability="order_submit",
+            )
+        api_url = (
+            ALPACA_PAPER_API_URL_DEFAULT
+            if self.environment == "paper"
+            else ALPACA_REAL_API_URL_DEFAULT
+        )
+        return AlpacaPaperTradingGateway(
+            AlpacaCredentials(
+                api_key=credentials.primary_key,
+                api_secret=credentials.secondary_secret,
+                api_url=api_url,
+            )
+        )
+
+    def preview(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+        order: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        return {
+            "provider": "alpaca",
+            "environment": self.environment,
+            "paper_only": self.environment == "paper",
+            "order": dict(order),
+        }
+
+    def submit(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+        order: Mapping[str, Any],
+    ) -> Any:
+        return self._gateway(credentials).submit_order(
+            client_order_id=str(order["client_order_id"]),
+            symbol=str(order["symbol"]),
+            side=order["side"],
+            notional=float(order["notional"]),
+            mode="paper",
+        )
+
+    def fetch(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+        provider_order_id: str,
+    ) -> Any:
+        return self._gateway(credentials).fetch_order(provider_order_id, mode="paper")
+
+    def cancel(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+        provider_order_id: str,
+    ) -> Any:
+        return self._gateway(credentials).cancel_order(provider_order_id, mode="paper")
+
+    def modify(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+        provider_order_id: str,
+        order: Mapping[str, Any],
+    ) -> Any:
+        raise UnsupportedProviderCapabilityError(
+            provider="alpaca",
+            environment=self.environment,
+            capability="order_modify",
+        )
+
+
+class _StateReconciliationAdapter:
+    def reconcile(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+        local_state: Mapping[str, Any],
+        provider_state: Mapping[str, Any],
+    ) -> bool:
+        return dict(local_state) == dict(provider_state)
+
+
+def _model_dump(value: Any) -> Mapping[str, Any]:
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        return model_dump(mode="json")
+    return dict(vars(value))
+
+
+def _default_credential_storage_adapter() -> CredentialStorageCapabilityAdapter:
+    return _SupabaseCredentialStorageAdapter()
 
 
 def _alpaca_portfolio_sync_factory(**kwargs: Any) -> Any:

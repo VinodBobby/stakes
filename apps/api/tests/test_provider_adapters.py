@@ -112,6 +112,27 @@ class StaticOrderAdapter:
             "order_id": provider_order_id,
         }
 
+    def preview(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+        order: dict[str, object],
+    ) -> dict[str, object]:
+        return {"account": credentials.provider_account_id, **order}
+
+    def modify(
+        self,
+        *,
+        credentials: ProviderCredentialMaterial,
+        provider_order_id: str,
+        order: dict[str, object],
+    ) -> dict[str, object]:
+        return {
+            "account": credentials.provider_account_id,
+            "order_id": provider_order_id,
+            **order,
+        }
+
 
 class ProviderAdapterContractTests(unittest.TestCase):
     def test_default_registry_is_explicit_about_provider_environments(self) -> None:
@@ -123,6 +144,13 @@ class ProviderAdapterContractTests(unittest.TestCase):
         self.assertTrue(registry.supports("schwab", "live_read_only", "market_data"))
         self.assertFalse(registry.supports("schwab", "live", "order_submit"))
         self.assertFalse(registry.supports("robinhood", "live", "portfolio_sync"))
+        self.assertIsNotNone(
+            registry.resolve("alpaca", "paper").credential_storage_adapter
+        )
+        self.assertIsNotNone(registry.resolve("alpaca", "paper").order_adapter)
+        self.assertIsNotNone(
+            registry.resolve("schwab", "live").account_discovery_adapter
+        )
 
         with self.assertRaises(UnsupportedProviderCapabilityError) as error:
             registry.resolve("schwab", "paper")
@@ -247,6 +275,10 @@ class ProviderAdapterContractTests(unittest.TestCase):
         self.assertEqual(result.attempts, 2)
         self.assertEqual([request.timeout_seconds for request in requests], [2, 2])
         self.assertEqual(requests[0].request_id, requests[1].request_id)
+        self.assertEqual(
+            requests[0].headers["X-Request-ID"],
+            requests[0].request_id,
+        )
         self.assertEqual(delays, [0.25])
         self.assertEqual(result.request_metadata.provider, "ALPACA")
         self.assertFalse(result.request_metadata.raw_payload_stored)
@@ -276,10 +308,14 @@ class ProviderAdapterContractTests(unittest.TestCase):
 
         self.assertEqual(len(requests), 1)
         self.assertEqual(error.exception.provider_status_code, 429)
-        self.assertTrue(error.exception.retryable)
+        self.assertFalse(error.exception.retryable)
         self.assertEqual(
             error.exception.safe_detail,
-            {"code": "ALPACA_REQUEST_FAILED", "provider_status_code": 429},
+            {
+                "code": "ALPACA_REQUEST_FAILED",
+                "provider_status_code": 429,
+                "request_id": requests[0].request_id,
+            },
         )
 
     def test_transport_marks_network_errors_without_leaking_exception_text(
@@ -301,8 +337,12 @@ class ProviderAdapterContractTests(unittest.TestCase):
 
         self.assertEqual(error.exception.http_status, 503)
         self.assertEqual(
-            error.exception.safe_detail,
-            {"code": "ROBINHOOD_CRYPTO_REQUEST_UNAVAILABLE"},
+            error.exception.safe_detail["code"],
+            "ROBINHOOD_CRYPTO_REQUEST_UNAVAILABLE",
+        )
+        self.assertEqual(
+            error.exception.safe_detail["request_id"],
+            error.exception.request_id,
         )
         self.assertNotIn("private-token", str(error.exception))
 
