@@ -195,6 +195,7 @@ export const PortfolioSnapshotSchema = z.object({
   freshnessStatus: z.enum(["fresh", "stale", "incomplete", "missing"]),
   reconciliationStatus: z.enum(["reconciled", "unreconciled"]),
   asOf: z.string().datetime(),
+  providerObservationId: z.string().min(1).nullable().default(null),
   syncStartedAt: z.string().datetime().nullable().default(null),
   performance: PortfolioPerformanceSchema,
   source: z.enum([

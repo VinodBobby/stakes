@@ -17,6 +17,7 @@ from app.portfolio import (
     PostgresPortfolioSnapshotStore,
     build_portfolio_snapshot,
     get_current_portfolio,
+    maintain_portfolio_snapshot_history,
     refresh_alpaca_portfolio,
     refresh_broker_credential_portfolio,
     refresh_schwab_portfolio,
@@ -25,6 +26,7 @@ from app.schemas import (
     PortfolioSnapshotMaintenanceResponse,
     PortfolioSnapshotResponse,
     ProviderRequestMetadataResponse,
+    RetentionPolicyResponse,
     UserProfileResponse,
 )
 from app.schwab import SchwabAccountRecord, SchwabOAuthTokens, SchwabPositionRecord
@@ -861,6 +863,7 @@ class PortfolioTests(unittest.TestCase):
             positions=[PortfolioPosition("SPY", 1, 900)],
             as_of=datetime(2026, 8, 19, 3, tzinfo=UTC),
             sync_started_at=datetime(2026, 8, 19, 3, tzinfo=UTC),
+            provider_observation_id="provider-observation-1",
         )
         duplicate = build_portfolio_snapshot(
             platform_account_id=platform_account_id,
@@ -871,6 +874,7 @@ class PortfolioTests(unittest.TestCase):
             positions=[PortfolioPosition("SPY", 1, 900)],
             as_of=datetime(2026, 8, 19, 4, tzinfo=UTC),
             sync_started_at=datetime(2026, 8, 19, 4, tzinfo=UTC),
+            provider_observation_id="provider-observation-1",
         )
 
         for item in (first, duplicate):
@@ -889,6 +893,105 @@ class PortfolioTests(unittest.TestCase):
             store.get_snapshot(platform_account_id, "cfa-dedup").as_of,
             duplicate.as_of,
         )
+
+    def test_memory_store_preserves_equal_state_at_distinct_observations(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        platform_account_id = PROFILE.accessible_platform_account_ids[0]
+        snapshots = [
+            build_portfolio_snapshot(
+                platform_account_id=platform_account_id,
+                connected_financial_account_id="cfa-observation-history",
+                provider_environment="paper",
+                total_equity=1000,
+                cash_balance=100,
+                positions=[PortfolioPosition("SPY", 1, 900)],
+                as_of=datetime(2026, 8, 19, hour, tzinfo=UTC),
+                sync_started_at=datetime(2026, 8, 19, hour, tzinfo=UTC),
+            )
+            for hour in (3, 4)
+        ]
+
+        for snapshot in snapshots:
+            store.upsert(
+                snapshot,
+                nickname="Alpaca Paper",
+                last_attempted_refresh_at=snapshot.as_of,
+                sync_error=None,
+            )
+
+        history = store.list_snapshot_history(
+            platform_account_id,
+            "cfa-observation-history",
+            limit=1,
+        )
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0].as_of, "2026-08-19T04:00:00Z")
+        self.assertEqual(
+            store.list_snapshot_history(
+                platform_account_id,
+                "cfa-observation-history",
+                before=datetime(2026, 8, 19, 4, tzinfo=UTC),
+            )[0].as_of,
+            "2026-08-19T03:00:00Z",
+        )
+        self.assertEqual(
+            store.get_snapshot_at(
+                platform_account_id,
+                "cfa-observation-history",
+                datetime(2026, 8, 19, 4, tzinfo=UTC),
+            ).as_of,
+            "2026-08-19T04:00:00Z",
+        )
+
+    def test_memory_maintenance_uses_configured_retention_policy(self) -> None:
+        store = MemoryPortfolioSnapshotStore()
+        platform_account_id = PROFILE.accessible_platform_account_ids[0]
+        old = build_portfolio_snapshot(
+            platform_account_id=platform_account_id,
+            connected_financial_account_id="cfa-configured-retention",
+            provider_environment="paper",
+            total_equity=1000,
+            cash_balance=100,
+            positions=[PortfolioPosition("SPY", 1, 900)],
+            as_of=datetime(2026, 8, 1, tzinfo=UTC),
+            sync_started_at=datetime(2026, 8, 1, tzinfo=UTC),
+        )
+        current = old.model_copy(
+            update={
+                "as_of": "2026-08-29T00:00:00Z",
+                "sync_started_at": "2026-08-29T00:00:00Z",
+                "total_equity": 1200,
+                "stock_market_value": 1100,
+            }
+        )
+        for snapshot in (old, current):
+            store.upsert(
+                snapshot,
+                nickname="Alpaca Paper",
+                last_attempted_refresh_at=snapshot.as_of,
+                sync_error=None,
+            )
+        policy = RetentionPolicyResponse(
+            platform_account_id=platform_account_id,
+            decision_runs_days=90,
+            backtest_results_days=180,
+            audit_events_days=365,
+            provider_request_metadata_days=365,
+            raw_debug_payload_days=7,
+            portfolio_snapshot_history_days=10,
+            raw_debug_payloads_enabled=False,
+            full_historical_ohlcv_persisted=True,
+        )
+
+        with patch("app.operations.get_retention_policy", return_value=policy):
+            result = maintain_portfolio_snapshot_history(
+                platform_account_id,
+                now=datetime(2026, 8, 30, tzinfo=UTC),
+                store=store,
+            )
+
+        self.assertEqual(result.retention_days, 10)
+        self.assertEqual(result.pruned_rows, 1)
 
     def test_memory_store_retains_performance_only_corrections(self) -> None:
         store = MemoryPortfolioSnapshotStore()
@@ -1205,6 +1308,40 @@ class PortfolioTests(unittest.TestCase):
         self.assertEqual(
             snapshot_parameters["sync_started_at"],
             datetime.fromisoformat(snapshot.sync_started_at.replace("Z", "+00:00")),
+        )
+
+    def test_postgres_history_reads_use_bounded_cursor_queries(self) -> None:
+        class CursorStub:
+            def __init__(self) -> None:
+                self.statement = ""
+                self.parameters: tuple[object, ...] = ()
+
+            def execute(self, statement: str, parameters: object = None) -> None:
+                self.statement = statement
+                self.parameters = tuple(parameters or ())
+
+            def fetchall(self) -> list[tuple[object, ...]]:
+                return []
+
+        cursor = CursorStub()
+        before = datetime(2026, 8, 20, tzinfo=UTC)
+        observed_at = datetime(2026, 8, 25, tzinfo=UTC)
+
+        PostgresPortfolioSnapshotStore("postgres://unused")._fetch_history_records(
+            cursor,
+            "platform-account",
+            "connected-account",
+            observed_at,
+            limit=1,
+            before=before,
+        )
+
+        self.assertIn("observation_at <= %s", cursor.statement)
+        self.assertIn("observation_at < %s", cursor.statement)
+        self.assertIn("limit %s", cursor.statement.lower())
+        self.assertEqual(
+            cursor.parameters,
+            ("platform-account", "connected-account", observed_at, before, 1),
         )
 
     def test_slower_refresh_cannot_overwrite_newer_started_refresh(self) -> None:

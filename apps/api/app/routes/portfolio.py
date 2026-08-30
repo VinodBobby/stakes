@@ -222,6 +222,8 @@ def portfolio_snapshot_history(
     platform_account_id: str,
     request: Request,
     connected_financial_account_id: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    before: datetime | None = Query(default=None),  # noqa: B008
 ) -> list[PortfolioSnapshotResponse]:
     _require_portfolio_context(
         request,
@@ -231,6 +233,8 @@ def portfolio_snapshot_history(
     return list_portfolio_snapshot_history(
         platform_account_id,
         connected_financial_account_id,
+        limit=limit,
+        before=before,
     )
 
 

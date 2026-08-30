@@ -59,6 +59,8 @@ PORTFOLIO_SNAPSHOT_HISTORY_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608300001_add_portfolio_snapshot_history.py"
 )
+PRODUCTION_PROVISION_SCRIPT = REPO_ROOT / "infra/postgres/provision-production.sh"
+POSTGRES_RESTORE_SCRIPT = REPO_ROOT / "infra/scripts/restore-postgres.sh"
 RISK_LIMIT_OVERRIDES_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608190005_add_risk_limit_overrides.py"
@@ -153,6 +155,7 @@ class PersistenceSchemaTests(unittest.TestCase):
             'op.drop_table("portfolio_snapshot_history")',
             'op.drop_table("portfolio_snapshot_history_identities")',
             'op.drop_column("portfolio_snapshots", "snapshot_hash")',
+            'op.drop_column("portfolio_snapshots", "provider_observation_id")',
             'op.drop_column("portfolio_snapshots", "reconciliation_metadata")',
         ):
             with self.subTest(expected=expected):
@@ -168,6 +171,38 @@ class PersistenceSchemaTests(unittest.TestCase):
         ):
             with self.subTest(disallowed=disallowed):
                 self.assertNotIn(disallowed, migration_lower)
+        self.assertNotIn("md5(snapshot_payload::text)", migration_lower)
+        self.assertNotIn("md5(s.snapshot_payload::text)", migration_lower)
+
+    def test_portfolio_history_hash_and_delete_paths_are_restricted(self) -> None:
+        migration = PORTFOLIO_SNAPSHOT_HISTORY_MIGRATION.read_text().lower()
+        for expected in (
+            "portfolio_snapshot_content_hash",
+            "immutable",
+            "security definer",
+            "set search_path = pg_catalog, public",
+            "revoke all on function",
+            "current_user <> pg_get_userbyid",
+            "to_char(",
+            "nullif(btrim(s.snapshot_payload ->> 'provider_observation_id'), '')",
+            "provider_observation_id",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+        for script_path in (PRODUCTION_PROVISION_SCRIPT, POSTGRES_RESTORE_SCRIPT):
+            script = script_path.read_text()
+            with self.subTest(script=script_path.name):
+                self.assertIn(
+                    "REVOKE DELETE ON TABLE public.portfolio_snapshot_history",
+                    script,
+                )
+                self.assertIn(
+                    "REVOKE DELETE ON TABLE public."
+                    "portfolio_snapshot_history_identities",
+                    script,
+                )
+                self.assertIn("GRANT EXECUTE ON FUNCTION", script)
 
     def test_local_migration_keeps_broker_secrets_out(self) -> None:
         migration = ALEMBIC_MIGRATION.read_text().lower()

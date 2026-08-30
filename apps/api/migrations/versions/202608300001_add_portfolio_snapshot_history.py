@@ -49,13 +49,75 @@ def upgrade() -> None:
         "portfolio_snapshots",
         sa.Column("snapshot_hash", sa.String(length=128)),
     )
+    op.add_column(
+        "portfolio_snapshots",
+        sa.Column("provider_observation_id", sa.String(length=200)),
+    )
+
+    op.execute(
+        sa.text(
+            """
+            create function portfolio_snapshot_content_hash(snapshot jsonb)
+            returns text
+            immutable
+            language sql
+            as $$
+              select 'v1-' || md5(
+                (
+                  snapshot
+                  - 'id'
+                  - 'as_of'
+                  - 'sync_started_at'
+                  - 'last_successful_refresh_at'
+                  - 'request_metadata'
+                  - 'transaction_evidence_watermark'
+                  - 'provider_observation_id'
+                  || jsonb_build_object(
+                    'performance',
+                    case
+                      when jsonb_typeof(snapshot -> 'performance') = 'object'
+                      then (snapshot -> 'performance')
+                        - 'period_start'
+                        - 'period_end'
+                      else '{}'::jsonb
+                    end,
+                    'transaction_evidence',
+                    coalesce(
+                      (
+                        select jsonb_agg(
+                          item
+                            - 'evaluated_period_start'
+                            - 'evaluated_period_end'
+                          order by ordinal
+                        )
+                        from jsonb_array_elements(
+                          case
+                            when jsonb_typeof(snapshot -> 'transaction_evidence') =
+                              'array'
+                            then snapshot -> 'transaction_evidence'
+                            else '[]'::jsonb
+                          end
+                        ) with ordinality as evidence(item, ordinal)
+                      ),
+                      '[]'::jsonb
+                    )
+                  )
+                )::text
+              )
+            $$
+            """
+        )
+    )
 
     op.execute(
         sa.text(
             """
             update portfolio_snapshots
             set request_hash = md5(coalesce(request_metadata::text, '{}')),
-                snapshot_hash = md5(snapshot_payload::text),
+                snapshot_hash = portfolio_snapshot_content_hash(snapshot_payload),
+                provider_observation_id = nullif(
+                  btrim(snapshot_payload ->> 'provider_observation_id'), ''
+                ),
                 reconciliation_metadata = jsonb_build_object(
                   'status', reconciliation_status,
                   'warnings', warnings,
@@ -90,6 +152,7 @@ def upgrade() -> None:
         ),
         sa.Column("provider", sa.String(length=40), nullable=False),
         sa.Column("provider_environment", sa.String(length=32), nullable=False),
+        sa.Column("provider_observation_id", sa.String(length=200), nullable=False),
         sa.Column("snapshot_hash", sa.String(length=128), nullable=False),
         sa.Column("first_observation_at", sa.DateTime(timezone=True), nullable=False),
         sa.PrimaryKeyConstraint(
@@ -97,6 +160,7 @@ def upgrade() -> None:
             "connected_financial_account_id",
             "provider",
             "provider_environment",
+            "provider_observation_id",
             "snapshot_hash",
             name="portfolio_snapshot_history_identity_pkey",
         ),
@@ -114,6 +178,7 @@ def upgrade() -> None:
         ),
         sa.Column("provider", sa.String(length=40), nullable=False),
         sa.Column("provider_environment", sa.String(length=32), nullable=False),
+        sa.Column("provider_observation_id", sa.String(length=200), nullable=False),
         sa.Column("provider_account_id", sa.String(length=160)),
         sa.Column("source", sa.String(length=40), nullable=False),
         sa.Column("currency", sa.String(length=3), nullable=False),
@@ -155,6 +220,7 @@ def upgrade() -> None:
             "connected_financial_account_id",
             "provider",
             "provider_environment",
+            "provider_observation_id",
             "observation_at",
             "snapshot_hash",
             name="portfolio_snapshot_history_observation_key",
@@ -261,7 +327,8 @@ def upgrade() -> None:
             """
             insert into portfolio_snapshot_history_identities (
               platform_account_id, connected_financial_account_id,
-              provider, provider_environment, snapshot_hash,
+              provider, provider_environment, provider_observation_id,
+              snapshot_hash,
               first_observation_at
             )
             select
@@ -269,12 +336,19 @@ def upgrade() -> None:
               s.connected_financial_account_id,
               s.provider,
               s.provider_environment,
-              md5(s.snapshot_payload::text),
+              coalesce(
+                nullif(btrim(s.snapshot_payload ->> 'provider_observation_id'), ''),
+                'capture:' || to_char(
+                  s.as_of at time zone 'UTC',
+                  'YYYY-MM-DD"T"HH24:MI:SS.US'
+                ) || '+00:00'
+              ),
+              portfolio_snapshot_content_hash(s.snapshot_payload),
               s.as_of
             from portfolio_snapshots s
             on conflict (
               platform_account_id, connected_financial_account_id, provider,
-              provider_environment, snapshot_hash
+              provider_environment, provider_observation_id, snapshot_hash
             ) do nothing
             """
         )
@@ -285,6 +359,7 @@ def upgrade() -> None:
             insert into portfolio_snapshot_history (
               id, snapshot_id, platform_account_id,
               connected_financial_account_id, provider, provider_environment,
+              provider_observation_id,
               provider_account_id, source, currency, total_equity,
               stock_market_value, cash_balance, buying_power,
               cash_allocation_pct, freshness_status, reconciliation_status,
@@ -303,6 +378,13 @@ def upgrade() -> None:
               s.connected_financial_account_id,
               s.provider,
               s.provider_environment,
+              coalesce(
+                nullif(btrim(s.snapshot_payload ->> 'provider_observation_id'), ''),
+                'capture:' || to_char(
+                  s.as_of at time zone 'UTC',
+                  'YYYY-MM-DD"T"HH24:MI:SS.US'
+                ) || '+00:00'
+              ),
               s.provider_account_id,
               s.source,
               s.currency,
@@ -339,7 +421,7 @@ def upgrade() -> None:
                 'transaction_evidence_watermark',
                     s.snapshot_payload -> 'transaction_evidence_watermark'
               ),
-              md5(s.snapshot_payload::text)
+              portfolio_snapshot_content_hash(s.snapshot_payload)
             from portfolio_snapshots s
             left join connected_financial_accounts a
               on a.platform_account_id = s.platform_account_id
@@ -347,7 +429,8 @@ def upgrade() -> None:
                  s.connected_financial_account_id
             on conflict (
               platform_account_id, connected_financial_account_id, provider,
-              provider_environment, observation_at, snapshot_hash
+              provider_environment, provider_observation_id,
+              observation_at, snapshot_hash
             ) do nothing
             """
         )
@@ -359,14 +442,20 @@ def upgrade() -> None:
             create function prevent_portfolio_snapshot_history_update()
             returns trigger
             language plpgsql
+            set search_path = pg_catalog, public
             as $$
             begin
-              if TG_OP = 'DELETE' and coalesce(
-                current_setting('stakes.portfolio_history_maintenance', true),
-                'off'
-              ) <> 'on' then
+              if TG_OP = 'DELETE' and (
+                coalesce(
+                  current_setting('stakes.portfolio_history_maintenance', true),
+                  'off'
+                ) <> 'on'
+                or current_user <> pg_get_userbyid(
+                  (select relowner from pg_class where oid = TG_RELID)
+                )
+              ) then
                 raise exception
-                  'portfolio snapshot history deletes require maintenance mode';
+                  'portfolio snapshot history deletes require the maintenance function';
               end if;
               if TG_OP = 'DELETE' then
                 return OLD;
@@ -397,6 +486,65 @@ def upgrade() -> None:
             """
         )
     )
+    op.execute(
+        sa.text(
+            """
+            create function portfolio_snapshot_history_maintenance(
+              requested_platform_account_id text,
+              requested_cutoff timestamptz
+            )
+            returns integer
+            language plpgsql
+            security definer
+            set search_path = pg_catalog, public
+            as $$
+            declare
+              deleted_count integer;
+            begin
+              perform set_config(
+                'stakes.portfolio_history_maintenance', 'on', true
+              );
+              delete from public.portfolio_snapshot_history history
+              where history.platform_account_id = requested_platform_account_id
+                and history.observation_at < requested_cutoff
+                and not exists (
+                  select 1
+                  from public.portfolio_snapshots current
+                  where current.platform_account_id = history.platform_account_id
+                    and current.connected_financial_account_id =
+                        history.connected_financial_account_id
+                    and current.snapshot_hash = history.snapshot_hash
+                );
+              get diagnostics deleted_count = row_count;
+              delete from public.portfolio_snapshot_history_identities identity
+              where identity.platform_account_id = requested_platform_account_id
+                and not exists (
+                  select 1
+                  from public.portfolio_snapshot_history history
+                  where history.platform_account_id = identity.platform_account_id
+                    and history.connected_financial_account_id =
+                        identity.connected_financial_account_id
+                    and history.provider = identity.provider
+                    and history.provider_environment = identity.provider_environment
+                    and history.provider_observation_id =
+                        identity.provider_observation_id
+                    and history.snapshot_hash = identity.snapshot_hash
+                );
+              return deleted_count;
+            end;
+            $$
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            """
+            revoke all on function
+              portfolio_snapshot_history_maintenance(text, timestamptz)
+              from public
+            """
+        )
+    )
 
 
 def downgrade() -> None:
@@ -421,6 +569,17 @@ def downgrade() -> None:
             "drop function if exists prevent_portfolio_snapshot_history_update()"
         )
     )
+    op.execute(
+        sa.text(
+            "drop function if exists "
+            "portfolio_snapshot_history_maintenance(text, timestamptz)"
+        )
+    )
+    op.execute(
+        sa.text(
+            "drop function if exists portfolio_snapshot_content_hash(jsonb)"
+        )
+    )
     op.drop_index(
         "portfolio_snapshot_history_request_hash_idx",
         table_name="portfolio_snapshot_history",
@@ -436,6 +595,7 @@ def downgrade() -> None:
     op.drop_table("portfolio_snapshot_history")
     op.drop_table("portfolio_snapshot_history_identities")
     op.drop_column("portfolio_snapshots", "snapshot_hash")
+    op.drop_column("portfolio_snapshots", "provider_observation_id")
     op.drop_column("portfolio_snapshots", "reconciliation_metadata")
     op.drop_column("portfolio_snapshots", "request_hash")
     op.drop_column("connected_financial_accounts", "last_snapshot_as_of")

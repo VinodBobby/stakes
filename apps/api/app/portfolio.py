@@ -47,6 +47,9 @@ from app.supabase_broker_credentials import (
 )
 
 DEFAULT_PORTFOLIO_SNAPSHOT_RETENTION_DAYS = 730
+DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE = 100
+MAX_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE = 500
+SNAPSHOT_HASH_VERSION = "v1-"
 
 
 @dataclass(frozen=True)
@@ -94,6 +97,9 @@ class PortfolioSnapshotRepository(Protocol):
         self,
         platform_account_id: str,
         connected_financial_account_id: str | None = None,
+        *,
+        limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+        before: datetime | None = None,
     ) -> list[PortfolioSnapshotResponse]: ...
 
     def get_snapshot_at(
@@ -122,6 +128,7 @@ class PortfolioSnapshotRepository(Protocol):
         platform_account_id: str,
         *,
         now: datetime | None = None,
+        retention_days: int | None = None,
     ) -> tuple[int, int]: ...
 
     def ensure_snapshot_history_partitions(
@@ -206,6 +213,7 @@ def _snapshot_content_hash(snapshot: PortfolioSnapshotResponse) -> str:
         "last_successful_refresh_at",
         "request_metadata",
         "transaction_evidence_watermark",
+        "provider_observation_id",
     ):
         payload.pop(field, None)
     performance = payload.get("performance")
@@ -218,7 +226,23 @@ def _snapshot_content_hash(snapshot: PortfolioSnapshotResponse) -> str:
             if isinstance(evidence, dict):
                 evidence.pop("evaluated_period_start", None)
                 evidence.pop("evaluated_period_end", None)
-    return _canonical_hash(payload)
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return SNAPSHOT_HASH_VERSION + hashlib.md5(
+        encoded, usedforsecurity=False
+    ).hexdigest()
+
+
+def _snapshot_observation_identity(snapshot: PortfolioSnapshotResponse) -> str:
+    provider_observation_id = snapshot.provider_observation_id
+    if provider_observation_id and provider_observation_id.strip():
+        return provider_observation_id.strip()
+    observation_at = _snapshot_observation_at(snapshot)
+    return f"capture:{observation_at.strftime('%Y-%m-%dT%H:%M:%S.%f+00:00')}"
 
 
 def _snapshot_history_id(
@@ -230,6 +254,7 @@ def _snapshot_history_id(
         "connected_financial_account_id": snapshot.connected_financial_account_id,
         "provider": snapshot.provider,
         "provider_environment": snapshot.provider_environment,
+        "provider_observation_id": _snapshot_observation_identity(snapshot),
         "snapshot_hash": snapshot_hash,
     }
     return f"ph-{_canonical_hash(identity)}"
@@ -248,6 +273,14 @@ def _snapshot_order_key(
     observation_at = _snapshot_observation_at(snapshot)
     sync_started_at = _database_timestamp(snapshot.sync_started_at) or observation_at
     return sync_started_at, observation_at
+
+
+def _validate_snapshot_history_limit(limit: int) -> None:
+    if not 1 <= limit <= MAX_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE:
+        raise ValueError(
+            "snapshot history limit must be between 1 and "
+            f"{MAX_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE}"
+        )
 
 
 def _month_start(value: datetime) -> datetime:
@@ -317,6 +350,7 @@ _HISTORY_SELECT_COLUMNS = """
     broker_capabilities,
     provider_evidence,
     snapshot_hash,
+    provider_observation_id,
     recorded_at
 """
 
@@ -371,6 +405,7 @@ def _history_record_from_row(
                 "transaction_evidence_watermark"
             ),
             "sync_errors": sync_errors,
+            "provider_observation_id": row[31],
         }
     )
     return _PortfolioSnapshotHistoryRecord(
@@ -393,7 +428,7 @@ class MemoryPortfolioSnapshotStore:
             tuple[str, str], ConnectedAccountResponse
         ] = {}
         self.history: dict[
-            tuple[str, str, str, str, str], _PortfolioSnapshotHistoryRecord
+            tuple[str, str, str, str, str, str], _PortfolioSnapshotHistoryRecord
         ] = {}
         self._history_sequence = 0
 
@@ -422,7 +457,12 @@ class MemoryPortfolioSnapshotStore:
         self,
         platform_account_id: str,
         connected_financial_account_id: str | None = None,
+        *,
+        limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+        before: datetime | None = None,
     ) -> list[PortfolioSnapshotResponse]:
+        _validate_snapshot_history_limit(limit)
+        normalized_before = _normalise_datetime(before) if before else None
         records = [
             record
             for record in self.history.values()
@@ -431,6 +471,10 @@ class MemoryPortfolioSnapshotStore:
                 connected_financial_account_id is None
                 or record.snapshot.connected_financial_account_id
                 == connected_financial_account_id
+            )
+            and (
+                normalized_before is None
+                or _snapshot_observation_at(record.snapshot) < normalized_before
             )
         ]
         return [
@@ -443,7 +487,7 @@ class MemoryPortfolioSnapshotStore:
                 ),
                 reverse=True,
             )
-        ]
+        ][:limit]
 
     def get_snapshot_at(
         self,
@@ -569,13 +613,19 @@ class MemoryPortfolioSnapshotStore:
         platform_account_id: str,
         *,
         now: datetime | None = None,
+        retention_days: int | None = None,
     ) -> tuple[int, int]:
+        resolved_retention_days = (
+            DEFAULT_PORTFOLIO_SNAPSHOT_RETENTION_DAYS
+            if retention_days is None
+            else retention_days
+        )
         removed = self.prune_snapshot_history(
             platform_account_id,
-            retention_days=DEFAULT_PORTFOLIO_SNAPSHOT_RETENTION_DAYS,
+            retention_days=resolved_retention_days,
             now=now,
         )
-        return DEFAULT_PORTFOLIO_SNAPSHOT_RETENTION_DAYS, removed
+        return resolved_retention_days, removed
 
     def ensure_snapshot_history_partitions(
         self,
@@ -613,6 +663,7 @@ class MemoryPortfolioSnapshotStore:
             snapshot.connected_financial_account_id,
             snapshot.provider,
             snapshot.provider_environment,
+            _snapshot_observation_identity(snapshot),
             snapshot_hash,
         )
         if history_key not in self.history:
@@ -773,7 +824,8 @@ class PostgresPortfolioSnapshotStore:
             """
             insert into portfolio_snapshots (
               id, platform_account_id, connected_financial_account_id,
-              provider, provider_environment, provider_account_id,
+              provider, provider_environment, provider_observation_id,
+              provider_account_id,
               source, currency, total_equity, stock_market_value,
               cash_balance, buying_power, cash_allocation_pct,
               freshness_status, reconciliation_status, sync_status,
@@ -784,7 +836,8 @@ class PostgresPortfolioSnapshotStore:
             values (
               %(id)s, %(platform_account_id)s,
               %(connected_financial_account_id)s, %(provider)s,
-              %(provider_environment)s, %(provider_account_id)s,
+              %(provider_environment)s, %(provider_observation_id)s,
+              %(provider_account_id)s,
               %(source)s, %(currency)s, %(total_equity)s,
               %(stock_market_value)s, %(cash_balance)s,
               %(buying_power)s, %(cash_allocation_pct)s,
@@ -792,7 +845,8 @@ class PostgresPortfolioSnapshotStore:
               %(sync_status)s, %(as_of)s, %(last_successful_refresh_at)s,
               %(warnings)s, %(sync_errors)s, %(sync_started_at)s,
               %(request_hash)s, %(request_metadata)s,
-              %(reconciliation_metadata)s, %(snapshot_hash)s,
+              %(reconciliation_metadata)s,
+              portfolio_snapshot_content_hash(%(snapshot_payload)s),
               %(snapshot_payload)s
             )
             on conflict (platform_account_id, connected_financial_account_id)
@@ -800,6 +854,7 @@ class PostgresPortfolioSnapshotStore:
               id = excluded.id,
               provider = excluded.provider,
               provider_environment = excluded.provider_environment,
+              provider_observation_id = excluded.provider_observation_id,
               provider_account_id = excluded.provider_account_id,
               source = excluded.source,
               currency = excluded.currency,
@@ -841,6 +896,7 @@ class PostgresPortfolioSnapshotStore:
                 ),
                 "provider": snapshot.provider,
                 "provider_environment": snapshot.provider_environment,
+                "provider_observation_id": snapshot.provider_observation_id,
                 "provider_account_id": snapshot.provider_account_id,
                 "source": snapshot.source,
                 "currency": snapshot.currency,
@@ -864,7 +920,6 @@ class PostgresPortfolioSnapshotStore:
                     [item.model_dump(mode="json") for item in snapshot.request_metadata]
                 ),
                 "reconciliation_metadata": Jsonb(_reconciliation_metadata(snapshot)),
-                "snapshot_hash": _snapshot_content_hash(snapshot),
                 "snapshot_payload": Jsonb(snapshot_payload),
             },
         )
@@ -878,18 +933,23 @@ class PostgresPortfolioSnapshotStore:
         last_attempted_refresh_at: str,
         sync_error: str | None,
     ) -> None:
-        snapshot_hash = _snapshot_content_hash(snapshot)
+        snapshot_payload = snapshot.model_dump(mode="json")
+        observation_identity = _snapshot_observation_identity(snapshot)
         cursor.execute(
             """
             insert into portfolio_snapshot_history_identities (
               platform_account_id, connected_financial_account_id,
-              provider, provider_environment, snapshot_hash,
+              provider, provider_environment, provider_observation_id,
+              snapshot_hash,
               first_observation_at
             )
-            values (%s, %s, %s, %s, %s, %s)
+            values (
+              %s, %s, %s, %s, %s,
+              portfolio_snapshot_content_hash(%s), %s
+            )
             on conflict (
               platform_account_id, connected_financial_account_id, provider,
-              provider_environment, snapshot_hash
+              provider_environment, provider_observation_id, snapshot_hash
             ) do nothing
             returning snapshot_hash
             """,
@@ -898,17 +958,21 @@ class PostgresPortfolioSnapshotStore:
                 snapshot.connected_financial_account_id,
                 snapshot.provider,
                 snapshot.provider_environment,
-                snapshot_hash,
+                observation_identity,
+                Jsonb(snapshot_payload),
                 _snapshot_observation_at(snapshot),
             ),
         )
-        if cursor.fetchone() is None:
+        identity_row = cursor.fetchone()
+        if identity_row is None:
             return
+        snapshot_hash = identity_row[0]
         cursor.execute(
             """
             insert into portfolio_snapshot_history (
               id, snapshot_id, platform_account_id,
               connected_financial_account_id, provider, provider_environment,
+              provider_observation_id,
               provider_account_id, source, currency, total_equity,
               stock_market_value, cash_balance, buying_power,
               cash_allocation_pct, freshness_status, reconciliation_status,
@@ -921,7 +985,8 @@ class PostgresPortfolioSnapshotStore:
             values (
               %(id)s, %(snapshot_id)s, %(platform_account_id)s,
               %(connected_financial_account_id)s, %(provider)s,
-              %(provider_environment)s, %(provider_account_id)s,
+              %(provider_environment)s, %(provider_observation_id)s,
+              %(provider_account_id)s,
               %(source)s, %(currency)s, %(total_equity)s,
               %(stock_market_value)s, %(cash_balance)s, %(buying_power)s,
               %(cash_allocation_pct)s, %(freshness_status)s,
@@ -935,7 +1000,8 @@ class PostgresPortfolioSnapshotStore:
             )
             on conflict (
               platform_account_id, connected_financial_account_id, provider,
-              provider_environment, observation_at, snapshot_hash
+              provider_environment, provider_observation_id,
+              observation_at, snapshot_hash
             ) do nothing
             """,
             {
@@ -947,6 +1013,7 @@ class PostgresPortfolioSnapshotStore:
                 ),
                 "provider": snapshot.provider,
                 "provider_environment": snapshot.provider_environment,
+                "provider_observation_id": observation_identity,
                 "provider_account_id": snapshot.provider_account_id,
                 "source": snapshot.source,
                 "currency": snapshot.currency,
@@ -987,7 +1054,12 @@ class PostgresPortfolioSnapshotStore:
         platform_account_id: str,
         connected_financial_account_id: str | None = None,
         observed_at: datetime | None = None,
+        *,
+        limit: int | None = None,
+        before: datetime | None = None,
     ) -> list[_PortfolioSnapshotHistoryRecord]:
+        if limit is not None:
+            _validate_snapshot_history_limit(limit)
         conditions = ["platform_account_id = %s"]
         parameters: list[object] = [platform_account_id]
         if connected_financial_account_id is not None:
@@ -996,6 +1068,13 @@ class PostgresPortfolioSnapshotStore:
         if observed_at is not None:
             conditions.append("observation_at <= %s")
             parameters.append(_normalise_datetime(observed_at))
+        if before is not None:
+            conditions.append("observation_at < %s")
+            parameters.append(_normalise_datetime(before))
+        limit_clause = ""
+        if limit is not None:
+            limit_clause = "\n            limit %s"
+            parameters.append(limit)
         cursor.execute(
             f"""
             select {_HISTORY_SELECT_COLUMNS}
@@ -1003,6 +1082,7 @@ class PostgresPortfolioSnapshotStore:
             where {' and '.join(conditions)}
             order by observation_at desc, sync_started_at desc nulls last,
                      recorded_at desc, id desc
+            {limit_clause}
             """,
             tuple(parameters),
         )
@@ -1067,6 +1147,9 @@ class PostgresPortfolioSnapshotStore:
         self,
         platform_account_id: str,
         connected_financial_account_id: str | None = None,
+        *,
+        limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+        before: datetime | None = None,
     ) -> list[PortfolioSnapshotResponse]:
         with self._connect() as connection:
             with connection.cursor() as cursor:
@@ -1074,6 +1157,8 @@ class PostgresPortfolioSnapshotStore:
                     cursor,
                     platform_account_id,
                     connected_financial_account_id,
+                    limit=limit,
+                    before=before,
                 )
         return [record.snapshot for record in records]
 
@@ -1090,6 +1175,7 @@ class PostgresPortfolioSnapshotStore:
                     platform_account_id,
                     connected_financial_account_id,
                     observed_at,
+                    limit=1,
                 )
         return records[0].snapshot if records else None
 
@@ -1170,81 +1256,57 @@ class PostgresPortfolioSnapshotStore:
         cutoff: datetime,
     ) -> int:
         cursor.execute(
-            "select set_config('stakes.portfolio_history_maintenance', 'on', true)"
-        )
-        cursor.execute(
             """
-            delete from portfolio_snapshot_history history
-            where history.platform_account_id = %s
-              and history.observation_at < %s
-              and not exists (
-                select 1
-                from portfolio_snapshots current
-                where current.platform_account_id = history.platform_account_id
-                  and current.connected_financial_account_id =
-                      history.connected_financial_account_id
-                  and current.snapshot_hash = history.snapshot_hash
-              )
+            select portfolio_snapshot_history_maintenance(%s::text, %s::timestamptz)
             """,
             (platform_account_id, cutoff),
         )
-        deleted_count = cursor.rowcount
-        cursor.execute(
-            """
-            delete from portfolio_snapshot_history_identities identity
-            where identity.platform_account_id = %s
-              and not exists (
-                select 1
-                from portfolio_snapshot_history history
-                where history.platform_account_id = identity.platform_account_id
-                  and history.connected_financial_account_id =
-                      identity.connected_financial_account_id
-                  and history.provider = identity.provider
-                  and history.provider_environment = identity.provider_environment
-                  and history.snapshot_hash = identity.snapshot_hash
-              )
-            """,
-            (platform_account_id,),
-        )
-        return deleted_count
+        row = cursor.fetchone()
+        return int(row[0]) if row and row[0] is not None else 0
 
     def prune_configured_snapshot_history(
         self,
         platform_account_id: str,
         *,
         now: datetime | None = None,
+        retention_days: int | None = None,
     ) -> tuple[int, int]:
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 self._acquire_projection_lock(cursor, platform_account_id)
-                cursor.execute(
-                    """
-                    select coalesce(
-                      (
-                        select retention_days
-                        from retention_policies
-                        where platform_account_id = %s
-                          and data_domain = 'portfolio_snapshot_history'
-                          and status = 'active'
-                      ),
-                      (
-                        select (policy ->> 'portfolio_snapshot_history_days')::integer
-                        from retention_policies
-                        where platform_account_id = %s
-                          and data_domain = 'account_retention'
-                          and status = 'active'
-                      ),
-                      %s
+                if retention_days is None:
+                    cursor.execute(
+                        """
+                        select coalesce(
+                          (
+                            select retention_days
+                            from retention_policies
+                            where platform_account_id = %s
+                              and data_domain = 'portfolio_snapshot_history'
+                              and status = 'active'
+                          ),
+                          (
+                            select (
+                              policy ->> 'portfolio_snapshot_history_days'
+                            )::integer
+                            from retention_policies
+                            where platform_account_id = %s
+                              and data_domain = 'account_retention'
+                              and status = 'active'
+                          ),
+                          %s
+                        )
+                        """,
+                        (
+                            platform_account_id,
+                            platform_account_id,
+                            DEFAULT_PORTFOLIO_SNAPSHOT_RETENTION_DAYS,
+                        ),
                     )
-                    """,
-                    (
-                        platform_account_id,
-                        platform_account_id,
-                        DEFAULT_PORTFOLIO_SNAPSHOT_RETENTION_DAYS,
-                    ),
-                )
-                row = cursor.fetchone()
-                retention_days = int(row[0]) if row and row[0] is not None else 0
+                    row = cursor.fetchone()
+                    retention_days = (
+                        int(row[0]) if row and row[0] is not None else 0
+                    )
                 if retention_days < 1:
                     raise ValueError("configured retention_days must be at least 1")
                 cutoff = _normalise_datetime(now or datetime.now(UTC)) - timedelta(
@@ -1448,6 +1510,7 @@ def build_portfolio_snapshot(
     currency: str = "USD",
     source: str = "alpaca_account_sync",
     provider_account_id: str | None = None,
+    provider_observation_id: str | None = None,
     buying_power: float = 0,
     broker_capabilities: list[str] | None = None,
     orders: list[PortfolioOrderResponse] | None = None,
@@ -1594,6 +1657,7 @@ def build_portfolio_snapshot(
         request_metadata=request_metadata or [],
         warnings=warnings,
         provider_account_id=provider_account_id,
+        provider_observation_id=provider_observation_id,
         buying_power=buying_power,
         broker_capabilities=broker_capabilities or [],
         orders=orders or [],
@@ -2313,12 +2377,16 @@ def list_portfolio_snapshot_history(
     platform_account_id: str,
     connected_financial_account_id: str | None = None,
     *,
+    limit: int = DEFAULT_PORTFOLIO_SNAPSHOT_HISTORY_PAGE_SIZE,
+    before: datetime | None = None,
     store: PortfolioSnapshotRepository | None = None,
 ) -> list[PortfolioSnapshotResponse]:
     active_store = store or default_portfolio_snapshot_store()
     return active_store.list_snapshot_history(
         platform_account_id,
         connected_financial_account_id,
+        limit=limit,
+        before=before,
     )
 
 
@@ -2358,9 +2426,17 @@ def maintain_portfolio_snapshot_history(
 ) -> PortfolioSnapshotMaintenanceResponse:
     active_store = store or default_portfolio_snapshot_store()
     partitions_created = active_store.ensure_snapshot_history_partitions(now=now)
+    configured_retention_days: int | None = None
+    if isinstance(active_store, MemoryPortfolioSnapshotStore):
+        from app.operations import get_retention_policy
+
+        configured_retention_days = get_retention_policy(
+            platform_account_id
+        ).portfolio_snapshot_history_days
     retention_days, pruned_rows = active_store.prune_configured_snapshot_history(
         platform_account_id,
         now=now,
+        retention_days=configured_retention_days,
     )
     return PortfolioSnapshotMaintenanceResponse(
         platform_account_id=platform_account_id,

@@ -1492,6 +1492,7 @@ class PortfolioSnapshotResponse(ContractResponseModel):
     freshness_status: Literal["fresh", "stale", "incomplete", "missing"]
     reconciliation_status: Literal["reconciled", "unreconciled"]
     as_of: str
+    provider_observation_id: str | None = None
     sync_started_at: str | None = None
     performance: PortfolioPerformanceResponse = Field(
         default_factory=PortfolioPerformanceResponse
