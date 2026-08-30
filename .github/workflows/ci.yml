@@ -277,7 +277,7 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Scan published image
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         with:
           image-ref: ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
           format: table
