@@ -41,13 +41,13 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertIn(
             "name: Install Trivy on Windows\n"
             "        if: runner.os == 'Windows'\n"
-            "        shell: pwsh",
+            "        shell: powershell",
             workflow,
         )
         self.assertIn(
             "name: Scan published image on Windows\n"
             "        if: runner.os == 'Windows'\n"
-            "        shell: pwsh",
+            "        shell: powershell",
             workflow,
         )
         self.assertIn("anchore/sbom-action@v0", workflow)
