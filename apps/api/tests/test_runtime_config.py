@@ -5,6 +5,7 @@ from unittest.mock import patch
 from app.config import Settings
 from stakes_runtime.config import (
     EnvReader,
+    WorkerProfile,
     read_broker_settings,
     read_execution_settings,
     validate_runtime_startup,
@@ -178,6 +179,28 @@ class RuntimeConfigurationTests(unittest.TestCase):
                     }
                 )
             )
+
+        self.assertEqual(context.exception.error_code, "CONFIGURATION_VALUE_INVALID")
+
+    def test_execution_settings_define_isolated_worker_capacity_defaults(self) -> None:
+        settings = read_execution_settings(EnvReader({}))
+
+        self.assertEqual(settings.worker_profile, WorkerProfile.ALL)
+        self.assertEqual(settings.worker_execution_concurrency, 2)
+        self.assertEqual(settings.worker_synchronization_concurrency, 2)
+        self.assertEqual(settings.worker_notifications_concurrency, 1)
+        self.assertEqual(settings.worker_compute_concurrency, 1)
+        self.assertEqual(settings.worker_execution_rate_per_minute, 120)
+        self.assertEqual(settings.worker_synchronization_rate_per_minute, 120)
+        self.assertEqual(settings.worker_notifications_rate_per_minute, 60)
+        self.assertEqual(settings.worker_compute_rate_per_minute, 30)
+        self.assertEqual(settings.worker_scheduler_lease_ttl_seconds, 60)
+        self.assertEqual(settings.worker_metrics_interval_seconds, 30)
+        self.assertEqual(settings.worker_queue_backpressure_limit, 8000)
+
+    def test_execution_settings_reject_invalid_worker_profile(self) -> None:
+        with self.assertRaises(StakesError) as context:
+            read_execution_settings(EnvReader({"WORKER_PROFILE": "unknown"}))
 
         self.assertEqual(context.exception.error_code, "CONFIGURATION_VALUE_INVALID")
 

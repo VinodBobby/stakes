@@ -13,7 +13,10 @@ from app.jobs import (
     UnknownWorkerJobError,
     VerifiedTradeCallJob,
     WorkerJobPayloadError,
+    job_queue_class,
+    legacy_queue_names,
     parse_worker_job,
+    queue_classes_for_profile,
     supported_queue_names,
     worker_job_failure_details,
 )
@@ -89,6 +92,34 @@ class JobContextTests(unittest.TestCase):
                 "stakes:stream:strategy_validation",
             ],
         )
+
+    def test_worker_profiles_keep_job_streams_in_separate_classes(self) -> None:
+        self.assertEqual(
+            supported_queue_names(profile="execution"),
+            [
+                "stakes:stream:paper_execution",
+                "stakes:stream:reconciliation",
+            ],
+        )
+        self.assertEqual(
+            supported_queue_names(profile="compute"),
+            [
+                "stakes:stream:ai_generation",
+                "stakes:stream:backtest",
+                "stakes:stream:connector_sandbox",
+                "stakes:stream:optimization",
+                "stakes:stream:strategy_validation",
+            ],
+        )
+        self.assertEqual(
+            legacy_queue_names(profile="synchronization"),
+            ["stakes:account_sync", "stakes:data_ingestion"],
+        )
+        self.assertEqual(
+            queue_classes_for_profile("all"),
+            ("execution", "synchronization", "notifications", "compute"),
+        )
+        self.assertEqual(job_queue_class("paper_execution"), "execution")
 
     def test_parse_worker_job_accepts_context_payload(self) -> None:
         envelope = parse_worker_job(

@@ -7,6 +7,7 @@ from app.automation.scheduler import (
     AutomationScheduler,
     MemoryAutomationDeploymentRepository,
     PostgresAutomationDeploymentRepository,
+    RedisSchedulerLease,
     build_automation_tick,
 )
 from app.jobs import parse_worker_job
@@ -56,6 +57,40 @@ class AutomationSchedulerTests(unittest.TestCase):
         self.assertEqual(payload["payload"]["caps"]["max_daily_orders"], 2)
         self.assertEqual(len(repository.events), 1)
         self.assertEqual(next(iter(repository.cycles.values()))["status"], "queued")
+        self.assertEqual(scheduler.last_metrics.due_deployments, 1)
+        self.assertEqual(scheduler.last_metrics.lease_contention, 0)
+
+    def test_scheduler_lease_allows_only_one_replica_to_scan(self) -> None:
+        repository = MemoryAutomationDeploymentRepository([_deployment()])
+        queue = FakeRedisPushClient()
+        first_replica = RedisSchedulerLease(queue, owner_id="replica-one")
+        self.assertTrue(first_replica.acquire())
+        scheduler = AutomationScheduler(repository=repository, queue_client=queue)
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
+        self.assertEqual(scheduler.last_metrics.lease_contention, 1)
+        self.assertEqual(repository.events, {})
+
+        first_replica.release()
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+
+    def test_scheduler_backpressure_leaves_tick_in_outbox_for_replay(self) -> None:
+        repository = MemoryAutomationDeploymentRepository([_deployment()])
+        queue = FakeRedisPushClient()
+        queue.items.append(("stakes:stream:paper_execution", "existing"))
+        scheduler = AutomationScheduler(
+            repository=repository,
+            queue_client=queue,
+            queue_backpressure_limit=1,
+        )
+
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 0)
+        self.assertEqual(scheduler.last_metrics.backpressure_rejections, 1)
+        self.assertEqual(len(repository.list_unpublished_ticks()), 1)
+
+        queue.items.clear()
+        self.assertEqual(scheduler.enqueue_due_ticks(self.now), 1)
+        self.assertEqual(len(repository.list_unpublished_ticks()), 0)
 
     def test_scheduler_skips_manual_and_live_deployments(self) -> None:
         repository = MemoryAutomationDeploymentRepository(
@@ -450,10 +485,40 @@ class AutomationSchedulerTests(unittest.TestCase):
             query,
         )
 
+    def test_postgres_due_query_computes_window_and_uses_cycle_key(self) -> None:
+        connection = FakePostgresConnection(
+            [
+                {
+                    "id": "dep-1",
+                    "platform_account_id": "platform-account-id",
+                    "supabase_user_id": "usr-admin",
+                    "supabase_profile_id": "profile-id",
+                    "strategy_version_id": "strat-aapl-cash-v1",
+                    "environment": "paper",
+                    "mode": "automatic",
+                    "schedule": "daily market open",
+                    "caps": {},
+                    "deployment_config": {},
+                }
+            ]
+        )
+        repository = FakePostgresRepository(connection)
+
+        deployments = repository.list_due_deployments(self.now)
+
+        self.assertEqual([deployment.id for deployment in deployments], ["dep-1"])
+        query, params = connection.cursor_instance.executed[0]
+        self.assertEqual(params, (self.now,))
+        self.assertIn("not exists", query.lower())
+        self.assertIn("automation_cycles", query)
+        self.assertIn("regexp_replace", query)
+        self.assertIn("tick_window", query)
+
 
 class FakeRedisPushClient:
     def __init__(self) -> None:
         self.items: list[tuple[str, str]] = []
+        self.locks: dict[str, str] = {}
 
     def xadd(
         self,
@@ -465,6 +530,32 @@ class FakeRedisPushClient:
     ) -> str:
         self.items.append((name, fields["payload"]))
         return len(self.items)
+
+    def xlen(self, name: str) -> int:
+        return sum(item_name == name for item_name, _payload in self.items)
+
+    def set(
+        self,
+        name: str,
+        value: str,
+        ex: int | None = None,
+        nx: bool = False,
+    ) -> bool | None:
+        if nx and name in self.locks:
+            return None
+        self.locks[name] = value
+        return True
+
+    def eval(self, script: str, _numkeys: int, *keys_and_args: str) -> int:
+        key, token = keys_and_args[:2]
+        if "pexpire" in script:
+            return int(self.locks.get(key) == token)
+        if "redis.call('del'" in script:
+            if self.locks.get(key) != token:
+                return 0
+            del self.locks[key]
+            return 1
+        return 0
 
 
 class FailingOnceRedisPushClient(FakeRedisPushClient):

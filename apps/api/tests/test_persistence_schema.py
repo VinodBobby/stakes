@@ -59,6 +59,10 @@ PORTFOLIO_SNAPSHOT_HISTORY_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608300001_add_portfolio_snapshot_history.py"
 )
+SCHEDULER_DUE_INDEX_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202608300002_add_scheduler_due_indexes.py"
+)
 PRODUCTION_PROVISION_SCRIPT = REPO_ROOT / "infra/postgres/provision-production.sh"
 POSTGRES_RESTORE_SCRIPT = REPO_ROOT / "infra/scripts/restore-postgres.sh"
 RISK_LIMIT_OVERRIDES_MIGRATION = (
@@ -450,6 +454,14 @@ class PersistenceSchemaTests(unittest.TestCase):
             '["platform_account_id", "queued_at", "id"]',
             migration,
         )
+
+    def test_scheduler_due_index_covers_normalized_schedule_lookup(self) -> None:
+        migration = SCHEDULER_DUE_INDEX_MIGRATION.read_text().lower()
+
+        self.assertIn("automation_deployments_due_schedule_idx", migration)
+        self.assertIn("status", migration)
+        self.assertIn("environment", migration)
+        self.assertIn("lower(btrim(schedule))", migration)
 
     def test_durable_portfolio_sync_migration_preserves_safe_state(self) -> None:
         migration = DURABLE_PORTFOLIO_SYNC_MIGRATION.read_text()

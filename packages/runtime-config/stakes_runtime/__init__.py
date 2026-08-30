@@ -1,6 +1,7 @@
 """Shared runtime configuration and error primitives."""
 
 from .config import (
+    WORKER_QUEUE_CLASSES,
     AuthMode,
     BrokerRuntimeSettings,
     Environment,
@@ -8,6 +9,8 @@ from .config import (
     ExecutionRuntimeSettings,
     StoreBackend,
     TradeCallCreateMode,
+    WorkerProfile,
+    WorkerQueueClass,
     is_safe_demo_mode,
     read_broker_settings,
     read_execution_settings,
@@ -24,6 +27,9 @@ __all__ = [
     "EnvReader",
     "StoreBackend",
     "TradeCallCreateMode",
+    "WorkerProfile",
+    "WorkerQueueClass",
+    "WORKER_QUEUE_CLASSES",
     "is_safe_demo_mode",
     "read_broker_settings",
     "read_execution_settings",

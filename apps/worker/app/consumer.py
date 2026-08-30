@@ -6,7 +6,9 @@ import logging
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable, Collection, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -30,8 +32,10 @@ from app.jobs import (
     JobNotImplementedError,
     WorkerJobEnvelope,
     WorkerJobPayloadError,
+    WorkerQueueClass,
     build_worker_job_envelope_for_failure,
     parse_worker_job,
+    queue_class_for_queue_name,
     stream_queue_name,
     worker_job_failure_details,
     worker_job_retry_payload,
@@ -59,6 +63,46 @@ JobHandler = Callable[[WorkerJobEnvelope], dict[str, Any] | None]
 class JobHandlerRegistration:
     handler: JobHandler
     supported_schema_versions: frozenset[int]
+
+
+@dataclass(frozen=True)
+class WorkerQueueMetrics:
+    queue_name: str
+    queue_class: str
+    depth: int | None
+    pending: int | None
+    oldest_job_age_seconds: float | None
+    overloaded: bool
+
+
+class _WorkerRateLimiter:
+    def __init__(self, rate_per_minute: int | None) -> None:
+        if rate_per_minute is not None and rate_per_minute <= 0:
+            raise ValueError("Worker rate limit must be positive")
+        self.rate_per_minute = rate_per_minute
+        self._timestamps: deque[float] = deque()
+        self._lock = threading.Lock()
+
+    def wait(self, stop_event: threading.Event | None) -> bool:
+        if self.rate_per_minute is None:
+            return True
+        window_seconds = 60.0
+        while True:
+            now = time.monotonic()
+            with self._lock:
+                while (
+                    self._timestamps
+                    and now - self._timestamps[0] >= window_seconds
+                ):
+                    self._timestamps.popleft()
+                if len(self._timestamps) < self.rate_per_minute:
+                    self._timestamps.append(now)
+                    return True
+                delay = max(0.01, window_seconds - (now - self._timestamps[0]))
+            if stop_event is None:
+                time.sleep(delay)
+            elif stop_event.wait(delay):
+                return False
 
 
 class RedisQueueClient(Protocol):
@@ -117,6 +161,21 @@ class RedisQueueClient(Protocol):
     def xpending(self, name: str, groupname: str) -> object: ...
 
     def xinfo_groups(self, name: str) -> list[Mapping[bytes | str, object]]: ...
+
+    def xrange(
+        self,
+        name: str,
+        min: str = "-",
+        max: str = "+",
+        count: int | None = None,
+    ) -> list[
+        tuple[
+            bytes | str,
+            Mapping[bytes | str, bytes | str],
+        ]
+    ]: ...
+
+    def xlen(self, name: str) -> int: ...
 
     def xtrim(
         self,
@@ -231,6 +290,9 @@ class RedisQueueConsumer:
         strategy_execution_guard: StrategyExecutionGuard | None = None,
         disabled_job_names: Collection[JobName] = (),
         dead_letter_queue: str = "stakes:stream:dead_letter",
+        queue_class: WorkerQueueClass | str | None = None,
+        rate_limit_per_minute: int | None = None,
+        queue_backpressure_limit: int | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         if not queues:
@@ -260,13 +322,27 @@ class RedisQueueConsumer:
         self.strategy_execution_guard = strategy_execution_guard
         self.disabled_job_names = frozenset(disabled_job_names)
         self.dead_letter_queue = dead_letter_queue
+        self.queue_class = (
+            WorkerQueueClass(queue_class) if queue_class is not None else None
+        )
+        self._rate_limiter = _WorkerRateLimiter(rate_limit_per_minute)
+        self.queue_backpressure_limit = queue_backpressure_limit
         self.logger = logger or logging.getLogger(__name__)
         self._consumer_groups_ready = False
+        self._consumer_groups_lock = threading.Lock()
+        self._queue_order_lock = threading.Lock()
+        self._queue_order_cursor = 0
 
-    def poll_once(self) -> bool:
+    def poll_once(self, *, consumer_id: str | None = None) -> bool:
         self._ensure_consumer_groups()
+        active_consumer_id = consumer_id or self.worker_id
+        queue_order, legacy_order = self._ordered_queues()
         try:
-            item = self._claim_expired() or self._read_legacy() or self._read_new()
+            item = (
+                self._claim_expired(active_consumer_id, queue_order)
+                or self._read_legacy(active_consumer_id, legacy_order, queue_order)
+                or self._read_new(active_consumer_id, queue_order)
+            )
         except RedisTimeoutError:
             self.logger.warning(
                 "redis stream poll timed out queues=%s poll_timeout_seconds=%s",
@@ -606,15 +682,141 @@ class RedisQueueConsumer:
         *,
         idle_sleep_seconds: float,
         max_jobs: int | None = None,
+        concurrency: int = 1,
+        stop_event: threading.Event | None = None,
+    ) -> None:
+        if concurrency <= 0:
+            raise ValueError("Worker concurrency must be positive")
+        if max_jobs is not None and concurrency != 1:
+            raise ValueError("max_jobs is only supported with one worker slot")
+        if concurrency == 1:
+            self._run_polling_slot(
+                idle_sleep_seconds=idle_sleep_seconds,
+                max_jobs=max_jobs,
+                stop_event=stop_event,
+                consumer_id=self.worker_id,
+            )
+            return
+
+        with ThreadPoolExecutor(
+            max_workers=concurrency,
+            thread_name_prefix=f"{self.worker_id}-slot",
+        ) as executor:
+            futures = [
+                executor.submit(
+                    self._run_polling_slot,
+                    idle_sleep_seconds=idle_sleep_seconds,
+                    max_jobs=None,
+                    stop_event=stop_event,
+                    consumer_id=f"{self.worker_id}-{slot_index}",
+                )
+                for slot_index in range(concurrency)
+            ]
+            for future in futures:
+                future.result()
+
+    def _run_polling_slot(
+        self,
+        *,
+        idle_sleep_seconds: float,
+        max_jobs: int | None,
+        stop_event: threading.Event | None,
+        consumer_id: str,
     ) -> None:
         processed = 0
         while max_jobs is None or processed < max_jobs:
-            did_work = self.poll_once()
+            if stop_event is not None and stop_event.is_set():
+                return
+            if not self._rate_limiter.wait(stop_event):
+                return
+            did_work = self.poll_once(consumer_id=consumer_id)
             if did_work:
                 processed += 1
                 continue
-            if idle_sleep_seconds > 0:
+            if idle_sleep_seconds <= 0:
+                continue
+            if stop_event is None:
                 time.sleep(idle_sleep_seconds)
+            elif stop_event.wait(idle_sleep_seconds):
+                return
+
+    def collect_queue_metrics(
+        self,
+        *,
+        now: datetime | None = None,
+    ) -> list[WorkerQueueMetrics]:
+        observed_at = (now or datetime.now(UTC)).astimezone(UTC)
+        metrics: list[WorkerQueueMetrics] = []
+        for queue_name in self.queues:
+            depth: int | None = None
+            pending: int | None = None
+            oldest_job_age_seconds: float | None = None
+            try:
+                depth = int(self.client.xlen(queue_name))
+            except Exception:
+                self.logger.exception(
+                    "worker queue depth metric failed queue=%s",
+                    queue_name,
+                )
+            try:
+                pending = _pending_count(
+                    self.client.xpending(queue_name, self.consumer_group)
+                )
+            except Exception:
+                self.logger.exception(
+                    "worker queue pending metric failed queue=%s",
+                    queue_name,
+                )
+            try:
+                entries = self.client.xrange(queue_name, count=1)
+                if entries:
+                    oldest_job_age_seconds = _stream_entry_age_seconds(
+                        _decode(entries[0][0]),
+                        observed_at,
+                    )
+            except Exception:
+                self.logger.exception(
+                    "worker queue age metric failed queue=%s",
+                    queue_name,
+                )
+            overloaded = bool(
+                self.queue_backpressure_limit is not None
+                and depth is not None
+                and depth >= self.queue_backpressure_limit
+            )
+            queue_class = self.queue_class or queue_class_for_queue_name(queue_name)
+            metrics.append(
+                WorkerQueueMetrics(
+                    queue_name=queue_name,
+                    queue_class=(
+                        queue_class.value if queue_class is not None else "unknown"
+                    ),
+                    depth=depth,
+                    pending=pending,
+                    oldest_job_age_seconds=oldest_job_age_seconds,
+                    overloaded=overloaded,
+                )
+            )
+        return metrics
+
+    def log_queue_metrics(
+        self,
+        *,
+        now: datetime | None = None,
+    ) -> list[WorkerQueueMetrics]:
+        metrics = self.collect_queue_metrics(now=now)
+        for metric in metrics:
+            self.logger.info(
+                "worker_queue_metrics queue=%s queue_class=%s depth=%s "
+                "pending=%s oldest_job_age_seconds=%s overloaded=%s",
+                metric.queue_name,
+                metric.queue_class,
+                metric.depth,
+                metric.pending,
+                metric.oldest_job_age_seconds,
+                metric.overloaded,
+            )
+        return metrics
 
     def _dead_letter(
         self,
@@ -780,28 +982,46 @@ class RedisQueueConsumer:
     def _ensure_consumer_groups(self) -> None:
         if self._consumer_groups_ready:
             return
-        for queue_name in self.queues:
-            try:
-                self.client.xgroup_create(
-                    queue_name,
-                    self.consumer_group,
-                    id="0-0",
-                    mkstream=True,
-                )
-            except ResponseError as error:
-                if "BUSYGROUP" not in str(error):
-                    raise
-        self._consumer_groups_ready = True
+        with self._consumer_groups_lock:
+            if self._consumer_groups_ready:
+                return
+            for queue_name in self.queues:
+                try:
+                    self.client.xgroup_create(
+                        queue_name,
+                        self.consumer_group,
+                        id="0-0",
+                        mkstream=True,
+                    )
+                except ResponseError as error:
+                    if "BUSYGROUP" not in str(error):
+                        raise
+            self._consumer_groups_ready = True
+
+    def _ordered_queues(self) -> tuple[list[str], list[str]]:
+        with self._queue_order_lock:
+            offset = self._queue_order_cursor
+            self._queue_order_cursor += 1
+
+        def rotate(queues: Sequence[str]) -> list[str]:
+            if not queues:
+                return []
+            start = offset % len(queues)
+            return [*queues[start:], *queues[:start]]
+
+        return rotate(self.queues), rotate(self.legacy_queues)
 
     def _claim_expired(
         self,
+        consumer_id: str,
+        queues: Sequence[str],
     ) -> tuple[str, str | None, bytes | str, bool] | None:
         min_idle_time = max(1, int(self.visibility_timeout_seconds * 1000))
-        for queue_name in self.queues:
+        for queue_name in queues:
             _next_id, messages, _deleted_ids = self.client.xautoclaim(
                 queue_name,
                 self.consumer_group,
-                self.worker_id,
+                consumer_id,
                 min_idle_time,
                 start_id="0-0",
                 count=1,
@@ -816,11 +1036,15 @@ class RedisQueueConsumer:
                 )
         return None
 
-    def _read_new(self) -> tuple[str, str | None, bytes | str, bool] | None:
+    def _read_new(
+        self,
+        consumer_id: str,
+        queues: Sequence[str],
+    ) -> tuple[str, str | None, bytes | str, bool] | None:
         response = self.client.xreadgroup(
             self.consumer_group,
-            self.worker_id,
-            {queue_name: ">" for queue_name in self.queues},
+            consumer_id,
+            {queue_name: ">" for queue_name in queues},
             count=1,
             block=max(1, int(self.poll_timeout_seconds * 1000)),
         )
@@ -837,8 +1061,13 @@ class RedisQueueConsumer:
             False,
         )
 
-    def _read_legacy(self) -> tuple[str, str | None, bytes | str, bool] | None:
-        for queue_name in self.legacy_queues:
+    def _read_legacy(
+        self,
+        consumer_id: str,
+        legacy_queues: Sequence[str],
+        stream_queues: Sequence[str],
+    ) -> tuple[str, str | None, bytes | str, bool] | None:
+        for queue_name in legacy_queues:
             migrated = self.client.eval(
                 self._MIGRATE_LEGACY_SCRIPT,
                 3,
@@ -847,7 +1076,7 @@ class RedisQueueConsumer:
                 stream_queue_name(queue_name),
             )
             if migrated:
-                return self._read_new()
+                return self._read_new(consumer_id, stream_queues)
         return None
 
     def _lock_key(self, envelope: WorkerJobEnvelope) -> str:
@@ -1094,3 +1323,25 @@ def _stream_id_key(message_id: str) -> tuple[int, int]:
     if not separator:
         raise ValueError(f"Invalid Redis stream ID: {message_id}")
     return int(major), int(minor)
+
+
+def _pending_count(pending: object) -> int | None:
+    if isinstance(pending, int):
+        return pending
+    if not isinstance(pending, Mapping):
+        return None
+    value = pending.get("pending")
+    if value is None:
+        value = pending.get(b"pending")
+    return int(value) if value is not None else None
+
+
+def _stream_entry_age_seconds(message_id: str | None, now: datetime) -> float | None:
+    if not message_id:
+        return None
+    try:
+        timestamp_ms = int(message_id.partition("-")[0])
+    except (TypeError, ValueError):
+        return None
+    created_at = datetime.fromtimestamp(timestamp_ms / 1000, tz=UTC)
+    return max(0.0, (now - created_at).total_seconds())
