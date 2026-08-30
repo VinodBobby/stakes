@@ -395,6 +395,16 @@ class RedisQueueConsumer:
                         f"Worker job {envelope.job_name} belongs to queue class "
                         f"{expected_queue_class.value}, not {self.queue_class.value}"
                     )
+            if reclaimed and self._queue_is_at_backpressure_limit(queue_name):
+                self.logger.warning(
+                    "worker retry deferred by backpressure job_id=%s "
+                    "job_name=%s queue=%s limit=%s",
+                    envelope.job_id,
+                    envelope.job_name,
+                    queue_name,
+                    self.queue_backpressure_limit,
+                )
+                return True
             registration = self.handlers.get(envelope.job_name)
             if registration is None:
                 if (
@@ -973,7 +983,10 @@ class RedisQueueConsumer:
         )
         if (
             self.queue_backpressure_limit is not None
-            and self.client.xlen(retry_queue) >= self.queue_backpressure_limit
+            and self._queue_is_at_backpressure_limit(
+                retry_queue,
+                current_queue_name=queue_name,
+            )
         ):
             backpressure_error = WorkerRetryBackpressureError(
                 f"Queue {retry_queue} reached its backpressure limit"
@@ -1076,6 +1089,23 @@ class RedisQueueConsumer:
             return [*queues[start:], *queues[:start]]
 
         return rotate(self.queues), rotate(self.legacy_queues)
+
+    def _queue_is_at_backpressure_limit(
+        self,
+        queue_name: str,
+        *,
+        current_queue_name: str | None = None,
+    ) -> bool:
+        if self.queue_backpressure_limit is None:
+            return False
+        depth = int(self.client.xlen(queue_name))
+        if (
+            current_queue_name is not None
+            and stream_queue_name(current_queue_name) == queue_name
+        ):
+            # The current pending entry is replaced by the retry entry.
+            depth -= 1
+        return depth >= self.queue_backpressure_limit
 
     def _claim_expired(
         self,

@@ -153,7 +153,11 @@ class RedisQueueConsumerTests(unittest.TestCase):
                 (
                     "stakes:stream:backtest",
                     json.dumps(_job_payload("backtest")),
-                )
+                ),
+                (
+                    "stakes:stream:backtest",
+                    json.dumps(_job_payload("backtest", request_key="other")),
+                ),
             ]
         )
 
@@ -171,9 +175,50 @@ class RedisQueueConsumerTests(unittest.TestCase):
 
         self.assertTrue(consumer.poll_once())
 
-        self.assertEqual(client.items, [])
+        self.assertEqual(len(client.items), 1)
+        self.assertEqual(
+            json.loads(client.items[0][1])["request_key"],
+            "other",
+        )
         self.assertEqual(len(client.pending), 1)
         self.assertEqual(client.dead_letters, [])
+
+    def test_backpressure_redelivery_does_not_consume_retry_attempts(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:stream:backtest",
+                    json.dumps(_job_payload("backtest", request_key="retry")),
+                ),
+                (
+                    "stakes:stream:backtest",
+                    json.dumps(_job_payload("backtest", request_key="other")),
+                ),
+            ]
+        )
+        store = MemoryWorkerJobStore()
+
+        def fail(_envelope: WorkerJobEnvelope) -> None:
+            raise RuntimeError("handler failed")
+
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:backtest"],
+            handlers={"backtest": fail},
+            poll_timeout_seconds=1,
+            queue_backpressure_limit=1,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(store.records["retry"].attempts, 1)
+
+        client.expired_pending_ids.add("1-0")
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(store.records["retry"].attempts, 1)
+        self.assertEqual(store.records["retry"].status, "queued")
 
     def test_polling_rotates_queue_order_for_fair_scheduling(self) -> None:
         client = FakeRedisClient(
