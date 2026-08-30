@@ -55,6 +55,10 @@ PORTFOLIO_SYNC_ORDERING_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608190002_add_portfolio_sync_ordering.py"
 )
+PORTFOLIO_SNAPSHOT_HISTORY_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202608300001_add_portfolio_snapshot_history.py"
+)
 RISK_LIMIT_OVERRIDES_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608190005_add_risk_limit_overrides.py"
@@ -124,6 +128,39 @@ class PersistenceSchemaTests(unittest.TestCase):
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, migration)
+
+    def test_portfolio_snapshot_history_is_partitioned_and_redacted(self) -> None:
+        migration = PORTFOLIO_SNAPSHOT_HISTORY_MIGRATION.read_text()
+
+        for expected in (
+            '"portfolio_snapshot_history"',
+            '"observation_at"',
+            '"request_hash"',
+            '"snapshot_hash"',
+            '"provider_evidence"',
+            '"reconciliation_metadata"',
+            "portfolio_snapshot_history_observation_key",
+            "portfolio_snapshot_history_platform_observation_idx",
+            "portfolio_snapshot_history_account_observation_idx",
+            "RANGE (observation_at)",
+            "portfolio_snapshot_history_default",
+            "prevent_portfolio_snapshot_history_update",
+            'op.drop_table("portfolio_snapshot_history")',
+            'op.drop_column("portfolio_snapshots", "reconciliation_metadata")',
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+        migration_lower = migration.lower()
+        for disallowed in (
+            "api_key",
+            "api_secret",
+            "raw_secret",
+            "secret_ref",
+            "raw_payload",
+        ):
+            with self.subTest(disallowed=disallowed):
+                self.assertNotIn(disallowed, migration_lower)
 
     def test_local_migration_keeps_broker_secrets_out(self) -> None:
         migration = ALEMBIC_MIGRATION.read_text().lower()

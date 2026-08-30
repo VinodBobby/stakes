@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
 import psycopg
 from fastapi import HTTPException
@@ -54,6 +55,17 @@ class PortfolioPosition:
     data_status: str = "fresh"
 
 
+@dataclass(frozen=True)
+class _PortfolioSnapshotHistoryRecord:
+    snapshot: PortfolioSnapshotResponse
+    nickname: str
+    last_attempted_refresh_at: str
+    sync_error: str | None
+    request_hash: str
+    snapshot_hash: str
+    sequence: int
+
+
 class BrokerPortfolioSyncAdapter(Protocol):
     def refresh(
         self,
@@ -75,6 +87,33 @@ class PortfolioSnapshotRepository(Protocol):
         platform_account_id: str,
     ) -> list[PortfolioSnapshotResponse]: ...
 
+    def list_snapshot_history(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+    ) -> list[PortfolioSnapshotResponse]: ...
+
+    def get_snapshot_at(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str,
+        observed_at: datetime,
+    ) -> PortfolioSnapshotResponse | None: ...
+
+    def rebuild_current_projection(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+    ) -> None: ...
+
+    def prune_snapshot_history(
+        self,
+        platform_account_id: str,
+        *,
+        retention_days: int,
+        now: datetime | None = None,
+    ) -> int: ...
+
     def list_connected_accounts(
         self,
         platform_account_id: str,
@@ -93,7 +132,221 @@ class PortfolioSnapshotRepository(Protocol):
 def _database_timestamp(value: str | None) -> datetime | None:
     if value is None:
         return None
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _normalise_datetime(value: datetime) -> datetime:
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _database_timestamp_value(value: object) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return _normalise_datetime(value)
+    if isinstance(value, str):
+        return _database_timestamp(value)
+    raise TypeError(f"Unsupported database timestamp value: {type(value).__name__}")
+
+
+def _timestamp_iso(value: object) -> str | None:
+    timestamp = _database_timestamp_value(value)
+    return timestamp.isoformat().replace("+00:00", "Z") if timestamp else None
+
+
+def _canonical_hash(value: object) -> str:
+    encoded = json.dumps(
+        value,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _snapshot_request_hash(snapshot: PortfolioSnapshotResponse) -> str:
+    request_metadata = []
+    for item in snapshot.request_metadata:
+        metadata = item.model_dump(mode="json")
+        metadata.pop("requested_at", None)
+        request_metadata.append(metadata)
+    return _canonical_hash(
+        {
+            "provider": snapshot.provider,
+            "provider_environment": snapshot.provider_environment,
+            "source": snapshot.source,
+            "requests": request_metadata,
+        }
+    )
+
+
+def _snapshot_content_hash(snapshot: PortfolioSnapshotResponse) -> str:
+    payload = snapshot.model_dump(mode="json")
+    for field in (
+        "id",
+        "sync_started_at",
+        "last_successful_refresh_at",
+        "request_metadata",
+        "performance",
+    ):
+        payload.pop(field, None)
+    return _canonical_hash(payload)
+
+
+def _snapshot_history_id(
+    snapshot: PortfolioSnapshotResponse,
+    snapshot_hash: str,
+) -> str:
+    identity = {
+        "platform_account_id": snapshot.platform_account_id,
+        "connected_financial_account_id": snapshot.connected_financial_account_id,
+        "provider": snapshot.provider,
+        "provider_environment": snapshot.provider_environment,
+        "observation_at": snapshot.as_of,
+        "snapshot_hash": snapshot_hash,
+    }
+    return f"ph-{_canonical_hash(identity)}"
+
+
+def _snapshot_observation_at(snapshot: PortfolioSnapshotResponse) -> datetime:
+    timestamp = _database_timestamp(snapshot.as_of)
+    if timestamp is None:
+        raise ValueError("Portfolio snapshots require an observation timestamp")
+    return timestamp
+
+
+def _snapshot_order_key(
+    snapshot: PortfolioSnapshotResponse,
+) -> tuple[datetime, datetime]:
+    observation_at = _snapshot_observation_at(snapshot)
+    sync_started_at = _database_timestamp(snapshot.sync_started_at) or observation_at
+    return sync_started_at, observation_at
+
+
+def _provider_evidence(snapshot: PortfolioSnapshotResponse) -> dict[str, object]:
+    return {
+        "holdings": [item.model_dump(mode="json") for item in snapshot.holdings],
+        "orders": [item.model_dump(mode="json") for item in snapshot.orders],
+        "performance": snapshot.performance.model_dump(mode="json"),
+        "transaction_evidence_status": snapshot.transaction_evidence_status,
+        "transaction_evidence": [
+            item.model_dump(mode="json") for item in snapshot.transaction_evidence
+        ],
+        "transaction_evidence_limitations": snapshot.transaction_evidence_limitations,
+        "transaction_evidence_watermark": snapshot.transaction_evidence_watermark,
+    }
+
+
+def _reconciliation_metadata(snapshot: PortfolioSnapshotResponse) -> dict[str, object]:
+    return {
+        "status": snapshot.reconciliation_status,
+        "warnings": snapshot.warnings,
+        "sync_errors": snapshot.sync_errors,
+        "transaction_evidence_status": snapshot.transaction_evidence_status,
+        "transaction_evidence_limitations": snapshot.transaction_evidence_limitations,
+    }
+
+
+_HISTORY_SELECT_COLUMNS = """
+    id,
+    snapshot_id,
+    platform_account_id,
+    connected_financial_account_id,
+    provider,
+    provider_environment,
+    provider_account_id,
+    source,
+    currency,
+    total_equity,
+    stock_market_value,
+    cash_balance,
+    buying_power,
+    cash_allocation_pct,
+    freshness_status,
+    reconciliation_status,
+    sync_status,
+    observation_at,
+    sync_started_at,
+    last_successful_refresh_at,
+    last_attempted_refresh_at,
+    account_nickname,
+    sync_error,
+    request_hash,
+    request_metadata,
+    warnings,
+    sync_errors,
+    reconciliation_metadata,
+    broker_capabilities,
+    provider_evidence,
+    snapshot_hash,
+    recorded_at
+"""
+
+
+def _history_record_from_row(
+    row: tuple[Any, ...],
+) -> _PortfolioSnapshotHistoryRecord:
+    evidence = row[29] if isinstance(row[29], Mapping) else {}
+    performance = evidence.get("performance")
+    request_metadata = row[24] if isinstance(row[24], list) else []
+    warnings = row[25] if isinstance(row[25], list) else []
+    sync_errors = row[26] if isinstance(row[26], list) else []
+    broker_capabilities = row[28] if isinstance(row[28], list) else []
+    observation_at = _timestamp_iso(row[17])
+    if observation_at is None:
+        raise ValueError("Portfolio history rows require an observation timestamp")
+    snapshot = PortfolioSnapshotResponse.model_validate(
+        {
+            "id": row[1],
+            "platform_account_id": row[2],
+            "connected_financial_account_id": row[3],
+            "provider": row[4],
+            "provider_environment": row[5],
+            "provider_account_id": row[6],
+            "source": row[7],
+            "currency": row[8],
+            "total_equity": row[9],
+            "stock_market_value": row[10],
+            "cash_balance": row[11],
+            "buying_power": row[12],
+            "cash_allocation_pct": row[13],
+            "freshness_status": row[14],
+            "reconciliation_status": row[15],
+            "sync_status": row[16],
+            "as_of": observation_at,
+            "sync_started_at": _timestamp_iso(row[18]),
+            "last_successful_refresh_at": _timestamp_iso(row[19]),
+            "performance": performance if isinstance(performance, Mapping) else {},
+            "request_metadata": request_metadata,
+            "warnings": warnings,
+            "broker_capabilities": broker_capabilities,
+            "orders": evidence.get("orders", []),
+            "holdings": evidence.get("holdings", []),
+            "transaction_evidence_status": evidence.get(
+                "transaction_evidence_status", "unavailable"
+            ),
+            "transaction_evidence": evidence.get("transaction_evidence", []),
+            "transaction_evidence_limitations": evidence.get(
+                "transaction_evidence_limitations", []
+            ),
+            "transaction_evidence_watermark": evidence.get(
+                "transaction_evidence_watermark"
+            ),
+            "sync_errors": sync_errors,
+        }
+    )
+    return _PortfolioSnapshotHistoryRecord(
+        snapshot=snapshot,
+        nickname=row[21] or "Connected Account",
+        last_attempted_refresh_at=(
+            _timestamp_iso(row[20]) or snapshot.sync_started_at or snapshot.as_of
+        ),
+        sync_error=row[22],
+        request_hash=row[23],
+        snapshot_hash=row[30],
+        sequence=0,
+    )
 
 
 class MemoryPortfolioSnapshotStore:
@@ -102,6 +355,10 @@ class MemoryPortfolioSnapshotStore:
         self.connected_accounts: dict[
             tuple[str, str], ConnectedAccountResponse
         ] = {}
+        self.history: dict[
+            tuple[str, str, str, str, str], _PortfolioSnapshotHistoryRecord
+        ] = {}
+        self._history_sequence = 0
 
     def get_snapshot(
         self,
@@ -123,6 +380,142 @@ class MemoryPortfolioSnapshotStore:
             key=lambda snapshot: snapshot.sync_started_at or snapshot.as_of,
             reverse=True,
         )
+
+    def list_snapshot_history(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+    ) -> list[PortfolioSnapshotResponse]:
+        records = [
+            record
+            for record in self.history.values()
+            if record.snapshot.platform_account_id == platform_account_id
+            and (
+                connected_financial_account_id is None
+                or record.snapshot.connected_financial_account_id
+                == connected_financial_account_id
+            )
+        ]
+        return [
+            record.snapshot
+            for record in sorted(
+                records,
+                key=lambda record: (
+                    *_snapshot_order_key(record.snapshot),
+                    record.sequence,
+                ),
+                reverse=True,
+            )
+        ]
+
+    def get_snapshot_at(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str,
+        observed_at: datetime,
+    ) -> PortfolioSnapshotResponse | None:
+        target = _normalise_datetime(observed_at)
+        candidates = [
+            record
+            for record in self.history.values()
+            if record.snapshot.platform_account_id == platform_account_id
+            and record.snapshot.connected_financial_account_id
+            == connected_financial_account_id
+            and _snapshot_observation_at(record.snapshot) <= target
+        ]
+        if not candidates:
+            return None
+        return max(
+            candidates,
+            key=lambda record: (
+                _snapshot_observation_at(record.snapshot),
+                *_snapshot_order_key(record.snapshot),
+                record.sequence,
+            ),
+        ).snapshot
+
+    def rebuild_current_projection(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+    ) -> None:
+        scope = (
+            platform_account_id,
+            connected_financial_account_id,
+        )
+        self.snapshots = {
+            key: snapshot
+            for key, snapshot in self.snapshots.items()
+            if key[0] != platform_account_id
+            or (
+                connected_financial_account_id is not None
+                and key[1] != connected_financial_account_id
+            )
+        }
+        self.connected_accounts = {
+            key: account
+            for key, account in self.connected_accounts.items()
+            if key[0] != platform_account_id
+            or (
+                connected_financial_account_id is not None
+                and key[1] != connected_financial_account_id
+            )
+        }
+        records = [
+            record
+            for record in self.history.values()
+            if record.snapshot.platform_account_id == scope[0]
+            and (
+                scope[1] is None
+                or record.snapshot.connected_financial_account_id == scope[1]
+            )
+        ]
+        latest_by_account: dict[str, _PortfolioSnapshotHistoryRecord] = {}
+        for record in records:
+            account_id = record.snapshot.connected_financial_account_id
+            existing = latest_by_account.get(account_id)
+            if existing is None or (
+                *_snapshot_order_key(record.snapshot),
+                record.sequence,
+            ) > (
+                *_snapshot_order_key(existing.snapshot),
+                existing.sequence,
+            ):
+                latest_by_account[account_id] = record
+        for record in latest_by_account.values():
+            key = (
+                record.snapshot.platform_account_id,
+                record.snapshot.connected_financial_account_id,
+            )
+            self.snapshots[key] = record.snapshot
+            self.connected_accounts[key] = _connected_account_from_snapshot(
+                record.snapshot,
+                nickname=record.nickname,
+                last_attempted_refresh_at=record.last_attempted_refresh_at,
+                sync_error=record.sync_error,
+            )
+
+    def prune_snapshot_history(
+        self,
+        platform_account_id: str,
+        *,
+        retention_days: int,
+        now: datetime | None = None,
+    ) -> int:
+        if retention_days < 1:
+            raise ValueError("retention_days must be at least 1")
+        cutoff = _normalise_datetime(now or datetime.now(UTC)) - timedelta(
+            days=retention_days
+        )
+        keys = [
+            key
+            for key, record in self.history.items()
+            if record.snapshot.platform_account_id == platform_account_id
+            and _snapshot_observation_at(record.snapshot) < cutoff
+        ]
+        for key in keys:
+            del self.history[key]
+        return len(keys)
 
     def list_connected_accounts(
         self,
@@ -146,19 +539,29 @@ class MemoryPortfolioSnapshotStore:
         sync_error: str | None,
     ) -> None:
         key = (snapshot.platform_account_id, snapshot.connected_financial_account_id)
+        snapshot_hash = _snapshot_content_hash(snapshot)
+        history_key = (
+            snapshot.platform_account_id,
+            snapshot.connected_financial_account_id,
+            snapshot.provider,
+            snapshot.provider_environment,
+            f"{_snapshot_observation_at(snapshot).isoformat()}:{snapshot_hash}",
+        )
+        if history_key not in self.history:
+            self._history_sequence += 1
+            self.history[history_key] = _PortfolioSnapshotHistoryRecord(
+                snapshot=snapshot,
+                nickname=nickname,
+                last_attempted_refresh_at=last_attempted_refresh_at,
+                sync_error=sync_error,
+                request_hash=_snapshot_request_hash(snapshot),
+                snapshot_hash=snapshot_hash,
+                sequence=self._history_sequence,
+            )
+
         existing = self.snapshots.get(key)
-        existing_as_of = (
-            _database_timestamp(existing.sync_started_at or existing.as_of)
-            if existing
-            else None
-        )
-        snapshot_as_of = _database_timestamp(
-            snapshot.sync_started_at or snapshot.as_of
-        )
-        if (
-            existing_as_of is not None
-            and snapshot_as_of is not None
-            and existing_as_of > snapshot_as_of
+        if existing is not None and _snapshot_order_key(existing) > _snapshot_order_key(
+            snapshot
         ):
             return
         self.snapshots[key] = snapshot
@@ -181,6 +584,303 @@ class PostgresPortfolioSnapshotStore:
         if self.pool is not None:
             return self.pool.connection()
         return psycopg.connect(self.database_url, connect_timeout=2)
+
+    def _upsert_current_projection(
+        self,
+        cursor,
+        snapshot: PortfolioSnapshotResponse,
+        *,
+        nickname: str,
+        last_attempted_refresh_at: str,
+        sync_error: str | None,
+    ) -> None:
+        account = _connected_account_from_snapshot(
+            snapshot,
+            nickname=nickname,
+            last_attempted_refresh_at=last_attempted_refresh_at,
+            sync_error=sync_error,
+        )
+        account_payload = account.model_dump(mode="json")
+        snapshot_payload = snapshot.model_dump(mode="json")
+        cursor.execute(
+            """
+            insert into connected_financial_accounts (
+              id, platform_account_id, connected_financial_account_id,
+              provider, provider_environment, provider_account_id,
+              nickname, kind, capabilities, status, sync_status,
+              freshness_status, reconciliation_status, equity, cash,
+              buying_power, last_attempted_refresh_at,
+              last_successful_refresh_at, last_snapshot_as_of, sync_error,
+              account_payload
+            )
+            values (
+              %(id)s, %(platform_account_id)s,
+              %(connected_financial_account_id)s, %(provider)s,
+              %(provider_environment)s, %(provider_account_id)s,
+              %(nickname)s, %(kind)s, %(capabilities)s, %(status)s,
+              %(sync_status)s, %(freshness_status)s,
+              %(reconciliation_status)s, %(equity)s, %(cash)s,
+              %(buying_power)s, %(last_attempted_refresh_at)s,
+              %(last_successful_refresh_at)s, %(last_snapshot_as_of)s,
+              %(sync_error)s, %(account_payload)s
+            )
+            on conflict (platform_account_id, connected_financial_account_id)
+            do update set
+              id = excluded.id,
+              provider = excluded.provider,
+              provider_environment = excluded.provider_environment,
+              provider_account_id = excluded.provider_account_id,
+              nickname = excluded.nickname,
+              kind = excluded.kind,
+              capabilities = excluded.capabilities,
+              status = excluded.status,
+              sync_status = excluded.sync_status,
+              freshness_status = excluded.freshness_status,
+              reconciliation_status = excluded.reconciliation_status,
+              equity = excluded.equity,
+              cash = excluded.cash,
+              buying_power = excluded.buying_power,
+              last_attempted_refresh_at = excluded.last_attempted_refresh_at,
+              last_successful_refresh_at = excluded.last_successful_refresh_at,
+              last_snapshot_as_of = excluded.last_snapshot_as_of,
+              sync_error = excluded.sync_error,
+              account_payload = excluded.account_payload,
+              updated_at = now()
+            where connected_financial_accounts.last_attempted_refresh_at is null
+               or connected_financial_accounts.last_attempted_refresh_at
+                  <= excluded.last_attempted_refresh_at
+            """,
+            {
+                "id": account.id,
+                "platform_account_id": account.platform_account_id,
+                "connected_financial_account_id": account.id,
+                "provider": account.provider,
+                "provider_environment": snapshot.provider_environment,
+                "provider_account_id": account.provider_account_id,
+                "nickname": account.nickname,
+                "kind": account.kind,
+                "capabilities": Jsonb(account.capabilities),
+                "status": account.status,
+                "sync_status": account.sync_status,
+                "freshness_status": account.freshness,
+                "reconciliation_status": account.reconciliation_status,
+                "equity": account.equity,
+                "cash": account.cash,
+                "buying_power": account.buying_power,
+                "last_attempted_refresh_at": _database_timestamp(
+                    account.last_attempted_refresh_at
+                ),
+                "last_successful_refresh_at": _database_timestamp(
+                    account.last_successful_refresh_at
+                ),
+                "last_snapshot_as_of": _database_timestamp(snapshot.as_of),
+                "sync_error": account.sync_error,
+                "account_payload": Jsonb(account_payload),
+            },
+        )
+        cursor.execute(
+            """
+            insert into portfolio_snapshots (
+              id, platform_account_id, connected_financial_account_id,
+              provider, provider_environment, provider_account_id,
+              source, currency, total_equity, stock_market_value,
+              cash_balance, buying_power, cash_allocation_pct,
+              freshness_status, reconciliation_status, sync_status,
+              as_of, last_successful_refresh_at, warnings, sync_errors,
+              sync_started_at, request_hash, request_metadata,
+              reconciliation_metadata, snapshot_payload
+            )
+            values (
+              %(id)s, %(platform_account_id)s,
+              %(connected_financial_account_id)s, %(provider)s,
+              %(provider_environment)s, %(provider_account_id)s,
+              %(source)s, %(currency)s, %(total_equity)s,
+              %(stock_market_value)s, %(cash_balance)s,
+              %(buying_power)s, %(cash_allocation_pct)s,
+              %(freshness_status)s, %(reconciliation_status)s,
+              %(sync_status)s, %(as_of)s, %(last_successful_refresh_at)s,
+              %(warnings)s, %(sync_errors)s, %(sync_started_at)s,
+              %(request_hash)s, %(request_metadata)s,
+              %(reconciliation_metadata)s, %(snapshot_payload)s
+            )
+            on conflict (platform_account_id, connected_financial_account_id)
+            do update set
+              id = excluded.id,
+              provider = excluded.provider,
+              provider_environment = excluded.provider_environment,
+              provider_account_id = excluded.provider_account_id,
+              source = excluded.source,
+              currency = excluded.currency,
+              total_equity = excluded.total_equity,
+              stock_market_value = excluded.stock_market_value,
+              cash_balance = excluded.cash_balance,
+              buying_power = excluded.buying_power,
+              cash_allocation_pct = excluded.cash_allocation_pct,
+              freshness_status = excluded.freshness_status,
+              reconciliation_status = excluded.reconciliation_status,
+              sync_status = excluded.sync_status,
+              as_of = excluded.as_of,
+              last_successful_refresh_at = excluded.last_successful_refresh_at,
+              warnings = excluded.warnings,
+              sync_errors = excluded.sync_errors,
+              sync_started_at = excluded.sync_started_at,
+              request_hash = excluded.request_hash,
+              request_metadata = excluded.request_metadata,
+              reconciliation_metadata = excluded.reconciliation_metadata,
+              snapshot_payload = excluded.snapshot_payload,
+              updated_at = now()
+            where portfolio_snapshots.sync_started_at is null
+               or portfolio_snapshots.sync_started_at
+                  <= excluded.sync_started_at
+            """,
+            {
+                "id": snapshot.id,
+                "platform_account_id": snapshot.platform_account_id,
+                "connected_financial_account_id": (
+                    snapshot.connected_financial_account_id
+                ),
+                "provider": snapshot.provider,
+                "provider_environment": snapshot.provider_environment,
+                "provider_account_id": snapshot.provider_account_id,
+                "source": snapshot.source,
+                "currency": snapshot.currency,
+                "total_equity": snapshot.total_equity,
+                "stock_market_value": snapshot.stock_market_value,
+                "cash_balance": snapshot.cash_balance,
+                "buying_power": snapshot.buying_power,
+                "cash_allocation_pct": snapshot.cash_allocation_pct,
+                "freshness_status": snapshot.freshness_status,
+                "reconciliation_status": snapshot.reconciliation_status,
+                "sync_status": snapshot.sync_status,
+                "as_of": _database_timestamp(snapshot.as_of),
+                "last_successful_refresh_at": _database_timestamp(
+                    snapshot.last_successful_refresh_at
+                ),
+                "warnings": Jsonb(snapshot.warnings),
+                "sync_errors": Jsonb(snapshot.sync_errors),
+                "sync_started_at": _database_timestamp(snapshot.sync_started_at),
+                "request_hash": _snapshot_request_hash(snapshot),
+                "request_metadata": Jsonb(
+                    [item.model_dump(mode="json") for item in snapshot.request_metadata]
+                ),
+                "reconciliation_metadata": Jsonb(_reconciliation_metadata(snapshot)),
+                "snapshot_payload": Jsonb(snapshot_payload),
+            },
+        )
+
+    def _insert_history(
+        self,
+        cursor,
+        snapshot: PortfolioSnapshotResponse,
+        *,
+        nickname: str,
+        last_attempted_refresh_at: str,
+        sync_error: str | None,
+    ) -> None:
+        snapshot_hash = _snapshot_content_hash(snapshot)
+        cursor.execute(
+            """
+            insert into portfolio_snapshot_history (
+              id, snapshot_id, platform_account_id,
+              connected_financial_account_id, provider, provider_environment,
+              provider_account_id, source, currency, total_equity,
+              stock_market_value, cash_balance, buying_power,
+              cash_allocation_pct, freshness_status, reconciliation_status,
+              sync_status, observation_at, sync_started_at,
+              last_successful_refresh_at, last_attempted_refresh_at,
+              account_nickname, sync_error, request_hash, request_metadata,
+              warnings, sync_errors, reconciliation_metadata,
+              broker_capabilities, provider_evidence, snapshot_hash
+            )
+            values (
+              %(id)s, %(snapshot_id)s, %(platform_account_id)s,
+              %(connected_financial_account_id)s, %(provider)s,
+              %(provider_environment)s, %(provider_account_id)s,
+              %(source)s, %(currency)s, %(total_equity)s,
+              %(stock_market_value)s, %(cash_balance)s, %(buying_power)s,
+              %(cash_allocation_pct)s, %(freshness_status)s,
+              %(reconciliation_status)s, %(sync_status)s,
+              %(observation_at)s, %(sync_started_at)s,
+              %(last_successful_refresh_at)s, %(last_attempted_refresh_at)s,
+              %(account_nickname)s, %(sync_error)s, %(request_hash)s,
+              %(request_metadata)s, %(warnings)s, %(sync_errors)s,
+              %(reconciliation_metadata)s, %(broker_capabilities)s,
+              %(provider_evidence)s, %(snapshot_hash)s
+            )
+            on conflict (
+              platform_account_id, connected_financial_account_id, provider,
+              provider_environment, observation_at, snapshot_hash
+            ) do nothing
+            """,
+            {
+                "id": _snapshot_history_id(snapshot, snapshot_hash),
+                "snapshot_id": snapshot.id,
+                "platform_account_id": snapshot.platform_account_id,
+                "connected_financial_account_id": (
+                    snapshot.connected_financial_account_id
+                ),
+                "provider": snapshot.provider,
+                "provider_environment": snapshot.provider_environment,
+                "provider_account_id": snapshot.provider_account_id,
+                "source": snapshot.source,
+                "currency": snapshot.currency,
+                "total_equity": snapshot.total_equity,
+                "stock_market_value": snapshot.stock_market_value,
+                "cash_balance": snapshot.cash_balance,
+                "buying_power": snapshot.buying_power,
+                "cash_allocation_pct": snapshot.cash_allocation_pct,
+                "freshness_status": snapshot.freshness_status,
+                "reconciliation_status": snapshot.reconciliation_status,
+                "sync_status": snapshot.sync_status,
+                "observation_at": _snapshot_observation_at(snapshot),
+                "sync_started_at": _database_timestamp(snapshot.sync_started_at),
+                "last_successful_refresh_at": _database_timestamp(
+                    snapshot.last_successful_refresh_at
+                ),
+                "last_attempted_refresh_at": _database_timestamp(
+                    last_attempted_refresh_at
+                ),
+                "account_nickname": nickname,
+                "sync_error": sync_error,
+                "request_hash": _snapshot_request_hash(snapshot),
+                "request_metadata": Jsonb(
+                    [item.model_dump(mode="json") for item in snapshot.request_metadata]
+                ),
+                "warnings": Jsonb(snapshot.warnings),
+                "sync_errors": Jsonb(snapshot.sync_errors),
+                "reconciliation_metadata": Jsonb(_reconciliation_metadata(snapshot)),
+                "broker_capabilities": Jsonb(snapshot.broker_capabilities),
+                "provider_evidence": Jsonb(_provider_evidence(snapshot)),
+                "snapshot_hash": snapshot_hash,
+            },
+        )
+
+    def _fetch_history_records(
+        self,
+        cursor,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+        observed_at: datetime | None = None,
+    ) -> list[_PortfolioSnapshotHistoryRecord]:
+        conditions = ["platform_account_id = %s"]
+        parameters: list[object] = [platform_account_id]
+        if connected_financial_account_id is not None:
+            conditions.append("connected_financial_account_id = %s")
+            parameters.append(connected_financial_account_id)
+        if observed_at is not None:
+            conditions.append("observation_at <= %s")
+            parameters.append(_normalise_datetime(observed_at))
+        cursor.execute(
+            f"""
+            select {_HISTORY_SELECT_COLUMNS}
+            from portfolio_snapshot_history
+            where {' and '.join(conditions)}
+            order by observation_at desc, sync_started_at desc nulls last,
+                     recorded_at desc, id desc
+            """,
+            tuple(parameters),
+        )
+        return [_history_record_from_row(row) for row in cursor.fetchall()]
 
     def get_snapshot(
         self,
@@ -237,6 +937,108 @@ class PostgresPortfolioSnapshotStore:
                 rows = cursor.fetchall()
         return [ConnectedAccountResponse.model_validate(row[0]) for row in rows]
 
+    def list_snapshot_history(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+    ) -> list[PortfolioSnapshotResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                records = self._fetch_history_records(
+                    cursor,
+                    platform_account_id,
+                    connected_financial_account_id,
+                )
+        return [record.snapshot for record in records]
+
+    def get_snapshot_at(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str,
+        observed_at: datetime,
+    ) -> PortfolioSnapshotResponse | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                records = self._fetch_history_records(
+                    cursor,
+                    platform_account_id,
+                    connected_financial_account_id,
+                    observed_at,
+                )
+        return records[0].snapshot if records else None
+
+    def rebuild_current_projection(
+        self,
+        platform_account_id: str,
+        connected_financial_account_id: str | None = None,
+    ) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                records = self._fetch_history_records(
+                    cursor,
+                    platform_account_id,
+                    connected_financial_account_id,
+                )
+                latest_by_account: dict[str, _PortfolioSnapshotHistoryRecord] = {}
+                for record in records:
+                    account_id = record.snapshot.connected_financial_account_id
+                    existing = latest_by_account.get(account_id)
+                    if existing is None or (
+                        *_snapshot_order_key(record.snapshot),
+                        record.sequence,
+                    ) > (
+                        *_snapshot_order_key(existing.snapshot),
+                        existing.sequence,
+                    ):
+                        latest_by_account[account_id] = record
+
+                conditions = ["platform_account_id = %s"]
+                parameters: list[object] = [platform_account_id]
+                if connected_financial_account_id is not None:
+                    conditions.append("connected_financial_account_id = %s")
+                    parameters.append(connected_financial_account_id)
+                scope = " and ".join(conditions)
+                cursor.execute(
+                    f"delete from portfolio_snapshots where {scope}",
+                    tuple(parameters),
+                )
+                cursor.execute(
+                    f"delete from connected_financial_accounts where {scope}",
+                    tuple(parameters),
+                )
+                for record in latest_by_account.values():
+                    self._upsert_current_projection(
+                        cursor,
+                        record.snapshot,
+                        nickname=record.nickname,
+                        last_attempted_refresh_at=record.last_attempted_refresh_at,
+                        sync_error=record.sync_error,
+                    )
+
+    def prune_snapshot_history(
+        self,
+        platform_account_id: str,
+        *,
+        retention_days: int,
+        now: datetime | None = None,
+    ) -> int:
+        if retention_days < 1:
+            raise ValueError("retention_days must be at least 1")
+        cutoff = _normalise_datetime(now or datetime.now(UTC)) - timedelta(
+            days=retention_days
+        )
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    delete from portfolio_snapshot_history
+                    where platform_account_id = %s
+                      and observation_at < %s
+                    """,
+                    (platform_account_id, cutoff),
+                )
+                return cursor.rowcount
+
     def upsert(
         self,
         snapshot: PortfolioSnapshotResponse,
@@ -245,177 +1047,21 @@ class PostgresPortfolioSnapshotStore:
         last_attempted_refresh_at: str,
         sync_error: str | None,
     ) -> None:
-        account = _connected_account_from_snapshot(
-            snapshot,
-            nickname=nickname,
-            last_attempted_refresh_at=last_attempted_refresh_at,
-            sync_error=sync_error,
-        )
-        account_payload = account.model_dump(mode="json")
-        snapshot_payload = snapshot.model_dump(mode="json")
         with self._connect() as connection:
             with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    insert into connected_financial_accounts (
-                      id, platform_account_id, connected_financial_account_id,
-                      provider, provider_environment, provider_account_id,
-                      nickname, kind, capabilities, status, sync_status,
-                      freshness_status, reconciliation_status, equity, cash,
-                      buying_power, last_attempted_refresh_at,
-                      last_successful_refresh_at, sync_error, account_payload
-                    )
-                    values (
-                      %(id)s, %(platform_account_id)s,
-                      %(connected_financial_account_id)s, %(provider)s,
-                      %(provider_environment)s, %(provider_account_id)s,
-                      %(nickname)s, %(kind)s, %(capabilities)s, %(status)s,
-                      %(sync_status)s, %(freshness_status)s,
-                      %(reconciliation_status)s, %(equity)s, %(cash)s,
-                      %(buying_power)s, %(last_attempted_refresh_at)s,
-                      %(last_successful_refresh_at)s, %(sync_error)s,
-                      %(account_payload)s
-                    )
-                    on conflict (platform_account_id, connected_financial_account_id)
-                    do update set
-                      id = excluded.id,
-                      provider = excluded.provider,
-                      provider_environment = excluded.provider_environment,
-                      provider_account_id = excluded.provider_account_id,
-                      nickname = excluded.nickname,
-                      kind = excluded.kind,
-                      capabilities = excluded.capabilities,
-                      status = excluded.status,
-                      sync_status = excluded.sync_status,
-                      freshness_status = excluded.freshness_status,
-                      reconciliation_status = excluded.reconciliation_status,
-                      equity = excluded.equity,
-                      cash = excluded.cash,
-                      buying_power = excluded.buying_power,
-                      last_attempted_refresh_at = excluded.last_attempted_refresh_at,
-                      last_successful_refresh_at = excluded.last_successful_refresh_at,
-                      sync_error = excluded.sync_error,
-                      account_payload = excluded.account_payload,
-                      updated_at = now()
-                    where connected_financial_accounts.last_attempted_refresh_at is null
-                       or connected_financial_accounts.last_attempted_refresh_at
-                          <= excluded.last_attempted_refresh_at
-                    """,
-                    {
-                        "id": account.id,
-                        "platform_account_id": account.platform_account_id,
-                        "connected_financial_account_id": account.id,
-                        "provider": account.provider,
-                        "provider_environment": snapshot.provider_environment,
-                        "provider_account_id": account.provider_account_id,
-                        "nickname": account.nickname,
-                        "kind": account.kind,
-                        "capabilities": Jsonb(account.capabilities),
-                        "status": account.status,
-                        "sync_status": account.sync_status,
-                        "freshness_status": account.freshness,
-                        "reconciliation_status": account.reconciliation_status,
-                        "equity": account.equity,
-                        "cash": account.cash,
-                        "buying_power": account.buying_power,
-                        "last_attempted_refresh_at": _database_timestamp(
-                            account.last_attempted_refresh_at
-                        ),
-                        "last_successful_refresh_at": (
-                            _database_timestamp(account.last_successful_refresh_at)
-                        ),
-                        "sync_error": account.sync_error,
-                        "account_payload": Jsonb(account_payload),
-                    },
+                self._insert_history(
+                    cursor,
+                    snapshot,
+                    nickname=nickname,
+                    last_attempted_refresh_at=last_attempted_refresh_at,
+                    sync_error=sync_error,
                 )
-                cursor.execute(
-                    """
-                    insert into portfolio_snapshots (
-                      id, platform_account_id, connected_financial_account_id,
-                      provider, provider_environment, provider_account_id,
-                      source, currency, total_equity, stock_market_value,
-                      cash_balance, buying_power, cash_allocation_pct,
-                      freshness_status, reconciliation_status, sync_status,
-                      as_of, last_successful_refresh_at, warnings, sync_errors,
-                      sync_started_at, request_metadata, snapshot_payload
-                    )
-                    values (
-                      %(id)s, %(platform_account_id)s,
-                      %(connected_financial_account_id)s, %(provider)s,
-                      %(provider_environment)s, %(provider_account_id)s,
-                      %(source)s, %(currency)s, %(total_equity)s,
-                      %(stock_market_value)s, %(cash_balance)s,
-                      %(buying_power)s, %(cash_allocation_pct)s,
-                      %(freshness_status)s, %(reconciliation_status)s,
-                      %(sync_status)s, %(as_of)s, %(last_successful_refresh_at)s,
-                      %(warnings)s, %(sync_errors)s, %(sync_started_at)s,
-                      %(request_metadata)s,
-                      %(snapshot_payload)s
-                    )
-                    on conflict (platform_account_id, connected_financial_account_id)
-                    do update set
-                      id = excluded.id,
-                      provider = excluded.provider,
-                      provider_environment = excluded.provider_environment,
-                      provider_account_id = excluded.provider_account_id,
-                      source = excluded.source,
-                      currency = excluded.currency,
-                      total_equity = excluded.total_equity,
-                      stock_market_value = excluded.stock_market_value,
-                      cash_balance = excluded.cash_balance,
-                      buying_power = excluded.buying_power,
-                      cash_allocation_pct = excluded.cash_allocation_pct,
-                      freshness_status = excluded.freshness_status,
-                      reconciliation_status = excluded.reconciliation_status,
-                      sync_status = excluded.sync_status,
-                      as_of = excluded.as_of,
-                      last_successful_refresh_at = excluded.last_successful_refresh_at,
-                      warnings = excluded.warnings,
-                      sync_errors = excluded.sync_errors,
-                      request_metadata = excluded.request_metadata,
-                      snapshot_payload = excluded.snapshot_payload,
-                      sync_started_at = excluded.sync_started_at,
-                      updated_at = now()
-                    where portfolio_snapshots.sync_started_at is null
-                       or portfolio_snapshots.sync_started_at
-                          <= excluded.sync_started_at
-                    """,
-                    {
-                        "id": snapshot.id,
-                        "platform_account_id": snapshot.platform_account_id,
-                        "connected_financial_account_id": (
-                            snapshot.connected_financial_account_id
-                        ),
-                        "provider": snapshot.provider,
-                        "provider_environment": snapshot.provider_environment,
-                        "provider_account_id": snapshot.provider_account_id,
-                        "source": snapshot.source,
-                        "currency": snapshot.currency,
-                        "total_equity": snapshot.total_equity,
-                        "stock_market_value": snapshot.stock_market_value,
-                        "cash_balance": snapshot.cash_balance,
-                        "buying_power": snapshot.buying_power,
-                        "cash_allocation_pct": snapshot.cash_allocation_pct,
-                        "freshness_status": snapshot.freshness_status,
-                        "reconciliation_status": snapshot.reconciliation_status,
-                        "sync_status": snapshot.sync_status,
-                        "as_of": _database_timestamp(snapshot.as_of),
-                        "last_successful_refresh_at": (
-                            _database_timestamp(snapshot.last_successful_refresh_at)
-                        ),
-                        "sync_started_at": _database_timestamp(
-                            snapshot.sync_started_at
-                        ),
-                        "warnings": Jsonb(snapshot.warnings),
-                        "sync_errors": Jsonb(snapshot.sync_errors),
-                        "request_metadata": Jsonb(
-                            [
-                                item.model_dump(mode="json")
-                                for item in snapshot.request_metadata
-                            ]
-                        ),
-                        "snapshot_payload": Jsonb(snapshot_payload),
-                    },
+                self._upsert_current_projection(
+                    cursor,
+                    snapshot,
+                    nickname=nickname,
+                    last_attempted_refresh_at=last_attempted_refresh_at,
+                    sync_error=sync_error,
                 )
 
 

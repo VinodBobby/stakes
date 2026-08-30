@@ -1,0 +1,350 @@
+"""Preserve append-only portfolio snapshot history and evidence.
+
+Revision ID: 202608300001
+Revises: 202608230001
+Create Date: 2026-08-30 00:01:00.000000
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import sqlalchemy as sa
+from alembic import op
+from sqlalchemy.dialects import postgresql
+
+revision: str = "202608300001"
+down_revision: str | Sequence[str] | None = "202608230001"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+
+def jsonb() -> postgresql.JSONB:
+    return postgresql.JSONB(astext_type=sa.Text())
+
+
+def now() -> sa.TextClause:
+    return sa.text("now()")
+
+
+def upgrade() -> None:
+    op.add_column(
+        "connected_financial_accounts",
+        sa.Column("last_snapshot_as_of", sa.DateTime(timezone=True)),
+    )
+    op.add_column(
+        "portfolio_snapshots",
+        sa.Column("request_hash", sa.String(length=128)),
+    )
+    op.add_column(
+        "portfolio_snapshots",
+        sa.Column(
+            "reconciliation_metadata",
+            jsonb(),
+            nullable=False,
+            server_default=sa.text("'{}'::jsonb"),
+        ),
+    )
+
+    op.execute(
+        sa.text(
+            """
+            update portfolio_snapshots
+            set request_hash = md5(coalesce(request_metadata::text, '{}')),
+                reconciliation_metadata = jsonb_build_object(
+                  'status', reconciliation_status,
+                  'warnings', warnings,
+                  'sync_errors', sync_errors
+                )
+            where request_hash is null
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            """
+            update connected_financial_accounts account
+            set last_snapshot_as_of = snapshot.as_of
+            from portfolio_snapshots snapshot
+            where snapshot.platform_account_id = account.platform_account_id
+              and snapshot.connected_financial_account_id =
+                  account.connected_financial_account_id
+            """
+        )
+    )
+    op.alter_column("portfolio_snapshots", "request_hash", nullable=False)
+
+    op.create_table(
+        "portfolio_snapshot_history",
+        sa.Column("id", sa.String(length=160), nullable=False),
+        sa.Column("snapshot_id", sa.String(length=160), nullable=False),
+        sa.Column("platform_account_id", sa.String(length=64), nullable=False),
+        sa.Column(
+            "connected_financial_account_id",
+            sa.String(length=160),
+            nullable=False,
+        ),
+        sa.Column("provider", sa.String(length=40), nullable=False),
+        sa.Column("provider_environment", sa.String(length=32), nullable=False),
+        sa.Column("provider_account_id", sa.String(length=160)),
+        sa.Column("source", sa.String(length=40), nullable=False),
+        sa.Column("currency", sa.String(length=3), nullable=False),
+        sa.Column("total_equity", sa.Numeric(20, 6), nullable=False),
+        sa.Column("stock_market_value", sa.Numeric(20, 6), nullable=False),
+        sa.Column("cash_balance", sa.Numeric(20, 6), nullable=False),
+        sa.Column("buying_power", sa.Numeric(20, 6), nullable=False),
+        sa.Column("cash_allocation_pct", sa.Numeric(8, 4), nullable=False),
+        sa.Column("freshness_status", sa.String(length=32), nullable=False),
+        sa.Column("reconciliation_status", sa.String(length=32), nullable=False),
+        sa.Column("sync_status", sa.String(length=32), nullable=False),
+        sa.Column("observation_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("sync_started_at", sa.DateTime(timezone=True)),
+        sa.Column("last_successful_refresh_at", sa.DateTime(timezone=True)),
+        sa.Column("last_attempted_refresh_at", sa.DateTime(timezone=True)),
+        sa.Column("account_nickname", sa.String(length=80), nullable=False),
+        sa.Column("sync_error", sa.String(length=160)),
+        sa.Column("request_hash", sa.String(length=128), nullable=False),
+        sa.Column("request_metadata", jsonb(), nullable=False),
+        sa.Column("warnings", jsonb(), nullable=False),
+        sa.Column("sync_errors", jsonb(), nullable=False),
+        sa.Column("reconciliation_metadata", jsonb(), nullable=False),
+        sa.Column("broker_capabilities", jsonb(), nullable=False),
+        sa.Column("provider_evidence", jsonb(), nullable=False),
+        sa.Column("snapshot_hash", sa.String(length=128), nullable=False),
+        sa.Column(
+            "recorded_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=now(),
+        ),
+        sa.PrimaryKeyConstraint(
+            "id",
+            "observation_at",
+            name="portfolio_snapshot_history_pkey",
+        ),
+        sa.UniqueConstraint(
+            "platform_account_id",
+            "connected_financial_account_id",
+            "provider",
+            "provider_environment",
+            "observation_at",
+            "snapshot_hash",
+            name="portfolio_snapshot_history_observation_key",
+        ),
+        sa.CheckConstraint(
+            "provider_environment in ('paper', 'live_read_only', 'manual')",
+            name="portfolio_snapshot_history_environment_check",
+        ),
+        sa.CheckConstraint(
+            "freshness_status in ('fresh', 'stale', 'incomplete', 'missing')",
+            name="portfolio_snapshot_history_freshness_check",
+        ),
+        sa.CheckConstraint(
+            "reconciliation_status in ('reconciled', 'unreconciled')",
+            name="portfolio_snapshot_history_reconciliation_check",
+        ),
+        sa.CheckConstraint(
+            "sync_status in ('succeeded', 'partial', 'failed')",
+            name="portfolio_snapshot_history_sync_status_check",
+        ),
+        postgresql_partition_by="RANGE (observation_at)",
+    )
+    op.create_index(
+        "portfolio_snapshot_history_platform_observation_idx",
+        "portfolio_snapshot_history",
+        ["platform_account_id", "observation_at"],
+    )
+    op.create_index(
+        "portfolio_snapshot_history_account_observation_idx",
+        "portfolio_snapshot_history",
+        [
+            "platform_account_id",
+            "connected_financial_account_id",
+            "observation_at",
+            "sync_started_at",
+        ],
+    )
+    op.create_index(
+        "portfolio_snapshot_history_request_hash_idx",
+        "portfolio_snapshot_history",
+        ["platform_account_id", "request_hash"],
+    )
+
+    op.execute(
+        sa.text(
+            """
+            create table portfolio_snapshot_history_before_2026_08
+            partition of portfolio_snapshot_history
+            for values from (minvalue) to ('2026-08-01 00:00:00+00')
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            """
+            create table portfolio_snapshot_history_2026_08
+            partition of portfolio_snapshot_history
+            for values from ('2026-08-01 00:00:00+00')
+                    to ('2026-09-01 00:00:00+00')
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            """
+            create table portfolio_snapshot_history_2026_09
+            partition of portfolio_snapshot_history
+            for values from ('2026-09-01 00:00:00+00')
+                    to ('2026-10-01 00:00:00+00')
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            """
+            create table portfolio_snapshot_history_2026_10
+            partition of portfolio_snapshot_history
+            for values from ('2026-10-01 00:00:00+00')
+                    to ('2026-11-01 00:00:00+00')
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            """
+            create table portfolio_snapshot_history_default
+            partition of portfolio_snapshot_history default
+            """
+        )
+    )
+
+    op.execute(
+        sa.text(
+            """
+            insert into portfolio_snapshot_history (
+              id, snapshot_id, platform_account_id,
+              connected_financial_account_id, provider, provider_environment,
+              provider_account_id, source, currency, total_equity,
+              stock_market_value, cash_balance, buying_power,
+              cash_allocation_pct, freshness_status, reconciliation_status,
+              sync_status, observation_at, sync_started_at,
+              last_successful_refresh_at, last_attempted_refresh_at,
+              account_nickname, sync_error, request_hash, request_metadata,
+              warnings, sync_errors, reconciliation_metadata,
+              broker_capabilities, provider_evidence, snapshot_hash
+            )
+            select
+              'legacy-' || md5(concat_ws('|', s.platform_account_id,
+                                         s.connected_financial_account_id,
+                                         s.id, s.as_of::text)),
+              s.id,
+              s.platform_account_id,
+              s.connected_financial_account_id,
+              s.provider,
+              s.provider_environment,
+              s.provider_account_id,
+              s.source,
+              s.currency,
+              s.total_equity,
+              s.stock_market_value,
+              s.cash_balance,
+              s.buying_power,
+              s.cash_allocation_pct,
+              s.freshness_status,
+              s.reconciliation_status,
+              s.sync_status,
+              s.as_of,
+              s.sync_started_at,
+              s.last_successful_refresh_at,
+              coalesce(a.last_attempted_refresh_at, s.sync_started_at, s.as_of),
+              coalesce(a.nickname, 'Connected Account'),
+              a.sync_error,
+              s.request_hash,
+              s.request_metadata,
+              s.warnings,
+              s.sync_errors,
+              s.reconciliation_metadata,
+              coalesce(a.capabilities, '[]'::jsonb),
+              jsonb_build_object(
+                'holdings', s.snapshot_payload -> 'holdings',
+                'orders', s.snapshot_payload -> 'orders',
+                'performance', s.snapshot_payload -> 'performance',
+                'transaction_evidence_status',
+                    s.snapshot_payload -> 'transaction_evidence_status',
+                'transaction_evidence',
+                    s.snapshot_payload -> 'transaction_evidence',
+                'transaction_evidence_limitations',
+                    s.snapshot_payload -> 'transaction_evidence_limitations',
+                'transaction_evidence_watermark',
+                    s.snapshot_payload -> 'transaction_evidence_watermark'
+              ),
+              md5(s.snapshot_payload::text)
+            from portfolio_snapshots s
+            left join connected_financial_accounts a
+              on a.platform_account_id = s.platform_account_id
+             and a.connected_financial_account_id =
+                 s.connected_financial_account_id
+            on conflict (
+              platform_account_id, connected_financial_account_id, provider,
+              provider_environment, observation_at, snapshot_hash
+            ) do nothing
+            """
+        )
+    )
+
+    op.execute(
+        sa.text(
+            """
+            create function prevent_portfolio_snapshot_history_update()
+            returns trigger
+            language plpgsql
+            as $$
+            begin
+              raise exception 'portfolio snapshot history is append-only';
+            end;
+            $$
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            """
+            create trigger portfolio_snapshot_history_append_only
+            before update on portfolio_snapshot_history
+            for each row
+            execute function prevent_portfolio_snapshot_history_update()
+            """
+        )
+    )
+
+
+def downgrade() -> None:
+    op.execute(
+        sa.text(
+            """
+            drop trigger if exists portfolio_snapshot_history_append_only
+            on portfolio_snapshot_history
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            "drop function if exists prevent_portfolio_snapshot_history_update()"
+        )
+    )
+    op.drop_index(
+        "portfolio_snapshot_history_request_hash_idx",
+        table_name="portfolio_snapshot_history",
+    )
+    op.drop_index(
+        "portfolio_snapshot_history_account_observation_idx",
+        table_name="portfolio_snapshot_history",
+    )
+    op.drop_index(
+        "portfolio_snapshot_history_platform_observation_idx",
+        table_name="portfolio_snapshot_history",
+    )
+    op.drop_table("portfolio_snapshot_history")
+    op.drop_column("portfolio_snapshots", "reconciliation_metadata")
+    op.drop_column("portfolio_snapshots", "request_hash")
+    op.drop_column("connected_financial_accounts", "last_snapshot_as_of")
