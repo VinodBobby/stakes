@@ -354,6 +354,7 @@ class SchwabOAuthTests(unittest.TestCase):
             "https://api.schwabapi.com/marketdata/v1/pricehistory",
         )
         self.assertEqual(get["headers"]["Authorization"], "Bearer access-token")
+        self.assertEqual(get["headers"]["X-Request-ID"], metadata.request_id)
         self.assertEqual(get["params"]["symbol"], "AAPL")
         self.assertEqual(get["params"]["frequencyType"], "daily")
         self.assertEqual(get["params"]["frequency"], "1")
@@ -366,6 +367,52 @@ class SchwabOAuthTests(unittest.TestCase):
         self.assertEqual(metadata.endpoint, "/pricehistory")
         self.assertFalse(metadata.raw_payload_stored)
         self.assertNotIn("access-token", str(metadata))
+
+    def test_market_data_gateway_rejects_malformed_candle_with_request_id(self) -> None:
+        class SchwabClientStub:
+            requests: list[dict[str, object]] = []
+
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(
+                self,
+                url: str,
+                params: dict[str, str],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                self.__class__.requests.append({"url": url, "headers": headers})
+                return httpx.Response(
+                    200,
+                    json={
+                        "candles": [{"datetime": "not-a-timestamp", "close": 129.41}]
+                    },
+                    request=httpx.Request("GET", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            with self.assertRaises(HTTPException) as error:
+                SchwabMarketDataGateway().fetch_price_history(
+                    access_token="access-token",
+                    symbol="AAPL",
+                    start_date="2021-01-01",
+                    end_date="2022-01-04",
+                )
+
+        self.assertEqual(
+            error.exception.detail["code"],
+            "SCHWAB_PRICE_HISTORY_INVALID",
+        )
+        self.assertEqual(
+            error.exception.detail["request_id"],
+            SchwabClientStub.requests[0]["headers"]["X-Request-ID"],
+        )
 
     def test_market_data_gateway_reports_provider_failure(self) -> None:
         class SchwabClientStub:
@@ -401,12 +448,11 @@ class SchwabOAuthTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 502)
         self.assertEqual(
-            error.exception.detail,
-            {
-                "code": "SCHWAB_PRICE_HISTORY_FAILED",
-                "provider_status_code": 401,
-            },
+            error.exception.detail["code"],
+            "SCHWAB_PRICE_HISTORY_FAILED",
         )
+        self.assertEqual(error.exception.detail["provider_status_code"], 401)
+        self.assertIsInstance(error.exception.detail["request_id"], str)
 
     def test_market_data_gateway_maps_rate_limit_without_retry_or_body_leak(
         self,
@@ -448,12 +494,11 @@ class SchwabOAuthTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 502)
         self.assertEqual(
-            error.exception.detail,
-            {
-                "code": "SCHWAB_PRICE_HISTORY_FAILED",
-                "provider_status_code": 429,
-            },
+            error.exception.detail["code"],
+            "SCHWAB_PRICE_HISTORY_FAILED",
         )
+        self.assertEqual(error.exception.detail["provider_status_code"], 429)
+        self.assertIsInstance(error.exception.detail["request_id"], str)
         self.assertNotIn("Retry-After", str(error.exception.detail))
         self.assertNotIn("access-token", str(error.exception.detail))
         self.assertEqual(SchwabClientStub.calls, 1)
@@ -591,12 +636,11 @@ class SchwabOAuthTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 502)
         self.assertEqual(
-            error.exception.detail,
-            {
-                "code": "SCHWAB_ACCOUNT_SYNC_FAILED",
-                "provider_status_code": 403,
-            },
+            error.exception.detail["code"],
+            "SCHWAB_ACCOUNT_SYNC_FAILED",
         )
+        self.assertEqual(error.exception.detail["provider_status_code"], 403)
+        self.assertIsInstance(error.exception.detail["request_id"], str)
 
     def test_trading_gateway_submits_equity_market_order(self) -> None:
         class SchwabClientStub:
@@ -792,6 +836,238 @@ class SchwabOAuthTests(unittest.TestCase):
             "/accounts/hash-ira/orders/100012345",
         )
 
+    def test_trading_gateway_rejects_order_without_provider_id(self) -> None:
+        class SchwabClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(self, url: str, headers: dict[str, str]) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json={
+                        "orderLegCollection": [
+                            {
+                                "instruction": "BUY",
+                                "quantity": 10,
+                                "instrument": {
+                                    "symbol": "AAPL",
+                                    "assetType": "EQUITY",
+                                },
+                            }
+                        ]
+                    },
+                    request=httpx.Request("GET", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            with self.assertRaises(HTTPException) as error:
+                SchwabTradingGateway().fetch_order(
+                    access_token="access-token",
+                    account_hash="hash-ira",
+                    provider_order_id="100012345",
+                )
+
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertEqual(
+            error.exception.detail["code"],
+            "SCHWAB_ORDER_ID_MISSING",
+        )
+        self.assertEqual(
+            error.exception.detail["request_id"],
+            "schwab-orders-fetch-live-100012345",
+        )
+
+    def test_trading_gateway_rejects_blank_provider_id(self) -> None:
+        class SchwabClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(self, url: str, headers: dict[str, str]) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json={
+                        "orderId": "   ",
+                        "orderLegCollection": [
+                            {
+                                "instruction": "BUY",
+                                "quantity": 10,
+                                "instrument": {
+                                    "symbol": "AAPL",
+                                    "assetType": "EQUITY",
+                                },
+                            }
+                        ],
+                    },
+                    request=httpx.Request("GET", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            with self.assertRaises(HTTPException) as error:
+                SchwabTradingGateway().fetch_order(
+                    access_token="access-token",
+                    account_hash="hash-ira",
+                    provider_order_id="100012345",
+                )
+
+        self.assertEqual(
+            error.exception.detail,
+            {
+                "code": "SCHWAB_ORDER_ID_MISSING",
+                "request_id": "schwab-orders-fetch-live-100012345",
+            },
+        )
+
+    def test_trading_gateway_preserves_request_id_for_order_not_found(self) -> None:
+        class SchwabClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(self, url: str, headers: dict[str, str]) -> httpx.Response:
+                return httpx.Response(
+                    404,
+                    request=httpx.Request("GET", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            with self.assertRaises(HTTPException) as error:
+                SchwabTradingGateway().fetch_order(
+                    access_token="access-token",
+                    account_hash="hash-ira",
+                    provider_order_id="100012345",
+                )
+
+        self.assertEqual(error.exception.status_code, 404)
+        self.assertEqual(
+            error.exception.detail["code"],
+            "PROVIDER_ORDER_NOT_FOUND",
+        )
+        self.assertEqual(
+            error.exception.detail["request_id"],
+            "schwab-orders-fetch-live-100012345",
+        )
+
+    def test_trading_gateway_preserves_request_id_when_order_id_is_missing(
+        self,
+    ) -> None:
+        class SchwabClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                url: str,
+                json: dict[str, object],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                return httpx.Response(
+                    201,
+                    request=httpx.Request("POST", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            with self.assertRaises(HTTPException) as error:
+                SchwabTradingGateway().submit_order(
+                    access_token="access-token",
+                    account_hash="hash-ira",
+                    client_order_id="client-order-1",
+                    symbol="AAPL",
+                    side="buy",
+                    quantity=10,
+                )
+
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertEqual(
+            error.exception.detail["code"],
+            "SCHWAB_ORDER_ID_MISSING",
+        )
+        self.assertIsInstance(error.exception.detail["request_id"], str)
+
+    def _assert_submit_rejects_blank_order_id(
+        self,
+        response: httpx.Response,
+    ) -> None:
+        class SchwabClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                url: str,
+                json: dict[str, object],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                return response
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            with self.assertRaises(HTTPException) as error:
+                SchwabTradingGateway().submit_order(
+                    access_token="access-token",
+                    account_hash="hash-ira",
+                    client_order_id="client-order-1",
+                    symbol="AAPL",
+                    side="buy",
+                    quantity=10,
+                )
+
+        self.assertEqual(
+            error.exception.detail["code"],
+            "SCHWAB_ORDER_ID_MISSING",
+        )
+        self.assertIsInstance(error.exception.detail["request_id"], str)
+
+    def test_trading_gateway_rejects_blank_location_order_id(self) -> None:
+        self._assert_submit_rejects_blank_order_id(
+            httpx.Response(
+                201,
+                headers={
+                    "Location": (
+                        "https://api.schwabapi.com/trader/v1/accounts/"
+                        "hash-ira/orders/   "
+                    )
+                },
+                request=httpx.Request("POST", "https://api.schwabapi.com/orders"),
+            )
+        )
+
+    def test_trading_gateway_rejects_blank_json_order_id(self) -> None:
+        self._assert_submit_rejects_blank_order_id(
+            httpx.Response(
+                201,
+                json={"orderId": "   "},
+                request=httpx.Request("POST", "https://api.schwabapi.com/orders"),
+            )
+        )
+
     def test_trading_gateway_reports_provider_failure(self) -> None:
         class SchwabClientStub:
             def __init__(self, **kwargs: object) -> None:
@@ -828,12 +1104,11 @@ class SchwabOAuthTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 502)
         self.assertEqual(
-            error.exception.detail,
-            {
-                "code": "SCHWAB_ORDER_SUBMIT_FAILED",
-                "provider_status_code": 403,
-            },
+            error.exception.detail["code"],
+            "SCHWAB_ORDER_SUBMIT_FAILED",
         )
+        self.assertEqual(error.exception.detail["provider_status_code"], 403)
+        self.assertIsInstance(error.exception.detail["request_id"], str)
 
     def test_oauth_connect_exchanges_code_and_stores_selected_accounts(self) -> None:
         client = TestClient(

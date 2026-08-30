@@ -16,6 +16,15 @@ import httpx
 from fastapi import HTTPException
 
 from app.config import settings
+from app.provider_adapters import (
+    ProviderRequestPolicy,
+    ProviderTransport,
+    ProviderTransportError,
+    ProviderTransportResponse,
+    ProviderTransportResult,
+    decode_provider_json,
+    provider_http_detail,
+)
 from app.schemas import (
     ProviderRequestMetadataResponse,
     SchwabDiscoveredAccountResponse,
@@ -97,6 +106,54 @@ _oauth_exchange_store: dict[str, SchwabOAuthExchange] = {}
 _oauth_exchange_store_lock = Lock()
 
 
+def _schwab_transport_request(
+    *,
+    method: str,
+    url: str,
+    endpoint: str,
+    headers: dict[str, str],
+    params: dict[str, str] | None = None,
+    json_body: dict[str, Any] | None = None,
+    form_body: dict[str, str] | None = None,
+    request_id: str | None = None,
+    failed_code: str,
+    unavailable_code: str,
+) -> ProviderTransportResult:
+    def send(request_context) -> ProviderTransportResponse:
+        request_kwargs: dict[str, Any] = {
+            "headers": {**headers, **request_context.headers}
+        }
+        if params is not None:
+            request_kwargs["params"] = params
+        if json_body is not None:
+            request_kwargs["json"] = json_body
+        if form_body is not None:
+            request_kwargs["data"] = form_body
+        with httpx.Client(timeout=request_context.timeout_seconds) as client:
+            response = getattr(client, request_context.method.lower())(
+                url,
+                **request_kwargs,
+            )
+        return ProviderTransportResponse(
+            status_code=response.status_code,
+            body=response.content,
+            headers=dict(response.headers),
+        )
+
+    return ProviderTransport(
+        ProviderRequestPolicy(timeout_seconds=settings.schwab_api_timeout_seconds)
+    ).execute(
+        provider="schwab",
+        environment="live",
+        method=method,
+        endpoint=endpoint,
+        send=send,
+        request_id=request_id,
+        failed_code=failed_code,
+        unavailable_code=unavailable_code,
+    )
+
+
 def build_schwab_oauth_start(
     *,
     profile: UserProfileResponse,
@@ -169,10 +226,12 @@ def exchange_schwab_authorization_code(
     redirect_uri: str,
 ) -> SchwabOAuthTokens:
     auth_value = base64.b64encode(f"{app_key}:{app_secret}".encode()).decode()
-    with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
-        response = client.post(
-            settings.schwab_oauth_token_url,
-            data={
+    try:
+        result = _schwab_transport_request(
+            method="POST",
+            url=settings.schwab_oauth_token_url,
+            endpoint="/v1/oauth/token",
+            form_body={
                 "grant_type": "authorization_code",
                 "code": code,
                 "redirect_uri": redirect_uri,
@@ -182,20 +241,36 @@ def exchange_schwab_authorization_code(
                 "Content-Type": "application/x-www-form-urlencoded",
                 "Accept": "application/json",
             },
+            failed_code="SCHWAB_OAUTH_TOKEN_EXCHANGE_FAILED",
+            unavailable_code="SCHWAB_OAUTH_TOKEN_EXCHANGE_UNAVAILABLE",
         )
-    if not response.is_success:
+        payload = decode_provider_json(
+            result.response,
+            invalid_response_code="SCHWAB_OAUTH_TOKEN_RESPONSE_INVALID",
+            request_id=result.request_metadata.request_id,
+        )
+    except ProviderTransportError as error:
+        raise HTTPException(
+            status_code=error.http_status,
+            detail=provider_http_detail(error),
+        ) from error
+    if not isinstance(payload, dict):
         raise HTTPException(
             status_code=502,
-            detail={
-                "code": "SCHWAB_OAUTH_TOKEN_EXCHANGE_FAILED",
-                "provider_status_code": response.status_code,
-            },
+            detail=_response_detail(
+                "SCHWAB_OAUTH_TOKEN_RESPONSE_INVALID",
+                result.request_metadata.request_id,
+            ),
         )
-
-    payload = response.json()
     access_token = _string_or_none(payload.get("access_token"))
     if not access_token:
-        raise HTTPException(status_code=502, detail="SCHWAB_OAUTH_ACCESS_TOKEN_MISSING")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail(
+                "SCHWAB_OAUTH_ACCESS_TOKEN_MISSING",
+                result.request_metadata.request_id,
+            ),
+        )
 
     return SchwabOAuthTokens(
         access_token=access_token,
@@ -214,10 +289,12 @@ def refresh_schwab_access_token(
     refresh_token: str,
 ) -> SchwabOAuthTokens:
     auth_value = base64.b64encode(f"{app_key}:{app_secret}".encode()).decode()
-    with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
-        response = client.post(
-            settings.schwab_oauth_token_url,
-            data={
+    try:
+        result = _schwab_transport_request(
+            method="POST",
+            url=settings.schwab_oauth_token_url,
+            endpoint="/v1/oauth/token",
+            form_body={
                 "grant_type": "refresh_token",
                 "refresh_token": refresh_token,
             },
@@ -226,20 +303,36 @@ def refresh_schwab_access_token(
                 "Content-Type": "application/x-www-form-urlencoded",
                 "Accept": "application/json",
             },
+            failed_code="SCHWAB_OAUTH_TOKEN_REFRESH_FAILED",
+            unavailable_code="SCHWAB_OAUTH_TOKEN_REFRESH_UNAVAILABLE",
         )
-    if not response.is_success:
+        payload = decode_provider_json(
+            result.response,
+            invalid_response_code="SCHWAB_OAUTH_TOKEN_RESPONSE_INVALID",
+            request_id=result.request_metadata.request_id,
+        )
+    except ProviderTransportError as error:
+        raise HTTPException(
+            status_code=error.http_status,
+            detail=provider_http_detail(error),
+        ) from error
+    if not isinstance(payload, dict):
         raise HTTPException(
             status_code=502,
-            detail={
-                "code": "SCHWAB_OAUTH_TOKEN_REFRESH_FAILED",
-                "provider_status_code": response.status_code,
-            },
+            detail=_response_detail(
+                "SCHWAB_OAUTH_TOKEN_RESPONSE_INVALID",
+                result.request_metadata.request_id,
+            ),
         )
-
-    payload = response.json()
     access_token = _string_or_none(payload.get("access_token"))
     if not access_token:
-        raise HTTPException(status_code=502, detail="SCHWAB_OAUTH_ACCESS_TOKEN_MISSING")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail(
+                "SCHWAB_OAUTH_ACCESS_TOKEN_MISSING",
+                result.request_metadata.request_id,
+            ),
+        )
 
     return SchwabOAuthTokens(
         access_token=access_token,
@@ -255,27 +348,53 @@ def fetch_schwab_account_numbers(
     *,
     access_token: str,
 ) -> list[SchwabDiscoveredAccountResponse]:
-    with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
-        response = client.get(
-            f"{settings.schwab_trader_api_url}/accounts/accountNumbers",
+    accounts, _metadata = fetch_schwab_account_numbers_with_metadata(
+        access_token=access_token
+    )
+    return accounts
+
+
+def fetch_schwab_account_numbers_with_metadata(
+    *,
+    access_token: str,
+) -> tuple[list[SchwabDiscoveredAccountResponse], ProviderRequestMetadataResponse]:
+    endpoint = "/accounts/accountNumbers"
+    try:
+        result = _schwab_transport_request(
+            method="GET",
+            url=f"{settings.schwab_trader_api_url}{endpoint}",
+            endpoint=endpoint,
             headers={
                 "Authorization": f"Bearer {access_token}",
                 "Accept": "application/json",
             },
+            failed_code="SCHWAB_ACCOUNT_DISCOVERY_FAILED",
+            unavailable_code="SCHWAB_ACCOUNT_DISCOVERY_UNAVAILABLE",
         )
-    if not response.is_success:
+        payload = decode_provider_json(
+            result.response,
+            invalid_response_code="SCHWAB_ACCOUNT_DISCOVERY_INVALID",
+            request_id=result.request_metadata.request_id,
+        )
+    except ProviderTransportError as error:
+        raise HTTPException(
+            status_code=error.http_status,
+            detail=provider_http_detail(error),
+        ) from error
+
+    accounts = _parse_account_numbers_payload(
+        payload,
+        request_id=result.request_metadata.request_id,
+    )
+    if not accounts:
         raise HTTPException(
             status_code=502,
-            detail={
-                "code": "SCHWAB_ACCOUNT_DISCOVERY_FAILED",
-                "provider_status_code": response.status_code,
-            },
+            detail=_response_detail(
+                "SCHWAB_ACCOUNT_DISCOVERY_EMPTY",
+                result.request_metadata.request_id,
+            ),
         )
-
-    accounts = _parse_account_numbers_payload(response.json())
-    if not accounts:
-        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_DISCOVERY_EMPTY")
-    return accounts
+    return accounts, result.request_metadata
 
 
 class SchwabMarketDataGateway:
@@ -304,33 +423,37 @@ class SchwabMarketDataGateway:
             "needPreviousClose": "false",
         }
         endpoint = "/pricehistory"
-        with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
-            response = client.get(
-                f"{settings.schwab_market_data_api_url}{endpoint}",
+        try:
+            result = _schwab_transport_request(
+                method="GET",
+                url=f"{settings.schwab_market_data_api_url}{endpoint}",
+                endpoint=endpoint,
                 params=query,
                 headers={
                     "Authorization": f"Bearer {access_token}",
                     "Accept": "application/json",
                 },
+                failed_code="SCHWAB_PRICE_HISTORY_FAILED",
+                unavailable_code="SCHWAB_PRICE_HISTORY_UNAVAILABLE",
             )
-        if not response.is_success:
+            payload = decode_provider_json(
+                result.response,
+                invalid_response_code="SCHWAB_PRICE_HISTORY_RESPONSE_INVALID",
+                request_id=result.request_metadata.request_id,
+            )
+        except ProviderTransportError as error:
             raise HTTPException(
-                status_code=502,
-                detail={
-                    "code": "SCHWAB_PRICE_HISTORY_FAILED",
-                    "provider_status_code": response.status_code,
-                },
-            )
+                status_code=error.http_status,
+                detail=provider_http_detail(error),
+            ) from error
 
         return (
-            _parse_price_history_payload(response.json(), normalized_symbol),
-            _price_history_request_metadata(
+            _parse_price_history_payload(
+                payload,
                 normalized_symbol,
-                start_date,
-                end_date,
-                frequency_type,
-                frequency,
+                request_id=result.request_metadata.request_id,
             ),
+            result.request_metadata,
         )
 
 
@@ -347,28 +470,47 @@ class SchwabPortfolioGateway:
         list[str],
     ]:
         endpoint = f"/accounts/{account_hash}"
-        with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
-            response = client.get(
-                f"{settings.schwab_trader_api_url}{endpoint}",
+        try:
+            result = _schwab_transport_request(
+                method="GET",
+                url=f"{settings.schwab_trader_api_url}{endpoint}",
+                endpoint=endpoint,
                 params={"fields": "positions"},
                 headers={
                     "Authorization": f"Bearer {access_token}",
                     "Accept": "application/json",
                 },
+                failed_code="SCHWAB_ACCOUNT_SYNC_FAILED",
+                unavailable_code="SCHWAB_ACCOUNT_SYNC_UNAVAILABLE",
             )
-        if response.status_code == 404:
-            raise HTTPException(status_code=404, detail="SCHWAB_ACCOUNT_NOT_FOUND")
-        if not response.is_success:
-            raise _schwab_provider_error("SCHWAB_ACCOUNT_SYNC_FAILED", response)
+            payload = decode_provider_json(
+                result.response,
+                invalid_response_code="SCHWAB_ACCOUNT_RESPONSE_INVALID",
+                request_id=result.request_metadata.request_id,
+            )
+        except ProviderTransportError as error:
+            if error.provider_status_code == 404:
+                raise HTTPException(
+                    status_code=404,
+                    detail=_response_detail(
+                        "SCHWAB_ACCOUNT_NOT_FOUND",
+                        error.request_id,
+                    ),
+                ) from error
+            raise HTTPException(
+                status_code=error.http_status,
+                detail=provider_http_detail(error),
+            ) from error
 
         account, positions, warnings = _account_positions_from_payload(
-            response.json(),
+            payload,
             account_hash,
+            request_id=result.request_metadata.request_id,
         )
         return (
             account,
             positions,
-            _account_request_metadata(account_hash),
+            result.request_metadata,
             warnings,
         )
 
@@ -399,20 +541,30 @@ class SchwabTradingGateway:
             duration=duration,
             session=session,
         )
-        with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
-            response = client.post(
-                f"{settings.schwab_trader_api_url}{endpoint}",
-                json=body,
+        try:
+            result = _schwab_transport_request(
+                method="POST",
+                url=f"{settings.schwab_trader_api_url}{endpoint}",
+                endpoint=endpoint,
+                json_body=body,
                 headers={
                     "Authorization": f"Bearer {access_token}",
                     "Accept": "application/json",
                     "Content-Type": "application/json",
                 },
+                failed_code="SCHWAB_ORDER_SUBMIT_FAILED",
+                unavailable_code="SCHWAB_ORDER_SUBMIT_UNAVAILABLE",
             )
-        if not response.is_success:
-            raise _schwab_provider_error("SCHWAB_ORDER_SUBMIT_FAILED", response)
+        except ProviderTransportError as error:
+            raise HTTPException(
+                status_code=error.http_status,
+                detail=provider_http_detail(error),
+            ) from error
 
-        provider_order_id = _order_id_from_response(response)
+        provider_order_id = _order_id_from_response(
+            result.response,
+            request_id=result.request_metadata.request_id,
+        )
         record = SchwabOrderRecord(
             provider_order_id=provider_order_id,
             client_order_id=client_order_id,
@@ -426,10 +578,7 @@ class SchwabTradingGateway:
             submitted_at=_timestamp(datetime.now(UTC)),
             filled_at=None,
         )
-        return (
-            record,
-            _order_request_metadata("submit", account_hash, provider_order_id),
-        )
+        return record, result.request_metadata
 
     def replace_order(
         self,
@@ -455,19 +604,27 @@ class SchwabTradingGateway:
             duration=duration,
             session=session,
         )
-        with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
-            response = client.put(
-                f"{settings.schwab_trader_api_url}{endpoint}",
-                json=body,
+        try:
+            result = _schwab_transport_request(
+                method="PUT",
+                url=f"{settings.schwab_trader_api_url}{endpoint}",
+                endpoint=endpoint,
+                json_body=body,
                 headers={
                     "Authorization": f"Bearer {access_token}",
                     "Accept": "application/json",
                     "Content-Type": "application/json",
                 },
+                request_id=f"schwab-orders-replace-live-{provider_order_id}",
+                failed_code="SCHWAB_ORDER_REPLACE_FAILED",
+                unavailable_code="SCHWAB_ORDER_REPLACE_UNAVAILABLE",
             )
-        if not response.is_success:
-            raise _schwab_provider_error("SCHWAB_ORDER_REPLACE_FAILED", response)
-        return _order_request_metadata("replace", account_hash, provider_order_id)
+        except ProviderTransportError as error:
+            raise HTTPException(
+                status_code=error.http_status,
+                detail=provider_http_detail(error),
+            ) from error
+        return result.request_metadata
 
     def cancel_order(
         self,
@@ -477,17 +634,25 @@ class SchwabTradingGateway:
         provider_order_id: str,
     ) -> ProviderRequestMetadataResponse:
         endpoint = f"/accounts/{account_hash}/orders/{provider_order_id}"
-        with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
-            response = client.delete(
-                f"{settings.schwab_trader_api_url}{endpoint}",
+        try:
+            result = _schwab_transport_request(
+                method="DELETE",
+                url=f"{settings.schwab_trader_api_url}{endpoint}",
+                endpoint=endpoint,
                 headers={
                     "Authorization": f"Bearer {access_token}",
                     "Accept": "application/json",
                 },
+                request_id=f"schwab-orders-cancel-live-{provider_order_id}",
+                failed_code="SCHWAB_ORDER_CANCEL_FAILED",
+                unavailable_code="SCHWAB_ORDER_CANCEL_UNAVAILABLE",
             )
-        if not response.is_success:
-            raise _schwab_provider_error("SCHWAB_ORDER_CANCEL_FAILED", response)
-        return _order_request_metadata("cancel", account_hash, provider_order_id)
+        except ProviderTransportError as error:
+            raise HTTPException(
+                status_code=error.http_status,
+                detail=provider_http_detail(error),
+            ) from error
+        return result.request_metadata
 
     def fetch_order(
         self,
@@ -497,22 +662,45 @@ class SchwabTradingGateway:
         provider_order_id: str,
     ) -> tuple[SchwabOrderRecord, ProviderRequestMetadataResponse]:
         endpoint = f"/accounts/{account_hash}/orders/{provider_order_id}"
-        with httpx.Client(timeout=settings.schwab_api_timeout_seconds) as client:
-            response = client.get(
-                f"{settings.schwab_trader_api_url}{endpoint}",
+        try:
+            result = _schwab_transport_request(
+                method="GET",
+                url=f"{settings.schwab_trader_api_url}{endpoint}",
+                endpoint=endpoint,
                 headers={
                     "Authorization": f"Bearer {access_token}",
                     "Accept": "application/json",
                 },
+                request_id=f"schwab-orders-fetch-live-{provider_order_id}",
+                failed_code="SCHWAB_ORDER_FETCH_FAILED",
+                unavailable_code="SCHWAB_ORDER_FETCH_UNAVAILABLE",
             )
-        if response.status_code == 404:
-            raise HTTPException(status_code=404, detail="PROVIDER_ORDER_NOT_FOUND")
-        if not response.is_success:
-            raise _schwab_provider_error("SCHWAB_ORDER_FETCH_FAILED", response)
+            payload = decode_provider_json(
+                result.response,
+                invalid_response_code="SCHWAB_ORDER_RESPONSE_INVALID",
+                request_id=result.request_metadata.request_id,
+            )
+        except ProviderTransportError as error:
+            if error.provider_status_code == 404:
+                raise HTTPException(
+                    status_code=404,
+                    detail=_response_detail(
+                        "PROVIDER_ORDER_NOT_FOUND",
+                        error.request_id,
+                    ),
+                ) from error
+            raise HTTPException(
+                status_code=error.http_status,
+                detail=provider_http_detail(error),
+            ) from error
 
         return (
-            _order_from_payload(response.json(), account_hash),
-            _order_request_metadata("fetch", account_hash, provider_order_id),
+            _order_from_payload(
+                payload,
+                account_hash,
+                request_id=result.request_metadata.request_id,
+            ),
+            result.request_metadata,
         )
 
 
@@ -578,9 +766,14 @@ def consume_schwab_oauth_exchange(
 
 def _parse_account_numbers_payload(
     payload: Any,
+    *,
+    request_id: str | None = None,
 ) -> list[SchwabDiscoveredAccountResponse]:
     if not isinstance(payload, list):
-        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_DISCOVERY_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ACCOUNT_DISCOVERY_INVALID", request_id),
+        )
 
     accounts: list[SchwabDiscoveredAccountResponse] = []
     for row in payload:
@@ -616,22 +809,36 @@ def _parse_account_numbers_payload(
 def _parse_price_history_payload(
     payload: Any,
     symbol: str,
+    *,
+    request_id: str | None = None,
 ) -> list[SchwabBarRecord]:
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=502, detail="SCHWAB_PRICE_HISTORY_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_PRICE_HISTORY_INVALID", request_id),
+        )
 
     candles = payload.get("candles")
     if not isinstance(candles, list):
-        raise HTTPException(status_code=502, detail="SCHWAB_PRICE_HISTORY_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_PRICE_HISTORY_INVALID", request_id),
+        )
 
     bars: list[SchwabBarRecord] = []
     for candle in candles:
         if not isinstance(candle, dict):
-            continue
+            raise HTTPException(
+                status_code=502,
+                detail=_response_detail("SCHWAB_PRICE_HISTORY_INVALID", request_id),
+            )
         timestamp_ms = _int_or_none(candle.get("datetime"))
         close = _float_or_none(candle.get("close"))
         if timestamp_ms is None or close is None:
-            continue
+            raise HTTPException(
+                status_code=502,
+                detail=_response_detail("SCHWAB_PRICE_HISTORY_INVALID", request_id),
+            )
         timestamp = datetime.fromtimestamp(timestamp_ms / 1000, UTC)
         bars.append(
             SchwabBarRecord(
@@ -646,13 +853,21 @@ def _parse_price_history_payload(
 def _account_positions_from_payload(
     payload: Any,
     account_hash: str,
+    *,
+    request_id: str | None = None,
 ) -> tuple[SchwabAccountRecord, list[SchwabPositionRecord], list[str]]:
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_RESPONSE_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ACCOUNT_RESPONSE_INVALID", request_id),
+        )
 
     securities_account = payload.get("securitiesAccount")
     if not isinstance(securities_account, dict):
-        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_RESPONSE_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ACCOUNT_RESPONSE_INVALID", request_id),
+        )
 
     balances = _account_balances(securities_account)
     account = SchwabAccountRecord(
@@ -678,7 +893,10 @@ def _account_positions_from_payload(
         ),
         status=str(securities_account.get("type") or "UNKNOWN"),
     )
-    positions, warnings = _positions_from_payload(securities_account)
+    positions, warnings = _positions_from_payload(
+        securities_account,
+        request_id=request_id,
+    )
     return account, positions, warnings
 
 
@@ -700,10 +918,15 @@ def _balance_value(balances: dict[str, Any], *keys: str) -> float:
 
 def _positions_from_payload(
     securities_account: dict[str, Any],
+    *,
+    request_id: str | None = None,
 ) -> tuple[list[SchwabPositionRecord], list[str]]:
     rows = securities_account.get("positions") or []
     if not isinstance(rows, list):
-        raise HTTPException(status_code=502, detail="SCHWAB_ACCOUNT_RESPONSE_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ACCOUNT_RESPONSE_INVALID", request_id),
+        )
 
     positions: list[SchwabPositionRecord] = []
     warnings: list[str] = []
@@ -766,11 +989,35 @@ def _equity_order_payload(
     }
 
 
-def _order_from_payload(payload: Any, account_hash: str) -> SchwabOrderRecord:
-    if not isinstance(payload, dict):
-        raise HTTPException(status_code=502, detail="SCHWAB_ORDER_RESPONSE_INVALID")
+def _provider_order_id_or_none(value: Any) -> str | None:
+    if not isinstance(value, int | str) or isinstance(value, bool):
+        return None
+    normalized = str(value).strip()
+    return normalized or None
 
-    leg = _first_order_leg(payload)
+
+def _order_from_payload(
+    payload: Any,
+    account_hash: str,
+    *,
+    request_id: str | None = None,
+) -> SchwabOrderRecord:
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ORDER_RESPONSE_INVALID", request_id),
+        )
+
+    leg = _first_order_leg(payload, request_id=request_id)
+    raw_provider_order_id = payload.get("orderId")
+    if raw_provider_order_id is None:
+        raw_provider_order_id = payload.get("order_id")
+    provider_order_id = _provider_order_id_or_none(raw_provider_order_id)
+    if not provider_order_id:
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ORDER_ID_MISSING", request_id),
+        )
     symbol = _normalize_symbol(str(_nested(leg, "instrument", "symbol") or ""))
     side = _side_from_instruction(str(leg.get("instruction") or ""))
     quantity = _float_or_none(leg.get("quantity")) or 0
@@ -779,7 +1026,7 @@ def _order_from_payload(payload: Any, account_hash: str) -> SchwabOrderRecord:
         datetime.now(UTC)
     )
     return SchwabOrderRecord(
-        provider_order_id=str(payload.get("orderId") or ""),
+        provider_order_id=provider_order_id,
         client_order_id=_string_or_none(payload.get("clientOrderId")),
         account_hash=account_hash,
         symbol=symbol,
@@ -795,10 +1042,15 @@ def _order_from_payload(payload: Any, account_hash: str) -> SchwabOrderRecord:
     )
 
 
-def _first_order_leg(payload: dict[str, Any]) -> dict[str, Any]:
+def _first_order_leg(
+    payload: dict[str, Any], *, request_id: str | None = None
+) -> dict[str, Any]:
     legs = payload.get("orderLegCollection")
     if not isinstance(legs, list) or not legs or not isinstance(legs[0], dict):
-        raise HTTPException(status_code=502, detail="SCHWAB_ORDER_RESPONSE_INVALID")
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ORDER_RESPONSE_INVALID", request_id),
+        )
     return legs[0]
 
 
@@ -833,80 +1085,52 @@ def _map_order_status(
     return "accepted"
 
 
-def _order_id_from_response(response: httpx.Response) -> str:
+def _order_id_from_response(
+    response: ProviderTransportResponse,
+    *,
+    request_id: str | None = None,
+) -> str:
     location = response.headers.get("Location") or response.headers.get("location")
     if location:
-        return location.rstrip("/").split("/")[-1]
-    if response.content:
-        payload = response.json()
+        provider_order_id = _provider_order_id_or_none(
+            location.rstrip("/").split("/")[-1]
+        )
+        if provider_order_id is not None:
+            return provider_order_id
+    if response.body:
+        try:
+            payload = decode_provider_json(
+                response,
+                invalid_response_code="SCHWAB_ORDER_RESPONSE_INVALID",
+                request_id=request_id,
+            )
+        except ProviderTransportError as error:
+            raise HTTPException(
+                status_code=error.http_status,
+                detail=provider_http_detail(error),
+            ) from error
         if isinstance(payload, dict):
-            order_id = payload.get("orderId") or payload.get("order_id")
-            if order_id is not None:
-                return str(order_id)
-    raise HTTPException(status_code=502, detail="SCHWAB_ORDER_ID_MISSING")
-
-
-def _schwab_provider_error(code: str, response: httpx.Response) -> HTTPException:
-    return HTTPException(
+            raw_order_id = payload.get("orderId")
+            if raw_order_id is None:
+                raw_order_id = payload.get("order_id")
+            provider_order_id = _provider_order_id_or_none(raw_order_id)
+            if provider_order_id is not None:
+                return provider_order_id
+    raise HTTPException(
         status_code=502,
-        detail={
-            "code": code,
-            "provider_status_code": response.status_code,
-        },
+        detail=_response_detail("SCHWAB_ORDER_ID_MISSING", request_id),
     )
 
 
-def _price_history_request_metadata(
-    symbol: str,
-    start_date: str,
-    end_date: str,
-    frequency_type: str,
-    frequency: int,
-) -> ProviderRequestMetadataResponse:
-    normalized_start = start_date.replace("-", "")
-    normalized_end = end_date.replace("-", "")
-    return ProviderRequestMetadataResponse(
-        provider="SCHWAB",
-        provider_environment="live",
-        request_id=(
-            f"schwab-price-history-live-{symbol.lower()}-"
-            f"{frequency_type.lower()}-{frequency}-{normalized_start}-{normalized_end}"
-        ),
-        endpoint="/pricehistory",
-        requested_at=_timestamp(datetime.now(UTC)),
-        raw_payload_stored=False,
-    )
-
-
-def _order_request_metadata(
-    action: Literal["submit", "replace", "cancel", "fetch"],
-    account_hash: str,
-    provider_order_id: str,
-) -> ProviderRequestMetadataResponse:
-    endpoint = (
-        f"/accounts/{account_hash}/orders"
-        if action == "submit"
-        else f"/accounts/{account_hash}/orders/{provider_order_id}"
-    )
-    return ProviderRequestMetadataResponse(
-        provider="SCHWAB",
-        provider_environment="live",
-        request_id=f"schwab-orders-{action}-live-{provider_order_id}",
-        endpoint=endpoint,
-        requested_at=_timestamp(datetime.now(UTC)),
-        raw_payload_stored=False,
-    )
-
-
-def _account_request_metadata(account_hash: str) -> ProviderRequestMetadataResponse:
-    return ProviderRequestMetadataResponse(
-        provider="SCHWAB",
-        provider_environment="live",
-        request_id=f"schwab-account-live-{account_hash}",
-        endpoint=f"/accounts/{account_hash}",
-        requested_at=_timestamp(datetime.now(UTC)),
-        raw_payload_stored=False,
-    )
+def _response_detail(
+    code: str,
+    request_id: str | None = None,
+    **fields: str | int,
+) -> dict[str, str | int]:
+    detail: dict[str, str | int] = {"code": code, **fields}
+    if request_id is not None:
+        detail["request_id"] = request_id
+    return detail
 
 
 def _date_to_epoch_ms(value: str, *, end_of_day: bool = False) -> int:

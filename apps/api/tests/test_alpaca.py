@@ -719,6 +719,10 @@ class AlpacaSettingsTests(unittest.TestCase):
             context.exception.detail["code"],
             "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
         )
+        self.assertEqual(
+            context.exception.detail["request_id"],
+            "alpaca-bars-paper-aapl-1hour-all-20260803-20260803",
+        )
 
     def test_live_gateway_rejects_missing_requested_hourly_date(self) -> None:
         with patch.dict(
@@ -757,6 +761,10 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(
             context.exception.detail["code"],
             "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
+        )
+        self.assertEqual(
+            context.exception.detail["request_id"],
+            "alpaca-bars-paper-aapl-1hour-all-20260803-20260804",
         )
 
     def test_live_gateway_accepts_us_market_holiday_gap(self) -> None:
@@ -893,6 +901,39 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(metadata.endpoint, "/v2/account")
         self.assertFalse(metadata.raw_payload_stored)
 
+    def test_validates_live_credentials_with_live_evidence_and_request_id(self) -> None:
+        requests = []
+
+        def fake_urlopen(request, *, timeout):
+            requests.append((request, timeout))
+            return _MockAlpacaResponse(
+                {
+                    "id": "alpaca-live-account",
+                    "currency": "USD",
+                    "equity": "100000.50",
+                    "cash": "25000.25",
+                    "buying_power": "50000.50",
+                    "status": "ACTIVE",
+                }
+            )
+
+        with patch("app.alpaca.urlopen", side_effect=fake_urlopen):
+            account, metadata = validate_alpaca_account_credentials(
+                api_key="user-live-key",
+                api_secret="user-live-secret",
+                environment="live",
+            )
+
+        request, timeout = requests[0]
+        self.assertEqual(
+            request.full_url,
+            f"{ALPACA_REAL_API_URL_DEFAULT}/v2/account",
+        )
+        self.assertEqual(request.get_header("X-request-id"), metadata.request_id)
+        self.assertEqual(metadata.provider_environment, "real")
+        self.assertEqual(account.account_id, "alpaca-live-account")
+        self.assertEqual(timeout, 10.0)
+
     def test_rejects_alpaca_account_without_provider_account_id(self) -> None:
         with patch("app.alpaca._alpaca_http_json", return_value={}):
             with self.assertRaises(AlpacaRequestError) as context:
@@ -903,6 +944,30 @@ class AlpacaSettingsTests(unittest.TestCase):
                 )
 
         self.assertEqual(context.exception.detail, "ALPACA_ACCOUNT_ID_MISSING")
+
+    def test_rejects_malformed_alpaca_account_number_with_request_metadata(
+        self,
+    ) -> None:
+        with patch(
+            "app.alpaca._alpaca_http_json",
+            return_value={"id": "alpaca-account", "equity": "not-a-number"},
+        ):
+            with self.assertRaises(AlpacaRequestError) as context:
+                validate_alpaca_account_credentials(
+                    api_key="user-paper-key",
+                    api_secret="user-paper-secret",
+                    environment="paper",
+                )
+
+        self.assertEqual(context.exception.detail, "ALPACA_ACCOUNT_RESPONSE_INVALID")
+        self.assertEqual(
+            context.exception.request_id,
+            "alpaca-account-paper-credential-validation",
+        )
+        self.assertEqual(
+            context.exception.request_metadata.request_id,
+            "alpaca-account-paper-credential-validation",
+        )
 
     def test_live_gateway_submits_paper_market_notional_order(self) -> None:
         responses = [
@@ -981,6 +1046,153 @@ class AlpacaSettingsTests(unittest.TestCase):
         self.assertEqual(record.provider_order_id, "alpaca-order-id")
         self.assertEqual(record.status, "accepted")
         self.assertEqual(metadata.endpoint, "/v2/orders")
+
+    def test_live_gateway_fails_closed_on_ambiguous_order_lookup(self) -> None:
+        requests = []
+
+        def fake_request_json(credentials, *, method, path, body=None, query=None):
+            requests.append({"method": method, "path": path})
+            return []
+
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+            },
+            clear=True,
+        ), patch("app.alpaca._alpaca_http_json", side_effect=fake_request_json):
+            with self.assertRaises(HTTPException) as error:
+                AlpacaPaperTradingGateway().submit_order(
+                    client_order_id="co-ambiguous",
+                    symbol="AAPL",
+                    side="buy",
+                    notional=1000,
+                )
+
+        self.assertEqual(
+            requests,
+            [{
+                "method": "GET",
+                "path": "/v2/orders/by_client_order_id/co-ambiguous",
+            }],
+        )
+        self.assertEqual(error.exception.detail["code"], "ALPACA_ORDER_LOOKUP_INVALID")
+        self.assertEqual(
+            error.exception.detail["request_id"],
+            "alpaca-orders-fetch-paper-co-ambiguous",
+        )
+
+    def test_live_gateway_includes_request_id_for_malformed_account_response(
+        self,
+    ) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+            },
+            clear=True,
+        ), patch("app.alpaca._alpaca_http_json", return_value=[]):
+            with self.assertRaises(HTTPException) as error:
+                AlpacaPaperTradingGateway().fetch_account("cfa-paper-lab")
+
+        self.assertEqual(error.exception.detail["code"], "ALPACA_RESPONSE_INVALID")
+        self.assertEqual(
+            error.exception.detail["request_id"],
+            "alpaca-account-paper-cfa-paper-lab",
+        )
+
+    def test_live_gateway_rejects_malformed_account_number_with_request_id(
+        self,
+    ) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+            },
+            clear=True,
+        ), patch(
+            "app.alpaca._alpaca_http_json",
+            return_value={"id": "alpaca-account", "equity": "not-a-number"},
+        ):
+            with self.assertRaises(HTTPException) as error:
+                AlpacaPaperTradingGateway().fetch_account("cfa-paper-lab")
+
+        self.assertEqual(
+            error.exception.detail["code"],
+            "ALPACA_ACCOUNT_RESPONSE_INVALID",
+        )
+        self.assertEqual(
+            error.exception.detail["request_id"],
+            "alpaca-account-paper-cfa-paper-lab",
+        )
+
+    def test_live_gateway_rejects_malformed_position_number_with_request_id(
+        self,
+    ) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_PAPER_API_KEY": "paper-key",
+                "ALPACA_PAPER_API_SECRET": "paper-secret",
+            },
+            clear=True,
+        ), patch(
+            "app.alpaca._alpaca_http_json",
+            return_value=[
+                {
+                    "symbol": "AAPL",
+                    "qty": "not-a-number",
+                    "market_value": "100",
+                }
+            ],
+        ):
+            with self.assertRaises(HTTPException) as error:
+                AlpacaPaperTradingGateway().fetch_positions("cfa-paper-lab")
+
+        self.assertEqual(
+            error.exception.detail["code"],
+            "ALPACA_POSITION_RECORD_INVALID",
+        )
+        self.assertEqual(
+            error.exception.detail["request_id"],
+            "alpaca-positions-paper-cfa-paper-lab",
+        )
+
+    def test_live_gateway_rejects_malformed_quote_number_with_request_id(
+        self,
+    ) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
+            },
+            clear=True,
+        ), patch(
+            "app.alpaca._alpaca_http_json",
+            return_value={
+                "quotes": {
+                    "AAPL": {
+                        "bp": "not-a-number",
+                        "ap": "193.20",
+                    }
+                }
+            },
+        ):
+            with self.assertRaises(HTTPException) as error:
+                AlpacaPaperTradingGateway().fetch_latest_quote("aapl")
+
+        self.assertEqual(
+            error.exception.detail["code"],
+            "ALPACA_QUOTE_RESPONSE_INVALID",
+        )
+        self.assertEqual(
+            error.exception.detail["request_id"],
+            "alpaca-quote-paper-aapl",
+        )
 
     def test_live_gateway_recovers_existing_order_after_duplicate_submit(self) -> None:
         existing_payload = {
