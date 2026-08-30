@@ -292,6 +292,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.32.0
         with:
           image-ref: ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
+          version: v0.70.0
           format: table
           exit-code: 1
           ignore-unfixed: true
@@ -301,7 +302,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
         run: |
-          $version = '0.64.1'
+          $version = '0.70.0'
           $archive = "trivy_${version}_windows-64bit.zip"
           $downloadUri = "https://github.com/aquasecurity/trivy/releases/download/v$version/$archive"
           $checksumUri = "https://github.com/aquasecurity/trivy/releases/download/v$version/trivy_${version}_checksums.txt"
