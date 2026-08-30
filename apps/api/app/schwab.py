@@ -996,6 +996,20 @@ def _order_from_payload(
         )
 
     leg = _first_order_leg(payload, request_id=request_id)
+    raw_provider_order_id = payload.get("orderId")
+    if raw_provider_order_id is None:
+        raw_provider_order_id = payload.get("order_id")
+    provider_order_id = (
+        str(raw_provider_order_id).strip()
+        if isinstance(raw_provider_order_id, int | str)
+        and not isinstance(raw_provider_order_id, bool)
+        else None
+    )
+    if provider_order_id is None:
+        raise HTTPException(
+            status_code=502,
+            detail=_response_detail("SCHWAB_ORDER_ID_MISSING", request_id),
+        )
     symbol = _normalize_symbol(str(_nested(leg, "instrument", "symbol") or ""))
     side = _side_from_instruction(str(leg.get("instruction") or ""))
     quantity = _float_or_none(leg.get("quantity")) or 0
@@ -1004,7 +1018,7 @@ def _order_from_payload(
         datetime.now(UTC)
     )
     return SchwabOrderRecord(
-        provider_order_id=str(payload.get("orderId") or ""),
+        provider_order_id=provider_order_id,
         client_order_id=_string_or_none(payload.get("clientOrderId")),
         account_hash=account_hash,
         symbol=symbol,

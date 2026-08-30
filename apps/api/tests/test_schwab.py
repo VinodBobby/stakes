@@ -790,6 +790,53 @@ class SchwabOAuthTests(unittest.TestCase):
             "/accounts/hash-ira/orders/100012345",
         )
 
+    def test_trading_gateway_rejects_order_without_provider_id(self) -> None:
+        class SchwabClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def get(self, url: str, headers: dict[str, str]) -> httpx.Response:
+                return httpx.Response(
+                    200,
+                    json={
+                        "orderLegCollection": [
+                            {
+                                "instruction": "BUY",
+                                "quantity": 10,
+                                "instrument": {
+                                    "symbol": "AAPL",
+                                    "assetType": "EQUITY",
+                                },
+                            }
+                        ]
+                    },
+                    request=httpx.Request("GET", url),
+                )
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            with self.assertRaises(HTTPException) as error:
+                SchwabTradingGateway().fetch_order(
+                    access_token="access-token",
+                    account_hash="hash-ira",
+                    provider_order_id="100012345",
+                )
+
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertEqual(
+            error.exception.detail["code"],
+            "SCHWAB_ORDER_ID_MISSING",
+        )
+        self.assertEqual(
+            error.exception.detail["request_id"],
+            "schwab-orders-fetch-live-100012345",
+        )
+
     def test_trading_gateway_preserves_request_id_for_order_not_found(self) -> None:
         class SchwabClientStub:
             def __init__(self, **kwargs: object) -> None:

@@ -307,7 +307,11 @@ def validate_alpaca_account_credentials(
             request_id=metadata.request_id,
             request_metadata=metadata,
         )
-    account = _account_from_payload(payload)
+    account = _account_from_payload(
+        payload,
+        request_id=metadata.request_id,
+        request_metadata=metadata,
+    )
     if not account.account_id:
         raise AlpacaRequestError(
             status_code=502,
@@ -486,19 +490,34 @@ def _asset_from_payload(payload: dict[str, Any], symbol: str) -> AlpacaAssetReco
     )
 
 
-def _account_from_payload(payload: dict[str, Any]) -> AlpacaAccountRecord:
-    return AlpacaAccountRecord(
-        account_id=str(payload.get("id") or payload.get("account_number") or ""),
-        currency=str(payload.get("currency") or "USD"),
-        equity=_to_float(payload.get("equity") or payload.get("portfolio_value")),
-        cash=_to_float(payload.get("cash")),
-        buying_power=_to_float(payload.get("buying_power")),
-        status=str(payload.get("status") or "UNKNOWN"),
-        last_equity=_to_optional_float(payload.get("last_equity")),
-        trading_blocked=bool(payload.get("trading_blocked")),
-        transfers_blocked=bool(payload.get("transfers_blocked")),
-        account_blocked=bool(payload.get("account_blocked")),
-    )
+def _account_from_payload(
+    payload: dict[str, Any],
+    *,
+    request_id: str | None = None,
+    request_metadata: ProviderRequestMetadataResponse | None = None,
+) -> AlpacaAccountRecord:
+    try:
+        return AlpacaAccountRecord(
+            account_id=str(payload.get("id") or payload.get("account_number") or ""),
+            currency=str(payload.get("currency") or "USD"),
+            equity=_to_float(payload.get("equity") or payload.get("portfolio_value")),
+            cash=_to_float(payload.get("cash")),
+            buying_power=_to_float(payload.get("buying_power")),
+            status=str(payload.get("status") or "UNKNOWN"),
+            last_equity=_to_optional_float(payload.get("last_equity")),
+            trading_blocked=bool(payload.get("trading_blocked")),
+            transfers_blocked=bool(payload.get("transfers_blocked")),
+            account_blocked=bool(payload.get("account_blocked")),
+        )
+    except (TypeError, ValueError) as error:
+        raise AlpacaRequestError(
+            status_code=502,
+            detail="ALPACA_ACCOUNT_RESPONSE_INVALID",
+            request_id=request_id or (
+                request_metadata.request_id if request_metadata else None
+            ),
+            request_metadata=request_metadata,
+        ) from error
 
 
 def _position_from_payload(payload: dict[str, Any]) -> AlpacaPositionRecord:
@@ -874,15 +893,14 @@ def _validate_historical_bar_coverage(
     timeframe: str,
     start: date,
     end: date,
+    request_id: str | None = None,
 ) -> None:
     if len(bars) < 2:
-        raise HTTPException(
-            status_code=502,
-            detail={
-                "code": "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
-                "symbol": symbol,
-                "timeframe": timeframe,
-            },
+        raise _response_error(
+            "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
+            request_id,
+            symbol=symbol,
+            timeframe=timeframe,
         )
 
     timestamps = [
@@ -893,37 +911,31 @@ def _validate_historical_bar_coverage(
         bar_dates = [timestamp.date() for timestamp in timestamps]
         expected_business_dates = _us_equity_trading_dates(start, end)
         if set(bar_dates) != expected_business_dates:
-            raise HTTPException(
-                status_code=502,
-                detail={
-                    "code": "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
-                    "symbol": symbol,
-                    "timeframe": timeframe,
-                },
+            raise _response_error(
+                "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
+                request_id,
+                symbol=symbol,
+                timeframe=timeframe,
             )
         if len(bar_dates) != len(set(bar_dates)) or any(
             current - previous < timedelta(hours=20)
             for previous, current in zip(timestamps, timestamps[1:], strict=False)
         ):
-            raise HTTPException(
-                status_code=502,
-                detail={
-                    "code": "ALPACA_MARKET_DATA_TIMEFRAME_MISMATCH",
-                    "symbol": symbol,
-                    "timeframe": timeframe,
-                },
+            raise _response_error(
+                "ALPACA_MARKET_DATA_TIMEFRAME_MISMATCH",
+                request_id,
+                symbol=symbol,
+                timeframe=timeframe,
             )
         if any(
             current - previous > timedelta(days=5)
             for previous, current in zip(bar_dates, bar_dates[1:], strict=False)
         ):
-            raise HTTPException(
-                status_code=502,
-                detail={
-                    "code": "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
-                    "symbol": symbol,
-                    "timeframe": timeframe,
-                },
+            raise _response_error(
+                "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
+                request_id,
+                symbol=symbol,
+                timeframe=timeframe,
             )
         return
 
@@ -943,13 +955,11 @@ def _validate_historical_bar_coverage(
         day_bars[-1] - day_bars[0] < timedelta(hours=5)
         for day_bars in bars_by_date.values()
     ):
-        raise HTTPException(
-            status_code=502,
-            detail={
-                "code": "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
-                "symbol": symbol,
-                "timeframe": timeframe,
-            },
+        raise _response_error(
+            "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
+            request_id,
+            symbol=symbol,
+            timeframe=timeframe,
         )
     if any(
         current - previous < timedelta(minutes=45)
@@ -957,13 +967,11 @@ def _validate_historical_bar_coverage(
         for day_bars in bars_by_date.values()
         for previous, current in zip(day_bars, day_bars[1:], strict=False)
     ):
-        raise HTTPException(
-            status_code=502,
-            detail={
-                "code": "ALPACA_MARKET_DATA_TIMEFRAME_MISMATCH",
-                "symbol": symbol,
-                "timeframe": timeframe,
-            },
+        raise _response_error(
+            "ALPACA_MARKET_DATA_TIMEFRAME_MISMATCH",
+            request_id,
+            symbol=symbol,
+            timeframe=timeframe,
         )
 
 
@@ -1187,10 +1195,15 @@ class AlpacaPaperTradingGateway:
                 "ALPACA_RESPONSE_INVALID",
                 request_metadata.request_id,
             )
-        return (
-            _account_from_payload(payload),
-            request_metadata,
-        )
+        try:
+            account = _account_from_payload(
+                payload,
+                request_id=request_metadata.request_id,
+                request_metadata=request_metadata,
+            )
+        except AlpacaRequestError as error:
+            raise _provider_error(error) from error
+        return account, request_metadata
 
     def fetch_positions(
         self,
@@ -1523,6 +1536,7 @@ class AlpacaPaperTradingGateway:
             timeframe=timeframe,
             start=start,
             end=end,
+            request_id=request_metadata.request_id,
         )
 
         return (
