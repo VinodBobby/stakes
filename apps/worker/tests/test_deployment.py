@@ -26,6 +26,11 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertIn("Deploy locally on Windows", workflow)
         self.assertIn("shell: bash", workflow)
         self.assertIn("bash ./infra/scripts/deploy.sh", workflow)
+        self.assertNotIn(
+            "name: Prepare repository-scoped Buildx builder\n"
+            "        if: runner.os != 'Windows'",
+            workflow,
+        )
         self.assertIn("aquasecurity/trivy-action@v0.32.0", workflow)
         self.assertIn("anchore/sbom-action@v0", workflow)
         self.assertIn("sigstore/cosign-installer@v3.7.0", workflow)
