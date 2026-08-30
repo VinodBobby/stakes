@@ -297,6 +297,8 @@ jobs:
           exit-code: 1
           ignore-unfixed: true
           severity: CRITICAL,HIGH
+        env:
+          TRIVY_PARALLEL: "1"
 
       - name: Install Trivy on Windows
         if: runner.os == 'Windows'
@@ -342,6 +344,7 @@ jobs:
             --exit-code 1 `
             --ignore-unfixed `
             --severity CRITICAL,HIGH `
+            --parallel 1 `
             --cache-dir (Join-Path $env:RUNNER_TEMP 'trivy-cache') `
             "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
           if ($LASTEXITCODE -ne 0) {
