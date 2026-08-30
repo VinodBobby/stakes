@@ -1,8 +1,13 @@
 import logging
+import signal
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 import redis
+from stakes_runtime.config import WorkerProfile
 
 from app.automation.cycles import PostgresAutomationCycleStore
 from app.automation.execution import PostgresPaperExecutionEngine
@@ -15,7 +20,13 @@ from app.consumer import RedisQueueConsumer, default_job_handlers
 from app.database import close_database_pool, database_pool, open_database_pool
 from app.health import check_worker_readiness
 from app.job_store import PostgresWorkerJobStore
-from app.jobs import JobName, legacy_queue_names, supported_queue_names
+from app.jobs import (
+    JobName,
+    WorkerQueueClass,
+    legacy_queue_names,
+    queue_classes_for_profile,
+    supported_queue_names,
+)
 from app.kill_switch import SupabaseKillSwitchGuard, UnavailableKillSwitchGuard
 from app.strategy_execution_guard import PostgresStrategyExecutionGuard
 
@@ -49,76 +60,192 @@ def main() -> None:
         if settings.auth_mode == "supabase"
         else UnavailableKillSwitchGuard("LOCAL_WORKER_EXECUTION_DISABLED")
     )
-    consumer = RedisQueueConsumer(
-        client=client,
-        queues=supported_queue_names(),
-        legacy_queues=legacy_queue_names(),
-        handlers=default_job_handlers(
-            logger,
-            paper_execution_engine=PostgresPaperExecutionEngine(
-                settings.database_url,
-                kill_switch_reader=kill_switch_guard,
-                pool=database_pool,
-            ),
-            disabled_job_names=disabled_job_names,
-        ),
-        poll_timeout_seconds=settings.worker_poll_timeout_seconds,
-        worker_id=settings.worker_id,
-        max_attempts=settings.worker_max_attempts,
-        lock_ttl_seconds=settings.worker_lock_ttl_seconds,
-        visibility_timeout_seconds=settings.worker_visibility_timeout_seconds,
-        consumer_group=settings.worker_consumer_group,
-        stream_maxlen=settings.worker_stream_maxlen,
-        job_store=PostgresWorkerJobStore(settings.database_url, pool=database_pool),
-        automation_cycle_store=PostgresAutomationCycleStore(
-            settings.database_url, pool=database_pool
-        ),
-        database_pool=database_pool,
-        kill_switch_guard=kill_switch_guard,
-        strategy_execution_guard=PostgresStrategyExecutionGuard(
-            settings.database_url,
-            kill_switch_reader=kill_switch_guard,
-            pool=database_pool,
-        ),
+    paper_execution_engine = PostgresPaperExecutionEngine(
+        settings.database_url,
+        kill_switch_reader=kill_switch_guard,
+        pool=database_pool,
+    )
+    job_store = PostgresWorkerJobStore(settings.database_url, pool=database_pool)
+    automation_cycle_store = PostgresAutomationCycleStore(
+        settings.database_url, pool=database_pool
+    )
+    strategy_execution_guard = PostgresStrategyExecutionGuard(
+        settings.database_url,
+        kill_switch_reader=kill_switch_guard,
+        pool=database_pool,
+    )
+    handlers = default_job_handlers(
+        logger,
+        paper_execution_engine=paper_execution_engine,
         disabled_job_names=disabled_job_names,
-        logger=logger,
     )
-    scheduler = AutomationScheduler(
-        repository=PostgresAutomationDeploymentRepository(
-            settings.database_url, pool=database_pool
+    queue_classes = queue_classes_for_profile(settings.execution.worker_profile)
+    concurrency_by_class = {
+        WorkerQueueClass.EXECUTION: settings.execution.worker_execution_concurrency,
+        WorkerQueueClass.SYNCHRONIZATION: (
+            settings.execution.worker_synchronization_concurrency
         ),
-        queue_client=client,
-        stream_maxlen=settings.worker_stream_maxlen,
+        WorkerQueueClass.NOTIFICATIONS: (
+            settings.execution.worker_notifications_concurrency
+        ),
+        WorkerQueueClass.COMPUTE: settings.execution.worker_compute_concurrency,
+    }
+    rate_limit_by_class = {
+        WorkerQueueClass.EXECUTION: settings.execution.worker_execution_rate_per_minute,
+        WorkerQueueClass.SYNCHRONIZATION: (
+            settings.execution.worker_synchronization_rate_per_minute
+        ),
+        WorkerQueueClass.NOTIFICATIONS: (
+            settings.execution.worker_notifications_rate_per_minute
+        ),
+        WorkerQueueClass.COMPUTE: settings.execution.worker_compute_rate_per_minute,
+    }
+    consumers = [
+        (
+            queue_class,
+            RedisQueueConsumer(
+                client=client,
+                queues=supported_queue_names(profile=queue_class.value),
+                legacy_queues=legacy_queue_names(profile=queue_class.value),
+                handlers=handlers,
+                poll_timeout_seconds=settings.worker_poll_timeout_seconds,
+                worker_id=f"{settings.worker_id}:{queue_class.value}",
+                max_attempts=settings.worker_max_attempts,
+                lock_ttl_seconds=settings.worker_lock_ttl_seconds,
+                visibility_timeout_seconds=settings.worker_visibility_timeout_seconds,
+                consumer_group=settings.worker_consumer_group,
+                stream_maxlen=settings.worker_stream_maxlen,
+                job_store=job_store,
+                automation_cycle_store=automation_cycle_store,
+                database_pool=database_pool,
+                kill_switch_guard=kill_switch_guard,
+                strategy_execution_guard=strategy_execution_guard,
+                disabled_job_names=disabled_job_names,
+                queue_class=queue_class.value,
+                rate_limit_per_minute=rate_limit_by_class[queue_class],
+                queue_backpressure_limit=(
+                    settings.execution.worker_queue_backpressure_limit
+                ),
+                logger=logger,
+            ),
+        )
+        for queue_class in queue_classes
+    ]
+    scheduler = (
+        AutomationScheduler(
+            repository=PostgresAutomationDeploymentRepository(
+                settings.database_url, pool=database_pool
+            ),
+            queue_client=client,
+            stream_maxlen=settings.worker_stream_maxlen,
+            consumer_group=settings.worker_consumer_group,
+            scheduler_lease_ttl_seconds=(
+                settings.execution.worker_scheduler_lease_ttl_seconds
+            ),
+            queue_backpressure_limit=(
+                settings.execution.worker_queue_backpressure_limit
+            ),
+        )
+        if settings.execution.worker_profile
+        in {WorkerProfile.ALL, WorkerProfile.EXECUTION}
+        else None
     )
-    logger.info("%s started queues=%s", settings.app_name, ",".join(consumer.queues))
-    last_scheduler_scan = 0.0
+    stop_event = threading.Event()
+    previous_handlers = _install_shutdown_handlers(stop_event)
+    logger.info(
+        "%s started profile=%s queues=%s",
+        settings.app_name,
+        settings.execution.worker_profile.value,
+        ",".join(
+            queue
+            for _queue_class, consumer in consumers
+            for queue in consumer.queues
+        ),
+    )
     try:
-        while True:
-            now = time.monotonic()
-            if (
-                now - last_scheduler_scan
-                >= settings.worker_automation_scheduler_interval_seconds
-            ):
-                last_scheduler_scan = now
-                try:
-                    enqueued = scheduler.enqueue_due_ticks()
-                    if enqueued:
-                        logger.info("enqueued automation ticks count=%s", enqueued)
-                except Exception:
-                    logger.exception("automation scheduler scan failed")
+        with ThreadPoolExecutor(
+            max_workers=max(1, len(consumers)),
+            thread_name_prefix="stakes-worker-class",
+        ) as executor:
+            try:
+                futures = [
+                    executor.submit(
+                        consumer.run_forever,
+                        idle_sleep_seconds=settings.worker_idle_sleep_seconds,
+                        concurrency=concurrency_by_class[queue_class],
+                        stop_event=stop_event,
+                    )
+                    for queue_class, consumer in consumers
+                ]
+                last_scheduler_scan = 0.0
+                last_metrics_scan = 0.0
+                while not stop_event.is_set():
+                    for future in futures:
+                        if future.done():
+                            future.result()
+                            stop_event.set()
+                            break
+                    if stop_event.is_set():
+                        break
 
-            did_work = consumer.poll_once()
-            if did_work:
-                continue
+                    now = time.monotonic()
+                    if (
+                        scheduler is not None
+                        and now - last_scheduler_scan
+                        >= settings.worker_automation_scheduler_interval_seconds
+                    ):
+                        last_scheduler_scan = now
+                        try:
+                            enqueued = scheduler.enqueue_due_ticks()
+                            if enqueued:
+                                logger.info(
+                                    "enqueued automation ticks count=%s",
+                                    enqueued,
+                                )
+                        except Exception:
+                            logger.exception("automation scheduler scan failed")
 
-            if settings.worker_idle_sleep_seconds > 0:
-                time.sleep(settings.worker_idle_sleep_seconds)
+                    if (
+                        now - last_metrics_scan
+                        >= settings.execution.worker_metrics_interval_seconds
+                    ):
+                        last_metrics_scan = now
+                        observed_at = datetime.now(UTC)
+                        for _queue_class, consumer in consumers:
+                            consumer.log_queue_metrics(now=observed_at)
+
+                    stop_event.wait(0.5)
+            except KeyboardInterrupt:
+                logger.info("worker shutdown requested")
+            finally:
+                stop_event.set()
     finally:
+        _restore_shutdown_handlers(previous_handlers)
         close_database_pool()
 
 
 def _redis_socket_timeout_seconds() -> float:
     return max(5.0, settings.worker_poll_timeout_seconds + 2.0)
+
+
+def _install_shutdown_handlers(
+    stop_event: threading.Event,
+) -> dict[int, signal.Handlers]:
+    previous_handlers: dict[int, signal.Handlers] = {}
+
+    def request_shutdown(signum: int, _frame: object) -> None:
+        logger.info("worker shutdown signal received signal=%s", signum)
+        stop_event.set()
+
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        previous_handlers[signum] = signal.getsignal(signum)
+        signal.signal(signum, request_shutdown)
+    return previous_handlers
+
+
+def _restore_shutdown_handlers(previous_handlers: dict[int, signal.Handlers]) -> None:
+    for signum, handler in previous_handlers.items():
+        signal.signal(signum, handler)
 
 
 if __name__ == "__main__":

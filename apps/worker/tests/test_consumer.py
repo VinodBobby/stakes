@@ -1,6 +1,8 @@
 import json
 import logging
+import threading
 import unittest
+from datetime import UTC, datetime
 
 from app.automation.cycles import (
     AutomationCycleCorrelationError,
@@ -14,7 +16,12 @@ from app.consumer import (
     RedisQueueConsumer as ProductionRedisQueueConsumer,
 )
 from app.job_store import MemoryWorkerJobStore, WorkerJobRecord
-from app.jobs import SUPPORTED_JOB_NAMES, WorkerJobEnvelope, parse_worker_job
+from app.jobs import (
+    SUPPORTED_JOB_NAMES,
+    WorkerJobEnvelope,
+    WorkerQueueClass,
+    parse_worker_job,
+)
 from app.kill_switch import KillSwitchActiveError
 from app.strategy_execution_guard import StrategyExecutionBlockedError
 from redis.exceptions import TimeoutError as RedisTimeoutError
@@ -38,6 +45,236 @@ class RedisQueueConsumer(ProductionRedisQueueConsumer):
 
 
 class RedisQueueConsumerTests(unittest.TestCase):
+    def test_queue_metrics_report_depth_age_and_class(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:stream:notification",
+                    json.dumps(_job_payload("notification")),
+                )
+            ]
+        )
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:notification"],
+            handlers={},
+            poll_timeout_seconds=1,
+            queue_class=WorkerQueueClass.NOTIFICATIONS,
+            queue_backpressure_limit=1,
+            logger=test_logger(),
+        )
+
+        metrics = consumer.collect_queue_metrics(
+            now=datetime.fromtimestamp(2, tz=UTC)
+        )
+
+        self.assertEqual(
+            metrics[0].queue_name,
+            "stakes:stream:notification",
+        )
+        self.assertEqual(metrics[0].queue_class, "notifications")
+        self.assertEqual(metrics[0].depth, 1)
+        self.assertEqual(metrics[0].pending, 0)
+        self.assertAlmostEqual(metrics[0].oldest_job_age_seconds or 0, 1.999, places=3)
+        self.assertTrue(metrics[0].overloaded)
+
+    def test_queue_class_capacity_can_be_polled_concurrently(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:stream:notification",
+                    json.dumps(_job_payload("notification", request_key="one")),
+                ),
+                (
+                    "stakes:stream:notification",
+                    json.dumps(_job_payload("notification", request_key="two")),
+                ),
+            ]
+        )
+        handled: list[str] = []
+        stop_event = threading.Event()
+
+        def handle_notification(envelope: WorkerJobEnvelope) -> None:
+            handled.append(envelope.idempotency_key)
+            if len(handled) >= 2:
+                stop_event.set()
+
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:notification"],
+            handlers={"notification": handle_notification},
+            poll_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        consumer.run_forever(
+            idle_sleep_seconds=0,
+            concurrency=2,
+            stop_event=stop_event,
+        )
+
+        self.assertCountEqual(handled, ["one", "two"])
+
+    def test_queue_class_mismatch_is_dead_lettered_without_dispatch(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:stream:paper_execution",
+                    json.dumps(_job_payload("paper_execution")),
+                )
+            ]
+        )
+        handled: list[str] = []
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:paper_execution"],
+            handlers={
+                "paper_execution": lambda envelope: handled.append(envelope.job_id)
+            },
+            poll_timeout_seconds=1,
+            queue_class=WorkerQueueClass.COMPUTE,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(handled, [])
+        self.assertEqual(len(client.dead_letters), 1)
+        dead_letter = json.loads(client.dead_letters[0][1])
+        self.assertEqual(
+            dead_letter["error_type"],
+            "WorkerQueueClassMismatchError",
+        )
+        self.assertEqual(client.items, [])
+
+    def test_retry_waits_for_capacity_and_keeps_the_message_pending(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:stream:backtest",
+                    json.dumps(_job_payload("backtest")),
+                ),
+                (
+                    "stakes:stream:backtest",
+                    json.dumps(_job_payload("backtest", request_key="other")),
+                ),
+            ]
+        )
+
+        def fail(_envelope: WorkerJobEnvelope) -> None:
+            raise RuntimeError("handler failed")
+
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:backtest"],
+            handlers={"backtest": fail},
+            poll_timeout_seconds=1,
+            queue_backpressure_limit=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(len(client.items), 1)
+        self.assertEqual(
+            json.loads(client.items[0][1])["request_key"],
+            "other",
+        )
+        self.assertEqual(len(client.pending), 1)
+        self.assertEqual(client.dead_letters, [])
+
+    def test_backpressure_redelivery_does_not_consume_retry_attempts(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:stream:backtest",
+                    json.dumps(_job_payload("backtest", request_key="retry")),
+                ),
+                (
+                    "stakes:stream:backtest",
+                    json.dumps(_job_payload("backtest", request_key="other")),
+                ),
+            ]
+        )
+        store = MemoryWorkerJobStore()
+
+        def fail(_envelope: WorkerJobEnvelope) -> None:
+            raise RuntimeError("handler failed")
+
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:backtest"],
+            handlers={"backtest": fail},
+            poll_timeout_seconds=1,
+            queue_backpressure_limit=1,
+            job_store=store,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(store.records["retry"].attempts, 1)
+
+        client.expired_pending_ids.add("1-0")
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(store.records["retry"].attempts, 1)
+        self.assertEqual(store.records["retry"].status, "queued")
+
+    def test_reclaimed_retry_with_only_current_entry_can_dispatch(self) -> None:
+        client = FakeRedisClient([])
+        client.pending["1-0"] = (
+            "stakes:stream:backtest",
+            json.dumps(_job_payload("backtest")),
+        )
+        client.expired_pending_ids.add("1-0")
+        handled: list[str] = []
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:backtest"],
+            handlers={"backtest": lambda envelope: handled.append(envelope.job_id)},
+            poll_timeout_seconds=1,
+            queue_backpressure_limit=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(handled, ["job-backtest"])
+        self.assertEqual(client.pending, {})
+
+    def test_polling_rotates_queue_order_for_fair_scheduling(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:stream:backtest",
+                    json.dumps(_job_payload("backtest")),
+                ),
+                (
+                    "stakes:stream:optimization",
+                    json.dumps(_job_payload("optimization")),
+                ),
+            ]
+        )
+        handled: list[str] = []
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=[
+                "stakes:stream:backtest",
+                "stakes:stream:optimization",
+            ],
+            handlers={
+                "backtest": lambda _envelope: handled.append("backtest"),
+                "optimization": lambda _envelope: handled.append("optimization"),
+            },
+            poll_timeout_seconds=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(handled, ["backtest", "optimization"])
+
     def test_plain_handler_registration_is_rejected(self) -> None:
         with self.assertRaisesRegex(TypeError, "explicit JobHandlerRegistration"):
             ProductionRedisQueueConsumer(
@@ -2158,6 +2395,39 @@ class FakeRedisClient:
             "max": max(pending_ids) if pending_ids else None,
         }
 
+    def xlen(self, name: str) -> int:
+        unread = sum(
+            _decode(queue_name) == name for queue_name, _payload in self.items
+        )
+        pending = sum(
+            queue_name == name for queue_name, _payload in self.pending.values()
+        )
+        return unread + pending
+
+    def xrange(
+        self,
+        name: str,
+        min: str = "-",
+        max: str = "+",
+        count: int | None = None,
+    ) -> list[tuple[str, dict[str, bytes | str]]]:
+        del min, max
+        entries = [
+            ("1-0", {"payload": raw_payload})
+            for queue_name, raw_payload in self.items
+            if _decode(queue_name) == name
+        ]
+        entries.extend(
+            (
+                message_id,
+                {"payload": raw_payload},
+            )
+            for message_id, (queue_name, raw_payload) in self.pending.items()
+            if queue_name == name
+        )
+        entries.sort(key=lambda item: _stream_id_key(item[0]))
+        return entries[:count] if count is not None else entries
+
     def xinfo_groups(self, name: str) -> list[dict[str, object]]:
         groups = [
             (groupname, last_delivered)
@@ -2247,3 +2517,8 @@ class FakeRedisClient:
 
 def _decode(value: bytes | str) -> str:
     return value.decode() if isinstance(value, bytes) else value
+
+
+def _stream_id_key(message_id: str) -> tuple[int, int]:
+    major, _separator, minor = message_id.partition("-")
+    return int(major), int(minor)

@@ -3,6 +3,11 @@ import math
 from dataclasses import dataclass
 from typing import Any, Literal, cast, get_args
 
+from stakes_runtime.config import (
+    WORKER_QUEUE_CLASSES,
+    WorkerProfile,
+    WorkerQueueClass,
+)
 from stakes_runtime.errors import StakesError, legacy_error_payload
 
 JobName = Literal[
@@ -21,6 +26,18 @@ JobName = Literal[
 SUPPORTED_JOB_NAMES = frozenset(get_args(JobName))
 WORKER_JOB_SCHEMA_VERSION = 1
 STREAM_QUEUE_PREFIX = "stakes:stream"
+JOB_QUEUE_CLASSES: dict[JobName, WorkerQueueClass] = {
+    "account_sync": WorkerQueueClass.SYNCHRONIZATION,
+    "ai_generation": WorkerQueueClass.COMPUTE,
+    "backtest": WorkerQueueClass.COMPUTE,
+    "connector_sandbox": WorkerQueueClass.COMPUTE,
+    "data_ingestion": WorkerQueueClass.SYNCHRONIZATION,
+    "notification": WorkerQueueClass.NOTIFICATIONS,
+    "optimization": WorkerQueueClass.COMPUTE,
+    "paper_execution": WorkerQueueClass.EXECUTION,
+    "reconciliation": WorkerQueueClass.EXECUTION,
+    "strategy_validation": WorkerQueueClass.COMPUTE,
+}
 
 WORKER_ENVELOPE_FIELDS = frozenset(
     {
@@ -343,17 +360,54 @@ class WorkerJobEnvelope:
         )
 
 
-def supported_queue_names(prefix: str = "stakes") -> list[str]:
+def queue_classes_for_profile(
+    profile: WorkerProfile | str,
+) -> tuple[WorkerQueueClass, ...]:
+    resolved_profile = WorkerProfile(profile)
+    if resolved_profile == WorkerProfile.ALL:
+        return WORKER_QUEUE_CLASSES
+    return (WorkerQueueClass(resolved_profile.value),)
+
+
+def job_queue_class(job_name: JobName | str) -> WorkerQueueClass:
+    try:
+        return JOB_QUEUE_CLASSES[cast(JobName, job_name)]
+    except KeyError as error:
+        raise ValueError(f"Unsupported worker job name: {job_name}") from error
+
+
+def queue_class_for_queue_name(queue_name: str) -> WorkerQueueClass | None:
+    job_name = queue_name.removeprefix(f"{STREAM_QUEUE_PREFIX}:")
+    job_name = job_name.removeprefix("stakes:")
+    return JOB_QUEUE_CLASSES.get(cast(JobName, job_name))
+
+
+def supported_queue_names(
+    prefix: str = "stakes",
+    *,
+    profile: WorkerProfile | str = WorkerProfile.ALL,
+) -> list[str]:
+    allowed_classes = set(queue_classes_for_profile(profile))
     return [
         stream_queue_name(f"{prefix}:{job_name}")
         for job_name in sorted(SUPPORTED_JOB_NAMES)
+        if JOB_QUEUE_CLASSES[cast(JobName, job_name)] in allowed_classes
     ]
 
 
-def legacy_queue_names(prefix: str = "stakes") -> list[str]:
+def legacy_queue_names(
+    prefix: str = "stakes",
+    *,
+    profile: WorkerProfile | str = WorkerProfile.ALL,
+) -> list[str]:
     """Return pre-stream list keys that must be drained during cutover."""
 
-    return [f"{prefix}:{job_name}" for job_name in sorted(SUPPORTED_JOB_NAMES)]
+    allowed_classes = set(queue_classes_for_profile(profile))
+    return [
+        f"{prefix}:{job_name}"
+        for job_name in sorted(SUPPORTED_JOB_NAMES)
+        if JOB_QUEUE_CLASSES[cast(JobName, job_name)] in allowed_classes
+    ]
 
 
 def stream_queue_name(queue_name: str) -> str:

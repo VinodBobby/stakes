@@ -35,6 +35,29 @@ class TradeCallCreateMode(StrEnum):
     QUEUED = "queued"
 
 
+class WorkerQueueClass(StrEnum):
+    EXECUTION = "execution"
+    SYNCHRONIZATION = "synchronization"
+    NOTIFICATIONS = "notifications"
+    COMPUTE = "compute"
+
+
+class WorkerProfile(StrEnum):
+    ALL = "all"
+    EXECUTION = "execution"
+    SYNCHRONIZATION = "synchronization"
+    NOTIFICATIONS = "notifications"
+    COMPUTE = "compute"
+
+
+WORKER_QUEUE_CLASSES = (
+    WorkerQueueClass.EXECUTION,
+    WorkerQueueClass.SYNCHRONIZATION,
+    WorkerQueueClass.NOTIFICATIONS,
+    WorkerQueueClass.COMPUTE,
+)
+
+
 ALPACA_PAPER_API_URL_DEFAULT = "https://paper-api.alpaca.markets"
 ALPACA_REAL_API_URL_DEFAULT = "https://api.alpaca.markets"
 ALPACA_MARKET_DATA_API_URL_DEFAULT = "https://data.alpaca.markets"
@@ -71,6 +94,18 @@ class ExecutionRuntimeSettings:
     worker_stream_maxlen: int
     worker_max_attempts: int
     worker_automation_scheduler_interval_seconds: float
+    worker_profile: WorkerProfile
+    worker_execution_concurrency: int
+    worker_synchronization_concurrency: int
+    worker_notifications_concurrency: int
+    worker_compute_concurrency: int
+    worker_execution_rate_per_minute: int
+    worker_synchronization_rate_per_minute: int
+    worker_notifications_rate_per_minute: int
+    worker_compute_rate_per_minute: int
+    worker_scheduler_lease_ttl_seconds: int
+    worker_metrics_interval_seconds: float
+    worker_queue_backpressure_limit: int
 
 
 STORE_ENV_NAMES = (
@@ -308,6 +343,40 @@ def read_execution_settings(env: EnvReader) -> ExecutionRuntimeSettings:
         worker_automation_scheduler_interval_seconds=env.positive_number(
             "WORKER_AUTOMATION_SCHEDULER_INTERVAL_SECONDS", 30
         ),
+        worker_profile=env.enum("WORKER_PROFILE", WorkerProfile.ALL, WorkerProfile),
+        worker_execution_concurrency=env.positive_integer(
+            "WORKER_EXECUTION_CONCURRENCY", 2
+        ),
+        worker_synchronization_concurrency=env.positive_integer(
+            "WORKER_SYNCHRONIZATION_CONCURRENCY", 2
+        ),
+        worker_notifications_concurrency=env.positive_integer(
+            "WORKER_NOTIFICATIONS_CONCURRENCY", 1
+        ),
+        worker_compute_concurrency=env.positive_integer(
+            "WORKER_COMPUTE_CONCURRENCY", 1
+        ),
+        worker_execution_rate_per_minute=env.positive_integer(
+            "WORKER_EXECUTION_RATE_PER_MINUTE", 120
+        ),
+        worker_synchronization_rate_per_minute=env.positive_integer(
+            "WORKER_SYNCHRONIZATION_RATE_PER_MINUTE", 120
+        ),
+        worker_notifications_rate_per_minute=env.positive_integer(
+            "WORKER_NOTIFICATIONS_RATE_PER_MINUTE", 60
+        ),
+        worker_compute_rate_per_minute=env.positive_integer(
+            "WORKER_COMPUTE_RATE_PER_MINUTE", 30
+        ),
+        worker_scheduler_lease_ttl_seconds=env.positive_integer(
+            "WORKER_SCHEDULER_LEASE_TTL_SECONDS", 60
+        ),
+        worker_metrics_interval_seconds=env.positive_number(
+            "WORKER_METRICS_INTERVAL_SECONDS", 30
+        ),
+        worker_queue_backpressure_limit=env.positive_integer(
+            "WORKER_QUEUE_BACKPRESSURE_LIMIT", 8000
+        ),
     )
     if settings.worker_lock_ttl_seconds > settings.worker_visibility_timeout_seconds:
         raise StakesError(
@@ -419,6 +488,26 @@ def validate_runtime_startup(
             missing.append("STAKES_QUEUE_STREAM_MAXLEN")
         if execution_settings.worker_stream_maxlen <= 0:
             missing.append("WORKER_STREAM_MAXLEN")
+        if execution_settings.worker_queue_backpressure_limit <= 0:
+            missing.append("WORKER_QUEUE_BACKPRESSURE_LIMIT")
+        if any(
+            concurrency <= 0
+            for concurrency in (
+                execution_settings.worker_execution_concurrency,
+                execution_settings.worker_synchronization_concurrency,
+                execution_settings.worker_notifications_concurrency,
+                execution_settings.worker_compute_concurrency,
+                execution_settings.worker_execution_rate_per_minute,
+                execution_settings.worker_synchronization_rate_per_minute,
+                execution_settings.worker_notifications_rate_per_minute,
+                execution_settings.worker_compute_rate_per_minute,
+            )
+        ):
+            missing.append("WORKER_*_CONCURRENCY")
+        if execution_settings.worker_scheduler_lease_ttl_seconds <= 0:
+            missing.append("WORKER_SCHEDULER_LEASE_TTL_SECONDS")
+        if execution_settings.worker_metrics_interval_seconds <= 0:
+            missing.append("WORKER_METRICS_INTERVAL_SECONDS")
     if parsed_auth_mode == AuthMode.LOCAL and service == "api" and not local_auth_token:
         missing.append("STAKES_LOCAL_AUTH_TOKEN")
     if stores:

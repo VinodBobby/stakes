@@ -22,6 +22,46 @@ The envelope includes a supported schema version, account context,
 idempotency key, explicit attempt count, and correlation ID. Unsupported schema
 versions fail closed.
 
+## Worker capacity
+
+The worker keeps the existing per-job streams and assigns them to four queue
+classes:
+
+- execution: `paper_execution`, `reconciliation`
+- synchronization: `account_sync`, `data_ingestion`
+- notifications: `notification`
+- compute: `ai_generation`, `backtest`, `connector_sandbox`, `optimization`,
+  `strategy_validation`
+
+`WORKER_PROFILE=all` starts one polling pool per class. A deployment can run
+only `execution`, `synchronization`, `notifications`, or `compute` by setting
+that profile on a separate worker process. The default slots are 2, 2, 1, and
+1, and the default per-process rates are 120, 120, 60, and 30 jobs per minute.
+Execution capacity stays separate from compute capacity, so long-running
+analysis jobs do not prevent paper execution or reconciliation from draining.
+The `all` profile keeps those pools in one process for simple deployments. It
+does not provide OS-level CPU or memory isolation. Run an `execution` process
+and a separate `compute` process when compute jobs need hard resource
+isolation. Each pool uses bounded Redis polling and stops accepting work on
+`SIGTERM` or `SIGINT`, then waits for its active polling calls to finish.
+
+The scheduler uses a Redis `SET NX EX` lease at
+`stakes:automation:scheduler:lease`. Only the lease holder scans and publishes
+ticks. The lease renews during a scan and is released when the scan finishes.
+Due deployment selection computes the current hourly, daily, or weekly window
+in SQL and excludes existing non-skipped cycles. The deployment schedule
+expression and the `(automation_deployment_id, tick_window)` cycle key are
+indexed for this lookup.
+
+The scheduler and worker retry path check `WORKER_QUEUE_BACKPRESSURE_LIMIT`
+before publishing. When the stream reaches the limit, the scheduler leaves the
+outbox event unpublished and a failed worker message remains pending until a
+later delivery has capacity. Retry writes also use the configured stream
+maximum. This provides backpressure without dropping a tick or growing retry
+streams without bound. Queue depth, pending count, oldest job age, scheduler
+lag, lease contention, and backpressure rejections are emitted as structured
+`worker_queue_metrics` and `worker_scheduler_metrics` log records.
+
 The scheduler records an `automation_tick_enqueued` event with
 `published=false` before appending the stream message. It stores the complete
 job envelope in that event and marks it published only after Redis accepts the

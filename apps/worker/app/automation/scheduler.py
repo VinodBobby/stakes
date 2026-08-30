@@ -4,10 +4,11 @@ import hashlib
 import json
 import logging
 import re
+import threading
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 import psycopg
@@ -46,6 +47,18 @@ class AutomationTick:
     supabase_user_id: str | None
     supabase_profile_id: str | None
     automation_deployment_id: str
+
+
+@dataclass
+class SchedulerScanMetrics:
+    due_deployments: int = 0
+    replayed_ticks: int = 0
+    enqueued_ticks: int = 0
+    blocked_ticks: int = 0
+    skipped_ticks: int = 0
+    backpressure_rejections: int = 0
+    scheduler_lag_seconds: float = 0.0
+    lease_contention: int = 0
 
 
 class AutomationDeploymentRepository(Protocol):
@@ -101,6 +114,8 @@ class RedisPushClient(Protocol):
         approximate: bool = True,
     ) -> str: ...
 
+    def xlen(self, name: str) -> int: ...
+
     def xpending(self, name: str, groupname: str) -> object: ...
 
     def xinfo_groups(self, name: str) -> list[Mapping[bytes | str, object]]: ...
@@ -112,6 +127,124 @@ class RedisPushClient(Protocol):
         approximate: bool = True,
         minid: str | None = None,
     ) -> int: ...
+
+    def set(
+        self,
+        name: str,
+        value: str,
+        ex: int | None = None,
+        nx: bool = False,
+    ) -> object: ...
+
+    def eval(self, script: str, numkeys: int, *keys_and_args: str) -> object: ...
+
+
+class SchedulerLease(Protocol):
+    ttl_seconds: int
+
+    def acquire(self) -> bool: ...
+
+    def renew(self) -> bool: ...
+
+    def release(self) -> None: ...
+
+
+class RedisSchedulerLease:
+    _RENEW_SCRIPT = (
+        "if redis.call('get', KEYS[1]) == ARGV[1] then "
+        "return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end"
+    )
+    _RELEASE_SCRIPT = (
+        "if redis.call('get', KEYS[1]) == ARGV[1] then "
+        "return redis.call('del', KEYS[1]) else return 0 end"
+    )
+
+    def __init__(
+        self,
+        client: RedisPushClient,
+        *,
+        key: str = "stakes:automation:scheduler:lease",
+        ttl_seconds: int = 60,
+        owner_id: str | None = None,
+    ) -> None:
+        if ttl_seconds <= 0:
+            raise ValueError("Scheduler lease TTL must be positive")
+        self.client = client
+        self.key = key
+        self.ttl_seconds = ttl_seconds
+        self.owner_id = owner_id or f"scheduler-{uuid.uuid4().hex}"
+
+    def acquire(self) -> bool:
+        return bool(
+            self.client.set(
+                self.key,
+                self.owner_id,
+                ex=self.ttl_seconds,
+                nx=True,
+            )
+        )
+
+    def renew(self) -> bool:
+        return bool(
+            self.client.eval(
+                self._RENEW_SCRIPT,
+                1,
+                self.key,
+                self.owner_id,
+                str(self.ttl_seconds * 1000),
+            )
+        )
+
+    def release(self) -> None:
+        self.client.eval(
+            self._RELEASE_SCRIPT,
+            1,
+            self.key,
+            self.owner_id,
+        )
+
+
+class SchedulerLeaseLostError(RuntimeError):
+    """The scheduler lost its Redis lease during a scan."""
+
+
+class _SchedulerLeaseRenewal:
+    def __init__(self, lease: SchedulerLease) -> None:
+        self.lease = lease
+        self.lost = threading.Event()
+        self.stop = threading.Event()
+        self.thread = threading.Thread(
+            target=self._renew_until_stopped,
+            name="stakes-scheduler-lease-renewer",
+            daemon=True,
+        )
+        self.thread.start()
+
+    def ensure_held(self) -> None:
+        if self.lost.is_set():
+            raise SchedulerLeaseLostError("Scheduler lease was lost")
+
+    def close(self) -> None:
+        self.stop.set()
+        self.thread.join(timeout=1)
+
+    def _renew_until_stopped(self) -> None:
+        interval = max(0.05, self.lease.ttl_seconds / 3)
+        while not self.stop.wait(interval):
+            try:
+                renewed = self.lease.renew()
+            except Exception:
+                self.lost.set()
+                return
+            if not renewed:
+                self.lost.set()
+                return
+
+
+class SchedulerBackpressureError(RuntimeError):
+    """The scheduler queue is full enough to defer another tick."""
+
+    retryable = True
 
 
 class MemoryAutomationDeploymentRepository:
@@ -291,6 +424,50 @@ class PostgresAutomationDeploymentRepository:
             with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute(
                     """
+                    with runtime as (
+                      select %s::timestamptz as now
+                    ), normalized_deployments as (
+                      select
+                        d.*,
+                        lower(btrim(d.schedule)) as normalized_schedule,
+                        btrim(
+                          regexp_replace(
+                            lower(btrim(d.schedule)),
+                            '[^a-z0-9]+',
+                            '-',
+                            'g'
+                          ),
+                          '-'
+                        ) as schedule_slug
+                      from automation_deployments d
+                      where d.status = 'active'
+                        and d.environment = 'paper'
+                    ), due_deployments as (
+                      select
+                        d.*,
+                        case
+                          when d.normalized_schedule like 'daily%' then
+                            d.schedule_slug || ':' || to_char(
+                              runtime.now at time zone 'UTC',
+                              'YYYY-MM-DD'
+                            )
+                          when d.normalized_schedule like 'hourly%' then
+                            d.schedule_slug || ':' || to_char(
+                              runtime.now at time zone 'UTC',
+                              'YYYY-MM-DD"T"HH24'
+                            )
+                          when d.normalized_schedule like 'weekly%' then
+                            d.schedule_slug || ':' || to_char(
+                              runtime.now at time zone 'UTC',
+                              'IYYY-"W"IW'
+                            )
+                        end as tick_window
+                      from normalized_deployments d
+                      cross join runtime
+                      where d.normalized_schedule like 'daily%'
+                         or d.normalized_schedule like 'hourly%'
+                         or d.normalized_schedule like 'weekly%'
+                    )
                     select
                       id,
                       platform_account_id,
@@ -302,21 +479,26 @@ class PostgresAutomationDeploymentRepository:
                       schedule,
                       caps,
                       deployment_config
-                    from automation_deployments
-                    where status = 'active'
-                      and environment = 'paper'
-                      and schedule <> 'manual'
+                    from due_deployments d
+                    where not exists (
+                      select 1
+                      from automation_cycles c
+                      where c.automation_deployment_id = d.id
+                        and c.tick_window = d.tick_window
+                        and c.status in (
+                          'queued',
+                          'running',
+                          'completed',
+                          'failed'
+                        )
+                    )
                     order by platform_account_id, id
-                    """
+                    """,
+                    (now,),
                 )
                 rows = cursor.fetchall()
 
-        deployments = [_deployment_from_row(row) for row in rows]
-        return [
-            deployment
-            for deployment in deployments
-            if _is_due_deployment(deployment, now)
-        ]
+        return [_deployment_from_row(row) for row in rows]
 
     def tick_was_enqueued(self, event_id: str) -> bool:
         with self._connect() as connection:
@@ -656,50 +838,112 @@ class AutomationScheduler:
         queue_name: str = "stakes:stream:paper_execution",
         stream_maxlen: int = 10_000,
         consumer_group: str = "stakes-workers",
+        scheduler_lease: SchedulerLease | None = None,
+        scheduler_lease_key: str = "stakes:automation:scheduler:lease",
+        scheduler_lease_ttl_seconds: int = 60,
+        queue_backpressure_limit: int | None = 8_000,
     ) -> None:
         self.repository = repository
         self.queue_client = queue_client
         self.queue_name = queue_name
         self.stream_maxlen = stream_maxlen
         self.consumer_group = consumer_group
+        self.scheduler_lease = scheduler_lease or RedisSchedulerLease(
+            queue_client,
+            key=scheduler_lease_key,
+            ttl_seconds=scheduler_lease_ttl_seconds,
+        )
+        self.queue_backpressure_limit = queue_backpressure_limit
+        self.last_metrics = SchedulerScanMetrics()
 
     def enqueue_due_ticks(self, now: datetime | None = None) -> int:
         now = now or datetime.now(UTC)
-        enqueued = self.replay_unpublished_ticks()
-        for deployment in self.repository.list_due_deployments(now):
-            allowed, reason = self.repository.strategy_execution_allowed(deployment)
-            if not allowed:
-                self.repository.record_tick_blocked(deployment, now, reason)
-                continue
-            if deployment.mode != "automatic":
-                self.repository.record_tick_skipped(
-                    deployment,
-                    now,
-                    "SUPERVISED_APPROVAL_REQUIRED",
+        metrics = SchedulerScanMetrics()
+        if not self.scheduler_lease.acquire():
+            metrics.lease_contention = 1
+            self._record_metrics(metrics)
+            return 0
+
+        renewal = _SchedulerLeaseRenewal(self.scheduler_lease)
+        try:
+            renewal.ensure_held()
+            metrics.replayed_ticks = self.replay_unpublished_ticks(
+                lease_guard=renewal
+            )
+            deployments = self.repository.list_due_deployments(now)
+            metrics.due_deployments = len(deployments)
+            enqueued = metrics.replayed_ticks
+            for deployment in deployments:
+                renewal.ensure_held()
+                lag_seconds = _scheduler_lag_seconds(deployment.schedule, now)
+                if lag_seconds is not None:
+                    metrics.scheduler_lag_seconds = max(
+                        metrics.scheduler_lag_seconds,
+                        lag_seconds,
+                    )
+                allowed, reason = self.repository.strategy_execution_allowed(
+                    deployment
                 )
-                continue
-            tick = build_automation_tick(deployment, now, self.queue_name)
-            if self.repository.tick_was_enqueued(tick.event_id):
-                continue
-
-            self.repository.record_tick_enqueued(tick)
-            try:
-                published = self._publish_tick(tick)
-                if not published:
+                if not allowed:
+                    self.repository.record_tick_blocked(deployment, now, reason)
+                    metrics.blocked_ticks += 1
                     continue
-            except Exception as error:
-                self.repository.record_tick_enqueue_failed(tick, error)
-                continue
-            enqueued += 1
-        return enqueued
+                if deployment.mode != "automatic":
+                    self.repository.record_tick_skipped(
+                        deployment,
+                        now,
+                        "SUPERVISED_APPROVAL_REQUIRED",
+                    )
+                    metrics.skipped_ticks += 1
+                    continue
+                tick = build_automation_tick(deployment, now, self.queue_name)
+                if self.repository.tick_was_enqueued(tick.event_id):
+                    continue
 
-    def replay_unpublished_ticks(self) -> int:
+                self.repository.record_tick_enqueued(tick)
+                try:
+                    published = self._publish_tick(tick)
+                    if not published:
+                        continue
+                except SchedulerBackpressureError as error:
+                    metrics.backpressure_rejections += 1
+                    self.repository.record_tick_enqueue_failed(tick, error)
+                    logger.warning(
+                        "worker scheduler backpressure queue=%s limit=%s",
+                        self.queue_name,
+                        self.queue_backpressure_limit,
+                    )
+                    continue
+                except Exception as error:
+                    self.repository.record_tick_enqueue_failed(tick, error)
+                    continue
+                metrics.enqueued_ticks += 1
+                enqueued += 1
+            renewal.ensure_held()
+            return enqueued
+        finally:
+            renewal.close()
+            try:
+                self.scheduler_lease.release()
+            except Exception:
+                logger.exception("worker scheduler lease release failed")
+            self._record_metrics(metrics)
+
+    def replay_unpublished_ticks(
+        self,
+        *,
+        lease_guard: _SchedulerLeaseRenewal | None = None,
+    ) -> int:
         replayed = 0
         for tick in self.repository.list_unpublished_ticks():
+            if lease_guard is not None:
+                lease_guard.ensure_held()
             try:
                 published = self._publish_tick(tick)
                 if not published:
                     continue
+            except SchedulerLeaseLostError:
+                raise
             except Exception as error:
                 self.repository.record_tick_enqueue_failed(tick, error)
                 continue
@@ -712,12 +956,22 @@ class AutomationScheduler:
             return False
         queue_name = stream_queue_name(tick.queue_name)
         try:
+            if (
+                self.queue_backpressure_limit is not None
+                and self.queue_client.xlen(queue_name)
+                >= self.queue_backpressure_limit
+            ):
+                raise SchedulerBackpressureError(
+                    f"Queue {queue_name} reached its backpressure limit"
+                )
             self.queue_client.xadd(
                 queue_name,
                 {
                     "event_id": tick.event_id,
                     "payload": json.dumps(tick.job_payload, sort_keys=True),
                 },
+                maxlen=self.stream_maxlen,
+                approximate=True,
             )
             published = self.repository.record_tick_published(tick, claim_id)
             try:
@@ -733,6 +987,23 @@ class AutomationScheduler:
         except Exception:
             self.repository.release_tick_publication(tick, claim_id)
             raise
+
+    def _record_metrics(self, metrics: SchedulerScanMetrics) -> None:
+        self.last_metrics = metrics
+        logger.info(
+            "worker_scheduler_metrics due_deployments=%s replayed_ticks=%s "
+            "enqueued_ticks=%s blocked_ticks=%s skipped_ticks=%s "
+            "backpressure_rejections=%s scheduler_lag_seconds=%s "
+            "lease_contention=%s",
+            metrics.due_deployments,
+            metrics.replayed_ticks,
+            metrics.enqueued_ticks,
+            metrics.blocked_ticks,
+            metrics.skipped_ticks,
+            metrics.backpressure_rejections,
+            metrics.scheduler_lag_seconds,
+            metrics.lease_contention,
+        )
 
     def _trim_stream(self, queue_name: str) -> None:
         minimum = _safe_stream_trim_boundary(
@@ -874,6 +1145,26 @@ def _tick_window(schedule: str, now: datetime) -> str:
     else:
         window = utc_now.strftime("%Y-%m-%dT%H:%M")
     return f"{_schedule_slug(normalized_schedule)}:{window}"
+
+
+def _scheduler_lag_seconds(schedule: str, now: datetime) -> float | None:
+    window_start = _tick_window_start(schedule, now)
+    if window_start is None:
+        return None
+    return max(0.0, (now.astimezone(UTC) - window_start).total_seconds())
+
+
+def _tick_window_start(schedule: str, now: datetime) -> datetime | None:
+    utc_now = now.astimezone(UTC)
+    normalized_schedule = schedule.strip().lower()
+    if normalized_schedule.startswith("hourly"):
+        return utc_now.replace(minute=0, second=0, microsecond=0)
+    if normalized_schedule.startswith("daily"):
+        return utc_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if normalized_schedule.startswith("weekly"):
+        start_of_day = utc_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        return start_of_day - timedelta(days=utc_now.weekday())
+    return None
 
 
 def _schedule_slug(schedule: str) -> str:
