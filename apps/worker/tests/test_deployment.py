@@ -41,13 +41,13 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertIn(
             "name: Install Trivy on Windows\n"
             "        if: runner.os == 'Windows'\n"
-            "        shell: powershell",
+            "        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}",
             workflow,
         )
         self.assertIn(
             "name: Scan published image on Windows\n"
             "        if: runner.os == 'Windows'\n"
-            "        shell: powershell",
+            "        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}",
             workflow,
         )
         self.assertIn("anchore/sbom-action@v0", workflow)

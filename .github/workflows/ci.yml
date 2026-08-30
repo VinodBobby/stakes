@@ -299,7 +299,7 @@ jobs:
 
       - name: Install Trivy on Windows
         if: runner.os == 'Windows'
-        shell: powershell
+        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
         run: |
           $version = '0.64.1'
           $archive = "trivy_${version}_Windows-64bit.zip"
@@ -333,7 +333,7 @@ jobs:
 
       - name: Scan published image on Windows
         if: runner.os == 'Windows'
-        shell: powershell
+        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
         run: |
           $trivy = Join-Path $env:RUNNER_TEMP 'trivy-bin\trivy.exe'
           & $trivy image `
