@@ -185,7 +185,7 @@ jobs:
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.server == 'true'
     needs: [changes, verify]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.app.runner }}
     permissions:
       contents: read
       packages: write
@@ -199,8 +199,10 @@ jobs:
         app:
           - name: api
             dockerfile: apps/api/Dockerfile
+            runner: ubuntu-latest
           - name: worker
             dockerfile: apps/worker/Dockerfile
+            runner: self-hosted
     steps:
       - uses: actions/checkout@v6
 
@@ -242,21 +244,6 @@ jobs:
           docker system df
           docker buildx prune --builder "%BUILDX_BUILDER%" --filter until=168h -af
           docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
-
-      - name: Free hosted runner disk for LEAN worker build
-        if: runner.os != 'Windows' && runner.environment != 'self-hosted' && matrix.app.name == 'worker'
-        shell: bash
-        run: |
-          sudo rm -rf \
-            /usr/local/lib/android \
-            /usr/share/dotnet \
-            /opt/ghc \
-            /usr/local/share/powershell \
-            /usr/local/lib/heroku \
-            /usr/local/share/chromium
-          sudo apt-get clean
-          docker system df
-          df -h /
 
       - name: Check Docker disk capacity
         if: runner.os != 'Windows' && runner.environment == 'self-hosted'
@@ -313,11 +300,16 @@ jobs:
           ignore-unfixed: true
           severity: CRITICAL,HIGH
         env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           TRIVY_PARALLEL: "1"
 
       - name: Install Trivy on Windows
         if: runner.os == 'Windows'
         shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = '0.70.0'
           $archive = "trivy_${version}_windows-64bit.zip"
