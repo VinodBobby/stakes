@@ -40,6 +40,8 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertIn("aquasecurity/trivy-action@v0.32.0", workflow)
         self.assertIn("version: v0.70.0", workflow)
         self.assertIn('TRIVY_PARALLEL: "1"', workflow)
+        self.assertIn("Free hosted runner disk for LEAN worker build", workflow)
+        self.assertIn("matrix.app.name == 'worker'", workflow)
         self.assertIn(
             "name: Install Trivy on Windows\n"
             "        if: runner.os == 'Windows'\n"
