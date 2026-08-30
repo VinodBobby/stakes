@@ -115,6 +115,66 @@ class RedisQueueConsumerTests(unittest.TestCase):
 
         self.assertCountEqual(handled, ["one", "two"])
 
+    def test_queue_class_mismatch_is_dead_lettered_without_dispatch(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:stream:paper_execution",
+                    json.dumps(_job_payload("paper_execution")),
+                )
+            ]
+        )
+        handled: list[str] = []
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:paper_execution"],
+            handlers={
+                "paper_execution": lambda envelope: handled.append(envelope.job_id)
+            },
+            poll_timeout_seconds=1,
+            queue_class=WorkerQueueClass.COMPUTE,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(handled, [])
+        self.assertEqual(len(client.dead_letters), 1)
+        dead_letter = json.loads(client.dead_letters[0][1])
+        self.assertEqual(
+            dead_letter["error_type"],
+            "WorkerQueueClassMismatchError",
+        )
+        self.assertEqual(client.items, [])
+
+    def test_retry_waits_for_capacity_and_keeps_the_message_pending(self) -> None:
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:stream:backtest",
+                    json.dumps(_job_payload("backtest")),
+                )
+            ]
+        )
+
+        def fail(_envelope: WorkerJobEnvelope) -> None:
+            raise RuntimeError("handler failed")
+
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:stream:backtest"],
+            handlers={"backtest": fail},
+            poll_timeout_seconds=1,
+            queue_backpressure_limit=1,
+            logger=test_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        self.assertEqual(client.items, [])
+        self.assertEqual(len(client.pending), 1)
+        self.assertEqual(client.dead_letters, [])
+
     def test_polling_rotates_queue_order_for_fair_scheduling(self) -> None:
         client = FakeRedisClient(
             [

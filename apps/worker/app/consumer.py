@@ -34,6 +34,7 @@ from app.jobs import (
     WorkerJobPayloadError,
     WorkerQueueClass,
     build_worker_job_envelope_for_failure,
+    job_queue_class,
     parse_worker_job,
     queue_class_for_queue_name,
     stream_queue_name,
@@ -204,6 +205,18 @@ class LeaseLostError(RuntimeError):
     retryable = True
 
 
+class WorkerQueueClassMismatchError(RuntimeError):
+    """A job was delivered to a worker process for another queue class."""
+
+    retryable = False
+
+
+class WorkerRetryBackpressureError(RuntimeError):
+    """A failed job must wait for retry queue capacity."""
+
+    retryable = True
+
+
 class _LockLease:
     _RENEW_SCRIPT = (
         "if redis.call('get', KEYS[1]) == ARGV[1] then "
@@ -366,6 +379,22 @@ class RedisQueueConsumer:
         attempt: int | None = None
         try:
             envelope = parse_worker_job(raw_payload)
+            if self.queue_class is not None:
+                expected_queue_class = job_queue_class(envelope.job_name)
+                if expected_queue_class != self.queue_class:
+                    failure_attempt, cycle_claim_attempt = self._start_failure(
+                        envelope,
+                        worker_attempt_id,
+                    )
+                    if failure_attempt is None:
+                        self._reconcile_terminal_job(envelope)
+                        acknowledge = True
+                        return True
+                    attempt = failure_attempt
+                    raise WorkerQueueClassMismatchError(
+                        f"Worker job {envelope.job_name} belongs to queue class "
+                        f"{expected_queue_class.value}, not {self.queue_class.value}"
+                    )
             registration = self.handlers.get(envelope.job_name)
             if registration is None:
                 if (
@@ -942,9 +971,46 @@ class RedisQueueConsumer:
             if queue_name in self.legacy_queues
             else queue_name
         )
+        if (
+            self.queue_backpressure_limit is not None
+            and self.client.xlen(retry_queue) >= self.queue_backpressure_limit
+        ):
+            backpressure_error = WorkerRetryBackpressureError(
+                f"Queue {retry_queue} reached its backpressure limit"
+            )
+            if self.job_store is not None:
+                self.job_store.fail(
+                    envelope,
+                    backpressure_error,
+                    worker_id=worker_id,
+                    attempts=attempts,
+                    final=False,
+                )
+            if (
+                self.automation_cycle_store is not None
+                and cycle_claim_attempt is not None
+            ):
+                self.automation_cycle_store.fail(
+                    envelope,
+                    backpressure_error,
+                    claim_attempt=cycle_claim_attempt,
+                    attempts=attempts,
+                    final=False,
+                )
+            self.logger.warning(
+                "worker retry deferred by backpressure job_id=%s job_name=%s "
+                "queue=%s limit=%s",
+                envelope.job_id,
+                envelope.job_name,
+                retry_queue,
+                self.queue_backpressure_limit,
+            )
+            return False, True
         self.client.xadd(
             retry_queue,
             {"payload": retry_payload},
+            maxlen=self.stream_maxlen,
+            approximate=True,
         )
         if self.job_store is not None:
             self.job_store.fail(
