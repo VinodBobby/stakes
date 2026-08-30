@@ -1359,6 +1359,7 @@ class PortfolioTests(unittest.TestCase):
         self.assertIn("provider_evidence", history_statement)
         self.assertIn("recorded_at", history_statement)
         self.assertTrue(history_parameters["request_hash"])
+        self.assertEqual(history_parameters["snapshot_hash"], "inserted")
         self.assertIsInstance(history_parameters["recorded_at"], datetime)
         self.assertIn("portfolio_snapshot_history_identities", cursor.executions[1][0])
 
@@ -1379,10 +1380,83 @@ class PortfolioTests(unittest.TestCase):
             snapshot_statement,
         )
         self.assertIsInstance(snapshot_parameters["recorded_at"], datetime)
+        self.assertEqual(snapshot_parameters["snapshot_hash"], "inserted")
         self.assertEqual(
             snapshot_parameters["sync_started_at"],
             datetime.fromisoformat(snapshot.sync_started_at.replace("Z", "+00:00")),
         )
+
+    def test_postgres_duplicate_history_uses_database_snapshot_hash(self) -> None:
+        class CursorStub:
+            def __init__(self) -> None:
+                self.executions: list[tuple[str, object]] = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def execute(self, statement: str, parameters: object = None) -> None:
+                self.executions.append((statement, parameters))
+
+            def fetchone(self):
+                statement = self.executions[-1][0].lower()
+                if "portfolio_snapshot_history_identities" in statement:
+                    return None
+                if "select recorded_at, snapshot_hash" in statement:
+                    return (datetime(2026, 8, 19, 12, tzinfo=UTC), "db-hash")
+                return None
+
+        class ConnectionStub:
+            def __init__(self, cursor: CursorStub) -> None:
+                self.cursor_stub = cursor
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def cursor(self) -> CursorStub:
+                return self.cursor_stub
+
+        cursor = CursorStub()
+        connection = ConnectionStub(cursor)
+
+        class Store(PostgresPortfolioSnapshotStore):
+            def _connect(self):
+                return connection
+
+        snapshot = refresh_alpaca_portfolio(
+            PROFILE.accessible_platform_account_ids[0],
+            "cfa-postgres-duplicate",
+        )
+        Store("postgres://unused").upsert(
+            snapshot,
+            nickname="Alpaca Paper",
+            last_attempted_refresh_at=snapshot.sync_started_at or snapshot.as_of,
+            sync_error=None,
+        )
+
+        duplicate_statement, duplicate_parameters = cursor.executions[2]
+        self.assertIn(
+            "snapshot_hash = portfolio_snapshot_content_hash(%s)",
+            duplicate_statement,
+        )
+        self.assertEqual(len(duplicate_parameters), 6)
+        self.assertFalse(
+            any(
+                "insert into portfolio_snapshot_history (" in statement
+                for statement, _ in cursor.executions
+            )
+        )
+        snapshot_statement, snapshot_parameters = next(
+            execution
+            for execution in cursor.executions
+            if "insert into portfolio_snapshots (" in execution[0]
+        )
+        self.assertEqual(snapshot_parameters["snapshot_hash"], "db-hash")
 
     def test_postgres_history_reads_use_bounded_cursor_queries(self) -> None:
         class CursorStub:
