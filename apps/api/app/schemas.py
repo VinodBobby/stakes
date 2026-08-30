@@ -1521,6 +1521,19 @@ class PortfolioSnapshotResponse(ContractResponseModel):
     transaction_evidence_watermark: str | None = None
 
 
+class PortfolioSnapshotProjectionRebuildResponse(ContractResponseModel):
+    platform_account_id: str
+    connected_financial_account_id: str | None = None
+    status: Literal["rebuilt"] = "rebuilt"
+
+
+class PortfolioSnapshotMaintenanceResponse(ContractResponseModel):
+    platform_account_id: str
+    retention_days: int = Field(ge=1)
+    pruned_rows: int = Field(ge=0)
+    partitions_created: int = Field(ge=0)
+
+
 StrategyLifecycleStatus = Literal[
     "draft",
     "review",
@@ -2857,6 +2870,7 @@ class RetentionPolicyResponse(BaseModel):
     audit_events_days: int
     provider_request_metadata_days: int
     raw_debug_payload_days: int
+    portfolio_snapshot_history_days: int = Field(default=730, ge=1)
     raw_debug_payloads_enabled: bool
     full_historical_ohlcv_persisted: bool
 
@@ -2869,6 +2883,7 @@ class RetentionPolicyUpdateRequest(BaseModel):
     audit_events_days: int | None = Field(default=None, ge=1)
     provider_request_metadata_days: int | None = Field(default=None, ge=1)
     raw_debug_payload_days: int | None = Field(default=None, ge=1)
+    portfolio_snapshot_history_days: int | None = Field(default=None, ge=1)
     raw_debug_payloads_enabled: bool | None = None
     full_historical_ohlcv_persisted: bool | None = None
 

@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
@@ -31,18 +32,33 @@ from app.portfolio import (
     get_current_portfolio_for_context as _get_current_portfolio_for_context,
 )
 from app.portfolio import (
+    get_portfolio_snapshot_at as _get_portfolio_snapshot_at,
+)
+from app.portfolio import (
+    list_portfolio_snapshot_history as _list_portfolio_snapshot_history,
+)
+from app.portfolio import (
     list_portfolio_snapshots as _list_portfolio_snapshots,
+)
+from app.portfolio import (
+    maintain_portfolio_snapshot_history as _maintain_portfolio_snapshot_history,
+)
+from app.portfolio import (
+    rebuild_current_portfolio_projection as _rebuild_current_portfolio_projection,
 )
 from app.portfolio import (
     refresh_alpaca_portfolio as _refresh_alpaca_portfolio,
 )
 from app.route_compat import resolve_service
 from app.routes.dependencies import (
+    ACCOUNT_ADMIN_DEPENDENCIES,
     ACCOUNT_OPERATOR_DEPENDENCIES,
     ACCOUNT_READ_DEPENDENCIES,
 )
 from app.schemas import (
     ConnectedAccountPositionResponse,
+    PortfolioSnapshotMaintenanceResponse,
+    PortfolioSnapshotProjectionRebuildResponse,
     PortfolioSnapshotResponse,
 )
 from app.supabase_broker_credentials import (
@@ -76,11 +92,23 @@ get_current_portfolio = _proxy("get_current_portfolio", _get_current_portfolio)
 get_current_portfolio_for_context = _proxy(
     "get_current_portfolio_for_context", _get_current_portfolio_for_context
 )
+get_portfolio_snapshot_at = _proxy(
+    "get_portfolio_snapshot_at", _get_portfolio_snapshot_at
+)
 is_demo_mode_enabled = _proxy("is_demo_mode_enabled", _is_demo_mode_enabled)
 list_connected_account_positions = _proxy(
     "list_connected_account_positions", _list_connected_account_positions
 )
+list_portfolio_snapshot_history = _proxy(
+    "list_portfolio_snapshot_history", _list_portfolio_snapshot_history
+)
 list_portfolio_snapshots = _proxy("list_portfolio_snapshots", _list_portfolio_snapshots)
+maintain_portfolio_snapshot_history = _proxy(
+    "maintain_portfolio_snapshot_history", _maintain_portfolio_snapshot_history
+)
+rebuild_current_portfolio_projection = _proxy(
+    "rebuild_current_portfolio_projection", _rebuild_current_portfolio_projection
+)
 refresh_alpaca_portfolio = _proxy("refresh_alpaca_portfolio", _refresh_alpaca_portfolio)
 require_current_account_context = _proxy(
     "require_current_account_context", _require_current_account_context
@@ -169,6 +197,105 @@ def _resolve_alpaca_paper_sync_context(
 )
 def portfolio_snapshots(platform_account_id: str) -> list[PortfolioSnapshotResponse]:
     return list_portfolio_snapshots(platform_account_id)
+
+
+def _require_portfolio_context(
+    request: Request,
+    platform_account_id: str,
+    connected_financial_account_id: str | None = None,
+):
+    context = getattr(request.state, "account_context", None)
+    if context is None:
+        context = require_current_account_context()
+    context.require_platform_account(platform_account_id)
+    if connected_financial_account_id is not None:
+        context.require_connected_financial_account(connected_financial_account_id)
+    return context
+
+
+@router.get(
+    "/accounts/{platform_account_id}/portfolio/snapshot-history",
+    response_model=list[PortfolioSnapshotResponse],
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def portfolio_snapshot_history(
+    platform_account_id: str,
+    request: Request,
+    connected_financial_account_id: str | None = Query(default=None),
+) -> list[PortfolioSnapshotResponse]:
+    _require_portfolio_context(
+        request,
+        platform_account_id,
+        connected_financial_account_id,
+    )
+    return list_portfolio_snapshot_history(
+        platform_account_id,
+        connected_financial_account_id,
+    )
+
+
+@router.get(
+    "/accounts/{platform_account_id}/portfolio/snapshot-history/at",
+    response_model=PortfolioSnapshotResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def portfolio_snapshot_history_at(
+    platform_account_id: str,
+    request: Request,
+    observed_at: datetime,
+    connected_financial_account_id: str = Query(min_length=1),
+) -> PortfolioSnapshotResponse:
+    _require_portfolio_context(
+        request,
+        platform_account_id,
+        connected_financial_account_id,
+    )
+    snapshot = get_portfolio_snapshot_at(
+        platform_account_id,
+        connected_financial_account_id,
+        observed_at,
+    )
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="PORTFOLIO_SNAPSHOT_NOT_FOUND")
+    return snapshot
+
+
+@router.post(
+    "/accounts/{platform_account_id}/portfolio/snapshot-history/rebuild",
+    response_model=PortfolioSnapshotProjectionRebuildResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def rebuild_portfolio_snapshot_projection(
+    platform_account_id: str,
+    request: Request,
+    connected_financial_account_id: str | None = Query(default=None),
+) -> PortfolioSnapshotProjectionRebuildResponse:
+    _require_portfolio_context(
+        request,
+        platform_account_id,
+        connected_financial_account_id,
+    )
+    rebuild_current_portfolio_projection(
+        platform_account_id,
+        connected_financial_account_id,
+    )
+    return PortfolioSnapshotProjectionRebuildResponse(
+        platform_account_id=platform_account_id,
+        connected_financial_account_id=connected_financial_account_id,
+    )
+
+
+@router.post(
+    "/accounts/{platform_account_id}/portfolio/snapshot-history/maintenance",
+    response_model=PortfolioSnapshotMaintenanceResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def maintain_portfolio_snapshot_history_route(
+    platform_account_id: str,
+    request: Request,
+) -> PortfolioSnapshotMaintenanceResponse:
+    _require_portfolio_context(request, platform_account_id)
+    return maintain_portfolio_snapshot_history(platform_account_id)
 
 
 @router.post(

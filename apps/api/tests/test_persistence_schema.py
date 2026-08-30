@@ -134,18 +134,25 @@ class PersistenceSchemaTests(unittest.TestCase):
 
         for expected in (
             '"portfolio_snapshot_history"',
+            '"portfolio_snapshot_history_identities"',
             '"observation_at"',
             '"request_hash"',
             '"snapshot_hash"',
             '"provider_evidence"',
             '"reconciliation_metadata"',
             "portfolio_snapshot_history_observation_key",
+            "portfolio_snapshot_history_identity_pkey",
             "portfolio_snapshot_history_platform_observation_idx",
             "portfolio_snapshot_history_account_observation_idx",
             "RANGE (observation_at)",
+            "portfolio_snapshot_history_2026_11",
             "portfolio_snapshot_history_default",
             "prevent_portfolio_snapshot_history_update",
+            "portfolio_snapshot_history_identity_append_only",
+            "portfolio_history_maintenance",
             'op.drop_table("portfolio_snapshot_history")',
+            'op.drop_table("portfolio_snapshot_history_identities")',
+            'op.drop_column("portfolio_snapshots", "snapshot_hash")',
             'op.drop_column("portfolio_snapshots", "reconciliation_metadata")',
         ):
             with self.subTest(expected=expected):

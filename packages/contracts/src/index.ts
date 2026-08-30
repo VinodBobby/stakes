@@ -3641,6 +3641,7 @@ export const RetentionPolicySchema = z
     auditEventsDays: z.number().int().nonnegative(),
     providerRequestMetadataDays: z.number().int().nonnegative(),
     rawDebugPayloadDays: z.number().int().nonnegative(),
+    portfolioSnapshotHistoryDays: z.number().int().positive().default(730),
     rawDebugPayloadsEnabled: z.boolean(),
     fullHistoricalOhlcvPersisted: z.boolean(),
   })

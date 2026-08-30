@@ -315,6 +315,7 @@ export type RetentionPolicy = {
   auditEventsDays: number;
   providerRequestMetadataDays: number;
   rawDebugPayloadDays: number;
+  portfolioSnapshotHistoryDays: number;
   rawDebugPayloadsEnabled: boolean;
   fullHistoricalOhlcvPersisted: boolean;
 };

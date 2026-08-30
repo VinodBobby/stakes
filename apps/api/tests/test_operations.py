@@ -901,6 +901,12 @@ class OperationsTests(unittest.TestCase):
                 store.get_retention_policy(self.account_id).platform_account_id,
                 self.account_id,
             )
+            self.assertEqual(
+                state["retention"][(self.account_id, "portfolio_snapshot_history")][
+                    "portfolio_snapshot_history_days"
+                ],
+                730,
+            )
 
 
 class _AutomationCycleCursor:
@@ -970,7 +976,7 @@ class _CursorStub:
             return
 
         if normalized.startswith("insert into retention_policies"):
-            self.state["retention"][params[1]] = params[7].obj
+            self.state["retention"][(params[1], params[4])] = params[7].obj
             self._row = None
             self._rows = []
             return
@@ -1005,7 +1011,7 @@ class _CursorStub:
             normalized.startswith("select policy")
             and "retention_policies" in normalized
         ):
-            payload = self.state["retention"].get(params[0])
+            payload = self.state["retention"].get((params[0], "account_retention"))
             self._row = (payload,) if payload is not None else None
             self._rows = []
 

@@ -707,9 +707,47 @@ class PostgresOperationsStore:
                             policy.audit_events_days,
                             policy.provider_request_metadata_days,
                             policy.raw_debug_payload_days,
+                            policy.portfolio_snapshot_history_days,
                         ),
                         "active",
                         Jsonb(policy.model_dump(mode="json")),
+                    ),
+                )
+                cursor.execute(
+                    """
+                    insert into retention_policies (
+                      id,
+                      platform_account_id,
+                      supabase_user_id,
+                      supabase_profile_id,
+                      data_domain,
+                      retention_days,
+                      status,
+                      policy
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s, %s)
+                    on conflict (platform_account_id, data_domain) do update
+                    set retention_days = excluded.retention_days,
+                        status = excluded.status,
+                        policy = excluded.policy,
+                        updated_at = now()
+                    """,
+                    (
+                        f"retention-{policy.platform_account_id}-portfolio-history",
+                        policy.platform_account_id,
+                        None,
+                        None,
+                        "portfolio_snapshot_history",
+                        policy.portfolio_snapshot_history_days,
+                        "active",
+                        Jsonb(
+                            {
+                                "platform_account_id": policy.platform_account_id,
+                                "portfolio_snapshot_history_days": (
+                                    policy.portfolio_snapshot_history_days
+                                ),
+                            }
+                        ),
                     ),
                 )
 
@@ -2168,6 +2206,7 @@ def _default_retention_policy(platform_account_id: str) -> RetentionPolicyRespon
         audit_events_days=365,
         provider_request_metadata_days=365,
         raw_debug_payload_days=7,
+        portfolio_snapshot_history_days=730,
         raw_debug_payloads_enabled=False,
         full_historical_ohlcv_persisted=True,
     )

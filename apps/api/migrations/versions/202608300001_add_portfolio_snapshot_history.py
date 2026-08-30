@@ -45,12 +45,17 @@ def upgrade() -> None:
             server_default=sa.text("'{}'::jsonb"),
         ),
     )
+    op.add_column(
+        "portfolio_snapshots",
+        sa.Column("snapshot_hash", sa.String(length=128)),
+    )
 
     op.execute(
         sa.text(
             """
             update portfolio_snapshots
             set request_hash = md5(coalesce(request_metadata::text, '{}')),
+                snapshot_hash = md5(snapshot_payload::text),
                 reconciliation_metadata = jsonb_build_object(
                   'status', reconciliation_status,
                   'warnings', warnings,
@@ -73,6 +78,29 @@ def upgrade() -> None:
         )
     )
     op.alter_column("portfolio_snapshots", "request_hash", nullable=False)
+    op.alter_column("portfolio_snapshots", "snapshot_hash", nullable=False)
+
+    op.create_table(
+        "portfolio_snapshot_history_identities",
+        sa.Column("platform_account_id", sa.String(length=64), nullable=False),
+        sa.Column(
+            "connected_financial_account_id",
+            sa.String(length=160),
+            nullable=False,
+        ),
+        sa.Column("provider", sa.String(length=40), nullable=False),
+        sa.Column("provider_environment", sa.String(length=32), nullable=False),
+        sa.Column("snapshot_hash", sa.String(length=128), nullable=False),
+        sa.Column("first_observation_at", sa.DateTime(timezone=True), nullable=False),
+        sa.PrimaryKeyConstraint(
+            "platform_account_id",
+            "connected_financial_account_id",
+            "provider",
+            "provider_environment",
+            "snapshot_hash",
+            name="portfolio_snapshot_history_identity_pkey",
+        ),
+    )
 
     op.create_table(
         "portfolio_snapshot_history",
@@ -205,7 +233,17 @@ def upgrade() -> None:
             create table portfolio_snapshot_history_2026_10
             partition of portfolio_snapshot_history
             for values from ('2026-10-01 00:00:00+00')
-                    to ('2026-11-01 00:00:00+00')
+            to ('2026-11-01 00:00:00+00')
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            """
+            create table portfolio_snapshot_history_2026_11
+            partition of portfolio_snapshot_history
+            for values from ('2026-11-01 00:00:00+00')
+                    to ('2026-12-01 00:00:00+00')
             """
         )
     )
@@ -218,6 +256,29 @@ def upgrade() -> None:
         )
     )
 
+    op.execute(
+        sa.text(
+            """
+            insert into portfolio_snapshot_history_identities (
+              platform_account_id, connected_financial_account_id,
+              provider, provider_environment, snapshot_hash,
+              first_observation_at
+            )
+            select
+              s.platform_account_id,
+              s.connected_financial_account_id,
+              s.provider,
+              s.provider_environment,
+              md5(s.snapshot_payload::text),
+              s.as_of
+            from portfolio_snapshots s
+            on conflict (
+              platform_account_id, connected_financial_account_id, provider,
+              provider_environment, snapshot_hash
+            ) do nothing
+            """
+        )
+    )
     op.execute(
         sa.text(
             """
@@ -300,6 +361,16 @@ def upgrade() -> None:
             language plpgsql
             as $$
             begin
+              if TG_OP = 'DELETE' and coalesce(
+                current_setting('stakes.portfolio_history_maintenance', true),
+                'off'
+              ) <> 'on' then
+                raise exception
+                  'portfolio snapshot history deletes require maintenance mode';
+              end if;
+              if TG_OP = 'DELETE' then
+                return OLD;
+              end if;
               raise exception 'portfolio snapshot history is append-only';
             end;
             $$
@@ -310,7 +381,17 @@ def upgrade() -> None:
         sa.text(
             """
             create trigger portfolio_snapshot_history_append_only
-            before update on portfolio_snapshot_history
+            before update or delete on portfolio_snapshot_history
+            for each row
+            execute function prevent_portfolio_snapshot_history_update()
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            """
+            create trigger portfolio_snapshot_history_identity_append_only
+            before update or delete on portfolio_snapshot_history_identities
             for each row
             execute function prevent_portfolio_snapshot_history_update()
             """
@@ -324,6 +405,14 @@ def downgrade() -> None:
             """
             drop trigger if exists portfolio_snapshot_history_append_only
             on portfolio_snapshot_history
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            """
+            drop trigger if exists portfolio_snapshot_history_identity_append_only
+            on portfolio_snapshot_history_identities
             """
         )
     )
@@ -345,6 +434,8 @@ def downgrade() -> None:
         table_name="portfolio_snapshot_history",
     )
     op.drop_table("portfolio_snapshot_history")
+    op.drop_table("portfolio_snapshot_history_identities")
+    op.drop_column("portfolio_snapshots", "snapshot_hash")
     op.drop_column("portfolio_snapshots", "reconciliation_metadata")
     op.drop_column("portfolio_snapshots", "request_hash")
     op.drop_column("connected_financial_accounts", "last_snapshot_as_of")
