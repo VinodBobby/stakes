@@ -1006,6 +1006,68 @@ class SchwabOAuthTests(unittest.TestCase):
         )
         self.assertIsInstance(error.exception.detail["request_id"], str)
 
+    def _assert_submit_rejects_blank_order_id(
+        self,
+        response: httpx.Response,
+    ) -> None:
+        class SchwabClientStub:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
+            def __enter__(self) -> "SchwabClientStub":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def post(
+                self,
+                url: str,
+                json: dict[str, object],
+                headers: dict[str, str],
+            ) -> httpx.Response:
+                return response
+
+        with patch("app.schwab.httpx.Client", SchwabClientStub):
+            with self.assertRaises(HTTPException) as error:
+                SchwabTradingGateway().submit_order(
+                    access_token="access-token",
+                    account_hash="hash-ira",
+                    client_order_id="client-order-1",
+                    symbol="AAPL",
+                    side="buy",
+                    quantity=10,
+                )
+
+        self.assertEqual(
+            error.exception.detail["code"],
+            "SCHWAB_ORDER_ID_MISSING",
+        )
+        self.assertIsInstance(error.exception.detail["request_id"], str)
+
+    def test_trading_gateway_rejects_blank_location_order_id(self) -> None:
+        self._assert_submit_rejects_blank_order_id(
+            httpx.Response(
+                201,
+                headers={
+                    "Location": (
+                        "https://api.schwabapi.com/trader/v1/accounts/"
+                        "hash-ira/orders/   "
+                    )
+                },
+                request=httpx.Request("POST", "https://api.schwabapi.com/orders"),
+            )
+        )
+
+    def test_trading_gateway_rejects_blank_json_order_id(self) -> None:
+        self._assert_submit_rejects_blank_order_id(
+            httpx.Response(
+                201,
+                json={"orderId": "   "},
+                request=httpx.Request("POST", "https://api.schwabapi.com/orders"),
+            )
+        )
+
     def test_trading_gateway_reports_provider_failure(self) -> None:
         class SchwabClientStub:
             def __init__(self, **kwargs: object) -> None:

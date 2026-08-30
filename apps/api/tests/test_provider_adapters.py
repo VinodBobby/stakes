@@ -205,6 +205,18 @@ class ProviderAdapterContractTests(unittest.TestCase):
                 ),
             )
 
+        with self.assertRaisesRegex(
+            ValueError,
+            "provider capabilities require typed adapters: portfolio_sync",
+        ):
+            ProviderRegistration(
+                provider="alpaca",
+                environment="paper",
+                capabilities=frozenset({"portfolio_sync"}),
+                exposed_capabilities=(),
+                portfolio_sync_factory=lambda **_kwargs: SimpleNamespace(),
+            )
+
     def test_retry_policy_rejects_non_idempotent_methods(self) -> None:
         with self.assertRaisesRegex(ValueError, "idempotent"):
             ProviderRequestPolicy(

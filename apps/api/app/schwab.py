@@ -989,6 +989,13 @@ def _equity_order_payload(
     }
 
 
+def _provider_order_id_or_none(value: Any) -> str | None:
+    if not isinstance(value, int | str) or isinstance(value, bool):
+        return None
+    normalized = str(value).strip()
+    return normalized or None
+
+
 def _order_from_payload(
     payload: Any,
     account_hash: str,
@@ -1005,12 +1012,7 @@ def _order_from_payload(
     raw_provider_order_id = payload.get("orderId")
     if raw_provider_order_id is None:
         raw_provider_order_id = payload.get("order_id")
-    provider_order_id = (
-        str(raw_provider_order_id).strip()
-        if isinstance(raw_provider_order_id, int | str)
-        and not isinstance(raw_provider_order_id, bool)
-        else None
-    )
+    provider_order_id = _provider_order_id_or_none(raw_provider_order_id)
     if not provider_order_id:
         raise HTTPException(
             status_code=502,
@@ -1090,7 +1092,11 @@ def _order_id_from_response(
 ) -> str:
     location = response.headers.get("Location") or response.headers.get("location")
     if location:
-        return location.rstrip("/").split("/")[-1]
+        provider_order_id = _provider_order_id_or_none(
+            location.rstrip("/").split("/")[-1]
+        )
+        if provider_order_id is not None:
+            return provider_order_id
     if response.body:
         try:
             payload = decode_provider_json(
@@ -1104,9 +1110,12 @@ def _order_id_from_response(
                 detail=provider_http_detail(error),
             ) from error
         if isinstance(payload, dict):
-            order_id = payload.get("orderId") or payload.get("order_id")
-            if order_id is not None:
-                return str(order_id)
+            raw_order_id = payload.get("orderId")
+            if raw_order_id is None:
+                raw_order_id = payload.get("order_id")
+            provider_order_id = _provider_order_id_or_none(raw_order_id)
+            if provider_order_id is not None:
+                return provider_order_id
     raise HTTPException(
         status_code=502,
         detail=_response_detail("SCHWAB_ORDER_ID_MISSING", request_id),

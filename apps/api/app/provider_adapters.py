@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 from app.schemas import BrokerCapability, ProviderRequestMetadataResponse
 
@@ -447,6 +447,14 @@ def _executable_adapter(adapter: Any, *methods: str) -> Any | None:
     return adapter
 
 
+def _typed_portfolio_sync_adapter(
+    adapter: Any,
+) -> PortfolioSyncCapabilityAdapter | None:
+    if not callable(getattr(adapter, "refresh", None)):
+        return None
+    return cast(PortfolioSyncCapabilityAdapter, adapter)
+
+
 @dataclass(frozen=True)
 class ProviderRegistration:
     provider: ProviderName
@@ -457,12 +465,18 @@ class ProviderRegistration:
     credential_storage_adapter: CredentialStorageCapabilityAdapter | None = None
     credential_adapter: CredentialCapabilityAdapter | None = None
     account_discovery_adapter: AccountDiscoveryCapabilityAdapter | None = None
-    portfolio_sync_factory: Callable[..., Any] | None = None
+    portfolio_sync_factory: Callable[..., PortfolioSyncCapabilityAdapter] | None = None
     market_data_adapter: MarketDataCapabilityAdapter | None = None
     order_adapter: OrderCapabilityAdapter | None = None
     reconciliation_adapter: ReconciliationCapabilityAdapter | None = None
+    _portfolio_sync_factory_valid: bool = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "_portfolio_sync_factory_valid",
+            self._validate_portfolio_sync_factory(),
+        )
         missing_adapters = sorted(
             capability
             for capability in self.capabilities
@@ -487,6 +501,16 @@ class ProviderRegistration:
                 + ", ".join(undeclared)
             )
 
+    def _validate_portfolio_sync_factory(self) -> bool:
+        factory = self.portfolio_sync_factory
+        if not callable(factory):
+            return False
+        try:
+            adapter = factory()
+        except Exception:
+            return False
+        return _typed_portfolio_sync_adapter(adapter) is not None
+
     def supports(self, capability: ProviderCapability) -> bool:
         return (
             capability in self.capabilities
@@ -509,7 +533,7 @@ class ProviderRegistration:
         }:
             return (
                 self.portfolio_sync_factory
-                if callable(self.portfolio_sync_factory)
+                if self._portfolio_sync_factory_valid
                 else None
             )
         if capability == "market_data":
@@ -526,16 +550,24 @@ class ProviderRegistration:
             return _executable_adapter(self.reconciliation_adapter, "reconcile")
         return None
 
-    def build_portfolio_sync_adapter(self, **kwargs: Any) -> Any:
-        if not self.supports("portfolio_sync") or not callable(
-            self.portfolio_sync_factory
-        ):
+    def build_portfolio_sync_adapter(
+        self, **kwargs: Any
+    ) -> PortfolioSyncCapabilityAdapter:
+        factory = self.portfolio_sync_factory
+        if not self.supports("portfolio_sync") or not callable(factory):
             raise UnsupportedProviderCapabilityError(
                 provider=self.provider,
                 environment=self.environment,
                 capability="portfolio_sync",
             )
-        return self.portfolio_sync_factory(**kwargs)
+        adapter = _typed_portfolio_sync_adapter(factory(**kwargs))
+        if adapter is None:
+            raise UnsupportedProviderCapabilityError(
+                provider=self.provider,
+                environment=self.environment,
+                capability="portfolio_sync",
+            )
+        return adapter
 
 
 class UnsupportedProviderCapabilityError(ValueError):
@@ -1195,13 +1227,17 @@ def _http_exception_code(error: Any, fallback: str) -> str:
     return fallback
 
 
-def _alpaca_portfolio_sync_factory(**kwargs: Any) -> Any:
+def _alpaca_portfolio_sync_factory(
+    **kwargs: Any,
+) -> PortfolioSyncCapabilityAdapter:
     from app.portfolio import AlpacaBrokerPortfolioSyncAdapter
 
     return AlpacaBrokerPortfolioSyncAdapter(store=kwargs.get("store"))
 
 
-def _schwab_portfolio_sync_factory(**kwargs: Any) -> Any:
+def _schwab_portfolio_sync_factory(
+    **kwargs: Any,
+) -> PortfolioSyncCapabilityAdapter:
     from app.portfolio import SchwabBrokerPortfolioSyncAdapter
 
     return SchwabBrokerPortfolioSyncAdapter(
