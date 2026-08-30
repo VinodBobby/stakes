@@ -288,6 +288,7 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Scan published image
+        if: runner.os != 'Windows'
         uses: aquasecurity/trivy-action@v0.32.0
         with:
           image-ref: ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
@@ -295,6 +296,56 @@ jobs:
           exit-code: 1
           ignore-unfixed: true
           severity: CRITICAL,HIGH
+
+      - name: Install Trivy on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = '0.64.1'
+          $archive = "trivy_${version}_Windows-64bit.zip"
+          $downloadUri = "https://github.com/aquasecurity/trivy/releases/download/v$version/$archive"
+          $checksumUri = "https://github.com/aquasecurity/trivy/releases/download/v$version/trivy_${version}_checksums.txt"
+          $archivePath = Join-Path $env:RUNNER_TEMP $archive
+          $checksumPath = Join-Path $env:RUNNER_TEMP "trivy_${version}_checksums.txt"
+          $installPath = Join-Path $env:RUNNER_TEMP 'trivy-bin'
+
+          New-Item -ItemType Directory -Force -Path $installPath | Out-Null
+          Invoke-WebRequest -Uri $downloadUri -OutFile $archivePath
+          Invoke-WebRequest -Uri $checksumUri -OutFile $checksumPath
+
+          $checksumEntry = Get-Content $checksumPath | Where-Object {
+            $parts = $_ -split '\s+'
+            $parts.Length -ge 2 -and $parts[-1].TrimStart('*') -eq $archive
+          } | Select-Object -First 1
+          if (-not $checksumEntry) {
+            throw "No checksum found for $archive"
+          }
+          $expectedHash = (($checksumEntry -split '\s+')[0]).ToLowerInvariant()
+          $actualHash = (Get-FileHash $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) {
+            throw "Trivy checksum mismatch for $archive"
+          }
+
+          Expand-Archive -Path $archivePath -DestinationPath $installPath -Force
+          Remove-Item $archivePath, $checksumPath -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $installPath
+          & (Join-Path $installPath 'trivy.exe') --version
+
+      - name: Scan published image on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $trivy = Join-Path $env:RUNNER_TEMP 'trivy-bin\trivy.exe'
+          & $trivy image `
+            --format table `
+            --exit-code 1 `
+            --ignore-unfixed `
+            --severity CRITICAL,HIGH `
+            --cache-dir (Join-Path $env:RUNNER_TEMP 'trivy-cache') `
+            "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
 
       - name: Generate image SBOM
         uses: anchore/sbom-action@v0

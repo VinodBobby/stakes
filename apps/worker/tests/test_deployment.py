@@ -38,6 +38,18 @@ class DeploymentScriptTests(unittest.TestCase):
             workflow,
         )
         self.assertIn("aquasecurity/trivy-action@v0.32.0", workflow)
+        self.assertIn(
+            "name: Install Trivy on Windows\n"
+            "        if: runner.os == 'Windows'\n"
+            "        shell: pwsh",
+            workflow,
+        )
+        self.assertIn(
+            "name: Scan published image on Windows\n"
+            "        if: runner.os == 'Windows'\n"
+            "        shell: pwsh",
+            workflow,
+        )
         self.assertIn("anchore/sbom-action@v0", workflow)
         self.assertIn("sigstore/cosign-installer@v3.7.0", workflow)
         self.assertIn('cron: "0 3 1 * *"', workflow)
