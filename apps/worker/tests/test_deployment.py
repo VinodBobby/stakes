@@ -41,6 +41,8 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertIn("version: v0.70.0", workflow)
         self.assertIn("runs-on: ${{ matrix.app.runner }}", workflow)
         self.assertIn("runner: self-hosted", workflow)
+        self.assertIn("push: ${{ runner.os != 'Windows' }}", workflow)
+        self.assertIn("load: ${{ runner.os == 'Windows' }}", workflow)
         self.assertIn('TRIVY_PARALLEL: "1"', workflow)
         self.assertIn("TRIVY_USERNAME: ${{ github.actor }}", workflow)
         self.assertIn("TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}", workflow)
@@ -62,6 +64,8 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertIn("-RedirectStandardError $scanErrorPath", windows_scan)
         self.assertIn("Get-Content -Raw $scanOutputPath", windows_scan)
         self.assertIn("Get-Content -Raw $scanErrorPath", windows_scan)
+        self.assertIn("'--image-src'", windows_scan)
+        self.assertIn("'docker'", windows_scan)
         self.assertIn(
             "name: Install Trivy on Windows\n"
             "        if: runner.os == 'Windows'\n"
@@ -77,6 +81,17 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertIn("anchore/sbom-action@v0", workflow)
         self.assertIn("Install Syft on Windows", workflow)
         self.assertIn("Generate image SBOM on Windows", workflow)
+        self.assertIn("--from docker", workflow)
+        self.assertIn("name: Push image on Windows", workflow)
+        self.assertIn(
+            'docker push "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:'
+            '${{ github.sha }}"',
+            workflow,
+        )
+        self.assertLess(
+            workflow.index("name: Generate image SBOM on Windows"),
+            workflow.index("name: Push image on Windows"),
+        )
         self.assertIn("actions/upload-artifact@v4", workflow)
         self.assertIn("sigstore/cosign-installer@v3.7.0", workflow)
         self.assertIn("Install Cosign on Windows", workflow)

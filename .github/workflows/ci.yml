@@ -281,7 +281,8 @@ jobs:
         with:
           context: .
           file: ${{ matrix.app.dockerfile }}
-          push: true
+          push: ${{ runner.os != 'Windows' }}
+          load: ${{ runner.os == 'Windows' }}
           tags: |
             ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
             ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:latest
@@ -359,6 +360,8 @@ jobs:
             '--skip-version-check'
             '--parallel'
             '1'
+            '--image-src'
+            'docker'
             '--db-repository'
             'mirror.gcr.io/aquasec/trivy-db:2'
             '--db-repository'
@@ -459,7 +462,7 @@ jobs:
         run: |
           $syft = Join-Path $env:RUNNER_TEMP 'syft-bin\syft.exe'
           $outputFile = Join-Path $env:GITHUB_WORKSPACE "${{ matrix.app.name }}-${{ github.sha }}.spdx.json"
-          & $syft "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}" --output "spdx-json=$outputFile"
+          & $syft --from docker "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}" --output "spdx-json=$outputFile"
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
@@ -471,6 +474,15 @@ jobs:
           name: ${{ matrix.app.name }}-${{ github.sha }}.spdx.json
           path: ${{ matrix.app.name }}-${{ github.sha }}.spdx.json
           if-no-files-found: error
+
+      - name: Push image on Windows
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          docker push "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
+          if errorlevel 1 exit /b %errorlevel%
+          docker push "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:latest"
+          if errorlevel 1 exit /b %errorlevel%
 
       - name: Install Cosign
         if: runner.os != 'Windows'
