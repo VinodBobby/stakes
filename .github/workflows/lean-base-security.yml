@@ -1,0 +1,39 @@
+name: LEAN Base Security Audit
+
+on:
+  schedule:
+    - cron: "0 3 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Read pinned LEAN engine image
+        id: lean-image
+        shell: bash
+        run: |
+          image_ref="$(sed -n 's/^ARG LEAN_ENGINE_IMAGE=//p' apps/worker/Dockerfile.compute | head -n 1)"
+          if [[ -z "${image_ref}" || "${image_ref}" != *@sha256:* ]]; then
+            echo "Dockerfile.compute must pin LEAN_ENGINE_IMAGE by digest." >&2
+            exit 1
+          fi
+          echo "image_ref=${image_ref}" >> "${GITHUB_OUTPUT}"
+
+      - name: Scan pinned LEAN base image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ steps.lean-image.outputs.image_ref }}
+          scanners: vuln
+          version: v0.70.0
+          format: table
+          exit-code: 1
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          timeout: 15m
