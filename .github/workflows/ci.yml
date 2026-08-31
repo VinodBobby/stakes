@@ -372,15 +372,25 @@ jobs:
 
           $maxAttempts = 5
           $scanExitCode = 1
-          $scanLogPath = Join-Path $env:RUNNER_TEMP 'trivy-scan.log'
+          $scanOutputPath = Join-Path $env:RUNNER_TEMP 'trivy-scan.stdout.log'
+          $scanErrorPath = Join-Path $env:RUNNER_TEMP 'trivy-scan.stderr.log'
           for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-            & $trivy @scanArguments *> $scanLogPath
-            $scanExitCode = $LASTEXITCODE
-            $scanText = if (Test-Path $scanLogPath) {
-              Get-Content -Raw $scanLogPath
-            } else {
-              ''
-            }
+            Remove-Item $scanOutputPath, $scanErrorPath -Force -ErrorAction SilentlyContinue
+            $scanProcess = Start-Process -FilePath $trivy `
+              -ArgumentList $scanArguments `
+              -RedirectStandardOutput $scanOutputPath `
+              -RedirectStandardError $scanErrorPath `
+              -Wait `
+              -PassThru
+            $scanExitCode = $scanProcess.ExitCode
+            $scanText = (@(
+              if (Test-Path $scanOutputPath) {
+                Get-Content -Raw $scanOutputPath
+              }
+              if (Test-Path $scanErrorPath) {
+                Get-Content -Raw $scanErrorPath
+              }
+            ) -join "`n")
             if ($scanText) {
               Write-Output $scanText
             }

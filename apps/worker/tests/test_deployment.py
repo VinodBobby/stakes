@@ -56,8 +56,12 @@ class DeploymentScriptTests(unittest.TestCase):
             )
         ]
         self.assertNotIn("Tee-Object", windows_scan)
-        self.assertIn("*> $scanLogPath", windows_scan)
-        self.assertIn("Get-Content -Raw $scanLogPath", windows_scan)
+        self.assertNotIn("& $trivy @scanArguments", windows_scan)
+        self.assertIn("Start-Process -FilePath $trivy", windows_scan)
+        self.assertIn("-RedirectStandardOutput $scanOutputPath", windows_scan)
+        self.assertIn("-RedirectStandardError $scanErrorPath", windows_scan)
+        self.assertIn("Get-Content -Raw $scanOutputPath", windows_scan)
+        self.assertIn("Get-Content -Raw $scanErrorPath", windows_scan)
         self.assertIn(
             "name: Install Trivy on Windows\n"
             "        if: runner.os == 'Windows'\n"
