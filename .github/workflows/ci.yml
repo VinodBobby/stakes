@@ -359,6 +359,12 @@ jobs:
             '--skip-version-check'
             '--parallel'
             '1'
+            '--db-repository'
+            'mirror.gcr.io/aquasec/trivy-db:2'
+            '--db-repository'
+            'public.ecr.aws/aquasecurity/trivy-db:2'
+            '--db-repository'
+            'ghcr.io/aquasecurity/trivy-db:2'
             '--cache-dir'
             (Join-Path $env:RUNNER_TEMP 'trivy-cache')
             $imageRef
@@ -366,15 +372,22 @@ jobs:
 
           $maxAttempts = 5
           $scanExitCode = 1
+          $scanLogPath = Join-Path $env:RUNNER_TEMP 'trivy-scan.log'
           for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-            $scanLog = @()
-            & $trivy @scanArguments 2>&1 | Tee-Object -Variable scanLog
+            & $trivy @scanArguments *> $scanLogPath
             $scanExitCode = $LASTEXITCODE
+            $scanText = if (Test-Path $scanLogPath) {
+              Get-Content -Raw $scanLogPath
+            } else {
+              ''
+            }
+            if ($scanText) {
+              Write-Output $scanText
+            }
             if ($scanExitCode -eq 0) {
               exit 0
             }
 
-            $scanText = $scanLog -join "`n"
             if ($scanText -notmatch 'TOOMANYREQUESTS|429') {
               exit $scanExitCode
             }
@@ -525,6 +538,7 @@ jobs:
           docker buildx prune --builder "${BUILDX_BUILDER}" --filter "until=168h" -af
           docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
           docker system df
+          docker buildx rm --force "${BUILDX_BUILDER}"
 
       - name: Clean Docker cache after build on Windows
         if: always() && runner.os == 'Windows'
@@ -534,6 +548,7 @@ jobs:
           docker buildx prune --builder "%BUILDX_BUILDER%" --filter until=168h -af
           docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
           docker system df
+          docker buildx rm --force "%BUILDX_BUILDER%"
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.server == 'true'

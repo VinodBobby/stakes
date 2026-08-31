@@ -48,6 +48,16 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertIn("$maxAttempts = 5", workflow)
         self.assertIn("TOOMANYREQUESTS|429", workflow)
         self.assertIn("Start-Sleep -Seconds $retrySeconds", workflow)
+        self.assertIn("mirror.gcr.io/aquasec/trivy-db:2", workflow)
+        self.assertIn("public.ecr.aws/aquasecurity/trivy-db:2", workflow)
+        windows_scan = workflow[
+            workflow.index("name: Scan published image on Windows") : workflow.index(
+                "name: Generate image SBOM"
+            )
+        ]
+        self.assertNotIn("Tee-Object", windows_scan)
+        self.assertIn("*> $scanLogPath", windows_scan)
+        self.assertIn("Get-Content -Raw $scanLogPath", windows_scan)
         self.assertIn(
             "name: Install Trivy on Windows\n"
             "        if: runner.os == 'Windows'\n"
@@ -220,6 +230,15 @@ class DeploymentScriptTests(unittest.TestCase):
             self.assertFalse(any(migration_url in command for command in commands))
             self.assertIn("docker buildx create --name", "\n".join(commands))
             self.assertIn("docker buildx prune --builder", "\n".join(commands))
+
+        self.assertIn(
+            'docker buildx rm --force "${BUILDX_BUILDER}"',
+            workflow,
+        )
+        self.assertIn(
+            'docker buildx rm --force "%BUILDX_BUILDER%"',
+            workflow,
+        )
 
     def test_production_compose_is_private_and_requires_injected_configuration(
         self,
