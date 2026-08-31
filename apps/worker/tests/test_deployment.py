@@ -18,6 +18,9 @@ class DeploymentScriptTests(unittest.TestCase):
     ) -> None:
         repo_root = Path(__file__).resolve().parents[3]
         workflow = (repo_root / ".github/workflows/ci.yml").read_text()
+        lean_security_workflow = (
+            repo_root / ".github/workflows/lean-base-security.yml"
+        ).read_text()
         self.assertIn(
             "publish:\n"
             "    if: github.event_name == 'push' && github.ref == 'refs/heads/main' "
@@ -27,7 +30,7 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertIn("Deploy locally on Windows", workflow)
         self.assertIn("shell: bash", workflow)
         self.assertIn("bash ./infra/scripts/deploy.sh", workflow)
-        self.assertIn("aquasecurity/trivy-action@v0.32.0", workflow)
+        self.assertIn("aquasecurity/trivy-action@v0.36.0", workflow)
         self.assertIn("version: v0.70.0", workflow)
         self.assertIn("runs-on: ubuntu-latest", workflow)
         self.assertNotIn("runs-on: ${{ matrix.app.runner }}", workflow)
@@ -50,11 +53,18 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertNotIn("Generate image SBOM on Windows", workflow)
         self.assertIn("name: Publish latest after successful scans", workflow)
         self.assertIn("name: Sign latest image", workflow)
-        self.assertIn("lean-base-scan:", workflow)
-        self.assertIn("needs.changes.outputs.lean_base == 'true'", workflow)
+        self.assertNotIn("lean-base-scan:", workflow)
+        self.assertNotIn("needs.changes.outputs.lean_base", workflow)
+        self.assertIn("name: LEAN Base Security Audit", lean_security_workflow)
+        self.assertIn("workflow_dispatch:", lean_security_workflow)
+        self.assertNotIn("push:", lean_security_workflow)
+        self.assertIn(
+            "aquasecurity/trivy-action@v0.36.0",
+            lean_security_workflow,
+        )
         self.assertIn(
             "Dockerfile.compute must pin LEAN_ENGINE_IMAGE by digest.",
-            workflow,
+            lean_security_workflow,
         )
         self.assertIn(
             "WORKER_PROFILE=lean_compute",
