@@ -25,23 +25,28 @@ versions fail closed.
 ## Worker capacity
 
 The worker keeps the existing per-job streams and assigns them to four queue
-classes:
+classes. The `compute` class has two deployment profiles:
 
 - execution: `paper_execution`, `reconciliation`
 - synchronization: `account_sync`, `data_ingestion`
 - notifications: `notification`
-- compute: `ai_generation`, `backtest`, `connector_sandbox`, `optimization`,
-  `strategy_validation`
+- compute: `ai_generation`, `connector_sandbox`, `strategy_validation`
+- LEAN compute profile: `backtest`, `optimization`
 
 `WORKER_PROFILE=all` starts one polling pool per class. A deployment can run
-only `execution`, `synchronization`, `notifications`, or `compute` by setting
-that profile on a separate worker process. The default slots are 2, 2, 1, and
+the lightweight `execution`, `synchronization`, `notifications`, and generic
+`compute` pools, or only the LEAN compute profile, by setting that profile on a
+worker process. The production worker defaults to `lightweight`, which keeps
+queue handling, synchronization, notifications, paper execution, and the
+implemented strategy validation handler on the small Python image. The
+reserved LEAN compute image uses `WORKER_PROFILE=lean_compute` for future
+backtest and optimization execution only. The default slots are 2, 2, 1, and
 1, and the default per-process rates are 120, 120, 60, and 30 jobs per minute.
 Execution capacity stays separate from compute capacity, so long-running
 analysis jobs do not prevent paper execution or reconciliation from draining.
 The `all` profile keeps those pools in one process for simple deployments. It
 does not provide OS-level CPU or memory isolation. Run an `execution` process
-and a separate `compute` process when compute jobs need hard resource
+and a separate `lean_compute` process when LEAN jobs need hard resource
 isolation. Each pool uses bounded Redis polling and stops accepting work on
 `SIGTERM` or `SIGINT`, then waits for its active polling calls to finish.
 

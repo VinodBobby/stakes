@@ -38,6 +38,7 @@ JOB_QUEUE_CLASSES: dict[JobName, WorkerQueueClass] = {
     "reconciliation": WorkerQueueClass.EXECUTION,
     "strategy_validation": WorkerQueueClass.COMPUTE,
 }
+LEAN_COMPUTE_JOB_NAMES = frozenset({"backtest", "optimization"})
 
 WORKER_ENVELOPE_FIELDS = frozenset(
     {
@@ -366,6 +367,15 @@ def queue_classes_for_profile(
     resolved_profile = WorkerProfile(profile)
     if resolved_profile == WorkerProfile.ALL:
         return WORKER_QUEUE_CLASSES
+    if resolved_profile == WorkerProfile.LIGHTWEIGHT:
+        return (
+            WorkerQueueClass.EXECUTION,
+            WorkerQueueClass.SYNCHRONIZATION,
+            WorkerQueueClass.NOTIFICATIONS,
+            WorkerQueueClass.COMPUTE,
+        )
+    if resolved_profile == WorkerProfile.LEAN_COMPUTE:
+        return (WorkerQueueClass.COMPUTE,)
     return (WorkerQueueClass(resolved_profile.value),)
 
 
@@ -382,15 +392,29 @@ def queue_class_for_queue_name(queue_name: str) -> WorkerQueueClass | None:
     return JOB_QUEUE_CLASSES.get(cast(JobName, job_name))
 
 
+def _job_names_for_profile(profile: WorkerProfile) -> frozenset[str]:
+    if profile == WorkerProfile.LEAN_COMPUTE:
+        return LEAN_COMPUTE_JOB_NAMES
+    if profile == WorkerProfile.LIGHTWEIGHT:
+        return SUPPORTED_JOB_NAMES - LEAN_COMPUTE_JOB_NAMES
+    return SUPPORTED_JOB_NAMES
+
+
 def supported_queue_names(
     prefix: str = "stakes",
     *,
     profile: WorkerProfile | str = WorkerProfile.ALL,
+    queue_class: WorkerQueueClass | str | None = None,
 ) -> list[str]:
-    allowed_classes = set(queue_classes_for_profile(profile))
+    resolved_profile = WorkerProfile(profile)
+    if queue_class is None:
+        allowed_classes = set(queue_classes_for_profile(resolved_profile))
+    else:
+        allowed_classes = {WorkerQueueClass(queue_class)}
+    allowed_job_names = _job_names_for_profile(resolved_profile)
     return [
         stream_queue_name(f"{prefix}:{job_name}")
-        for job_name in sorted(SUPPORTED_JOB_NAMES)
+        for job_name in sorted(allowed_job_names)
         if JOB_QUEUE_CLASSES[cast(JobName, job_name)] in allowed_classes
     ]
 
@@ -399,13 +423,19 @@ def legacy_queue_names(
     prefix: str = "stakes",
     *,
     profile: WorkerProfile | str = WorkerProfile.ALL,
+    queue_class: WorkerQueueClass | str | None = None,
 ) -> list[str]:
     """Return pre-stream list keys that must be drained during cutover."""
 
-    allowed_classes = set(queue_classes_for_profile(profile))
+    resolved_profile = WorkerProfile(profile)
+    if queue_class is None:
+        allowed_classes = set(queue_classes_for_profile(resolved_profile))
+    else:
+        allowed_classes = {WorkerQueueClass(queue_class)}
+    allowed_job_names = _job_names_for_profile(resolved_profile)
     return [
         f"{prefix}:{job_name}"
-        for job_name in sorted(SUPPORTED_JOB_NAMES)
+        for job_name in sorted(allowed_job_names)
         if JOB_QUEUE_CLASSES[cast(JobName, job_name)] in allowed_classes
     ]
 

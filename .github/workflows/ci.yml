@@ -23,6 +23,7 @@ jobs:
       worker: ${{ steps.filter.outputs.worker }}
       web: ${{ steps.filter.outputs.web }}
       server: ${{ steps.filter.outputs.server }}
+      lean_base: ${{ steps.filter.outputs.lean_base }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -56,6 +57,16 @@ jobs:
             return 1
           }
 
+          changed_non_compute_worker_file() {
+            local file
+            while IFS= read -r file; do
+              if [[ "${file}" == apps/worker/* && "${file}" != apps/worker/Dockerfile.compute ]]; then
+                return 0
+              fi
+            done <<<"${changed_files}"
+            return 1
+          }
+
           api=false
           worker=false
           web=false
@@ -72,8 +83,7 @@ jobs:
             api=true
           fi
 
-          if changed_any \
-            '^apps/worker/' \
+          if changed_non_compute_worker_file || changed_any \
             '^infra/docker-compose\.yml$' \
             '^infra/docker-compose\.production\.yml$' \
             '^infra/caddy/.*$' \
@@ -98,6 +108,14 @@ jobs:
           echo "api=${api}" >> "${GITHUB_OUTPUT}"
           echo "worker=${worker}" >> "${GITHUB_OUTPUT}"
           echo "web=${web}" >> "${GITHUB_OUTPUT}"
+          lean_base=false
+          if changed_any '^apps/worker/Dockerfile\.compute$'; then
+            if git diff -U0 "${base}" "${head}" -- apps/worker/Dockerfile.compute \
+              | grep -Eq '^[+-]ARG LEAN_ENGINE_IMAGE='; then
+              lean_base=true
+            fi
+          fi
+          echo "lean_base=${lean_base}" >> "${GITHUB_OUTPUT}"
           if [[ "${api}" == "true" || "${worker}" == "true" ]]; then
             echo "server=true" >> "${GITHUB_OUTPUT}"
           else
@@ -164,6 +182,55 @@ jobs:
       - name: Run disposable Postgres, Redis, and contract integration tests
         run: bash infra/scripts/run-integration-tests.sh
 
+  secret-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Scan repository for secrets
+        uses: aquasecurity/trivy-action@v0.32.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: secret
+          version: v0.70.0
+          format: table
+          exit-code: 1
+          skip-dirs: .git,node_modules,.next,.venv
+
+  lean-base-scan:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.changes.outputs.lean_base == 'true'
+    needs: changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Read pinned LEAN engine image
+        id: lean-image
+        shell: bash
+        run: |
+          image_ref="$(sed -n 's/^ARG LEAN_ENGINE_IMAGE=//p' apps/worker/Dockerfile.compute | head -n 1)"
+          if [[ -z "${image_ref}" || "${image_ref}" != *@sha256:* ]]; then
+            echo "Dockerfile.compute must pin LEAN_ENGINE_IMAGE by digest." >&2
+            exit 1
+          fi
+          echo "image_ref=${image_ref}" >> "${GITHUB_OUTPUT}"
+
+      - name: Scan pinned LEAN base image
+        uses: aquasecurity/trivy-action@v0.32.0
+        with:
+          image-ref: ${{ steps.lean-image.outputs.image_ref }}
+          scanners: vuln
+          version: v0.70.0
+          format: table
+          exit-code: 1
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
   restore-smoke:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -184,91 +251,25 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.server == 'true'
-    needs: [changes, verify]
-    runs-on: ${{ matrix.app.runner }}
+    needs: [changes, verify, secret-scan]
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
       id-token: write
     env:
-      MIN_DOCKER_FREE_GB: 80
-      BUILDX_BUILDER: stakes-ci-builder-${{ github.run_id }}
+      BUILDX_MAX_USED_SPACE: 20gb
     strategy:
-      max-parallel: 1
       matrix:
         app:
+          # Dockerfile.compute is reserved for future LEAN execution and is
+          # intentionally not part of the production application matrix.
           - name: api
             dockerfile: apps/api/Dockerfile
-            runner: ubuntu-latest
           - name: worker
             dockerfile: apps/worker/Dockerfile
-            runner: self-hosted
     steps:
       - uses: actions/checkout@v6
-
-      - name: Prepare repository-scoped Buildx builder
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          if ! docker buildx inspect "${BUILDX_BUILDER}" >/dev/null 2>&1; then
-            docker buildx create --name "${BUILDX_BUILDER}" --driver docker-container --use
-          else
-            docker buildx use "${BUILDX_BUILDER}"
-          fi
-
-      - name: Prepare repository-scoped Buildx builder on Windows
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          docker buildx inspect "%BUILDX_BUILDER%" >NUL 2>&1
-          if errorlevel 1 (
-            docker buildx create --name "%BUILDX_BUILDER%" --driver docker-container --use
-          ) else (
-            docker buildx use "%BUILDX_BUILDER%"
-          )
-
-      - name: Free Docker disk before build
-        if: runner.os != 'Windows'
-        continue-on-error: true
-        shell: bash
-        run: |
-          docker system df
-          docker buildx prune --builder "${BUILDX_BUILDER}" --filter "until=168h" -af
-          docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
-
-      - name: Free Docker disk before build on Windows
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        shell: cmd
-        run: |
-          docker system df
-          docker buildx prune --builder "%BUILDX_BUILDER%" --filter until=168h -af
-          docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
-
-      - name: Check Docker disk capacity
-        if: runner.os != 'Windows' && runner.environment == 'self-hosted'
-        shell: bash
-        run: |
-          docker_root="$(docker info --format '{{.DockerRootDir}}')"
-          if [[ ! -d "${docker_root}" ]]; then
-            echo "::warning::Docker root ${docker_root} is not directly visible from the runner. If this is Docker Desktop, increase the Docker disk image size to at least 200 GB."
-            docker system df
-            exit 0
-          fi
-          docker system df
-          df -h "${docker_root}"
-          available_kb="$(df -Pk "${docker_root}" | awk 'NR == 2 { print $4 }')"
-          minimum_kb="$((MIN_DOCKER_FREE_GB * 1024 * 1024))"
-          if (( available_kb < minimum_kb )); then
-            echo "Docker needs at least ${MIN_DOCKER_FREE_GB} GB free at ${docker_root} before building the LEAN worker image." >&2
-            exit 1
-          fi
-
-      - name: Check Docker disk capacity on Windows
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$dockerRoot = docker info --format '{{.DockerRootDir}}'; docker system df; if ($dockerRoot -match '^[A-Za-z]:\\') { $driveName = (Get-Item $dockerRoot).PSDrive.Name; $drive = Get-PSDrive -Name $driveName; $freeGb = [math]::Round($drive.Free / 1GB, 2); Write-Host \"Docker root: $dockerRoot\"; Write-Host \"Docker drive free: $freeGb GB\"; if ($drive.Free -lt ([int]$env:MIN_DOCKER_FREE_GB * 1GB)) { throw \"Docker needs at least $env:MIN_DOCKER_FREE_GB GB free at $dockerRoot before building the LEAN worker image.\" } } else { Write-Warning \"Docker root '$dockerRoot' is inside the Docker VM. Increase Docker Desktop disk image size to at least 200 GB.\" }"
 
       - uses: docker/login-action@v3
         with:
@@ -277,24 +278,22 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/build-push-action@v6
-        if: needs.changes.outputs.server == 'true'
         with:
           context: .
           file: ${{ matrix.app.dockerfile }}
-          push: ${{ runner.os != 'Windows' }}
-          load: ${{ runner.os == 'Windows' }}
-          tags: |
-            ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
-            ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:latest
+          push: true
+          tags: ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
+          cache-from: type=registry,ref=ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:buildcache
+          cache-to: type=registry,ref=ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:buildcache,mode=max
           labels: |
             org.opencontainers.image.source=https://github.com/VinodBobby/stakes
             org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Scan published image
-        if: runner.os != 'Windows'
         uses: aquasecurity/trivy-action@v0.32.0
         with:
           image-ref: ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
+          scanners: vuln
           version: v0.70.0
           format: table
           exit-code: 1
@@ -305,116 +304,7 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           TRIVY_PARALLEL: "1"
 
-      - name: Install Trivy on Windows
-        if: runner.os == 'Windows'
-        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
-        run: |
-          $version = '0.70.0'
-          $archive = "trivy_${version}_windows-64bit.zip"
-          $downloadUri = "https://github.com/aquasecurity/trivy/releases/download/v$version/$archive"
-          $checksumUri = "https://github.com/aquasecurity/trivy/releases/download/v$version/trivy_${version}_checksums.txt"
-          $archivePath = Join-Path $env:RUNNER_TEMP $archive
-          $checksumPath = Join-Path $env:RUNNER_TEMP "trivy_${version}_checksums.txt"
-          $installPath = Join-Path $env:RUNNER_TEMP 'trivy-bin'
-
-          New-Item -ItemType Directory -Force -Path $installPath | Out-Null
-          Invoke-WebRequest -Uri $downloadUri -OutFile $archivePath
-          Invoke-WebRequest -Uri $checksumUri -OutFile $checksumPath
-
-          $checksumEntry = Get-Content $checksumPath | Where-Object {
-            $parts = $_ -split '\s+'
-            $parts.Length -ge 2 -and $parts[-1].TrimStart('*') -eq $archive
-          } | Select-Object -First 1
-          if (-not $checksumEntry) {
-            throw "No checksum found for $archive"
-          }
-          $expectedHash = (($checksumEntry -split '\s+')[0]).ToLowerInvariant()
-          $actualHash = (Get-FileHash $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualHash -ne $expectedHash) {
-            throw "Trivy checksum mismatch for $archive"
-          }
-
-          Expand-Archive -Path $archivePath -DestinationPath $installPath -Force
-          Remove-Item $archivePath, $checksumPath -Force
-          Add-Content -Path $env:GITHUB_PATH -Value $installPath
-          & (Join-Path $installPath 'trivy.exe') --version
-
-      - name: Scan published image on Windows
-        if: runner.os == 'Windows'
-        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
-        env:
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $trivy = Join-Path $env:RUNNER_TEMP 'trivy-bin\trivy.exe'
-          $imageRef = "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
-          $scanArguments = @(
-            'image'
-            '--format'
-            'table'
-            '--exit-code'
-            '1'
-            '--ignore-unfixed'
-            '--severity'
-            'CRITICAL,HIGH'
-            '--skip-version-check'
-            '--parallel'
-            '1'
-            '--image-src'
-            'docker'
-            '--db-repository'
-            'mirror.gcr.io/aquasec/trivy-db:2'
-            '--db-repository'
-            'public.ecr.aws/aquasecurity/trivy-db:2'
-            '--db-repository'
-            'ghcr.io/aquasecurity/trivy-db:2'
-            '--cache-dir'
-            (Join-Path $env:RUNNER_TEMP 'trivy-cache')
-            $imageRef
-          )
-
-          $maxAttempts = 5
-          $scanExitCode = 1
-          $scanOutputPath = Join-Path $env:RUNNER_TEMP 'trivy-scan.stdout.log'
-          $scanErrorPath = Join-Path $env:RUNNER_TEMP 'trivy-scan.stderr.log'
-          for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-            Remove-Item $scanOutputPath, $scanErrorPath -Force -ErrorAction SilentlyContinue
-            $scanProcess = Start-Process -FilePath $trivy `
-              -ArgumentList $scanArguments `
-              -RedirectStandardOutput $scanOutputPath `
-              -RedirectStandardError $scanErrorPath `
-              -Wait `
-              -PassThru
-            $scanExitCode = $scanProcess.ExitCode
-            $scanText = (@(
-              if (Test-Path $scanOutputPath) {
-                Get-Content -Raw $scanOutputPath
-              }
-              if (Test-Path $scanErrorPath) {
-                Get-Content -Raw $scanErrorPath
-              }
-            ) -join "`n")
-            if ($scanText) {
-              Write-Output $scanText
-            }
-            if ($scanExitCode -eq 0) {
-              exit 0
-            }
-
-            if ($scanText -notmatch 'TOOMANYREQUESTS|429') {
-              exit $scanExitCode
-            }
-
-            if ($attempt -lt $maxAttempts) {
-              $retrySeconds = [math]::Min(30, [math]::Pow(2, $attempt))
-              Write-Warning "Trivy hit a GHCR rate limit; retrying in $retrySeconds seconds (attempt $attempt of $maxAttempts)."
-              Start-Sleep -Seconds $retrySeconds
-            }
-          }
-          exit $scanExitCode
-
       - name: Generate image SBOM
-        if: runner.os != 'Windows'
         uses: anchore/sbom-action@v0
         with:
           image: ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
@@ -423,99 +313,10 @@ jobs:
           output-file: ${{ matrix.app.name }}-${{ github.sha }}.spdx.json
           upload-artifact: true
 
-      - name: Install Syft on Windows
-        if: runner.os == 'Windows'
-        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
-        run: |
-          $version = '1.42.3'
-          $archive = "syft_${version}_windows_amd64.zip"
-          $downloadUri = "https://github.com/anchore/syft/releases/download/v$version/$archive"
-          $checksumUri = "https://github.com/anchore/syft/releases/download/v$version/syft_${version}_checksums.txt"
-          $archivePath = Join-Path $env:RUNNER_TEMP $archive
-          $checksumPath = Join-Path $env:RUNNER_TEMP "syft_${version}_checksums.txt"
-          $installPath = Join-Path $env:RUNNER_TEMP 'syft-bin'
-
-          New-Item -ItemType Directory -Force -Path $installPath | Out-Null
-          Invoke-WebRequest -Uri $downloadUri -OutFile $archivePath
-          Invoke-WebRequest -Uri $checksumUri -OutFile $checksumPath
-
-          $checksumEntry = Get-Content $checksumPath | Where-Object {
-            $parts = $_ -split '\s+'
-            $parts.Length -ge 2 -and $parts[-1].TrimStart('*') -eq $archive
-          } | Select-Object -First 1
-          if (-not $checksumEntry) {
-            throw "No checksum found for $archive"
-          }
-          $expectedHash = (($checksumEntry -split '\s+')[0]).ToLowerInvariant()
-          $actualHash = (Get-FileHash $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualHash -ne $expectedHash) {
-            throw "Syft checksum mismatch for $archive"
-          }
-
-          Expand-Archive -Path $archivePath -DestinationPath $installPath -Force
-          Remove-Item $archivePath, $checksumPath -Force
-          & (Join-Path $installPath 'syft.exe') version
-
-      - name: Generate image SBOM on Windows
-        if: runner.os == 'Windows'
-        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
-        run: |
-          $syft = Join-Path $env:RUNNER_TEMP 'syft-bin\syft.exe'
-          $outputFile = Join-Path $env:GITHUB_WORKSPACE "${{ matrix.app.name }}-${{ github.sha }}.spdx.json"
-          & $syft --from docker "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}" --output "spdx-json=$outputFile"
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-
-      - name: Upload image SBOM on Windows
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.app.name }}-${{ github.sha }}.spdx.json
-          path: ${{ matrix.app.name }}-${{ github.sha }}.spdx.json
-          if-no-files-found: error
-
-      - name: Push image on Windows
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          docker push "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
-          if errorlevel 1 exit /b %errorlevel%
-          docker push "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:latest"
-          if errorlevel 1 exit /b %errorlevel%
-
       - name: Install Cosign
-        if: runner.os != 'Windows'
         uses: sigstore/cosign-installer@v3.7.0
 
-      - name: Install Cosign on Windows
-        if: runner.os == 'Windows'
-        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
-        run: |
-          $version = '2.4.1'
-          $asset = 'cosign-windows-amd64.exe'
-          $downloadUri = "https://github.com/sigstore/cosign/releases/download/v$version/$asset"
-          $checksumUri = "https://github.com/sigstore/cosign/releases/download/v$version/cosign_checksums.txt"
-          $binaryPath = Join-Path $env:RUNNER_TEMP 'cosign-bin\cosign.exe'
-          $checksumPath = Join-Path $env:RUNNER_TEMP 'cosign_checksums.txt'
-
-          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $binaryPath) | Out-Null
-          Invoke-WebRequest -Uri $downloadUri -OutFile $binaryPath
-          Invoke-WebRequest -Uri $checksumUri -OutFile $checksumPath
-          $checksumEntry = Get-Content $checksumPath | Where-Object { $_ -match "\s$([regex]::Escape($asset))$" } | Select-Object -First 1
-          if (-not $checksumEntry) {
-            throw "No checksum found for $asset"
-          }
-          $expectedHash = (($checksumEntry -split '\s+')[0]).ToLowerInvariant()
-          $actualHash = (Get-FileHash $binaryPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualHash -ne $expectedHash) {
-            throw "Cosign checksum mismatch for $asset"
-          }
-          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent $binaryPath)
-          & $binaryPath version
-
       - name: Sign immutable image
-        if: runner.os != 'Windows'
         shell: bash
         run: |
           image_ref="ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
@@ -527,50 +328,32 @@ jobs:
           fi
           cosign sign --yes "${image_ref}@${image_digest}"
 
-      - name: Sign immutable image on Windows
-        if: runner.os == 'Windows'
-        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
+      - name: Publish latest after successful scans
+        shell: bash
         run: |
-          $imageRef = "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
-          $inspectOutput = @(docker buildx imagetools inspect $imageRef)
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
+          image_ref="ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
+          latest_ref="ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:latest"
+          docker buildx imagetools create --tag "${latest_ref}" "${image_ref}"
 
-          $imageDigest = $null
-          foreach ($line in $inspectOutput) {
-            if ([string]$line -match '^\s*Digest:\s+(sha256:[0-9a-f]{64})\s*$') {
-              $imageDigest = $matches[1]
-              break
-            }
-          }
-          if (-not $imageDigest) {
-            throw "Unable to resolve the published image digest for $imageRef."
-          }
-          & cosign sign --yes "$imageRef@$imageDigest"
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
+      - name: Sign latest image
+        shell: bash
+        run: |
+          image_ref="ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:latest"
+          image_digest="$(docker buildx imagetools inspect "${image_ref}" \
+            | awk '/Digest:/ { print $2; exit }')"
+          if [[ -z "${image_digest}" ]]; then
+            echo "Unable to resolve the published image digest for ${image_ref}." >&2
+            exit 1
+          fi
+          cosign sign --yes "${image_ref}@${image_digest}"
 
-      - name: Clean Docker cache after build
-        if: always() && runner.os != 'Windows'
+      - name: Prune hosted BuildKit cache
+        if: always()
         continue-on-error: true
         shell: bash
         run: |
-          docker buildx prune --builder "${BUILDX_BUILDER}" --filter "until=168h" -af
-          docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
+          docker buildx prune --filter "until=168h" --max-used-space="${BUILDX_MAX_USED_SPACE}" --force
           docker system df
-          docker buildx rm --force "${BUILDX_BUILDER}"
-
-      - name: Clean Docker cache after build on Windows
-        if: always() && runner.os == 'Windows'
-        continue-on-error: true
-        shell: cmd
-        run: |
-          docker buildx prune --builder "%BUILDX_BUILDER%" --filter until=168h -af
-          docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes"
-          docker system df
-          docker buildx rm --force "%BUILDX_BUILDER%"
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.server == 'true'

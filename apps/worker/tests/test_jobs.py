@@ -112,11 +112,35 @@ class JobContextTests(unittest.TestCase):
             ],
         )
         self.assertEqual(
+            supported_queue_names(profile="lightweight"),
+            [
+                "stakes:stream:account_sync",
+                "stakes:stream:ai_generation",
+                "stakes:stream:connector_sandbox",
+                "stakes:stream:data_ingestion",
+                "stakes:stream:notification",
+                "stakes:stream:paper_execution",
+                "stakes:stream:reconciliation",
+                "stakes:stream:strategy_validation",
+            ],
+        )
+        self.assertEqual(
+            supported_queue_names(profile="lean_compute"),
+            [
+                "stakes:stream:backtest",
+                "stakes:stream:optimization",
+            ],
+        )
+        self.assertEqual(
             legacy_queue_names(profile="synchronization"),
             ["stakes:account_sync", "stakes:data_ingestion"],
         )
         self.assertEqual(
             queue_classes_for_profile("all"),
+            ("execution", "synchronization", "notifications", "compute"),
+        )
+        self.assertEqual(
+            queue_classes_for_profile("lightweight"),
             ("execution", "synchronization", "notifications", "compute"),
         )
         self.assertEqual(job_queue_class("paper_execution"), "execution")

@@ -36,12 +36,6 @@ export VERIFY_IMAGE_SIGNATURES="${VERIFY_IMAGE_SIGNATURES:-true}"
 export COSIGN_CERTIFICATE_OIDC_ISSUER="${COSIGN_CERTIFICATE_OIDC_ISSUER:-https://token.actions.githubusercontent.com}"
 export COSIGN_CERTIFICATE_IDENTITY_REGEXP="${COSIGN_CERTIFICATE_IDENTITY_REGEXP:-^https://github.com/VinodBobby/stakes/.github/workflows/ci.yml@refs/heads/main$}"
 export DRAIN_TIMEOUT_SECONDS="${DRAIN_TIMEOUT_SECONDS:-30}"
-export DOCKER_BUILDER="${DOCKER_BUILDER:-stakes-deploy-builder-${GITHUB_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)-$$}}"
-
-if [[ "${DOCKER_BUILDER}" != stakes-deploy-builder-* ]]; then
-  echo "DOCKER_BUILDER must use the stakes-deploy-builder-* repository prefix" >&2
-  exit 1
-fi
 if [[ "${STAKES_ENVIRONMENT}" == "production" && "${MIGRATION_COMPATIBILITY_CHECK:-true}" != "true" ]]; then
   echo "MIGRATION_COMPATIBILITY_CHECK must be true in production" >&2
   exit 1
@@ -74,48 +68,13 @@ compose() {
   run_with_env docker compose "${compose_files[@]}" "$@"
 }
 
-builder_ready=false
-builder_created=false
 traffic_promoted=false
-prepare_builder() {
-  if docker buildx inspect "${DOCKER_BUILDER}" >/dev/null 2>&1; then
-    docker buildx use "${DOCKER_BUILDER}"
-  else
-    docker buildx create --name "${DOCKER_BUILDER}" --driver docker-container --use
-    builder_created=true
-  fi
-  builder_ready=true
-}
-
-cleanup_builder() {
-  if [[ "${builder_ready}" != "true" ]]; then
-    return 0
-  fi
-  local cleanup_status=0
-  local remove_status=0
-  docker buildx prune --builder "${DOCKER_BUILDER}" \
-    --filter "until=${DOCKER_BUILDER_PRUNE_UNTIL:-168h}" -af || cleanup_status=$?
-  if [[ "${builder_created}" == "true" ]]; then
-    docker buildx rm "${DOCKER_BUILDER}" || remove_status=$?
-  fi
-  builder_ready=false
-  if [[ "${cleanup_status}" -eq 0 ]]; then
-    cleanup_status="${remove_status}"
-  fi
-  return "${cleanup_status}"
-}
 
 deployment_failure() {
   local status=$?
   trap - ERR
   if [[ "${traffic_promoted}" == "true" ]]; then
     compose stop --timeout "${DRAIN_TIMEOUT_SECONDS}" caddy || true
-  fi
-  if cleanup_builder; then
-    :
-  else
-    local cleanup_status=$?
-    echo "Builder cleanup failed for ${DOCKER_BUILDER} (status ${cleanup_status})" >&2
   fi
   echo "Deployment failed; leaving application traffic drained for recovery." >&2
   compose ps >&2 || true
@@ -150,7 +109,6 @@ if ! command -v doppler >/dev/null 2>&1; then
 fi
 
 validate_database_url_roles
-prepare_builder
 verify_images
 # Both services restart after the migration, so pull the complete verified image
 # pair before stopping either service. CI publishes both images for every server
@@ -197,13 +155,6 @@ compose up -d --wait caddy
 API_BASE_URL="${API_BASE_URL:-http://localhost}" \
   API_HOST_HEADER="${API_HOST_HEADER:-api.stakes.internal-domain.com}" \
   bash ./infra/scripts/smoke-check.sh
-if cleanup_builder; then
-  :
-else
-  cleanup_status=$?
-  echo "Builder cleanup failed for ${DOCKER_BUILDER} (status ${cleanup_status})" >&2
-  exit "${cleanup_status}"
-fi
 docker image prune -af \
   --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes" \
   || true

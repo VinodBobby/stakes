@@ -44,10 +44,12 @@ class WorkerQueueClass(StrEnum):
 
 class WorkerProfile(StrEnum):
     ALL = "all"
+    LIGHTWEIGHT = "lightweight"
     EXECUTION = "execution"
     SYNCHRONIZATION = "synchronization"
     NOTIFICATIONS = "notifications"
     COMPUTE = "compute"
+    LEAN_COMPUTE = "lean_compute"
 
 
 WORKER_QUEUE_CLASSES = (

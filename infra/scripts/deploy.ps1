@@ -148,31 +148,6 @@ function Verify-Images {
   }
 }
 
-function Prepare-Builder {
-  & docker buildx inspect $script:dockerBuilder >$null 2>$null
-  if ($LASTEXITCODE -eq 0) {
-    & docker buildx use $script:dockerBuilder
-  } else {
-    & docker buildx create --name $script:dockerBuilder --driver docker-container --use
-    if ($LASTEXITCODE -ne 0) {
-      throw "Unable to create Buildx builder $script:dockerBuilder"
-    }
-    $script:builderCreated = $true
-  }
-  $script:builderReady = $true
-}
-
-function Remove-Builder {
-  if (-not $script:builderReady) {
-    return
-  }
-  & docker buildx prune --builder $script:dockerBuilder --filter "until=$($env:DOCKER_BUILDER_PRUNE_UNTIL)" -af 2>$null
-  if ($script:builderCreated) {
-    & docker buildx rm $script:dockerBuilder 2>$null
-  }
-  $script:builderReady = $false
-}
-
 function Remove-ExpiredBackups {
   param(
     [Parameter(Mandatory = $true)][string]$Directory,
@@ -295,7 +270,6 @@ $env:COMPOSE_PROJECT_NAME = Get-EnvOrDefault "COMPOSE_PROJECT_NAME" "stakes"
 $env:STAKES_ENVIRONMENT = Get-EnvOrDefault "STAKES_ENVIRONMENT" "production"
 $env:VERIFY_IMAGE_SIGNATURES = Get-EnvOrDefault "VERIFY_IMAGE_SIGNATURES" "true"
 $env:DEPLOY_SERVICES = Get-EnvOrDefault "DEPLOY_SERVICES" "api worker"
-$env:DOCKER_BUILDER_PRUNE_UNTIL = Get-EnvOrDefault "DOCKER_BUILDER_PRUNE_UNTIL" "168h"
 
 if ([string]::IsNullOrWhiteSpace($env:IMAGE_TAG)) {
   throw "IMAGE_TAG is required"
@@ -321,19 +295,11 @@ $script:composeFiles = @(
   "-f", "infra/docker-compose.yml",
   "-f", "infra/docker-compose.production.yml"
 )
-$runId = Get-EnvOrDefault "GITHUB_RUN_ID" ([DateTime]::UtcNow.ToString("yyyyMMddTHHmmssZ"))
-$script:dockerBuilder = Get-EnvOrDefault "DOCKER_BUILDER" "stakes-deploy-builder-$runId"
-if ($script:dockerBuilder -notmatch "^stakes-deploy-builder-") {
-  throw "DOCKER_BUILDER must use the stakes-deploy-builder-* repository prefix"
-}
-$script:builderReady = $false
-$script:builderCreated = $false
 $trafficPromoted = $false
 $migrationEnvFile = $null
 
 try {
   Validate-DatabaseUrlRoles
-  Prepare-Builder
   Verify-Images
   Invoke-Compose @("pull", "api", "worker")
   Invoke-Compose @("up", "-d", "--wait", "postgres", "redis")
@@ -368,14 +334,12 @@ try {
   $trafficPromoted = $true
   Invoke-Compose @("up", "-d", "--wait", "caddy")
   Invoke-SmokeCheck
-  Remove-Builder
   & docker image prune -af --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes" 2>$null
   & docker system df
 } catch {
   if ($trafficPromoted) {
     try { Invoke-Compose @("stop", "--timeout", (Get-EnvOrDefault "DRAIN_TIMEOUT_SECONDS" "30"), "caddy") } catch { }
   }
-  Remove-Builder
   try { Invoke-Compose @("ps") } catch { }
   throw
 } finally {

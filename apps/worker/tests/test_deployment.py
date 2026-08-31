@@ -18,84 +18,55 @@ class DeploymentScriptTests(unittest.TestCase):
     ) -> None:
         repo_root = Path(__file__).resolve().parents[3]
         workflow = (repo_root / ".github/workflows/ci.yml").read_text()
-        publish_step = workflow[workflow.index("docker/build-push-action") :]
         self.assertIn(
-            "if: needs.changes.outputs.server == 'true'",
-            publish_step,
+            "publish:\n"
+            "    if: github.event_name == 'push' && github.ref == 'refs/heads/main' "
+            "&& needs.changes.outputs.server == 'true'",
+            workflow,
         )
         self.assertIn("Deploy locally on Windows", workflow)
         self.assertIn("shell: bash", workflow)
         self.assertIn("bash ./infra/scripts/deploy.sh", workflow)
-        self.assertNotIn(
-            "name: Prepare repository-scoped Buildx builder\n"
-            "        if: runner.os == 'Windows'",
-            workflow,
-        )
-        self.assertIn(
-            "name: Prepare repository-scoped Buildx builder on Windows\n"
-            "        if: runner.os == 'Windows'\n"
-            "        shell: cmd",
-            workflow,
-        )
         self.assertIn("aquasecurity/trivy-action@v0.32.0", workflow)
         self.assertIn("version: v0.70.0", workflow)
-        self.assertIn("runs-on: ${{ matrix.app.runner }}", workflow)
-        self.assertIn("runner: self-hosted", workflow)
-        self.assertIn("push: ${{ runner.os != 'Windows' }}", workflow)
-        self.assertIn("load: ${{ runner.os == 'Windows' }}", workflow)
+        self.assertIn("runs-on: ubuntu-latest", workflow)
+        self.assertNotIn("runs-on: ${{ matrix.app.runner }}", workflow)
+        self.assertNotIn("runner: self-hosted", workflow)
+        self.assertNotIn("max-parallel: 1", workflow)
+        self.assertIn("push: true", workflow)
+        self.assertNotIn("load:", workflow)
+        self.assertIn("cache-from: type=registry", workflow)
+        self.assertIn("cache-to: type=registry", workflow)
+        self.assertIn("scanners: vuln", workflow)
+        self.assertIn("scan-type: fs", workflow)
+        self.assertIn("scanners: secret", workflow)
         self.assertIn('TRIVY_PARALLEL: "1"', workflow)
         self.assertIn("TRIVY_USERNAME: ${{ github.actor }}", workflow)
         self.assertIn("TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}", workflow)
-        self.assertIn("--skip-version-check", workflow)
-        self.assertIn("$maxAttempts = 5", workflow)
-        self.assertIn("TOOMANYREQUESTS|429", workflow)
-        self.assertIn("Start-Sleep -Seconds $retrySeconds", workflow)
-        self.assertIn("mirror.gcr.io/aquasec/trivy-db:2", workflow)
-        self.assertIn("public.ecr.aws/aquasecurity/trivy-db:2", workflow)
-        windows_scan = workflow[
-            workflow.index("name: Scan published image on Windows") : workflow.index(
-                "name: Generate image SBOM"
-            )
-        ]
-        self.assertNotIn("Tee-Object", windows_scan)
-        self.assertNotIn("& $trivy @scanArguments", windows_scan)
-        self.assertIn("Start-Process -FilePath $trivy", windows_scan)
-        self.assertIn("-RedirectStandardOutput $scanOutputPath", windows_scan)
-        self.assertIn("-RedirectStandardError $scanErrorPath", windows_scan)
-        self.assertIn("Get-Content -Raw $scanOutputPath", windows_scan)
-        self.assertIn("Get-Content -Raw $scanErrorPath", windows_scan)
-        self.assertIn("'--image-src'", windows_scan)
-        self.assertIn("'docker'", windows_scan)
-        self.assertIn(
-            "name: Install Trivy on Windows\n"
-            "        if: runner.os == 'Windows'\n"
-            "        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}",
-            workflow,
-        )
-        self.assertIn(
-            "name: Scan published image on Windows\n"
-            "        if: runner.os == 'Windows'\n"
-            "        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}",
-            workflow,
-        )
+        self.assertNotIn("Install Trivy on Windows", workflow)
+        self.assertNotIn("Scan published image on Windows", workflow)
         self.assertIn("anchore/sbom-action@v0", workflow)
-        self.assertIn("Install Syft on Windows", workflow)
-        self.assertIn("Generate image SBOM on Windows", workflow)
-        self.assertIn("--from docker", workflow)
-        self.assertIn("name: Push image on Windows", workflow)
+        self.assertNotIn("Install Syft on Windows", workflow)
+        self.assertNotIn("Generate image SBOM on Windows", workflow)
+        self.assertIn("name: Publish latest after successful scans", workflow)
+        self.assertIn("name: Sign latest image", workflow)
+        self.assertIn("lean-base-scan:", workflow)
+        self.assertIn("needs.changes.outputs.lean_base == 'true'", workflow)
         self.assertIn(
-            'docker push "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:'
-            '${{ github.sha }}"',
+            "Dockerfile.compute must pin LEAN_ENGINE_IMAGE by digest.",
             workflow,
+        )
+        self.assertIn(
+            "WORKER_PROFILE=lean_compute",
+            (repo_root / "apps/worker/Dockerfile.compute").read_text(),
         )
         self.assertLess(
-            workflow.index("name: Generate image SBOM on Windows"),
-            workflow.index("name: Push image on Windows"),
+            workflow.index("name: Scan published image"),
+            workflow.index("name: Publish latest after successful scans"),
         )
-        self.assertIn("actions/upload-artifact@v4", workflow)
         self.assertIn("sigstore/cosign-installer@v3.7.0", workflow)
         self.assertIn("Install Cosign on Windows", workflow)
-        self.assertIn("Sign immutable image on Windows", workflow)
+        self.assertNotIn("Sign immutable image on Windows", workflow)
         self.assertIn("infra\\scripts\\deploy.ps1", workflow)
         self.assertIn('cron: "0 3 1 * *"', workflow)
         self.assertIn("STAKES_RUN_REDIS_INTEGRATION: \"1\"", workflow)
@@ -247,17 +218,12 @@ class DeploymentScriptTests(unittest.TestCase):
                 any("--env-file" in command for command in commands)
             )
             self.assertFalse(any(migration_url in command for command in commands))
-            self.assertIn("docker buildx create --name", "\n".join(commands))
-            self.assertIn("docker buildx prune --builder", "\n".join(commands))
+            self.assertFalse(any("buildx create" in command for command in commands))
+            self.assertFalse(any("buildx prune" in command for command in commands))
+            self.assertFalse(any("buildx rm" in command for command in commands))
 
-        self.assertIn(
-            'docker buildx rm --force "${BUILDX_BUILDER}"',
-            workflow,
-        )
-        self.assertIn(
-            'docker buildx rm --force "%BUILDX_BUILDER%"',
-            workflow,
-        )
+        self.assertNotIn("docker buildx create", workflow)
+        self.assertNotIn("docker buildx rm", workflow)
 
     def test_production_compose_is_private_and_requires_injected_configuration(
         self,
@@ -311,6 +277,10 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertEqual(
             services["worker"]["environment"]["DATABASE_MIGRATION_URL"],
             "",
+        )
+        self.assertEqual(
+            services["worker"]["environment"]["WORKER_PROFILE"],
+            "lightweight",
         )
         self.assertEqual(
             services["api"]["environment"]["DATABASE_URL"],

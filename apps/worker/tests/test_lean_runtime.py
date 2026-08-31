@@ -34,12 +34,33 @@ class LeanRuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.data_dir, Path("/var/lib/stakes/lean/data"))
         self.assertEqual(runtime.results_dir, Path("/var/lib/stakes/lean/results"))
 
-    def test_worker_dockerfile_pins_lean_engine_base_image(self) -> None:
+    def test_worker_dockerfile_keeps_lean_metadata_without_embedding_engine(
+        self,
+    ) -> None:
         dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
         dockerfile_text = dockerfile.read_text()
 
         self.assertIn("ARG LEAN_ENGINE_IMAGE=quantconnect/lean:17748", dockerfile_text)
         self.assertIn("ARG LEAN_ENGINE_VERSION=17748", dockerfile_text)
-        self.assertIn("FROM ${LEAN_ENGINE_IMAGE} AS runtime", dockerfile_text)
+        self.assertIn("FROM python:3.12-slim AS runtime", dockerfile_text)
+        self.assertNotIn("FROM ${LEAN_ENGINE_IMAGE}", dockerfile_text)
         self.assertIn("LEAN_WORKSPACE_ROOT=/var/lib/stakes/lean", dockerfile_text)
+        self.assertIn('"${LEAN_WORKSPACE_ROOT}/projects"', dockerfile_text)
+        self.assertIn('"${LEAN_WORKSPACE_ROOT}/data"', dockerfile_text)
+        self.assertIn('"${LEAN_WORKSPACE_ROOT}/results"', dockerfile_text)
         self.assertIn("ENTRYPOINT []", dockerfile_text)
+
+    def test_compute_dockerfile_owns_the_heavy_lean_engine_base(self) -> None:
+        dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile.compute"
+        dockerfile_text = dockerfile.read_text()
+
+        self.assertIn(
+            "ARG LEAN_ENGINE_IMAGE=quantconnect/lean:17748@sha256:",
+            dockerfile_text,
+        )
+        self.assertIn("FROM ${LEAN_ENGINE_IMAGE} AS runtime", dockerfile_text)
+        self.assertIn("WORKER_PROFILE=lean_compute", dockerfile_text)
+        self.assertIn("LEAN_WORKSPACE_ROOT=/var/lib/stakes/lean", dockerfile_text)
+        self.assertIn('"${LEAN_WORKSPACE_ROOT}/projects"', dockerfile_text)
+        self.assertIn('"${LEAN_WORKSPACE_ROOT}/data"', dockerfile_text)
+        self.assertIn('"${LEAN_WORKSPACE_ROOT}/results"', dockerfile_text)

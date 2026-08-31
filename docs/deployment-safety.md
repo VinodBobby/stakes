@@ -48,10 +48,14 @@ Rollback performs the same digest and Cosign verification before stopping
 services. Image-signature and migration-compatibility bypasses are rejected in
 production.
 
-The self-hosted runner uses a unique repository-scoped Buildx builder per run. Cleanup is
-limited to old Buildx cache entries and dangling images carrying the Stakes
-source label. It does not run broad `docker system prune` commands that could
-remove another workload's resources.
+The hosted Ubuntu publish job builds and pushes with BuildKit. It uses the
+registry-backed application cache and prunes only old or over-limit BuildKit
+cache entries on that hosted runner. The self-hosted production runner only
+pulls and deploys signed images. It does not build images or prune BuildKit
+storage on the Docker daemon that hosts Postgres and Redis. If stale BuildKit
+volumes must be removed, first verify that each volume belongs to this
+repository's old builder, then remove only those verified volumes. Never use a
+broad volume-prune command on the production daemon.
 
 ## Recovery
 

@@ -194,6 +194,7 @@ Use GitHub Actions for repeatable builds and deployments:
    - Deploy the published images to the VPS from the same workflow.
 3. Deployment job:
    - Run on the repo's self-hosted GitHub Actions runner installed on the VPS.
+   - Keep image builds, scans, and publishing on hosted Ubuntu runners.
    - Authenticate Docker to GitHub Container Registry with the workflow `GITHUB_TOKEN`.
    - Pull the newly built images.
    - Start Postgres and Redis without replacing their data volumes.
@@ -377,9 +378,10 @@ Responsibilities:
 
 Recommended:
 
-- Python worker using Celery, RQ, or Dramatiq.
-- Start with one worker image and route jobs by queue name.
-- Split into dedicated worker images later only if needed.
+- Lightweight Python worker for queue handling, synchronization,
+  notifications, paper execution, and non-LEAN worker handlers.
+- Keep the LEAN compute image separate for future backtest and optimization
+  execution.
 
 Worker queues:
 
@@ -387,12 +389,14 @@ Worker queues:
 - `account_sync`
 - `ai_generation`
 - `backtest`
+- `optimization`
 - `paper_execution`
 - `reconciliation`
 - `connector_sandbox`
 - `notifications`
 
-The MVP can run one worker container consuming all queues. The queue names still give a clean scale-out path.
+The MVP runs the lightweight worker image. Add the LEAN compute image only
+when backtest or optimization execution is implemented.
 
 ### Database
 

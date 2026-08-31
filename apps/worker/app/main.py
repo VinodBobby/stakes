@@ -105,8 +105,14 @@ def main() -> None:
             queue_class,
             RedisQueueConsumer(
                 client=client,
-                queues=supported_queue_names(profile=queue_class.value),
-                legacy_queues=legacy_queue_names(profile=queue_class.value),
+                queues=supported_queue_names(
+                    profile=settings.execution.worker_profile,
+                    queue_class=queue_class,
+                ),
+                legacy_queues=legacy_queue_names(
+                    profile=settings.execution.worker_profile,
+                    queue_class=queue_class,
+                ),
                 handlers=handlers,
                 poll_timeout_seconds=settings.worker_poll_timeout_seconds,
                 worker_id=f"{settings.worker_id}:{queue_class.value}",
@@ -147,7 +153,11 @@ def main() -> None:
             ),
         )
         if settings.execution.worker_profile
-        in {WorkerProfile.ALL, WorkerProfile.EXECUTION}
+        in {
+            WorkerProfile.ALL,
+            WorkerProfile.LIGHTWEIGHT,
+            WorkerProfile.EXECUTION,
+        }
         else None
     )
     stop_event = threading.Event()
