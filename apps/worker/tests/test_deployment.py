@@ -45,6 +45,9 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertIn("TRIVY_USERNAME: ${{ github.actor }}", workflow)
         self.assertIn("TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}", workflow)
         self.assertIn("--skip-version-check", workflow)
+        self.assertIn("$maxAttempts = 5", workflow)
+        self.assertIn("TOOMANYREQUESTS|429", workflow)
+        self.assertIn("Start-Sleep -Seconds $retrySeconds", workflow)
         self.assertIn(
             "name: Install Trivy on Windows\n"
             "        if: runner.os == 'Windows'\n"

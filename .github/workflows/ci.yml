@@ -346,18 +346,46 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $trivy = Join-Path $env:RUNNER_TEMP 'trivy-bin\trivy.exe'
-          & $trivy image `
-            --format table `
-            --exit-code 1 `
-            --ignore-unfixed `
-            --severity CRITICAL,HIGH `
-            --skip-version-check `
-            --parallel 1 `
-            --cache-dir (Join-Path $env:RUNNER_TEMP 'trivy-cache') `
-            "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
+          $imageRef = "ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
+          $scanArguments = @(
+            'image'
+            '--format'
+            'table'
+            '--exit-code'
+            '1'
+            '--ignore-unfixed'
+            '--severity'
+            'CRITICAL,HIGH'
+            '--skip-version-check'
+            '--parallel'
+            '1'
+            '--cache-dir'
+            (Join-Path $env:RUNNER_TEMP 'trivy-cache')
+            $imageRef
+          )
+
+          $maxAttempts = 5
+          $scanExitCode = 1
+          for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+            $scanLog = @()
+            & $trivy @scanArguments 2>&1 | Tee-Object -Variable scanLog
+            $scanExitCode = $LASTEXITCODE
+            if ($scanExitCode -eq 0) {
+              exit 0
+            }
+
+            $scanText = $scanLog -join "`n"
+            if ($scanText -notmatch 'TOOMANYREQUESTS|429') {
+              exit $scanExitCode
+            }
+
+            if ($attempt -lt $maxAttempts) {
+              $retrySeconds = [math]::Min(30, [math]::Pow(2, $attempt))
+              Write-Warning "Trivy hit a GHCR rate limit; retrying in $retrySeconds seconds (attempt $attempt of $maxAttempts)."
+              Start-Sleep -Seconds $retrySeconds
+            }
           }
+          exit $scanExitCode
 
       - name: Generate image SBOM
         if: runner.os != 'Windows'
