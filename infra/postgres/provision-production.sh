@@ -17,6 +17,9 @@ if ! psql -v ON_ERROR_STOP=1 \
 \getenv app_user POSTGRES_APP_USER
 \getenv app_password POSTGRES_APP_PASSWORD
 
+SELECT set_config('stakes.app_user', :'app_user', false);
+SELECT set_config('stakes.app_password', :'app_password', false);
+
 DO $admin$
 BEGIN
   IF NOT EXISTS (
@@ -32,17 +35,21 @@ $admin$;
 
 DO $do$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'app_user') THEN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_roles
+    WHERE rolname = current_setting('stakes.app_user')
+  ) THEN
     EXECUTE format(
       'CREATE ROLE %I LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT',
-      :'app_user',
-      :'app_password'
+      current_setting('stakes.app_user'),
+      current_setting('stakes.app_password')
     );
   ELSE
     EXECUTE format(
       'ALTER ROLE %I LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT',
-      :'app_user',
-      :'app_password'
+      current_setting('stakes.app_user'),
+      current_setting('stakes.app_password')
     );
   END IF;
 END
@@ -59,7 +66,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
 
 DO $portfolio_history$
 DECLARE
-  app_role name := :'app_user';
+  app_role name := current_setting('stakes.app_user');
   maintenance_function regprocedure := to_regprocedure(
     'public.portfolio_snapshot_history_maintenance(text,timestamptz)'
   );
@@ -109,7 +116,7 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1
     FROM pg_roles
-    WHERE rolname = :'app_user'
+    WHERE rolname = current_setting('stakes.app_user')
       AND rolcanlogin
       AND NOT rolsuper
       AND NOT rolcreatedb

@@ -243,6 +243,13 @@ class PersistenceSchemaTests(unittest.TestCase):
             with self.subTest(disallowed=disallowed):
                 self.assertNotIn(disallowed, migration)
 
+    def test_provisioning_avoids_psql_variables_inside_do_blocks(self) -> None:
+        script = PRODUCTION_PROVISION_SCRIPT.read_text()
+        self.assertIn("set_config('stakes.app_user', :'app_user', false)", script)
+        self.assertIn("current_setting('stakes.app_user')", script)
+        self.assertIn("current_setting('stakes.app_password')", script)
+        self.assertNotIn("rolname = :'app_user'", script)
+
     def test_supabase_migration_defines_account_membership_tables(self) -> None:
         migration = SUPABASE_MIGRATION.read_text().lower()
 
