@@ -315,7 +315,7 @@ try {
   $migrationEnvFile = Join-Path $env:TEMP "stakes-migration-$PID.env"
   $utf8NoBom = New-Object System.Text.UTF8Encoding -ArgumentList $false
   [IO.File]::WriteAllText($migrationEnvFile, "DATABASE_MIGRATION_URL=$migrationUrl`n", $utf8NoBom)
-  $migrationArguments = @("run", "--rm", "--no-deps", "--env-file", $migrationEnvFile, "api")
+  $migrationArguments = @("run", "--rm", "--no-deps", "--env-from-file", $migrationEnvFile, "api")
 
   if ((Get-EnvOrDefault "MIGRATION_COMPATIBILITY_CHECK" "true") -eq "true") {
     $heads = Invoke-ComposeCapture ($migrationArguments + @("alembic", "heads"))
