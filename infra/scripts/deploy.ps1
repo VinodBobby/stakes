@@ -48,8 +48,17 @@ function Invoke-ComposeCapture {
   )
 
   $dockerArguments = @("compose") + $script:composeFiles + $Arguments
-  $output = @(& docker @dockerArguments 2>&1)
-  $status = $LASTEXITCODE
+  $nativeErrorActionPreference = $ErrorActionPreference
+  try {
+    # Windows PowerShell 5 wraps native stderr as NativeCommandError when it is
+    # redirected. Docker Compose writes normal progress to stderr, so determine
+    # failure from its exit code instead.
+    $ErrorActionPreference = "Continue"
+    $output = @(& docker @dockerArguments 2>&1)
+    $status = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $nativeErrorActionPreference
+  }
   if ($status -ne 0) {
     throw "Docker Compose failed with status ${status}: docker $($dockerArguments -join ' ')`n$($output -join "`n")"
   }

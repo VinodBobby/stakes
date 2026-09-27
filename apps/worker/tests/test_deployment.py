@@ -13,6 +13,24 @@ import redis
 
 
 class DeploymentScriptTests(unittest.TestCase):
+    def test_windows_compose_capture_tolerates_native_stderr_progress(self) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+        script = (repo_root / "infra/scripts/deploy.ps1").read_text()
+        capture_function = script[
+            script.index("function Invoke-ComposeCapture") :
+            script.index("function Get-DatabaseUser")
+        ]
+
+        self.assertIn(
+            '$nativeErrorActionPreference = $ErrorActionPreference',
+            capture_function,
+        )
+        self.assertIn('$ErrorActionPreference = "Continue"', capture_function)
+        self.assertIn(
+            '$ErrorActionPreference = $nativeErrorActionPreference',
+            capture_function,
+        )
+
     def test_windows_deployment_script_changes_trigger_server_release(self) -> None:
         repo_root = Path(__file__).resolve().parents[3]
         workflow = (repo_root / ".github/workflows/ci.yml").read_text()

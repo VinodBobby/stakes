@@ -17,8 +17,14 @@ if ! psql -v ON_ERROR_STOP=1 \
 \getenv app_user POSTGRES_APP_USER
 \getenv app_password POSTGRES_APP_PASSWORD
 
-SELECT set_config('stakes.app_user', :'app_user', false);
-SELECT set_config('stakes.app_password', :'app_password', false);
+SELECT
+  set_config('stakes.app_user', :'app_user', false) AS configured_app_user,
+  set_config(
+    'stakes.app_password',
+    :'app_password',
+    false
+  ) AS configured_app_password
+\gset
 
 DO $admin$
 BEGIN

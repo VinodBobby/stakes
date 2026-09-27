@@ -249,6 +249,7 @@ class PersistenceSchemaTests(unittest.TestCase):
         self.assertIn("current_setting('stakes.app_user')", script)
         self.assertIn("current_setting('stakes.app_password')", script)
         self.assertNotIn("rolname = :'app_user'", script)
+        self.assertIn("AS configured_app_password\n\\gset", script)
 
     def test_supabase_migration_defines_account_membership_tables(self) -> None:
         migration = SUPABASE_MIGRATION.read_text().lower()
