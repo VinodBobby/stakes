@@ -34,9 +34,18 @@ class DeploymentScriptTests(unittest.TestCase):
             'API_HOST_HEADER="${API_HOST_HEADER:-${API_HOSTNAME}}"',
             linux_deploy,
         )
-        self.assertIn('$apiHostname = Require-Env "API_HOSTNAME"', windows_deploy)
+        self.assertIn(
+            '$apiHostname = Normalize-ApiHostname (Require-Env "API_HOSTNAME")',
+            windows_deploy,
+        )
         self.assertIn(
             'Get-EnvOrDefault "API_HOST_HEADER" $apiHostname',
+            windows_deploy,
+        )
+        self.assertIn("function Normalize-ApiHostname", windows_deploy)
+        self.assertIn('$env:API_HOSTNAME = Normalize-ApiHostname', windows_deploy)
+        self.assertIn(
+            'Normalize-ApiHostname (Get-EnvOrDefault "API_HOST_HEADER" $apiHostname)',
             windows_deploy,
         )
 

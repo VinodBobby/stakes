@@ -29,6 +29,27 @@ function Require-Env {
   return $value
 }
 
+function Normalize-ApiHostname {
+  param([Parameter(Mandatory = $true)][string]$Value)
+
+  $hostname = $Value.Trim()
+  if ($hostname -match "^https?://") {
+    $uri = $null
+    if (-not [Uri]::TryCreate($hostname, [UriKind]::Absolute, [ref]$uri)) {
+      throw "API_HOSTNAME must be a hostname or an HTTP(S) origin"
+    }
+    if ($uri.AbsolutePath -notin @("", "/") -or $uri.Query -or $uri.Fragment) {
+      throw "API_HOSTNAME must not include a path, query, or fragment"
+    }
+    $hostname = $uri.Authority
+  }
+
+  if ([string]::IsNullOrWhiteSpace($hostname) -or $hostname -match "[\s/?#]") {
+    throw "API_HOSTNAME must be a hostname without a path, query, or fragment"
+  }
+  return $hostname
+}
+
 function Invoke-Compose {
   param(
     [Parameter(Mandatory = $true, Position = 0)][string[]]$Arguments
@@ -254,10 +275,10 @@ function Backup-Redis {
 }
 
 function Invoke-SmokeCheck {
-  $apiHostname = Require-Env "API_HOSTNAME"
+  $apiHostname = Normalize-ApiHostname (Require-Env "API_HOSTNAME")
   $baseUrl = (Get-EnvOrDefault "API_BASE_URL" "http://localhost").TrimEnd("/")
   $readyUrl = "$baseUrl/health/ready"
-  $hostHeader = Get-EnvOrDefault "API_HOST_HEADER" $apiHostname
+  $hostHeader = Normalize-ApiHostname (Get-EnvOrDefault "API_HOST_HEADER" $apiHostname)
   $retries = [int](Get-EnvOrDefault "SMOKE_CHECK_RETRIES" "30")
   $interval = [int](Get-EnvOrDefault "SMOKE_CHECK_INTERVAL_SECONDS" "2")
   for ($attempt = 1; $attempt -le $retries; $attempt++) {
@@ -280,6 +301,7 @@ $env:COMPOSE_PROJECT_NAME = Get-EnvOrDefault "COMPOSE_PROJECT_NAME" "stakes"
 $env:STAKES_ENVIRONMENT = Get-EnvOrDefault "STAKES_ENVIRONMENT" "production"
 $env:VERIFY_IMAGE_SIGNATURES = Get-EnvOrDefault "VERIFY_IMAGE_SIGNATURES" "true"
 $env:DEPLOY_SERVICES = Get-EnvOrDefault "DEPLOY_SERVICES" "api worker"
+$env:API_HOSTNAME = Normalize-ApiHostname (Require-Env "API_HOSTNAME")
 
 if ([string]::IsNullOrWhiteSpace($env:IMAGE_TAG)) {
   throw "IMAGE_TAG is required"
