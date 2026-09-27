@@ -1,9 +1,9 @@
-api.stakes.internal-domain.com {
-  handle /health {
-    respond "ok" 200
-  }
+{$API_HOSTNAME} {
+	handle /health {
+		respond "ok" 200
+	}
 
-  handle {
-    reverse_proxy api:8000
-  }
+	handle {
+		reverse_proxy api:8000
+	}
 }

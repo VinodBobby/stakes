@@ -254,9 +254,10 @@ function Backup-Redis {
 }
 
 function Invoke-SmokeCheck {
+  $apiHostname = Require-Env "API_HOSTNAME"
   $baseUrl = (Get-EnvOrDefault "API_BASE_URL" "http://localhost").TrimEnd("/")
   $readyUrl = "$baseUrl/health/ready"
-  $hostHeader = Get-EnvOrDefault "API_HOST_HEADER" "api.stakes.internal-domain.com"
+  $hostHeader = Get-EnvOrDefault "API_HOST_HEADER" $apiHostname
   $retries = [int](Get-EnvOrDefault "SMOKE_CHECK_RETRIES" "30")
   $interval = [int](Get-EnvOrDefault "SMOKE_CHECK_INTERVAL_SECONDS" "2")
   for ($attempt = 1; $attempt -le $retries; $attempt++) {

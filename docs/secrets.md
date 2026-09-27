@@ -36,6 +36,7 @@ Server-only values:
 | `DATABASE_MIGRATION_URL` | Local migrations | Elevated migration URL. Required for Alembic commands; never falls back to `DATABASE_URL`. |
 | `DOCKER_DATABASE_URL` | Docker API, Docker worker, Docker migrations | Container-reachable database URL, usually with host `postgres`. |
 | `DOCKER_DATABASE_MIGRATION_URL` | Docker migrations | Elevated URL required only for one-off migration containers and restore operations. |
+| `API_HOSTNAME` | Caddy, production smoke checks | Public API hostname without a scheme, for example `api.example.com`. Required in production. |
 | `POSTGRES_DB` | Postgres container, backup scripts | Database name. |
 | `POSTGRES_MIGRATION_USER` | Production Postgres container, migrations, restore scripts | Elevated database role used only by migration and restore operations. |
 | `POSTGRES_MIGRATION_PASSWORD` | Production Postgres container | Backend only. Use a real production value in Doppler. |

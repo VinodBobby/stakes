@@ -13,6 +13,33 @@ import redis
 
 
 class DeploymentScriptTests(unittest.TestCase):
+    def test_caddy_healthcheck_does_not_follow_public_https_redirects(self) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+        compose = (repo_root / "infra/docker-compose.yml").read_text()
+        production_compose = (
+            repo_root / "infra/docker-compose.production.yml"
+        ).read_text()
+        caddyfile = (repo_root / "infra/caddy/Caddyfile").read_text()
+        linux_deploy = (repo_root / "infra/scripts/deploy.sh").read_text()
+        windows_deploy = (repo_root / "infra/scripts/deploy.ps1").read_text()
+
+        self.assertIn("http://127.0.0.1:2019/config/", compose)
+        self.assertNotIn("wget --header='Host:", compose)
+        self.assertIn("{$API_HOSTNAME}", caddyfile)
+        self.assertIn(
+            "API_HOSTNAME: ${API_HOSTNAME:?API_HOSTNAME is required in production}",
+            production_compose,
+        )
+        self.assertIn(
+            'API_HOST_HEADER="${API_HOST_HEADER:-${API_HOSTNAME}}"',
+            linux_deploy,
+        )
+        self.assertIn('$apiHostname = Require-Env "API_HOSTNAME"', windows_deploy)
+        self.assertIn(
+            'Get-EnvOrDefault "API_HOST_HEADER" $apiHostname',
+            windows_deploy,
+        )
+
     def test_windows_compose_capture_tolerates_native_stderr_progress(self) -> None:
         repo_root = Path(__file__).resolve().parents[3]
         script = (repo_root / "infra/scripts/deploy.ps1").read_text()
@@ -283,6 +310,7 @@ class DeploymentScriptTests(unittest.TestCase):
                 "SUPABASE_URL": "https://example.supabase.co",
                 "SUPABASE_PUBLISHABLE_KEY": "publishable",
                 "SUPABASE_SERVICE_ROLE_KEY": "service-role",
+                "API_HOSTNAME": "api.example.com",
             }
         )
         result = subprocess.run(
@@ -322,6 +350,10 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertEqual(
             services["api"]["environment"]["DATABASE_URL"],
             "postgresql://stakes-app:app-secret@postgres:5432/stakes",
+        )
+        self.assertEqual(
+            services["caddy"]["environment"]["API_HOSTNAME"],
+            "api.example.com",
         )
         self.assertIn("POSTGRES_APP_USER", services["postgres"]["environment"])
 

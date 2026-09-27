@@ -153,7 +153,7 @@ compose exec -T redis redis-cli ping
 traffic_promoted=true
 compose up -d --wait caddy
 API_BASE_URL="${API_BASE_URL:-http://localhost}" \
-  API_HOST_HEADER="${API_HOST_HEADER:-api.stakes.internal-domain.com}" \
+  API_HOST_HEADER="${API_HOST_HEADER:-${API_HOSTNAME}}" \
   bash ./infra/scripts/smoke-check.sh
 docker image prune -af \
   --filter "label=org.opencontainers.image.source=https://github.com/VinodBobby/stakes" \
