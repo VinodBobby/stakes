@@ -48,6 +48,10 @@ class DeploymentScriptTests(unittest.TestCase):
             'Normalize-ApiHostname (Get-EnvOrDefault "API_HOST_HEADER" $apiHostname)',
             windows_deploy,
         )
+        self.assertIn(
+            'Get-EnvOrDefault "API_BASE_URL" "https://$apiHostname"',
+            windows_deploy,
+        )
 
     def test_windows_compose_capture_tolerates_native_stderr_progress(self) -> None:
         repo_root = Path(__file__).resolve().parents[3]
