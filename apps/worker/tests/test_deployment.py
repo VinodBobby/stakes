@@ -182,6 +182,7 @@ class DeploymentScriptTests(unittest.TestCase):
                     "SMOKE_CHECK_INTERVAL_SECONDS": "0",
                     "VERIFY_IMAGE_SIGNATURES": "false",
                     "STAKES_ENVIRONMENT": "test",
+                    "API_HOSTNAME": "api.example.com",
                     "POSTGRES_APP_USER": "stakes-app",
                     "POSTGRES_MIGRATION_USER": "migration",
                     "DOCKER_DATABASE_URL": "postgresql://stakes-app:app-secret@postgres:5432/stakes",
