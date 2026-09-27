@@ -13,6 +13,15 @@ import redis
 
 
 class DeploymentScriptTests(unittest.TestCase):
+    def test_windows_deployment_script_changes_trigger_server_release(self) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+        workflow = (repo_root / ".github/workflows/ci.yml").read_text()
+
+        self.assertEqual(
+            workflow.count(r"'^infra/scripts/.*\.(sh|ps1)$'"),
+            2,
+        )
+
     def test_api_only_deploy_uses_published_worker_image_and_restarts_worker(
         self,
     ) -> None:

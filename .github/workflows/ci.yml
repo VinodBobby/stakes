@@ -74,7 +74,7 @@ jobs:
             '^infra/caddy/.*$' \
             '^infra/postgres/.*\.sh$' \
             '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres|backup-redis|restore-redis)\.sh$' \
-            '^infra/scripts/.*\.sh$' \
+            '^infra/scripts/.*\.(sh|ps1)$' \
             '^\.github/workflows/ci\.yml$'; then
             api=true
           fi
@@ -85,7 +85,7 @@ jobs:
             '^infra/caddy/.*$' \
             '^infra/postgres/.*\.sh$' \
             '^infra/scripts/(deploy|smoke-check|backup-postgres|restore-postgres|backup-redis|restore-redis)\.sh$' \
-            '^infra/scripts/.*\.sh$' \
+            '^infra/scripts/.*\.(sh|ps1)$' \
             '^\.github/workflows/ci\.yml$'; then
             worker=true
           fi
