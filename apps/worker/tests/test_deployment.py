@@ -49,12 +49,7 @@ class DeploymentScriptTests(unittest.TestCase):
             windows_deploy,
         )
         self.assertIn(
-            'Get-EnvOrDefault "API_BASE_URL" "https://localhost"',
-            windows_deploy,
-        )
-        self.assertIn(
-            "[System.Net.ServicePointManager]::ServerCertificateValidationCallback"
-            " = { $true }",
+            'Get-EnvOrDefault "API_BASE_URL" "http://localhost:8000"',
             windows_deploy,
         )
 
@@ -351,8 +346,20 @@ class DeploymentScriptTests(unittest.TestCase):
             text=True,
         )
         services = json.loads(result.stdout)["services"]
-        for service in ("postgres", "redis", "api", "worker"):
+        for service in ("postgres", "redis", "worker"):
             self.assertNotIn("ports", services[service])
+        self.assertEqual(
+            services["api"]["ports"],
+            [
+                {
+                    "host_ip": "127.0.0.1",
+                    "published": "8000",
+                    "target": 8000,
+                    "protocol": "tcp",
+                    "mode": "ingress",
+                }
+            ],
+        )
         self.assertEqual(
             {str(port["published"]) for port in services["caddy"]["ports"]},
             {"80", "443"},

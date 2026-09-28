@@ -2,11 +2,11 @@
 
 Production uses `infra/docker-compose.yml` together with
 `infra/docker-compose.production.yml`. The production override is required for
-deployments. It removes host bindings for Postgres, Redis, and the API; only
-Caddy publishes the edge ports. Postgres, Redis, API, and worker communicate on
-an internal network. The override also requires injected production secrets,
-disables demo mode, sets resource limits, and keeps application containers
-read-only except for their named data volumes.
+deployments. It binds the API to `127.0.0.1:8000` for the local Cloudflare
+connector, while only Caddy publishes public edge ports. Postgres, Redis, API,
+and worker communicate on internal networks. The override also requires
+injected production secrets, disables demo mode, sets resource limits, and keeps
+application containers read-only except for their named data volumes.
 
 ## Deployment checks
 
@@ -18,8 +18,8 @@ application role for both new and existing Postgres volumes, verifies both
 backup formats, and checks the Alembic graph has one head before applying
 migrations. The migration URL is passed through a protected temporary env file,
 not a process argument. It starts the new pair as a canary without edge traffic,
-checks API, worker, and Redis health, then promotes Caddy and probes the
-configured edge host with an HTTP 200 requirement. A failed check removes the
+checks API, worker, and Redis health, then probes the API on the server's
+loopback port with an HTTP 200 requirement before leaving Caddy promoted. A failed check removes the
 promoted Caddy instance, leaves traffic drained, and prints the Compose service
 state for recovery.
 

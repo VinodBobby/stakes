@@ -30,7 +30,7 @@ services:
           memory: 1G
 
   api:
-    ports: !override []
+    ports: !override ["127.0.0.1:8000:8000"]
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m

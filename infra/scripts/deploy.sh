@@ -152,7 +152,7 @@ compose exec -T worker python -m app.main --healthcheck
 compose exec -T redis redis-cli ping
 traffic_promoted=true
 compose up -d --wait caddy
-API_BASE_URL="${API_BASE_URL:-http://localhost}" \
+API_BASE_URL="${API_BASE_URL:-http://localhost:8000}" \
   API_HOST_HEADER="${API_HOST_HEADER:-${API_HOSTNAME}}" \
   bash ./infra/scripts/smoke-check.sh
 docker image prune -af \
