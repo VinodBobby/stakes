@@ -49,7 +49,12 @@ class DeploymentScriptTests(unittest.TestCase):
             windows_deploy,
         )
         self.assertIn(
-            'Get-EnvOrDefault "API_BASE_URL" "https://$apiHostname"',
+            'Get-EnvOrDefault "API_BASE_URL" "https://localhost"',
+            windows_deploy,
+        )
+        self.assertIn(
+            "[System.Net.ServicePointManager]::ServerCertificateValidationCallback"
+            " = { $true }",
             windows_deploy,
         )
 

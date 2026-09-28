@@ -276,21 +276,27 @@ function Backup-Redis {
 
 function Invoke-SmokeCheck {
   $apiHostname = Normalize-ApiHostname (Require-Env "API_HOSTNAME")
-  $baseUrl = (Get-EnvOrDefault "API_BASE_URL" "https://$apiHostname").TrimEnd("/")
+  $baseUrl = (Get-EnvOrDefault "API_BASE_URL" "https://localhost").TrimEnd("/")
   $readyUrl = "$baseUrl/health/ready"
   $hostHeader = Normalize-ApiHostname (Get-EnvOrDefault "API_HOST_HEADER" $apiHostname)
   $retries = [int](Get-EnvOrDefault "SMOKE_CHECK_RETRIES" "30")
   $interval = [int](Get-EnvOrDefault "SMOKE_CHECK_INTERVAL_SECONDS" "2")
-  for ($attempt = 1; $attempt -le $retries; $attempt++) {
-    try {
-      $response = Invoke-WebRequest -UseBasicParsing -Uri $readyUrl -Headers @{ Host = $hostHeader } -TimeoutSec 10
-      if ($response.StatusCode -eq 200) {
-        return
+  $previousCertificateValidationCallback = [System.Net.ServicePointManager]::ServerCertificateValidationCallback
+  [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+  try {
+    for ($attempt = 1; $attempt -le $retries; $attempt++) {
+      try {
+        $response = Invoke-WebRequest -UseBasicParsing -Uri $readyUrl -Headers @{ Host = $hostHeader } -TimeoutSec 10
+        if ($response.StatusCode -eq 200) {
+          return
+        }
+      } catch {
+        $lastError = $_.Exception.Message
       }
-    } catch {
-      $lastError = $_.Exception.Message
+      Start-Sleep -Seconds $interval
     }
-    Start-Sleep -Seconds $interval
+  } finally {
+    [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $previousCertificateValidationCallback
   }
   throw "API readiness check failed after $retries attempts: $readyUrl ($lastError)"
 }
