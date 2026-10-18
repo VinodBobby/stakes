@@ -30,6 +30,10 @@ from app.identity import (
     list_connected_accounts,
     set_platform_account_kill_switch,
 )
+from app.notification_producers import (
+    SystemNotificationProducer,
+    emit_user_system_notification,
+)
 from app.operations import get_risk_policy
 from app.paper_orders import (
     PaperOrderRecoveryRepository,
@@ -1536,6 +1540,7 @@ def update_emergency_stop(
     *,
     actor_user_id: str,
     store: PaperOrderRepository | None = None,
+    notification_producer: SystemNotificationProducer | None = None,
 ) -> ExecutionControlsResponse:
     active_store = store or default_paper_order_store()
     with _account_lock(active_store, platform_account_id):
@@ -1552,6 +1557,7 @@ def update_emergency_stop(
                 "INCIDENT_RESPONSE_TESTED",
             ]
         )
+    occurred_at = _timestamp()
     record_audit_event(
         platform_account_id=platform_account_id,
         actor_type="user",
@@ -1566,6 +1572,17 @@ def update_emergency_stop(
         reason_codes=reason_codes,
         reason=request.reason,
         test_run_id=request.test_run_id,
-        occurred_at=_timestamp(),
+        occurred_at=occurred_at,
     )
+    if request.armed:
+        emit_user_system_notification(
+            platform_account_id=platform_account_id,
+            recipient_user_id=actor_user_id,
+            category="security",
+            notification_type="kill_switch.activated",
+            dedupe_key=f"kill-switch:{platform_account_id}:{occurred_at}",
+            title="Emergency stop activated",
+            body=request.reason,
+            producer=notification_producer,
+        )
     return get_execution_controls(account.id)

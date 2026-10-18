@@ -16,6 +16,10 @@ from app.alpaca import (
 )
 from app.config import settings
 from app.demo import is_demo_mode_enabled
+from app.notification_producers import (
+    SystemNotificationProducer,
+    emit_user_system_notification,
+)
 from app.provider_adapters import default_provider_registry
 from app.robinhood_crypto import discover_robinhood_crypto_accounts
 from app.schemas import (
@@ -796,6 +800,8 @@ def validate_alpaca_broker_credential(
     profile: UserProfileResponse,
     platform_account_id: str,
     request: ValidateAlpacaBrokerCredentialRequest,
+    *,
+    notification_producer: SystemNotificationProducer | None = None,
 ) -> BrokerCredentialValidationResponse:
     if _local_store_enabled():
         raise HTTPException(
@@ -803,7 +809,7 @@ def validate_alpaca_broker_credential(
             detail="LOCAL_PROVIDER_VALIDATION_UNAVAILABLE",
         )
     result = _validate_alpaca_values(request)
-    return _record_validation(
+    response = _record_validation(
         profile=profile,
         platform_account_id=platform_account_id,
         connected_broker_account_id=None,
@@ -812,12 +818,20 @@ def validate_alpaca_broker_credential(
         environment=request.environment,
         validation=result,
     )
+    _emit_broker_validation_failure(
+        response,
+        profile=profile,
+        notification_producer=notification_producer,
+    )
+    return response
 
 
 def validate_broker_credential(
     profile: UserProfileResponse,
     platform_account_id: str,
     broker_credential_id: str,
+    *,
+    notification_producer: SystemNotificationProducer | None = None,
 ) -> BrokerCredentialValidationResponse:
     if _local_store_enabled():
         raise HTTPException(
@@ -859,7 +873,7 @@ def validate_broker_credential(
             status_code=422,
             detail="BROKER_CREDENTIAL_VALIDATION_UNSUPPORTED",
         )
-    return _record_stored_validation(
+    response = _record_stored_validation(
         profile=profile,
         platform_account_id=platform_account_id,
         connected_broker_account_id=material.connected_broker_account_id,
@@ -867,6 +881,35 @@ def validate_broker_credential(
         provider=material.provider,
         environment=material.environment,
         validation=validation,
+    )
+    _emit_broker_validation_failure(
+        response,
+        profile=profile,
+        notification_producer=notification_producer,
+    )
+    return response
+
+
+def _emit_broker_validation_failure(
+    validation: BrokerCredentialValidationResponse,
+    *,
+    profile: UserProfileResponse,
+    notification_producer: SystemNotificationProducer | None,
+) -> None:
+    if validation.outcome != "failed":
+        return
+    emit_user_system_notification(
+        platform_account_id=validation.platform_account_id,
+        recipient_user_id=profile.user_id,
+        category="security",
+        notification_type="broker_credential.validation_failed",
+        dedupe_key=f"broker-validation:{validation.id}",
+        title="Broker credential validation failed",
+        body=(
+            f"Your {validation.provider} {validation.environment} credentials "
+            "could not be validated."
+        ),
+        producer=notification_producer,
     )
 
 

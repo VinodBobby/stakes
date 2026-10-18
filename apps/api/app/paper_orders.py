@@ -24,6 +24,10 @@ from app.alpaca import (
 from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
 from app.identity import get_platform_account
+from app.notification_producers import (
+    SystemNotificationProducer,
+    emit_user_system_notification,
+)
 from app.order_previews import sample_paper_order_preview
 from app.portfolio import get_current_portfolio
 from app.schemas import (
@@ -941,6 +945,7 @@ def submit_paper_order(
     recovery_store: PaperOrderRecoveryRepository | None = None,
     audit_store: AuditEventRepository | None = None,
     gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
+    notification_producer: SystemNotificationProducer | None = None,
 ) -> PaperOrderResponse:
     active_store = _active_store(store)
     with _account_lock(active_store, platform_account_id):
@@ -955,6 +960,7 @@ def submit_paper_order(
             recovery_store=recovery_store,
             audit_store=audit_store,
             gateway=gateway,
+            notification_producer=notification_producer,
         )
 
 
@@ -970,6 +976,7 @@ def _submit_paper_order_unlocked(
     recovery_store: PaperOrderRecoveryRepository | None = None,
     audit_store: AuditEventRepository | None = None,
     gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
+    notification_producer: SystemNotificationProducer | None = None,
 ) -> PaperOrderResponse:
     kill_switch = _ensure_paper_order_kill_switch(
         platform_account_id=platform_account_id,
@@ -1229,6 +1236,7 @@ def _submit_paper_order_unlocked(
             ) from cancel_error
         raise
     active_store.upsert(order)
+    _emit_paper_order_status_notification(order, producer=notification_producer)
     return order
 
 
@@ -1240,6 +1248,7 @@ def reconcile_paper_order(
     recovery_store: PaperOrderRecoveryRepository | None = None,
     audit_store: AuditEventRepository | None = None,
     gateway: StaticAlpacaPaperOrdersGateway | AlpacaPaperTradingGateway | None = None,
+    notification_producer: SystemNotificationProducer | None = None,
 ) -> PaperOrderResponse:
     active_store = _active_store(store)
     active_recovery_store = _active_recovery_store(recovery_store)
@@ -1355,7 +1364,31 @@ def reconcile_paper_order(
         store=audit_store,
     )
     active_store.upsert(updated)
+    if updated.status != order.status:
+        _emit_paper_order_status_notification(updated, producer=notification_producer)
     return updated
+
+
+def _emit_paper_order_status_notification(
+    order: PaperOrderResponse,
+    *,
+    producer: SystemNotificationProducer | None,
+) -> None:
+    if order.status not in {"filled", "rejected"}:
+        return
+    status = order.status.capitalize()
+    emit_user_system_notification(
+        platform_account_id=order.platform_account_id,
+        recipient_user_id=order.approval.approver_user_id,
+        category="trading_activity",
+        notification_type=f"paper_order.{order.status}",
+        dedupe_key=f"paper-order:{order.paper_order_id}:{order.status}",
+        title=f"Paper order {status}: {order.side.upper()} {order.symbol}",
+        body=(
+            f"Your paper order to {order.side} {order.symbol} is {order.status}."
+        ),
+        producer=producer,
+    )
 
 
 def _get_recovery_for_account(

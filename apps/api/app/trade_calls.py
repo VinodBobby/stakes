@@ -27,6 +27,10 @@ from app.audit_events import (
 from app.config import settings
 from app.decisions import SingleStockDecisionSignal, build_single_stock_decision
 from app.demo import is_demo_mode_enabled
+from app.notification_producers import (
+    SystemNotificationProducer,
+    emit_user_system_notification,
+)
 from app.operations import get_risk_policy
 from app.order_previews import (
     build_paper_order_preview,
@@ -477,6 +481,7 @@ def create_trade_call_submission(
     audit_store: AuditEventRepository | None = None,
     queue_producer: TradeCallQueueProducer | None = None,
     account_context: AccountContext | None = None,
+    notification_producer: SystemNotificationProducer | None = None,
 ) -> TradeCallResponse | TradeCallQueuedResponse:
     resolved_context = account_context or require_current_account_context()
     resolved_context.require_platform_account(platform_account_id)
@@ -487,6 +492,8 @@ def create_trade_call_submission(
             request,
             store=store,
             audit_store=audit_store,
+            account_context=resolved_context,
+            notification_producer=notification_producer,
         )
     if settings.trade_call_create_mode == "queued":
         return enqueue_trade_call(
@@ -504,6 +511,8 @@ def create_trade_call(
     *,
     store: TradeCallRepository | None = None,
     audit_store: AuditEventRepository | None = None,
+    account_context: AccountContext | None = None,
+    notification_producer: SystemNotificationProducer | None = None,
 ) -> TradeCallResponse:
     active_store = _active_store(store)
     active_audit_store = audit_store or default_audit_event_store()
@@ -515,19 +524,44 @@ def create_trade_call(
     if transaction_pool is None:
         active_store.upsert(response, request)
         _record_trade_call_audit_event(response, audit_store=active_audit_store)
-        return response
-    with transaction_pool.unit_of_work() as unit_of_work:
-        active_store.upsert(
-            response,
-            request,
-            connection=unit_of_work.connection,
-        )
-        _record_trade_call_audit_event(
-            response,
-            audit_store=active_audit_store,
-            connection=unit_of_work.connection,
-        )
+    else:
+        with transaction_pool.unit_of_work() as unit_of_work:
+            active_store.upsert(
+                response,
+                request,
+                connection=unit_of_work.connection,
+            )
+            _record_trade_call_audit_event(
+                response,
+                audit_store=active_audit_store,
+                connection=unit_of_work.connection,
+            )
+    _emit_trade_call_ready_notification(
+        response,
+        account_context=account_context,
+        producer=notification_producer,
+    )
     return response
+
+
+def _emit_trade_call_ready_notification(
+    response: TradeCallResponse,
+    *,
+    account_context: AccountContext | None,
+    producer: SystemNotificationProducer | None,
+) -> None:
+    if account_context is None:
+        return
+    emit_user_system_notification(
+        platform_account_id=response.platform_account_id,
+        recipient_user_id=account_context.actor.user_id,
+        category="strategy_alerts",
+        notification_type="trade_call.ready",
+        dedupe_key=f"trade-call:{response.run_id}:ready",
+        title=f"Trade call ready: {response.ticker}",
+        body=f"Your {response.ticker} trade call is {response.final_call}.",
+        producer=producer,
+    )
 
 
 def _shared_trade_call_transaction_pool(
