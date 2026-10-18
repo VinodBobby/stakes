@@ -45,5 +45,20 @@ NOTIFICATION_CANCEL_DEPENDENCIES = [
     )
 ]
 
+LIST_READ_DEPENDENCIES = [
+    Depends(require_principal(roles=(Role.ADMIN,), scopes=frozenset({"lists:read"})))
+]
+LIST_WRITE_DEPENDENCIES = [
+    Depends(require_principal(roles=(Role.ADMIN,), scopes=frozenset({"lists:write"})))
+]
+LIST_IMPORT_DEPENDENCIES = [
+    Depends(require_principal(roles=(Role.ADMIN,), scopes=frozenset({"lists:import"})))
+]
+CONTACT_READ_DEPENDENCIES = [
+    Depends(
+        require_principal(roles=(Role.ADMIN,), scopes=frozenset({"contacts:read"}))
+    )
+]
+
 PREDICTION_MARKET_REAL_ORDER_STATUS_QUERY = Query(default=None, alias="status")
 PREDICTION_MARKET_POSITION_STATUS_QUERY = Query(default=None, alias="status")

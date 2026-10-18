@@ -1,15 +1,31 @@
 """Public and account-admin subscription routes."""
 
 from collections.abc import Callable
+from typing import Annotated
 from urllib.parse import parse_qs
 
-from fastapi import APIRouter, Query, Request, Response, status
+from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile, status
 from pydantic import EmailStr
 
+from app.config import settings
 from app.route_compat import resolve_service
-from app.routes.dependencies import ACCOUNT_ADMIN_DEPENDENCIES
+from app.routes.dependencies import (
+    ACCOUNT_ADMIN_DEPENDENCIES,
+    CONTACT_READ_DEPENDENCIES,
+    LIST_IMPORT_DEPENDENCIES,
+    LIST_READ_DEPENDENCIES,
+    LIST_WRITE_DEPENDENCIES,
+)
 from app.schemas import (
     ContactDetailResponse,
+    ContactExportResponse,
+    ContactImportResponse,
+    ContactImportRowResponse,
+    ContactSubscriptionBatchRequest,
+    ContactSubscriptionBatchResponse,
+    ContactSubscriptionDeleteRequest,
+    MeSubscriptionResponse,
+    MeSubscriptionsUpdateRequest,
     PublicSubscriptionAcceptedResponse,
     PublicSubscriptionRequest,
     SubscriptionConfirmationResponse,
@@ -27,10 +43,16 @@ from app.subscriptions import (
     confirm_public_subscription as _confirm_public_subscription,
 )
 from app.subscriptions import (
+    create_account_contact_import as _create_account_contact_import,
+)
+from app.subscriptions import (
     create_account_subscription_list as _create_account_subscription_list,
 )
 from app.subscriptions import (
     erase_account_contact as _erase_account_contact,
+)
+from app.subscriptions import (
+    export_account_contact as _export_account_contact,
 )
 from app.subscriptions import (
     find_account_contacts_by_email as _find_account_contacts_by_email,
@@ -39,11 +61,18 @@ from app.subscriptions import (
     get_account_contact as _get_account_contact,
 )
 from app.subscriptions import (
+    get_account_contact_import as _get_account_contact_import,
+)
+from app.subscriptions import (
+    get_account_contact_import_rows as _get_account_contact_import_rows,
+)
+from app.subscriptions import (
     get_account_subscription_list as _get_account_subscription_list,
 )
 from app.subscriptions import (
     list_account_subscription_lists as _list_account_subscription_lists,
 )
+from app.subscriptions import my_subscriptions as _my_subscriptions
 from app.subscriptions import (
     preview_public_unsubscribe as _preview_public_unsubscribe,
 )
@@ -60,13 +89,20 @@ from app.subscriptions import (
     subscribe_from_public_form as _subscribe_from_public_form,
 )
 from app.subscriptions import (
+    unsubscribe_account_subscriptions as _unsubscribe_account_subscriptions,
+)
+from app.subscriptions import (
     unsubscribe_public_subscription as _unsubscribe_public_subscription,
 )
 from app.subscriptions import (
     update_account_subscription_list as _update_account_subscription_list,
 )
+from app.subscriptions import update_my_subscriptions as _update_my_subscriptions
 from app.subscriptions import (
     update_public_subscription_preferences as _update_public_subscription_preferences,
+)
+from app.subscriptions import (
+    upsert_account_subscriptions as _upsert_account_subscriptions,
 )
 
 router = APIRouter()
@@ -115,11 +151,29 @@ create_account_subscription_list = _proxy(
 update_account_subscription_list = _proxy(
     "update_account_subscription_list", _update_account_subscription_list
 )
+upsert_account_subscriptions = _proxy(
+    "upsert_account_subscriptions", _upsert_account_subscriptions
+)
+unsubscribe_account_subscriptions = _proxy(
+    "unsubscribe_account_subscriptions", _unsubscribe_account_subscriptions
+)
 find_account_contacts_by_email = _proxy(
     "find_account_contacts_by_email", _find_account_contacts_by_email
 )
 get_account_contact = _proxy("get_account_contact", _get_account_contact)
 erase_account_contact = _proxy("erase_account_contact", _erase_account_contact)
+create_account_contact_import = _proxy(
+    "create_account_contact_import", _create_account_contact_import
+)
+get_account_contact_import = _proxy(
+    "get_account_contact_import", _get_account_contact_import
+)
+get_account_contact_import_rows = _proxy(
+    "get_account_contact_import_rows", _get_account_contact_import_rows
+)
+export_account_contact = _proxy("export_account_contact", _export_account_contact)
+my_subscriptions = _proxy("my_subscriptions", _my_subscriptions)
+update_my_subscriptions = _proxy("update_my_subscriptions", _update_my_subscriptions)
 
 
 @router.post(
@@ -221,10 +275,25 @@ def unsubscribe_reason(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.get("/me/subscriptions", response_model=list[MeSubscriptionResponse])
+def me_subscriptions(
+    platform_account_id: str = Query(min_length=1, max_length=64),
+) -> list[MeSubscriptionResponse]:
+    return my_subscriptions(platform_account_id)
+
+
+@router.put("/me/subscriptions", response_model=list[MeSubscriptionResponse])
+def update_me_subscriptions(
+    payload: MeSubscriptionsUpdateRequest,
+    platform_account_id: str = Query(min_length=1, max_length=64),
+) -> list[MeSubscriptionResponse]:
+    return update_my_subscriptions(platform_account_id, payload)
+
+
 @router.get(
     "/accounts/{platform_account_id}/lists",
     response_model=list[SubscriptionListResponse],
-    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    dependencies=LIST_READ_DEPENDENCIES,
 )
 def account_subscription_lists(
     platform_account_id: str,
@@ -240,7 +309,7 @@ def account_subscription_lists(
     "/accounts/{platform_account_id}/lists",
     response_model=SubscriptionListResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    dependencies=LIST_WRITE_DEPENDENCIES,
 )
 def create_subscription_list(
     platform_account_id: str,
@@ -257,7 +326,7 @@ def create_subscription_list(
 @router.get(
     "/accounts/{platform_account_id}/lists/{list_id}",
     response_model=SubscriptionListResponse,
-    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    dependencies=LIST_READ_DEPENDENCIES,
 )
 def account_subscription_list(
     platform_account_id: str,
@@ -274,7 +343,7 @@ def account_subscription_list(
 @router.patch(
     "/accounts/{platform_account_id}/lists/{list_id}",
     response_model=SubscriptionListResponse,
-    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    dependencies=LIST_WRITE_DEPENDENCIES,
 )
 def update_subscription_list(
     platform_account_id: str,
@@ -290,10 +359,118 @@ def update_subscription_list(
     )
 
 
+@router.put(
+    "/accounts/{platform_account_id}/lists/{list_id}/subscriptions",
+    response_model=ContactSubscriptionBatchResponse,
+    dependencies=LIST_WRITE_DEPENDENCIES,
+)
+def upsert_contact_subscriptions(
+    platform_account_id: str,
+    list_id: str,
+    payload: ContactSubscriptionBatchRequest,
+    http_request: Request,
+) -> ContactSubscriptionBatchResponse:
+    return upsert_account_subscriptions(
+        platform_account_id,
+        list_id,
+        payload,
+        account_context=http_request.state.account_context,
+    )
+
+
+@router.delete(
+    "/accounts/{platform_account_id}/lists/{list_id}/subscriptions",
+    response_model=ContactSubscriptionBatchResponse,
+    dependencies=LIST_WRITE_DEPENDENCIES,
+)
+def unsubscribe_contact_subscriptions(
+    platform_account_id: str,
+    list_id: str,
+    payload: ContactSubscriptionDeleteRequest,
+    http_request: Request,
+) -> ContactSubscriptionBatchResponse:
+    return unsubscribe_account_subscriptions(
+        platform_account_id,
+        list_id,
+        emails=[str(email) for email in payload.emails],
+        account_context=http_request.state.account_context,
+    )
+
+
+@router.post(
+    "/accounts/{platform_account_id}/lists/{list_id}/imports",
+    response_model=ContactImportResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=LIST_IMPORT_DEPENDENCIES,
+)
+async def create_contact_import(
+    platform_account_id: str,
+    list_id: str,
+    http_request: Request,
+    file: Annotated[UploadFile, File()],
+    consent_basis: Annotated[str, Form()],
+    consent_description: Annotated[str, Form()],
+    require_confirmation: Annotated[bool, Form()] = True,
+    mode: Annotated[str, Form()] = "subscribe",
+) -> ContactImportResponse:
+    contents = await file.read(settings.notifications.import_max_bytes + 1)
+    return create_account_contact_import(
+        platform_account_id,
+        list_id,
+        file_name=file.filename or "contacts.csv",
+        contents=contents,
+        mode=mode,
+        consent_basis=consent_basis,
+        consent_description=consent_description,
+        require_confirmation=require_confirmation,
+        account_context=http_request.state.account_context,
+    )
+
+
+@router.get(
+    "/accounts/{platform_account_id}/lists/{list_id}/imports/{import_id}",
+    response_model=ContactImportResponse,
+    dependencies=LIST_IMPORT_DEPENDENCIES,
+)
+def account_contact_import(
+    platform_account_id: str,
+    list_id: str,
+    import_id: str,
+    http_request: Request,
+) -> ContactImportResponse:
+    return get_account_contact_import(
+        platform_account_id,
+        import_id,
+        list_id=list_id,
+        account_context=http_request.state.account_context,
+    )
+
+
+@router.get(
+    "/accounts/{platform_account_id}/lists/{list_id}/imports/{import_id}/rows",
+    response_model=list[ContactImportRowResponse],
+    dependencies=LIST_IMPORT_DEPENDENCIES,
+)
+def account_contact_import_rows(
+    platform_account_id: str,
+    list_id: str,
+    import_id: str,
+    http_request: Request,
+    result: str | None = Query(default="invalid", max_length=32),
+) -> list[ContactImportRowResponse]:
+    return get_account_contact_import_rows(
+        platform_account_id,
+        import_id,
+        result=result,
+        list_id=list_id,
+        account_context=http_request.state.account_context,
+    )
+
+
 @router.get(
     "/accounts/{platform_account_id}/contacts",
     response_model=list[SubscriptionContactResponse],
-    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    dependencies=CONTACT_READ_DEPENDENCIES,
 )
 def account_contacts(
     platform_account_id: str,
@@ -310,7 +487,7 @@ def account_contacts(
 @router.get(
     "/accounts/{platform_account_id}/contacts/{contact_id}",
     response_model=ContactDetailResponse,
-    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    dependencies=CONTACT_READ_DEPENDENCIES,
 )
 def account_contact(
     platform_account_id: str,
@@ -318,6 +495,23 @@ def account_contact(
     http_request: Request,
 ) -> ContactDetailResponse:
     return get_account_contact(
+        platform_account_id,
+        contact_id,
+        account_context=http_request.state.account_context,
+    )
+
+
+@router.get(
+    "/accounts/{platform_account_id}/contacts/{contact_id}/export",
+    response_model=ContactExportResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def account_contact_export(
+    platform_account_id: str,
+    contact_id: str,
+    http_request: Request,
+) -> ContactExportResponse:
+    return export_account_contact(
         platform_account_id,
         contact_id,
         account_context=http_request.state.account_context,

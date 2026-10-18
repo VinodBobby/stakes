@@ -6,7 +6,10 @@ transactions that create, confirm, and revoke subscriptions.
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
+import ipaddress
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -17,13 +20,16 @@ import httpx
 import psycopg
 import redis
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from stakes_notifications.compliance import (
     ComplianceValueError,
+    implied_consent_expiry,
     jurisdiction_for_country,
     normalize_country_code,
     normalize_region_code,
 )
 from stakes_notifications.contacts import email_hash, new_id, normalize_email
+from stakes_notifications.enqueue import import_envelope
 from stakes_notifications.events import SubscriptionEvent
 from stakes_notifications.subscriptions import (
     SubscribeActor,
@@ -43,10 +49,20 @@ from stakes_runtime.database import PostgresConnectionPool
 from app.account_context import AccountContext, require_current_account_context
 from app.audit_events import record_audit_event
 from app.config import settings
+from app.identity import current_user_profile
 from app.schemas import (
     ContactDeliveryResponse,
     ContactDetailResponse,
+    ContactExportResponse,
+    ContactImportResponse,
+    ContactImportRowResponse,
+    ContactSubscriptionBatchRequest,
+    ContactSubscriptionBatchResponse,
     ContactSubscriptionResponse,
+    ContactSubscriptionResultResponse,
+    ContactSubscriptionUpsertRequest,
+    MeSubscriptionResponse,
+    MeSubscriptionsUpdateRequest,
     PublicSubscriptionAcceptedResponse,
     PublicSubscriptionRequest,
     SubscriptionConfirmationResponse,
@@ -128,6 +144,33 @@ class SubscriptionContactDetail:
     contact: SubscriptionContact
     subscriptions: tuple[ContactSubscriptionResponse, ...]
     deliveries: tuple[ContactDeliveryResponse, ...]
+
+
+@dataclass(frozen=True)
+class StagedContactImportRow:
+    row_number: int
+    email: str | None
+    first_name: str | None
+    last_name: str | None
+    attributes: dict[str, object]
+    result: str | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class StoredContactImport:
+    id: str
+    list_id: str
+    mode: str
+    status: str
+    counts: dict[str, int]
+
+
+@dataclass(frozen=True)
+class BatchSubscriptionResult:
+    email: str
+    result: str
+    reason: str | None = None
 
 
 class SubscriptionRepository(Protocol):
@@ -228,6 +271,70 @@ class SubscriptionAdminRepository(Protocol):
     ) -> SubscriptionContactDetail | None: ...
 
     def erase_contact(self, platform_account_id: str, contact_id: str) -> bool: ...
+
+    def create_import(
+        self,
+        platform_account_id: str,
+        list_id: str,
+        *,
+        file_name: str,
+        mode: str,
+        consent_basis: str,
+        consent_description: str,
+        require_confirmation: bool,
+        requested_by_user_id: str,
+        rows: list[StagedContactImportRow],
+    ) -> StoredContactImport | None: ...
+
+    def get_import(
+        self, platform_account_id: str, import_id: str
+    ) -> StoredContactImport | None: ...
+
+    def import_rows(
+        self,
+        platform_account_id: str,
+        import_id: str,
+        *,
+        result: str | None,
+    ) -> list[ContactImportRowResponse] | None: ...
+
+    def user_subscriptions(
+        self,
+        platform_account_id: str,
+        user_id: str,
+    ) -> list[MeSubscriptionResponse]: ...
+
+    def update_user_subscriptions(
+        self,
+        platform_account_id: str,
+        *,
+        user_id: str,
+        email: str,
+        display_name: str,
+        request: MeSubscriptionsUpdateRequest,
+    ) -> list[MeSubscriptionResponse]: ...
+
+    def export_contact(
+        self, platform_account_id: str, contact_id: str
+    ) -> ContactExportResponse | None: ...
+
+    def upsert_subscriptions(
+        self,
+        platform_account_id: str,
+        list_id: str,
+        *,
+        request: ContactSubscriptionBatchRequest,
+        source: str,
+    ) -> list[BatchSubscriptionResult] | None: ...
+
+    def unsubscribe_subscriptions(
+        self,
+        platform_account_id: str,
+        list_id: str,
+        *,
+        emails: list[str],
+        source: str,
+    ) -> list[BatchSubscriptionResult] | None: ...
 
 
 class PostgresSubscriptionRepository:
@@ -1072,6 +1179,689 @@ class PostgresSubscriptionRepository:
                 )
         return True
 
+    def upsert_subscriptions(
+        self,
+        platform_account_id: str,
+        list_id: str,
+        *,
+        request: ContactSubscriptionBatchRequest,
+        source: str,
+    ) -> list[BatchSubscriptionResult] | None:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    """
+                    select id from subscription_lists
+                    where platform_account_id = %s and id = %s and status = 'active'
+                    for share
+                    """,
+                    (platform_account_id, list_id),
+                )
+                if cursor.fetchone() is None:
+                    return None
+                results = [
+                    self._upsert_subscription(
+                        cursor,
+                        platform_account_id=platform_account_id,
+                        list_id=list_id,
+                        item=item,
+                        require_confirmation=request.require_confirmation,
+                        source=source,
+                    )
+                    for item in request.items
+                ]
+        return results
+
+    def unsubscribe_subscriptions(
+        self,
+        platform_account_id: str,
+        list_id: str,
+        *,
+        emails: list[str],
+        source: str,
+    ) -> list[BatchSubscriptionResult] | None:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    """
+                    select id from subscription_lists
+                    where platform_account_id = %s and id = %s and status = 'active'
+                    for share
+                    """,
+                    (platform_account_id, list_id),
+                )
+                if cursor.fetchone() is None:
+                    return None
+                results = [
+                    self._unsubscribe_subscription(
+                        cursor,
+                        platform_account_id=platform_account_id,
+                        list_id=list_id,
+                        email=normalize_email(email),
+                        source=source,
+                    )
+                    for email in emails
+                ]
+        return results
+
+    def _upsert_subscription(
+        self,
+        cursor: object,
+        *,
+        platform_account_id: str,
+        list_id: str,
+        item: ContactSubscriptionUpsertRequest,
+        require_confirmation: bool,
+        source: str,
+    ) -> BatchSubscriptionResult:
+        email = normalize_email(str(item.email))
+        digest = email_hash(email)
+        cursor.execute(
+            """
+            select id, status
+            from contacts
+            where platform_account_id = %s and email_hash = %s
+            for update
+            """,
+            (platform_account_id, digest),
+        )
+        contact = cursor.fetchone()
+        contact_status = str(contact["status"]) if contact is not None else None
+        if contact is None:
+            contact_id = new_id()
+            cursor.execute(
+                """
+                insert into contacts (
+                  id, platform_account_id, email, email_normalized, email_hash,
+                  first_name, last_name, attributes, status, source
+                )
+                values (%s, %s, %s, %s, %s, %s, %s, %s, 'active', %s)
+                """,
+                (
+                    contact_id,
+                    platform_account_id,
+                    email,
+                    email,
+                    digest,
+                    item.first_name,
+                    item.last_name,
+                    Jsonb(item.attributes),
+                    source,
+                ),
+            )
+        else:
+            contact_id = str(contact["id"])
+            cursor.execute(
+                """
+                update contacts
+                set first_name = coalesce(%s, first_name),
+                    last_name = coalesce(%s, last_name),
+                    attributes = attributes || %s, updated_at = now()
+                where id = %s and platform_account_id = %s
+                """,
+                (
+                    item.first_name,
+                    item.last_name,
+                    Jsonb(item.attributes),
+                    contact_id,
+                    platform_account_id,
+                ),
+            )
+        cursor.execute(
+            """
+            select status from list_subscriptions
+            where list_id = %s and contact_id = %s
+            """,
+            (list_id, contact_id),
+        )
+        subscription = cursor.fetchone()
+        decision = subscribe_decision(
+            actor=source,
+            existing_contact_status=contact_status,
+            existing_subscription_status=(
+                str(subscription["status"]) if subscription is not None else None
+            ),
+            require_confirmation=require_confirmation,
+        )
+        if decision.subscription_status is None:
+            return BatchSubscriptionResult(email=email, result=decision.result)
+        cursor.execute(
+            """
+            insert into list_subscriptions (
+              list_id, contact_id, platform_account_id, status, last_source,
+              subscribed_at, confirmed_at
+            )
+            values (%s, %s, %s, %s, %s,
+                    case when %s = 'subscribed' then now() else null end,
+                    case when %s = 'subscribed' then now() else null end)
+            on conflict (list_id, contact_id) do update
+            set status = excluded.status, last_source = excluded.last_source,
+                subscribed_at = case when excluded.status = 'subscribed' then now()
+                                    else list_subscriptions.subscribed_at end,
+                confirmed_at = case when excluded.status = 'subscribed' then now()
+                                   else list_subscriptions.confirmed_at end,
+                updated_at = now()
+            """,
+            (
+                list_id,
+                contact_id,
+                platform_account_id,
+                decision.subscription_status.value,
+                source,
+                decision.subscription_status.value,
+                decision.subscription_status.value,
+            ),
+        )
+        self._upsert_api_compliance(
+            cursor,
+            platform_account_id=platform_account_id,
+            contact_id=contact_id,
+            item=item,
+        )
+        _insert_subscription_event(
+            cursor,
+            SubscriptionEvent(
+                platform_account_id=platform_account_id,
+                contact_id=contact_id,
+                list_id=list_id,
+                event="subscribed",
+                source=source,
+                ip=item.consent.ip,
+                user_agent=item.consent.user_agent,
+                consent_text_version=item.consent.text_version,
+                consent_text_sha256=_consent_version_hash(item.consent.text_version),
+                consent_basis=item.consent.source,
+            ),
+        )
+        if decision.send_confirmation:
+            self._enqueue_confirmation(
+                cursor,
+                platform_account_id=platform_account_id,
+                contact_id=contact_id,
+                list_id=list_id,
+                digest=digest,
+            )
+        return BatchSubscriptionResult(email=email, result=decision.result)
+
+    def _unsubscribe_subscription(
+        self,
+        cursor: object,
+        *,
+        platform_account_id: str,
+        list_id: str,
+        email: str,
+        source: str,
+    ) -> BatchSubscriptionResult:
+        digest = email_hash(email)
+        cursor.execute(
+            """
+            select id from contacts
+            where platform_account_id = %s and email_hash = %s
+            for update
+            """,
+            (platform_account_id, digest),
+        )
+        contact = cursor.fetchone()
+        if contact is None:
+            contact_id = new_id()
+            cursor.execute(
+                """
+                insert into contacts (
+                  id, platform_account_id, email, email_normalized, email_hash,
+                  attributes, status, source
+                )
+                values (%s, %s, %s, %s, %s, '{}'::jsonb, 'active', %s)
+                """,
+                (contact_id, platform_account_id, email, email, digest, source),
+            )
+        else:
+            contact_id = str(contact["id"])
+        cursor.execute(
+            """
+            insert into list_subscriptions (
+              list_id, contact_id, platform_account_id, status, last_source,
+              unsubscribed_at
+            )
+            values (%s, %s, %s, 'unsubscribed', %s, now())
+            on conflict (list_id, contact_id) do update
+            set status = 'unsubscribed', last_source = excluded.last_source,
+                unsubscribed_at = now(), updated_at = now()
+            """,
+            (list_id, contact_id, platform_account_id, source),
+        )
+        _insert_subscription_event(
+            cursor,
+            SubscriptionEvent(
+                platform_account_id=platform_account_id,
+                contact_id=contact_id,
+                list_id=list_id,
+                event="unsubscribed",
+                source=source,
+            ),
+        )
+        return BatchSubscriptionResult(email=email, result="unsubscribed")
+
+    def _upsert_api_compliance(
+        self,
+        cursor: object,
+        *,
+        platform_account_id: str,
+        contact_id: str,
+        item: ContactSubscriptionUpsertRequest,
+    ) -> None:
+        country_code = normalize_country_code(item.country_code)
+        region_code = normalize_region_code(
+            item.region_code,
+            country_code=country_code,
+        )
+        consent = item.consent
+        implied_started_at = (
+            consent.captured_at if consent.consent_type == "implied" else None
+        )
+        implied_expires_at = (
+            implied_consent_expiry(
+                consent.captured_at,
+                consent.implied_consent_basis or "other",
+            )
+            if implied_started_at is not None
+            else None
+        )
+        cursor.execute(
+            """
+            insert into contact_compliance (
+              contact_id, platform_account_id, country_code, region_code,
+              jurisdiction, jurisdiction_source, gdpr_lawful_basis,
+              casl_consent_type, casl_implied_basis,
+              casl_implied_consent_started_at, casl_implied_consent_expires_at
+            )
+            values (%s, %s, %s, %s, %s, 'api', %s, %s, %s, %s, %s)
+            on conflict (contact_id) do update
+            set country_code = excluded.country_code,
+                region_code = excluded.region_code,
+                jurisdiction = excluded.jurisdiction,
+                jurisdiction_source = excluded.jurisdiction_source,
+                gdpr_lawful_basis = excluded.gdpr_lawful_basis,
+                casl_consent_type = excluded.casl_consent_type,
+                casl_implied_basis = excluded.casl_implied_basis,
+                casl_implied_consent_started_at =
+                  excluded.casl_implied_consent_started_at,
+                casl_implied_consent_expires_at =
+                  excluded.casl_implied_consent_expires_at,
+                updated_at = now()
+            """,
+            (
+                contact_id,
+                platform_account_id,
+                country_code,
+                region_code,
+                jurisdiction_for_country(country_code),
+                consent.lawful_basis or "unknown",
+                consent.consent_type or "unknown",
+                consent.implied_consent_basis,
+                implied_started_at,
+                implied_expires_at,
+            ),
+        )
+
+    def create_import(
+        self,
+        platform_account_id: str,
+        list_id: str,
+        *,
+        file_name: str,
+        mode: str,
+        consent_basis: str,
+        consent_description: str,
+        require_confirmation: bool,
+        requested_by_user_id: str,
+        rows: list[StagedContactImportRow],
+    ) -> StoredContactImport | None:
+        import_id = new_id()
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    """
+                    insert into contact_imports (
+                      id, platform_account_id, list_id, mode, file_name,
+                      consent_basis, consent_description, require_confirmation,
+                      requested_by_user_id
+                    )
+                    select %s, list.platform_account_id, list.id, %s, %s, %s, %s,
+                           %s, %s
+                    from subscription_lists list
+                    where list.platform_account_id = %s and list.id = %s
+                      and list.status = 'active'
+                    returning id, list_id, mode, status, counts
+                    """,
+                    (
+                        import_id,
+                        mode,
+                        file_name,
+                        consent_basis,
+                        consent_description,
+                        require_confirmation,
+                        requested_by_user_id,
+                        platform_account_id,
+                        list_id,
+                    ),
+                )
+                row = cursor.fetchone()
+                if row is None:
+                    return None
+                with cursor.copy(
+                    """
+                    copy contact_import_rows (
+                      import_id, row_number, email, first_name, last_name,
+                      attributes, result, reason
+                    ) from stdin
+                    """
+                ) as copy:
+                    for staged in rows:
+                        copy.write_row(
+                            (
+                                import_id,
+                                staged.row_number,
+                                staged.email,
+                                staged.first_name,
+                                staged.last_name,
+                                Jsonb(staged.attributes),
+                                staged.result,
+                                staged.reason,
+                            )
+                        )
+        return _stored_import_from_row(row)
+
+    def get_import(
+        self, platform_account_id: str, import_id: str
+    ) -> StoredContactImport | None:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    """
+                    select id, list_id, mode, status, counts
+                    from contact_imports
+                    where platform_account_id = %s and id = %s
+                    """,
+                    (platform_account_id, import_id),
+                )
+                row = cursor.fetchone()
+        return _stored_import_from_row(row) if row is not None else None
+
+    def import_rows(
+        self,
+        platform_account_id: str,
+        import_id: str,
+        *,
+        result: str | None,
+    ) -> list[ContactImportRowResponse] | None:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    """
+                    select 1 from contact_imports
+                    where platform_account_id = %s and id = %s
+                    """,
+                    (platform_account_id, import_id),
+                )
+                if cursor.fetchone() is None:
+                    return None
+                if result is None:
+                    cursor.execute(
+                        """
+                        select row_number, email, first_name, last_name, attributes,
+                               result, reason
+                        from contact_import_rows
+                        where import_id = %s
+                        order by row_number
+                        """,
+                        (import_id,),
+                    )
+                else:
+                    cursor.execute(
+                        """
+                        select row_number, email, first_name, last_name, attributes,
+                               result, reason
+                        from contact_import_rows
+                        where import_id = %s and result = %s
+                        order by row_number
+                        """,
+                        (import_id, result),
+                    )
+                rows = cursor.fetchall()
+        return [_import_row_response(row) for row in rows]
+
+    def user_subscriptions(
+        self,
+        platform_account_id: str,
+        user_id: str,
+    ) -> list[MeSubscriptionResponse]:
+        with self._connect() as connection:
+            ensure_system_lists(connection, platform_account_id)
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    """
+                    select contact.id as contact_id, contact.status as contact_status
+                    from contacts contact
+                    where contact.platform_account_id = %s and contact.user_id = %s
+                    """,
+                    (platform_account_id, user_id),
+                )
+                contact = cursor.fetchone()
+                contact_id = contact["contact_id"] if contact is not None else None
+                contact_status = (
+                    str(contact["contact_status"]) if contact is not None else None
+                )
+                cursor.execute(
+                    """
+                    select list.id, list.key, list.name, list.description, list.kind,
+                           list.category,
+                           case
+                             when subscription.status is not null then
+                               subscription.status = 'subscribed'
+                             when list.kind = 'system' then true
+                             else false
+                           end as subscribed
+                    from subscription_lists list
+                    left join list_subscriptions subscription
+                      on subscription.list_id = list.id
+                     and subscription.contact_id = %s
+                    where list.platform_account_id = %s
+                      and list.status = 'active'
+                      and (list.kind = 'system' or list.public_signup = true)
+                    order by list.name, list.id
+                    """,
+                    (contact_id, platform_account_id),
+                )
+                rows = cursor.fetchall()
+        if contact_status in {"unsubscribed_all", "erased"}:
+            return [_me_subscription_from_row(row, subscribed=False) for row in rows]
+        return [_me_subscription_from_row(row) for row in rows]
+
+    def update_user_subscriptions(
+        self,
+        platform_account_id: str,
+        *,
+        user_id: str,
+        email: str,
+        display_name: str,
+        request: MeSubscriptionsUpdateRequest,
+    ) -> list[MeSubscriptionResponse]:
+        normalized_email = normalize_email(email)
+        digest = email_hash(normalized_email)
+        requested_resubscription = any(change.subscribed for change in request.changes)
+        with self._connect() as connection:
+            ensure_system_lists(connection, platform_account_id)
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    """
+                    select id, status from contacts
+                    where platform_account_id = %s and user_id = %s
+                    for update
+                    """,
+                    (platform_account_id, user_id),
+                )
+                existing = cursor.fetchone()
+                if existing is None:
+                    cursor.execute(
+                        """
+                        insert into contacts (
+                          id, platform_account_id, email, email_normalized, email_hash,
+                          first_name, attributes, user_id, status, source
+                        )
+                        values (%s, %s, %s, %s, %s, %s, '{}'::jsonb, %s,
+                                'active', 'user_sync')
+                        on conflict (platform_account_id, email_hash) do update
+                        set user_id = excluded.user_id,
+                            email = excluded.email,
+                            email_normalized = excluded.email_normalized,
+                            first_name = excluded.first_name,
+                            status = case
+                              when contacts.status = 'unsubscribed_all' and %s
+                                then 'active'
+                              else contacts.status
+                            end,
+                            updated_at = now()
+                        returning id
+                        """,
+                        (
+                            new_id(),
+                            platform_account_id,
+                            normalized_email,
+                            normalized_email,
+                            digest,
+                            display_name,
+                            user_id,
+                            requested_resubscription,
+                        ),
+                    )
+                    contact_id = str(cursor.fetchone()["id"])
+                else:
+                    contact_id = str(existing["id"])
+                    cursor.execute(
+                        """
+                        update contacts
+                        set email = %s, email_normalized = %s, email_hash = %s,
+                            first_name = %s,
+                            status = case
+                              when status = 'unsubscribed_all' and %s then 'active'
+                              else status
+                            end,
+                            updated_at = now()
+                        where id = %s
+                        """,
+                        (
+                            normalized_email,
+                            normalized_email,
+                            digest,
+                            display_name,
+                            requested_resubscription,
+                            contact_id,
+                        ),
+                    )
+                for change in request.changes:
+                    cursor.execute(
+                        """
+                        select id from subscription_lists
+                        where platform_account_id = %s and id = %s and status = 'active'
+                          and (kind = 'system' or public_signup = true)
+                        """,
+                        (platform_account_id, change.list_id),
+                    )
+                    if cursor.fetchone() is None:
+                        continue
+                    subscription_status = (
+                        "subscribed" if change.subscribed else "unsubscribed"
+                    )
+                    cursor.execute(
+                        """
+                        insert into list_subscriptions (
+                          list_id, contact_id, platform_account_id, status, last_source,
+                          subscribed_at, confirmed_at, unsubscribed_at
+                        )
+                        values (%s, %s, %s, %s, 'user_settings',
+                                case when %s = 'subscribed' then now() else null end,
+                                case when %s = 'subscribed' then now() else null end,
+                                case when %s = 'unsubscribed' then now() else null end)
+                        on conflict (list_id, contact_id) do update
+                        set status = excluded.status, last_source = 'user_settings',
+                            subscribed_at = case when excluded.status = 'subscribed'
+                              then now() else list_subscriptions.subscribed_at end,
+                            confirmed_at = case when excluded.status = 'subscribed'
+                              then now() else list_subscriptions.confirmed_at end,
+                            unsubscribed_at = case when excluded.status = 'unsubscribed'
+                              then now() else list_subscriptions.unsubscribed_at end,
+                            updated_at = now()
+                        """,
+                        (
+                            change.list_id,
+                            contact_id,
+                            platform_account_id,
+                            subscription_status,
+                            subscription_status,
+                            subscription_status,
+                            subscription_status,
+                        ),
+                    )
+                    _insert_subscription_event(
+                        cursor,
+                        SubscriptionEvent(
+                            platform_account_id=platform_account_id,
+                            contact_id=contact_id,
+                            list_id=change.list_id,
+                            event=(
+                                "resubscribed"
+                                if change.subscribed
+                                else "unsubscribed"
+                            ),
+                            source="user_settings",
+                        ),
+                    )
+        return self.user_subscriptions(platform_account_id, user_id)
+
+    def export_contact(
+        self, platform_account_id: str, contact_id: str
+    ) -> ContactExportResponse | None:
+        detail = self.contact_detail(platform_account_id, contact_id)
+        if detail is None:
+            return None
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    """
+                    select country_code, region_code, jurisdiction,
+                           jurisdiction_source, gdpr_lawful_basis,
+                           casl_consent_type, casl_implied_basis,
+                           casl_implied_consent_started_at,
+                           casl_implied_consent_expires_at, updated_at
+                    from contact_compliance
+                    where contact_id = %s and platform_account_id = %s
+                    """,
+                    (contact_id, platform_account_id),
+                )
+                compliance = cursor.fetchone()
+                cursor.execute(
+                    """
+                    select id, list_id, event, source, delivery_id, broadcast_id,
+                           seconds_since_send, suspected_automated, reason, ip,
+                           user_agent, page_url, consent_text_version,
+                           consent_text_sha256, consent_basis, consent_description,
+                           import_id, occurred_at
+                    from subscription_events
+                    where platform_account_id = %s and contact_id = %s
+                    order by occurred_at, id
+                    """,
+                    (platform_account_id, contact_id),
+                )
+                events = cursor.fetchall()
+        contact = _subscription_contact_response(detail.contact)
+        return ContactExportResponse(
+            contact=contact,
+            compliance=dict(compliance) if compliance is not None else None,
+            subscriptions=list(detail.subscriptions),
+            events=[dict(event) for event in events],
+            deliveries=list(detail.deliveries),
+        )
+
     def _upsert_signup_compliance(
         self,
         cursor: object,
@@ -1358,9 +2148,11 @@ def list_account_subscription_lists(
     lists = (repository or default_subscription_repository()).lists(
         platform_account_id
     )
+    allowed_list_ids = _allowed_list_ids(context)
     return [
         _subscription_list_response(subscription_list)
         for subscription_list in lists
+        if allowed_list_ids is None or subscription_list.id in allowed_list_ids
     ]
 
 
@@ -1373,6 +2165,7 @@ def get_account_subscription_list(
 ) -> SubscriptionListResponse:
     context = account_context or require_current_account_context()
     context.require_platform_account(platform_account_id)
+    _require_list_access(context, list_id)
     subscription_list = (repository or default_subscription_repository()).get_list(
         platform_account_id, list_id
     )
@@ -1390,6 +2183,7 @@ def create_account_subscription_list(
 ) -> SubscriptionListResponse:
     context = account_context or require_current_account_context()
     context.require_platform_account(platform_account_id)
+    _require_list_creation_access(context)
     subscription_list = (repository or default_subscription_repository()).create_list(
         platform_account_id,
         request,
@@ -1399,7 +2193,7 @@ def create_account_subscription_list(
         raise _conflict("SUBSCRIPTION_LIST_KEY_EXISTS")
     record_audit_event(
         platform_account_id=platform_account_id,
-        actor_type="user",
+        actor_type=_audit_actor_type(context),
         actor_id=context.actor.user_id,
         action="subscription_list.created",
         object_type="subscription_list",
@@ -1421,6 +2215,7 @@ def update_account_subscription_list(
         raise _unprocessable("SUBSCRIPTION_LIST_UPDATE_EMPTY")
     context = account_context or require_current_account_context()
     context.require_platform_account(platform_account_id)
+    _require_list_access(context, list_id)
     signup_allowed_origins = (
         _normalize_signup_origins(request.signup_allowed_origins or [])
         if "signup_allowed_origins" in request.model_fields_set
@@ -1436,7 +2231,7 @@ def update_account_subscription_list(
         raise _not_found("SUBSCRIPTION_LIST_NOT_FOUND")
     record_audit_event(
         platform_account_id=platform_account_id,
-        actor_type="user",
+        actor_type=_audit_actor_type(context),
         actor_id=context.actor.user_id,
         action="subscription_list.updated",
         object_type="subscription_list",
@@ -1463,6 +2258,70 @@ def find_account_contacts_by_email(
         platform_account_id, normalized_email
     )
     return [_subscription_contact_response(contact) for contact in contacts]
+
+
+def upsert_account_subscriptions(
+    platform_account_id: str,
+    list_id: str,
+    request: ContactSubscriptionBatchRequest,
+    *,
+    repository: SubscriptionAdminRepository | None = None,
+    account_context: AccountContext | None = None,
+) -> ContactSubscriptionBatchResponse:
+    context = account_context or require_current_account_context()
+    context.require_platform_account(platform_account_id)
+    _require_list_access(context, list_id)
+    if not request.require_confirmation and _is_service_principal(context):
+        raise _forbidden("SERVICE_PRINCIPAL_CONFIRMATION_REQUIRED")
+    source = "api" if _is_service_principal(context) else "admin"
+    results = (repository or default_subscription_repository()).upsert_subscriptions(
+        platform_account_id,
+        list_id,
+        request=request,
+        source=source,
+    )
+    if results is None:
+        raise _not_found("SUBSCRIPTION_LIST_NOT_FOUND")
+    _record_subscription_batch_audit(
+        context,
+        platform_account_id=platform_account_id,
+        list_id=list_id,
+        action="subscription.batch_upserted",
+        result_count=len(results),
+    )
+    return ContactSubscriptionBatchResponse(
+        results=[_batch_subscription_result_response(result) for result in results]
+    )
+
+
+def unsubscribe_account_subscriptions(
+    platform_account_id: str,
+    list_id: str,
+    *,
+    emails: list[str],
+    repository: SubscriptionAdminRepository | None = None,
+    account_context: AccountContext | None = None,
+) -> ContactSubscriptionBatchResponse:
+    context = account_context or require_current_account_context()
+    context.require_platform_account(platform_account_id)
+    _require_list_access(context, list_id)
+    source = "api" if _is_service_principal(context) else "admin"
+    active_repository = repository or default_subscription_repository()
+    results = active_repository.unsubscribe_subscriptions(
+        platform_account_id, list_id, emails=emails, source=source
+    )
+    if results is None:
+        raise _not_found("SUBSCRIPTION_LIST_NOT_FOUND")
+    _record_subscription_batch_audit(
+        context,
+        platform_account_id=platform_account_id,
+        list_id=list_id,
+        action="subscription.batch_unsubscribed",
+        result_count=len(results),
+    )
+    return ContactSubscriptionBatchResponse(
+        results=[_batch_subscription_result_response(result) for result in results]
+    )
 
 
 def get_account_contact(
@@ -1503,13 +2362,219 @@ def erase_account_contact(
         raise _not_found("CONTACT_NOT_FOUND")
     record_audit_event(
         platform_account_id=platform_account_id,
-        actor_type="user",
+        actor_type=_audit_actor_type(context),
         actor_id=context.actor.user_id,
         action="contact.erased",
         object_type="contact",
         object_id=contact_id,
         reason_codes=["CONTACT_ERASURE_REQUESTED"],
     )
+
+
+def create_account_contact_import(
+    platform_account_id: str,
+    list_id: str,
+    *,
+    file_name: str,
+    contents: bytes,
+    mode: str,
+    consent_basis: str,
+    consent_description: str,
+    require_confirmation: bool,
+    repository: SubscriptionAdminRepository | None = None,
+    queue_producer: object | None = None,
+    account_context: AccountContext | None = None,
+) -> ContactImportResponse:
+    context = account_context or require_current_account_context()
+    context.require_platform_account(platform_account_id)
+    _require_list_access(context, list_id)
+    if not require_confirmation and _is_service_principal(context):
+        raise _forbidden("SERVICE_PRINCIPAL_CONFIRMATION_REQUIRED")
+    if mode not in {"subscribe", "unsubscribe"}:
+        raise _unprocessable("CONTACT_IMPORT_MODE_INVALID")
+    if consent_basis not in {
+        "opted_in_elsewhere",
+        "existing_customer",
+        "event_registration",
+        "other",
+    }:
+        raise _unprocessable("CONTACT_IMPORT_CONSENT_BASIS_INVALID")
+    if not consent_description.strip():
+        raise _unprocessable("CONTACT_IMPORT_CONSENT_DESCRIPTION_REQUIRED")
+    rows = _parse_import_rows(contents)
+    contact_import = (repository or default_subscription_repository()).create_import(
+        platform_account_id,
+        list_id,
+        file_name=file_name or "contacts.csv",
+        mode=mode,
+        consent_basis=consent_basis,
+        consent_description=consent_description.strip(),
+        require_confirmation=require_confirmation,
+        requested_by_user_id=context.actor.user_id,
+        rows=rows,
+    )
+    if contact_import is None:
+        raise _not_found("SUBSCRIPTION_LIST_NOT_FOUND")
+    envelope = import_envelope(
+        platform_account_id=platform_account_id,
+        requested_by_user_id=context.actor.user_id,
+        trace_id=context.request_id,
+        import_id=contact_import.id,
+        correlation_id=context.correlation_id,
+    )
+    try:
+        if queue_producer is None:
+            from app.notifications import default_notification_queue_producer
+
+            queue_producer = default_notification_queue_producer()
+        queue_producer.enqueue("stakes:contact_import", envelope)  # type: ignore[attr-defined]
+    except redis.RedisError as exc:
+        raise _service_unavailable("CONTACT_IMPORT_QUEUE_UNAVAILABLE") from exc
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        actor_type=_audit_actor_type(context),
+        actor_id=context.actor.user_id,
+        action="contact_import.queued",
+        object_type="contact_import",
+        object_id=contact_import.id,
+        reason_codes=["CONTACT_IMPORT_QUEUED"],
+    )
+    return _contact_import_response(contact_import)
+
+
+def get_account_contact_import(
+    platform_account_id: str,
+    import_id: str,
+    *,
+    list_id: str | None = None,
+    repository: SubscriptionAdminRepository | None = None,
+    account_context: AccountContext | None = None,
+) -> ContactImportResponse:
+    context = account_context or require_current_account_context()
+    context.require_platform_account(platform_account_id)
+    contact_import = (repository or default_subscription_repository()).get_import(
+        platform_account_id, import_id
+    )
+    if contact_import is None:
+        raise _not_found("CONTACT_IMPORT_NOT_FOUND")
+    if list_id is not None and contact_import.list_id != list_id:
+        raise _not_found("CONTACT_IMPORT_NOT_FOUND")
+    _require_list_access(context, contact_import.list_id)
+    return _contact_import_response(contact_import)
+
+
+def get_account_contact_import_rows(
+    platform_account_id: str,
+    import_id: str,
+    *,
+    result: str | None,
+    list_id: str | None = None,
+    repository: SubscriptionAdminRepository | None = None,
+    account_context: AccountContext | None = None,
+) -> list[ContactImportRowResponse]:
+    context = account_context or require_current_account_context()
+    context.require_platform_account(platform_account_id)
+    active_repository = repository or default_subscription_repository()
+    contact_import = active_repository.get_import(platform_account_id, import_id)
+    if contact_import is None or (
+        list_id is not None and contact_import.list_id != list_id
+    ):
+        raise _not_found("CONTACT_IMPORT_NOT_FOUND")
+    _require_list_access(context, contact_import.list_id)
+    rows = active_repository.import_rows(
+        platform_account_id, import_id, result=result
+    )
+    if rows is None:
+        raise _not_found("CONTACT_IMPORT_NOT_FOUND")
+    return rows
+
+
+def my_subscriptions(platform_account_id: str) -> list[MeSubscriptionResponse]:
+    profile = current_user_profile()
+    if platform_account_id not in profile.accessible_platform_account_ids:
+        raise _forbidden("PLATFORM_ACCOUNT_NOT_ALLOWED")
+    return default_subscription_repository().user_subscriptions(
+        platform_account_id, profile.user_id
+    )
+
+
+def update_my_subscriptions(
+    platform_account_id: str,
+    request: MeSubscriptionsUpdateRequest,
+) -> list[MeSubscriptionResponse]:
+    profile = current_user_profile()
+    if platform_account_id not in profile.accessible_platform_account_ids:
+        raise _forbidden("PLATFORM_ACCOUNT_NOT_ALLOWED")
+    return default_subscription_repository().update_user_subscriptions(
+        platform_account_id,
+        user_id=profile.user_id,
+        email=str(profile.email),
+        display_name=profile.display_name,
+        request=request,
+    )
+
+
+def export_account_contact(
+    platform_account_id: str,
+    contact_id: str,
+    *,
+    repository: SubscriptionAdminRepository | None = None,
+    account_context: AccountContext | None = None,
+) -> ContactExportResponse:
+    context = account_context or require_current_account_context()
+    context.require_platform_account(platform_account_id)
+    export = (repository or default_subscription_repository()).export_contact(
+        platform_account_id, contact_id
+    )
+    if export is None:
+        raise _not_found("CONTACT_NOT_FOUND")
+    return export
+
+
+def _require_list_access(context: AccountContext, list_id: str) -> None:
+    allowed_list_ids = _allowed_list_ids(context)
+    if allowed_list_ids is not None and list_id not in allowed_list_ids:
+        raise _forbidden("SERVICE_PRINCIPAL_LIST_NOT_ALLOWED")
+
+
+def _require_list_creation_access(context: AccountContext) -> None:
+    if (
+        _is_service_principal(context) and _allowed_list_ids(context) is not None
+    ):
+        raise _forbidden("SERVICE_PRINCIPAL_LIST_NOT_ALLOWED")
+
+
+def _record_subscription_batch_audit(
+    context: AccountContext,
+    *,
+    platform_account_id: str,
+    list_id: str,
+    action: str,
+    result_count: int,
+) -> None:
+    record_audit_event(
+        platform_account_id=platform_account_id,
+        actor_type=(
+            "service" if _is_service_principal(context) else "user"
+        ),
+        actor_id=context.actor.user_id,
+        action=action,  # type: ignore[arg-type]
+        object_type="subscription_list",
+        object_id=list_id,
+        reason_codes=[f"SUBSCRIPTION_BATCH_COUNT_{result_count}"],
+    )
+
+
+def _is_service_principal(context: AccountContext) -> bool:
+    return getattr(context.actor, "principal_type", "user") == "service"
+
+
+def _audit_actor_type(context: AccountContext) -> str:
+    return "service" if _is_service_principal(context) else "user"
+
+
+def _allowed_list_ids(context: AccountContext) -> frozenset[str] | None:
+    return getattr(context.actor, "allowed_list_ids", None)
 
 
 def default_subscription_repository() -> PostgresSubscriptionRepository:
@@ -1803,6 +2868,74 @@ def _subscription_contact_response(
     )
 
 
+def _stored_import_from_row(row: Mapping[str, object]) -> StoredContactImport:
+    counts = row.get("counts")
+    return StoredContactImport(
+        id=str(row["id"]),
+        list_id=str(row["list_id"]),
+        mode=str(row["mode"]),
+        status=str(row["status"]),
+        counts={
+            str(key): int(value)
+            for key, value in counts.items()
+            if isinstance(value, int)
+        }
+        if isinstance(counts, Mapping)
+        else {},
+    )
+
+
+def _contact_import_response(
+    contact_import: StoredContactImport,
+) -> ContactImportResponse:
+    return ContactImportResponse(
+        import_id=contact_import.id,
+        list_id=contact_import.list_id,
+        mode=contact_import.mode,
+        status=contact_import.status,
+        counts=contact_import.counts,
+    )
+
+
+def _batch_subscription_result_response(
+    result: BatchSubscriptionResult,
+) -> ContactSubscriptionResultResponse:
+    return ContactSubscriptionResultResponse(
+        email=result.email,
+        result=result.result,
+        reason=result.reason,
+    )
+
+
+def _import_row_response(row: Mapping[str, object]) -> ContactImportRowResponse:
+    attributes = row.get("attributes")
+    return ContactImportRowResponse(
+        row_number=int(row["row_number"]),
+        email=str(row["email"]) if row.get("email") else None,
+        first_name=str(row["first_name"]) if row.get("first_name") else None,
+        last_name=str(row["last_name"]) if row.get("last_name") else None,
+        attributes=dict(attributes) if isinstance(attributes, Mapping) else {},
+        result=str(row["result"]) if row.get("result") else None,
+        reason=str(row["reason"]) if row.get("reason") else None,
+    )
+
+
+def _me_subscription_from_row(
+    row: Mapping[str, object],
+    *,
+    subscribed: bool | None = None,
+) -> MeSubscriptionResponse:
+    return MeSubscriptionResponse(
+        list_id=str(row["id"]),
+        key=str(row["key"]),
+        name=str(row["name"]),
+        description=str(row["description"]) if row.get("description") else None,
+        kind=str(row["kind"]),
+        category=str(row["category"]),
+        subscribed=bool(row["subscribed"]) if subscribed is None else subscribed,
+    )
+
+
 def _normalize_signup_origins(values: list[str]) -> list[str]:
     origins: dict[str, None] = {}
     for value in values:
@@ -1830,6 +2963,141 @@ def _normalize_signup_origins(values: list[str]) -> list[str]:
         suffix = f":{port}" if port is not None and port != default_port else ""
         origins[f"{parsed.scheme.lower()}://{hostname}{suffix}"] = None
     return list(origins)
+
+
+def _parse_import_rows(contents: bytes) -> list[StagedContactImportRow]:
+    if len(contents) > settings.notifications.import_max_bytes:
+        raise _payload_too_large("CONTACT_IMPORT_FILE_TOO_LARGE")
+    try:
+        decoded = contents.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise _unprocessable("CONTACT_IMPORT_ENCODING_INVALID") from exc
+    reader = csv.DictReader(io.StringIO(decoded))
+    if reader.fieldnames is None:
+        raise _unprocessable("CONTACT_IMPORT_HEADER_REQUIRED")
+    field_names = [name.strip() for name in reader.fieldnames if name]
+    if (
+        reader.fieldnames != field_names
+        or "email" not in field_names
+        or len(field_names) != len(set(field_names))
+    ):
+        raise _unprocessable("CONTACT_IMPORT_HEADERS_INVALID")
+    known = {
+        "email",
+        "first_name",
+        "last_name",
+        "country",
+        "region",
+        "lawful_basis",
+        "consent_type",
+        "implied_consent_basis",
+        "consent_date",
+        "consent_ip",
+        "consent_text",
+    }
+    attribute_names = [name for name in field_names if name not in known]
+    if len(attribute_names) > 20:
+        raise _unprocessable("CONTACT_IMPORT_ATTRIBUTES_TOO_MANY")
+
+    rows: list[StagedContactImportRow] = []
+    for row_number, value in enumerate(reader, start=2):
+        if row_number - 1 > settings.notifications.import_max_rows:
+            raise _payload_too_large("CONTACT_IMPORT_ROWS_TOO_MANY")
+        attributes: dict[str, object] = {}
+        invalid_reason: str | None = None
+        for name in attribute_names:
+            raw_value = value.get(name)
+            if raw_value is None or not raw_value.strip():
+                continue
+            if len(raw_value) > 256:
+                invalid_reason = "Attribute values must not exceed 256 characters."
+                break
+            attributes[name] = raw_value
+        if invalid_reason is None:
+            try:
+                compliance = _import_compliance_from_row(value)
+            except (ComplianceValueError, ValueError) as exc:
+                invalid_reason = str(exc)
+            else:
+                if compliance:
+                    attributes["_notification_compliance"] = compliance
+        rows.append(
+            StagedContactImportRow(
+                row_number=row_number,
+                email=_csv_value(value.get("email")),
+                first_name=_csv_value(value.get("first_name")),
+                last_name=_csv_value(value.get("last_name")),
+                attributes=attributes,
+                result="invalid" if invalid_reason else None,
+                reason=invalid_reason,
+            )
+        )
+    if not rows:
+        raise _unprocessable("CONTACT_IMPORT_ROWS_REQUIRED")
+    return rows
+
+
+def _csv_value(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _import_compliance_from_row(
+    row: Mapping[str, str | None],
+) -> dict[str, str]:
+    country_code = normalize_country_code(_csv_value(row.get("country")))
+    region_code = normalize_region_code(
+        _csv_value(row.get("region")),
+        country_code=country_code,
+    )
+    lawful_basis = _csv_value(row.get("lawful_basis"))
+    if lawful_basis and lawful_basis not in {
+        "consent",
+        "legitimate_interest",
+        "contract",
+        "unknown",
+    }:
+        raise ValueError("lawful_basis is invalid.")
+    consent_type = _csv_value(row.get("consent_type"))
+    if consent_type and consent_type not in {"express", "implied", "unknown"}:
+        raise ValueError("consent_type is invalid.")
+    implied_basis = _csv_value(row.get("implied_consent_basis"))
+    if implied_basis and implied_basis not in {
+        "existing_business_relationship_purchase",
+        "existing_business_relationship_inquiry",
+        "conspicuous_publication",
+        "business_card",
+        "other",
+    }:
+        raise ValueError("implied_consent_basis is invalid.")
+    consent_date = _csv_value(row.get("consent_date"))
+    if consent_date:
+        parsed_date = datetime.fromisoformat(consent_date.replace("Z", "+00:00"))
+        if parsed_date.tzinfo is None:
+            raise ValueError("consent_date must include a timezone.")
+        consent_date = parsed_date.isoformat()
+    consent_ip = _csv_value(row.get("consent_ip"))
+    if consent_ip:
+        ipaddress.ip_address(consent_ip)
+    consent_text = _csv_value(row.get("consent_text"))
+    if consent_text and len(consent_text) > 10_000:
+        raise ValueError("consent_text must not exceed 10000 characters.")
+    return {
+        key: value
+        for key, value in {
+            "country_code": country_code,
+            "region_code": region_code,
+            "lawful_basis": lawful_basis,
+            "consent_type": consent_type,
+            "implied_consent_basis": implied_basis,
+            "consent_date": consent_date,
+            "consent_ip": consent_ip,
+            "consent_text": consent_text,
+        }.items()
+        if value is not None
+    }
 
 
 def _datetime_or_none(value: object) -> datetime | None:
@@ -1948,6 +3216,12 @@ def _too_many_requests(code: str) -> Exception:
     from fastapi import HTTPException
 
     return HTTPException(status_code=429, detail=code, headers={"Retry-After": "60"})
+
+
+def _payload_too_large(code: str) -> Exception:
+    from fastapi import HTTPException
+
+    return HTTPException(status_code=413, detail=code)
 
 
 def _service_unavailable(code: str) -> Exception:

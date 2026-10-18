@@ -254,6 +254,142 @@ class ContactDetailResponse(SubscriptionContactResponse):
     deliveries: list[ContactDeliveryResponse]
 
 
+class ContactConsentRequest(BaseModel):
+    """Consent evidence supplied by an account API integration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = Field(min_length=1, max_length=64)
+    captured_at: datetime
+    ip: str | None = Field(default=None, max_length=64)
+    user_agent: str | None = Field(default=None, max_length=1_024)
+    text_version: str | None = Field(default=None, max_length=128)
+    lawful_basis: Literal[
+        "consent", "legitimate_interest", "contract", "unknown"
+    ] | None = None
+    consent_type: Literal["express", "implied", "unknown"] | None = None
+    implied_consent_basis: Literal[
+        "existing_business_relationship_purchase",
+        "existing_business_relationship_inquiry",
+        "conspicuous_publication",
+        "business_card",
+        "other",
+    ] | None = None
+
+    @field_validator("captured_at")
+    @classmethod
+    def captured_at_must_be_timezone_aware(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            raise ValueError("captured_at must include a timezone")
+        return value
+
+
+class ContactSubscriptionUpsertRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+    first_name: str | None = Field(default=None, max_length=256)
+    last_name: str | None = Field(default=None, max_length=256)
+    attributes: dict[str, str] = Field(default_factory=dict, max_length=20)
+    country_code: str | None = Field(default=None, max_length=2)
+    region_code: str | None = Field(default=None, max_length=16)
+    consent: ContactConsentRequest
+
+    @field_validator("attributes")
+    @classmethod
+    def attribute_values_must_be_short(cls, value: dict[str, str]) -> dict[str, str]:
+        if any(
+            not key.strip() or len(key) > 128 or len(item) > 256
+            for key, item in value.items()
+        ):
+            raise ValueError(
+                "attributes must use non-empty keys and values up to 256 characters"
+            )
+        return value
+
+
+class ContactSubscriptionBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ContactSubscriptionUpsertRequest] = Field(
+        min_length=1,
+        max_length=1_000,
+    )
+    require_confirmation: bool = True
+
+
+class ContactSubscriptionDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    emails: list[EmailStr] = Field(min_length=1, max_length=1_000)
+
+
+class ContactSubscriptionResultResponse(ContractResponseModel):
+    email: str
+    result: Literal[
+        "subscribed",
+        "pending",
+        "unsubscribed",
+        "duplicate",
+        "previously_unsubscribed",
+        "suppressed",
+        "invalid",
+    ]
+    reason: str | None = None
+
+
+class ContactSubscriptionBatchResponse(ContractResponseModel):
+    results: list[ContactSubscriptionResultResponse]
+
+
+class ContactImportResponse(ContractResponseModel):
+    import_id: str
+    list_id: str
+    mode: Literal["subscribe", "unsubscribe"]
+    status: Literal["queued", "processing", "completed", "failed", "cancelled"]
+    counts: dict[str, int]
+
+
+class ContactImportRowResponse(ContractResponseModel):
+    row_number: int
+    email: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    result: str | None = None
+    reason: str | None = None
+
+
+class MeSubscriptionResponse(ContractResponseModel):
+    list_id: str
+    key: str
+    name: str
+    description: str | None = None
+    kind: Literal["system", "custom"]
+    category: Literal[
+        "trading_activity", "strategy_alerts", "product", "marketing"
+    ]
+    subscribed: bool
+
+
+class MeSubscriptionsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    changes: list[SubscriptionPreferenceChangeRequest] = Field(
+        min_length=1,
+        max_length=100,
+    )
+
+
+class ContactExportResponse(ContractResponseModel):
+    contact: SubscriptionContactResponse
+    compliance: dict[str, Any] | None = None
+    subscriptions: list[ContactSubscriptionResponse]
+    events: list[dict[str, Any]
+    ]
+    deliveries: list[ContactDeliveryResponse]
+
+
 class ServicePrincipalCreateRequest(BaseModel):
     """The narrowly scoped permissions for one notification service key."""
 
@@ -267,6 +403,11 @@ class ServicePrincipalCreateRequest(BaseModel):
             "notifications:preview",
             "notifications:read",
             "notifications:cancel",
+            "lists:read",
+            "lists:write",
+            "lists:import",
+            "contacts:read",
+            "contacts:write",
         ]
     ] = Field(min_length=1, max_length=5)
     allowed_list_ids: list[str] | None = Field(default=None, max_length=100)
@@ -2632,7 +2773,10 @@ class AuditEventResponse(BaseModel):
         "subscription.resubscribed",
         "subscription_list.created",
         "subscription_list.updated",
+        "subscription.batch_upserted",
+        "subscription.batch_unsubscribed",
         "contact.erased",
+        "contact_import.queued",
         "service_principal.created",
         "service_principal.rotated",
         "service_principal.paused",
@@ -2666,6 +2810,7 @@ class AuditEventResponse(BaseModel):
         "subscription",
         "subscription_list",
         "contact",
+        "contact_import",
         "service_principal",
     ]
     object_id: str

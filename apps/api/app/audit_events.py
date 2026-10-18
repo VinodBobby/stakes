@@ -66,7 +66,10 @@ AuditAction = Literal[
     "subscription.resubscribed",
     "subscription_list.created",
     "subscription_list.updated",
+    "subscription.batch_upserted",
+    "subscription.batch_unsubscribed",
     "contact.erased",
+    "contact_import.queued",
     "service_principal.created",
     "service_principal.rotated",
     "service_principal.paused",
@@ -100,6 +103,7 @@ AuditObjectType = Literal[
     "subscription",
     "subscription_list",
     "contact",
+    "contact_import",
     "service_principal",
 ]
 AuditOutcome = Literal["succeeded", "blocked", "failed"]

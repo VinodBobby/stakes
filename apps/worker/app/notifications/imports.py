@@ -4,13 +4,21 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from stakes_notifications.compliance import (
+    implied_consent_expiry,
+    jurisdiction_for_country,
+    normalize_country_code,
+    normalize_region_code,
+)
 from stakes_notifications.contacts import (
     ContactValueError,
     email_hash,
@@ -130,7 +138,8 @@ class PostgresContactImportRepository:
                 }
                 cursor.execute(
                     """
-                    select row_number, email, first_name, last_name, attributes
+                    select row_number, email, first_name, last_name, attributes,
+                           result, reason
                     from contact_import_rows
                     where import_id = %s and row_number > %s
                     order by row_number
@@ -169,7 +178,11 @@ class PostgresContactImportRepository:
                         ),
                         attributes=_mapping(value.get("attributes")),
                     )
-                    result, reason = self._apply_row(cursor, contact_import, row)
+                    if value.get("result") == "invalid":
+                        result = "invalid"
+                        reason = value.get("reason")
+                    else:
+                        result, reason = self._apply_row(cursor, contact_import, row)
                     aggregate_counts[result] = aggregate_counts.get(result, 0) + 1
                     cursor.execute(
                         """
@@ -224,6 +237,8 @@ class PostgresContactImportRepository:
         except ContactValueError as error:
             return "invalid", str(error)
         digest = email_hash(normalized)
+        attributes = dict(row.attributes)
+        compliance = _mapping(attributes.pop("_notification_compliance", None))
         cursor.execute(
             """
             select id, status
@@ -235,8 +250,25 @@ class PostgresContactImportRepository:
         existing = cursor.fetchone()
         if contact_import.mode == "unsubscribe":
             if existing is None:
-                return "not_found", "Contact does not exist."
-            contact_id = str(existing["id"])
+                contact_id = new_id()
+                cursor.execute(
+                    """
+                    insert into contacts (
+                      id, platform_account_id, email, email_normalized, email_hash,
+                      attributes, status, source
+                    )
+                    values (%s, %s, %s, %s, %s, '{}'::jsonb, 'active', 'import')
+                    """,
+                    (
+                        contact_id,
+                        contact_import.platform_account_id,
+                        normalized,
+                        normalized,
+                        digest,
+                    ),
+                )
+            else:
+                contact_id = str(existing["id"])
             cursor.execute(
                 """
                 insert into list_subscriptions (
@@ -288,7 +320,7 @@ class PostgresContactImportRepository:
                     digest,
                     row.first_name,
                     row.last_name,
-                    Jsonb(row.attributes),
+                    Jsonb(attributes),
                 ),
             )
         else:
@@ -305,11 +337,17 @@ class PostgresContactImportRepository:
                 (
                     row.first_name,
                     row.last_name,
-                    Jsonb(row.attributes),
+                    Jsonb(attributes),
                     contact_id,
                     contact_import.platform_account_id,
                 ),
             )
+        self._upsert_import_compliance(
+            cursor,
+            platform_account_id=contact_import.platform_account_id,
+            contact_id=contact_id,
+            compliance=compliance,
+        )
         cursor.execute(
             """
             select status from list_subscriptions
@@ -365,11 +403,76 @@ class PostgresContactImportRepository:
                 consent_basis=contact_import.consent_basis,
                 consent_description=contact_import.consent_description,
                 import_id=contact_import.id,
+                ip=_string_or_none(compliance.get("consent_ip")),
+                consent_text_sha256=_consent_text_hash(compliance),
             ),
         )
         if decision.send_confirmation:
             self._enqueue_confirmation(cursor, contact_import, contact_id, digest)
         return decision.result, None
+
+    def _upsert_import_compliance(
+        self,
+        cursor: object,
+        *,
+        platform_account_id: str,
+        contact_id: str,
+        compliance: dict[str, object],
+    ) -> None:
+        if not compliance:
+            return
+        country_code = normalize_country_code(
+            _string_or_none(compliance.get("country_code"))
+        )
+        region_code = normalize_region_code(
+            _string_or_none(compliance.get("region_code")),
+            country_code=country_code,
+        )
+        consent_type = _string_or_none(compliance.get("consent_type")) or "unknown"
+        consent_date = _parse_datetime(compliance.get("consent_date"))
+        implied_started_at = consent_date if consent_type == "implied" else None
+        implied_basis = _string_or_none(compliance.get("implied_consent_basis"))
+        implied_expires_at = (
+            implied_consent_expiry(consent_date, implied_basis or "other")
+            if implied_started_at is not None and consent_date is not None
+            else None
+        )
+        cursor.execute(
+            """
+            insert into contact_compliance (
+              contact_id, platform_account_id, country_code, region_code,
+              jurisdiction, jurisdiction_source, gdpr_lawful_basis,
+              casl_consent_type, casl_implied_basis,
+              casl_implied_consent_started_at, casl_implied_consent_expires_at
+            )
+            values (%s, %s, %s, %s, %s, 'import', %s, %s, %s, %s, %s)
+            on conflict (contact_id) do update
+            set country_code = excluded.country_code,
+                region_code = excluded.region_code,
+                jurisdiction = excluded.jurisdiction,
+                jurisdiction_source = excluded.jurisdiction_source,
+                gdpr_lawful_basis = excluded.gdpr_lawful_basis,
+                casl_consent_type = excluded.casl_consent_type,
+                casl_implied_basis = excluded.casl_implied_basis,
+                casl_implied_consent_started_at =
+                  excluded.casl_implied_consent_started_at,
+                casl_implied_consent_expires_at =
+                  excluded.casl_implied_consent_expires_at,
+                updated_at = now()
+            """,
+            (
+                contact_id,
+                platform_account_id,
+                country_code,
+                region_code,
+                jurisdiction_for_country(country_code),
+                _string_or_none(compliance.get("lawful_basis")) or "unknown",
+                consent_type,
+                implied_basis,
+                implied_started_at,
+                implied_expires_at,
+            ),
+        )
 
     def _enqueue_confirmation(
         self,
@@ -491,3 +594,20 @@ def _insert_event(cursor: object, event: SubscriptionEvent) -> None:
 
 def _mapping(value: object) -> dict[str, object]:
     return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _string_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _parse_datetime(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _consent_text_hash(compliance: dict[str, object]) -> str | None:
+    consent_text = _string_or_none(compliance.get("consent_text"))
+    if consent_text is None:
+        return None
+    return hashlib.sha256(consent_text.encode("utf-8")).hexdigest()

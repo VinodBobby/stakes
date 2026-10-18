@@ -40,6 +40,20 @@ _SERVICE_ROUTE_PATTERNS = (
         "POST",
         re.compile(r"/accounts/[^/]+/notifications/broadcasts/[^/]+/cancel"),
     ),
+    ("GET", re.compile(r"/accounts/[^/]+/lists")),
+    ("POST", re.compile(r"/accounts/[^/]+/lists")),
+    ("GET", re.compile(r"/accounts/[^/]+/lists/[^/]+")),
+    ("PATCH", re.compile(r"/accounts/[^/]+/lists/[^/]+")),
+    ("POST", re.compile(r"/accounts/[^/]+/lists/[^/]+/imports")),
+    ("GET", re.compile(r"/accounts/[^/]+/lists/[^/]+/imports/[^/]+")),
+    (
+        "GET",
+        re.compile(r"/accounts/[^/]+/lists/[^/]+/imports/[^/]+/rows"),
+    ),
+    ("PUT", re.compile(r"/accounts/[^/]+/lists/[^/]+/subscriptions")),
+    ("DELETE", re.compile(r"/accounts/[^/]+/lists/[^/]+/subscriptions")),
+    ("GET", re.compile(r"/accounts/[^/]+/contacts")),
+    ("GET", re.compile(r"/accounts/[^/]+/contacts/[^/]+")),
 )
 
 
