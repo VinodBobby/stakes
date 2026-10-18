@@ -1,8 +1,8 @@
-"""Notification broadcast routes."""
+"""Notification broadcast and provider feedback routes."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
-from fastapi import APIRouter, Query, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 from app.notifications import (
     cancel_notification_broadcast as _cancel_notification_broadcast,
@@ -52,6 +52,15 @@ from app.service_principals import (
 from app.service_principals import (
     rotate_service_principal as _rotate_service_principal,
 )
+from app.ses_webhooks import (
+    SesWebhookConfigurationError,
+    SesWebhookError,
+    SnsConfirmationError,
+    SnsSignatureError,
+)
+from app.ses_webhooks import (
+    process_ses_sns_webhook as _process_ses_sns_webhook,
+)
 
 router = APIRouter()
 
@@ -81,6 +90,35 @@ list_service_principals = _proxy("list_service_principals", _list_service_princi
 rotate_service_principal = _proxy("rotate_service_principal", _rotate_service_principal)
 pause_service_principal = _proxy("pause_service_principal", _pause_service_principal)
 revoke_service_principal = _proxy("revoke_service_principal", _revoke_service_principal)
+process_ses_sns_webhook = _proxy(
+    "process_ses_sns_webhook", _process_ses_sns_webhook
+)
+
+
+@router.post(
+    "/notifications/webhooks/ses",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["Notification provider webhooks"],
+    summary="Process signed SES delivery feedback from SNS",
+)
+async def ses_feedback_webhook(request: Request) -> Response:
+    try:
+        payload = await request.json()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="SNS_ENVELOPE_INVALID") from exc
+    if not isinstance(payload, Mapping):
+        raise HTTPException(status_code=400, detail="SNS_ENVELOPE_INVALID")
+    try:
+        await process_ses_sns_webhook(payload)
+    except SesWebhookConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except SnsConfirmationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except SnsSignatureError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except SesWebhookError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(

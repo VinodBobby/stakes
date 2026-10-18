@@ -67,6 +67,7 @@ class DeliveryRecord:
     list_name: str | None
     list_kind: str | None
     list_category: str | None
+    list_status: str | None
     subscription_status: str | None
     category: str
     notification_type: str
@@ -143,6 +144,7 @@ class PostgresDeliveryRepository:
                       l.name as list_name,
                       l.kind as list_kind,
                       l.category as list_category,
+                      l.status as list_status,
                       s.status as subscription_status,
                       b.status as broadcast_status,
                       b.subject,
@@ -330,6 +332,9 @@ class NotificationDeliveryHandler:
         if delivery.delivery_status in _TERMINAL_DELIVERY_STATUSES:
             return {"delivery_id": delivery_id, "status": delivery.delivery_status}
         if delivery.broadcast_status == "cancelled":
+            self.repository.mark_delivery(delivery, "skipped_cancelled")
+            return {"delivery_id": delivery_id, "status": "skipped_cancelled"}
+        if delivery.list_id and delivery.list_status != "active":
             self.repository.mark_delivery(delivery, "skipped_cancelled")
             return {"delivery_id": delivery_id, "status": "skipped_cancelled"}
 
@@ -554,6 +559,7 @@ def _delivery_from_row(row: Mapping[str, object]) -> DeliveryRecord:
         list_name=_optional_string(row.get("list_name")),
         list_kind=_optional_string(row.get("list_kind")),
         list_category=_optional_string(row.get("list_category")),
+        list_status=_optional_string(row.get("list_status")),
         subscription_status=_optional_string(row.get("subscription_status")),
         category=str(row["category"]),
         notification_type=str(row["notification_type"]),

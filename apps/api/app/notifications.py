@@ -87,6 +87,9 @@ class StoredBroadcast:
     status: str
     audience_type: str
     service_principal_id: str | None = None
+    total_recipients: int = 0
+    sent_count: int = 0
+    complaint_count: int = 0
 
 
 class NotificationBroadcastRepository(Protocol):
@@ -257,10 +260,21 @@ class PostgresNotificationBroadcastRepository:
             with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute(
                     """
-                    select id, platform_account_id, status, audience,
-                      service_principal_id
-                    from notification_broadcasts
-                    where platform_account_id = %s and id = %s
+                    select b.id, b.platform_account_id, b.status, b.audience,
+                      b.service_principal_id, b.total_recipients,
+                      coalesce(stats.sent_count, 0) as sent_count,
+                      coalesce(stats.complaint_count, 0) as complaint_count
+                    from notification_broadcasts b
+                    left join lateral (
+                      select count(*) filter (where d.sent_at is not null)
+                               as sent_count,
+                             count(*) filter (where d.last_error_code = 'SES_COMPLAINT')
+                               as complaint_count
+                      from notifications n
+                      join notification_deliveries d on d.notification_id = n.id
+                      where n.broadcast_id = b.id
+                    ) stats on true
+                    where b.platform_account_id = %s and b.id = %s
                       and (%s::text is null or service_principal_id = %s)
                     """,
                     (
@@ -285,13 +299,24 @@ class PostgresNotificationBroadcastRepository:
             with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute(
                     """
-                    select id, platform_account_id, status, audience,
-                      service_principal_id
-                    from notification_broadcasts
-                    where platform_account_id = %s
-                      and (%s::text is null or id < %s)
-                      and (%s::text is null or service_principal_id = %s)
-                    order by id desc
+                    select b.id, b.platform_account_id, b.status, b.audience,
+                      b.service_principal_id, b.total_recipients,
+                      coalesce(stats.sent_count, 0) as sent_count,
+                      coalesce(stats.complaint_count, 0) as complaint_count
+                    from notification_broadcasts b
+                    left join lateral (
+                      select count(*) filter (where d.sent_at is not null)
+                               as sent_count,
+                             count(*) filter (where d.last_error_code = 'SES_COMPLAINT')
+                               as complaint_count
+                      from notifications n
+                      join notification_deliveries d on d.notification_id = n.id
+                      where n.broadcast_id = b.id
+                    ) stats on true
+                    where b.platform_account_id = %s
+                      and (%s::text is null or b.id < %s)
+                      and (%s::text is null or b.service_principal_id = %s)
+                    order by b.id desc
                     limit %s
                     """,
                     (
@@ -612,15 +637,25 @@ def _broadcast_from_row(row: Mapping[str, object]) -> StoredBroadcast:
             if row.get("service_principal_id") is not None
             else None
         ),
+        total_recipients=int(row.get("total_recipients") or 0),
+        sent_count=int(row.get("sent_count") or 0),
+        complaint_count=int(row.get("complaint_count") or 0),
     )
 
 
 def _broadcast_response(stored: StoredBroadcast) -> NotificationBroadcastResponse:
+    complaint_rate = (
+        stored.complaint_count / stored.sent_count if stored.sent_count else 0
+    )
     return NotificationBroadcastResponse(
         broadcast_id=stored.id,
         platform_account_id=stored.platform_account_id,
         status=stored.status,
         audience_type=stored.audience_type,
+        total_recipients=stored.total_recipients,
+        sent_count=stored.sent_count,
+        complaint_count=stored.complaint_count,
+        complaint_rate=complaint_rate,
     )
 
 

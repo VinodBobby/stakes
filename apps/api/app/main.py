@@ -312,6 +312,7 @@ from app.service_principals import (
     revoke_service_principal,
     rotate_service_principal,
 )
+from app.ses_webhooks import process_ses_sns_webhook
 from app.strategies import (
     build_strategy_version,
     validate_strategy_assets,
@@ -440,6 +441,10 @@ app = FastAPI(
         {
             "name": "Notification broadcasts",
             "description": "Preview, send, monitor, and cancel list broadcasts.",
+        },
+        {
+            "name": "Notification provider webhooks",
+            "description": "Signed SES delivery feedback received through Amazon SNS.",
         },
         {
             "name": "Notification service principals",

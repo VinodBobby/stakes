@@ -80,6 +80,10 @@ UNSUBSCRIBE_EVENT_IDEMPOTENCY_MIGRATION = (
     / "apps/api/migrations/versions/"
     "202610180002_add_unsubscribe_event_idempotency.py"
 )
+NOTIFICATION_FEEDBACK_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202610180003_add_notification_feedback.py"
+)
 PRODUCTION_PROVISION_SCRIPT = REPO_ROOT / "infra/postgres/provision-production.sh"
 POSTGRES_RESTORE_SCRIPT = REPO_ROOT / "infra/scripts/restore-postgres.sh"
 RISK_LIMIT_OVERRIDES_MIGRATION = (
@@ -390,6 +394,18 @@ class PersistenceSchemaTests(unittest.TestCase):
         )
         self.assertIn("subscription_events_unsubscribe_delivery_key", migration)
         self.assertIn("event = 'unsubscribed' and delivery_id is not null", migration)
+
+    def test_notification_feedback_migration_supports_pausing_and_correlation(
+        self,
+    ) -> None:
+        migration = NOTIFICATION_FEEDBACK_MIGRATION.read_text()
+
+        self.assertIn(
+            'down_revision: str | Sequence[str] | None = "202610180002"',
+            migration,
+        )
+        self.assertIn("'paused'", migration)
+        self.assertIn("notification_deliveries_provider_message_idx", migration)
 
     def test_broker_replacement_promotions_clear_legacy_defaults(self) -> None:
         migration = BROKER_CREDENTIAL_LIFECYCLE_MIGRATION.read_text().lower()

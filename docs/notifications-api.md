@@ -171,6 +171,12 @@ Only the subscribed-list audience is currently supported. Sending requires a
 unique `idempotency_key`; retrying it returns the original broadcast instead of
 creating a second delivery.
 
+Each broadcast response includes `total_recipients`, `sent_count`,
+`complaint_count`, and `complaint_rate`. Review the complaint rate before
+continuing a campaign. Administrators can pause a custom list with
+`PATCH /accounts/{account_id}/lists/{list_id}` and `{ "status": "paused" }`;
+pending deliveries for a paused list are skipped.
+
 ```json
 {
   "idempotency_key": "weekly-notes-2026-10-18",
@@ -191,6 +197,13 @@ creating a second delivery.
 Preview accepts the same `list_key` and `content` fields without `audience` or
 `idempotency_key`. It renders and sanitizes content but has no delivery side
 effects.
+
+## SES provider feedback
+
+`POST /notifications/webhooks/ses` is public only for Amazon SNS. Set
+`NOTIFICATIONS_SES_SNS_TOPIC_ARN` to the exact configured topic ARN. The API
+checks the SNS signature and topic before it confirms a subscription or uses a
+bounce or complaint. Do not send application traffic to this endpoint.
 
 ## Service principals
 

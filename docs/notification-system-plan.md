@@ -1057,6 +1057,7 @@ Add to `packages/runtime-config/stakes_runtime/config.py`, `docs/secrets.md`,
 | `NOTIFICATIONS_EMAIL_PROVIDER` | worker | `console` | `smtp` or `console`; startup validation fails if `smtp` settings are missing while enabled. |
 | `NOTIFICATIONS_SMTP_HOST` / `_PORT` / `_USERNAME` / `_PASSWORD` | worker | `587` port | Username/password are secrets. |
 | `NOTIFICATIONS_EMAIL_FROM` / `_REPLY_TO` | worker | | `Stakes <notes@notify.example.com>` |
+| `NOTIFICATIONS_SES_SNS_TOPIC_ARN` | api | | Exact SNS topic ARN accepted by the signed SES feedback webhook. |
 | `NOTIFICATIONS_UNSUBSCRIBE_SECRETS` | api, worker | | Secret. `kid:secret[,kid:secret]`; also signs confirm tokens. |
 | `NOTIFICATIONS_PUBLIC_API_BASE_URL` | worker | | For one-click header. |
 | `NOTIFICATIONS_WEB_BASE_URL` | api, worker | | Vercel origin for pages. |

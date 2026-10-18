@@ -8,6 +8,7 @@ from app.main import app
 from app.notifications import (
     NotificationList,
     StoredBroadcast,
+    _broadcast_response,
     create_notification_broadcast,
     preview_notification,
 )
@@ -99,6 +100,24 @@ class NotificationApiTests(unittest.TestCase):
         self.assertEqual(response.broadcast_id, "broadcast-1")
         self.assertEqual(len(queue.envelopes), 0)
         audit_event.assert_not_called()
+
+    def test_broadcast_response_exposes_complaint_rate(self) -> None:
+        response = _broadcast_response(
+            StoredBroadcast(
+                "broadcast-1",
+                ACCOUNT_ID,
+                "dispatched",
+                "subscribers",
+                total_recipients=10,
+                sent_count=8,
+                complaint_count=1,
+            )
+        )
+
+        self.assertEqual(response.total_recipients, 10)
+        self.assertEqual(response.sent_count, 8)
+        self.assertEqual(response.complaint_count, 1)
+        self.assertEqual(response.complaint_rate, 0.125)
 
     def test_routes_return_202_then_200_for_an_idempotent_retry(self) -> None:
         responses = [

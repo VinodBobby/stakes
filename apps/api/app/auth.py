@@ -19,6 +19,7 @@ PUBLIC_PATHS = {
     "/docs",
     "/redoc",
     "/openapi.json",
+    "/notifications/webhooks/ses",
     "/subscriptions/subscribe",
     "/subscriptions/confirm",
     "/subscriptions/unsubscribe",

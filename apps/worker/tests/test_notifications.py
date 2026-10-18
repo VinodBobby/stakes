@@ -80,6 +80,20 @@ class NotificationDeliveryTests(unittest.TestCase):
         with self.assertRaises(WorkerAccountContextError):
             handler(envelope)
 
+    def test_delivery_skips_a_paused_list(self) -> None:
+        delivery = replace(_delivery(), list_status="paused")
+        repository = FakeDeliveryRepository(delivery)
+        handler = NotificationDeliveryHandler(
+            repository=repository,
+            sender=FakeEmailSender(),
+            settings=notification_settings(),
+        )
+
+        result = handler(_envelope("notification", _delivery_payload()))
+
+        self.assertEqual(result["status"], "skipped_cancelled")
+        self.assertEqual(repository.marked, [("skipped_cancelled", None)])
+
     def test_delivery_renders_the_safe_system_notice_template(self) -> None:
         delivery = replace(
             _delivery(),
@@ -432,6 +446,7 @@ def _delivery() -> DeliveryRecord:
         list_name="Weekly notes",
         list_kind="custom",
         list_category="marketing",
+        list_status="active",
         subscription_status="subscribed",
         category="marketing",
         notification_type="newsletter.weekly",

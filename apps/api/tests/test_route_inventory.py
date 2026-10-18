@@ -11,6 +11,7 @@ EXPECTED_ROUTES = frozenset(
     {
         ("GET", "/health"),
         ("GET", "/health/ready"),
+        ("POST", "/notifications/webhooks/ses"),
         ("POST", "/subscriptions/subscribe"),
         ("POST", "/subscriptions/confirm"),
         ("GET", "/subscriptions/unsubscribe/preview"),
@@ -346,6 +347,7 @@ DOMAIN_MODULES = (
 EXPECTED_ROUTE_MODULES = {
     ("GET", "/health"): "app.main",
     ("GET", "/health/ready"): "app.main",
+    ("POST", "/notifications/webhooks/ses"): "notifications",
     ("POST", "/subscriptions/subscribe"): "subscriptions",
     ("POST", "/subscriptions/confirm"): "subscriptions",
     ("GET", "/subscriptions/unsubscribe/preview"): "subscriptions",
@@ -780,6 +782,7 @@ EXPECTED_ROUTE_MODULES = {
 EXPECTED_AUTH_POLICY = {
     ("GET", "/health"): None,
     ("GET", "/health/ready"): None,
+    ("POST", "/notifications/webhooks/ses"): None,
     ("POST", "/subscriptions/subscribe"): None,
     ("POST", "/subscriptions/confirm"): None,
     ("GET", "/subscriptions/unsubscribe/preview"): None,

@@ -211,6 +211,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
         self.assertFalse(settings.email_enabled)
         self.assertEqual(settings.email_provider.value, "console")
         self.assertEqual(settings.smtp_port, 587)
+        self.assertEqual(settings.ses_sns_topic_arn, "")
         self.assertFalse(settings.enforce_jurisdiction_rules)
 
     def test_enabled_smtp_requires_its_credentials(self) -> None:

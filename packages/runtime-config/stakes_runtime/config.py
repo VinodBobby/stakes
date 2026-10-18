@@ -125,6 +125,7 @@ class NotificationRuntimeSettings:
     smtp_password: str
     email_from: str
     reply_to: str
+    ses_sns_topic_arn: str
     unsubscribe_secrets: str
     public_api_base_url: str
     web_base_url: str
@@ -486,6 +487,7 @@ def read_notification_settings(env: EnvReader) -> NotificationRuntimeSettings:
         smtp_password=env.text("NOTIFICATIONS_SMTP_PASSWORD"),
         email_from=env.text("NOTIFICATIONS_EMAIL_FROM"),
         reply_to=env.text("NOTIFICATIONS_REPLY_TO"),
+        ses_sns_topic_arn=env.text("NOTIFICATIONS_SES_SNS_TOPIC_ARN"),
         unsubscribe_secrets=env.text("NOTIFICATIONS_UNSUBSCRIBE_SECRETS"),
         public_api_base_url=_optional_http_url(
             env,

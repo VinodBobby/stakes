@@ -75,6 +75,10 @@ class NotificationBroadcastResponse(ContractResponseModel):
     platform_account_id: str
     status: Literal["queued", "fanning_out", "dispatched", "cancelled", "failed"]
     audience_type: Literal["subscribers"]
+    total_recipients: int = Field(default=0, ge=0)
+    sent_count: int = Field(default=0, ge=0)
+    complaint_count: int = Field(default=0, ge=0)
+    complaint_rate: float = Field(default=0, ge=0)
 
 
 class NotificationBroadcastPageResponse(ContractResponseModel):
@@ -182,7 +186,7 @@ class SubscriptionListUpdateRequest(BaseModel):
     ] | None = None
     public_signup: bool | None = None
     signup_allowed_origins: list[str] | None = Field(default=None, max_length=25)
-    status: Literal["active", "archived"] | None = None
+    status: Literal["active", "paused", "archived"] | None = None
 
 
 class SubscriptionListResponse(ContractResponseModel):
@@ -198,7 +202,7 @@ class SubscriptionListResponse(ContractResponseModel):
     public_signup: bool
     public_id: str | None = None
     signup_allowed_origins: list[str]
-    status: Literal["active", "archived"]
+    status: Literal["active", "paused", "archived"]
 
 
 class SubscriptionContactResponse(ContractResponseModel):

@@ -94,6 +94,7 @@ unsubscribe secret, and postal address are configured. The default is
 | `NOTIFICATIONS_SMTP_HOST`, `NOTIFICATIONS_SMTP_PORT` | Worker | SMTP host and port. SMTP uses port `587` in production. |
 | `NOTIFICATIONS_SMTP_USERNAME`, `NOTIFICATIONS_SMTP_PASSWORD` | Worker | SMTP credentials. Keep both in Doppler. |
 | `NOTIFICATIONS_EMAIL_FROM`, `NOTIFICATIONS_REPLY_TO` | Worker | Sender identity. The reply-to address is optional. |
+| `NOTIFICATIONS_SES_SNS_TOPIC_ARN` | API | Expected SNS topic ARN for signed SES bounce and complaint feedback. Required before exposing the SES webhook. |
 | `NOTIFICATIONS_UNSUBSCRIBE_SECRETS` | API, worker | Ordered `kid:secret` entries used to sign unsubscribe, confirmation, and undo tokens. |
 | `NOTIFICATIONS_PUBLIC_API_BASE_URL`, `NOTIFICATIONS_WEB_BASE_URL` | API, worker | Public origins for one-click and browser links. |
 | `NOTIFICATIONS_POSTAL_ADDRESS`, `NOTIFICATIONS_LOGO_URL` | API, worker | Footer identity values. The postal address is required before list mail is enabled. |
