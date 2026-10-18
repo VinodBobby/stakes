@@ -59,6 +59,12 @@ AuditAction = Literal[
     "pilot.enrollment_deactivated",
     "pilot.enrollment_expired",
     "pilot.enrollment_renewed",
+    "notification.broadcast_queued",
+    "notification.broadcast_cancelled",
+    "service_principal.created",
+    "service_principal.rotated",
+    "service_principal.paused",
+    "service_principal.revoked",
 ]
 AuditObjectType = Literal[
     "platform_account",
@@ -84,6 +90,8 @@ AuditObjectType = Literal[
     "risk_override",
     "release_gate",
     "pilot_enrollment",
+    "notification_broadcast",
+    "service_principal",
 ]
 AuditOutcome = Literal["succeeded", "blocked", "failed"]
 
@@ -256,7 +264,7 @@ def _build_audit_event(
     action: AuditAction,
     object_type: AuditObjectType,
     object_id: str,
-    actor_type: Literal["user", "system", "provider"] = "system",
+    actor_type: Literal["user", "service", "system", "provider"] = "system",
     actor_id: str = "stakes-api",
     outcome: AuditOutcome = "succeeded",
     reason_codes: list[str] | None = None,
@@ -327,7 +335,7 @@ def record_audit_event(
     action: AuditAction,
     object_type: AuditObjectType,
     object_id: str,
-    actor_type: Literal["user", "system", "provider"] = "system",
+    actor_type: Literal["user", "service", "system", "provider"] = "system",
     actor_id: str = "stakes-api",
     outcome: AuditOutcome = "succeeded",
     reason_codes: list[str] | None = None,

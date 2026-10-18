@@ -82,6 +82,67 @@ class NotificationBroadcastPageResponse(ContractResponseModel):
     next_cursor: str | None = None
 
 
+class ServicePrincipalCreateRequest(BaseModel):
+    """The narrowly scoped permissions for one notification service key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=160)
+    scopes: list[
+        Literal[
+            "notifications:send",
+            "notifications:broadcast",
+            "notifications:preview",
+            "notifications:read",
+            "notifications:cancel",
+        ]
+    ] = Field(min_length=1, max_length=5)
+    allowed_list_ids: list[str] | None = Field(default=None, max_length=100)
+    allowed_audience_types: list[
+        Literal["subscribers", "user", "email", "contact", "contacts", "destination"]
+    ] = Field(
+        default_factory=lambda: ["user", "email", "contact", "contacts"],
+        max_length=6,
+    )
+    allow_security: bool = False
+    allow_raw_html: bool = False
+    rate_limit_per_minute: int = Field(default=60, ge=1, le=10_000)
+    daily_recipient_quota: int = Field(default=1_000, ge=1, le=1_000_000)
+    per_recipient_hourly_cap: int = Field(default=5, ge=1, le=1_000)
+    expires_at: datetime | None = None
+
+    @field_validator("expires_at")
+    @classmethod
+    def expiry_must_be_timezone_aware(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.tzinfo is None:
+            raise ValueError("expires_at must include a timezone")
+        return value
+
+
+class ServicePrincipalResponse(ContractResponseModel):
+    id: str
+    key_id: str
+    platform_account_id: str
+    name: str
+    scopes: list[str]
+    allowed_list_ids: list[str] | None
+    allowed_audience_types: list[str]
+    allow_security: bool
+    allow_raw_html: bool
+    rate_limit_per_minute: int
+    daily_recipient_quota: int
+    per_recipient_hourly_cap: int
+    status: Literal["active", "paused", "revoked"]
+    expires_at: datetime
+    last_used_at: datetime | None
+    created_at: datetime
+
+
+class ServicePrincipalCreateResponse(ContractResponseModel):
+    principal: ServicePrincipalResponse
+    token: str
+
+
 class HealthResponse(ContractResponseModel):
     service: str
     status: Literal["ok"]
@@ -2350,7 +2411,7 @@ class PaperOrderPreviewResponse(BaseModel):
 class AuditEventResponse(BaseModel):
     audit_event_id: str
     platform_account_id: str
-    actor_type: Literal["user", "system", "provider"]
+    actor_type: Literal["user", "service", "system", "provider"]
     actor_id: str
     action: Literal[
         "account.context_switched",
@@ -2392,6 +2453,12 @@ class AuditEventResponse(BaseModel):
         "pilot.enrollment_deactivated",
         "pilot.enrollment_expired",
         "pilot.enrollment_renewed",
+        "notification.broadcast_queued",
+        "notification.broadcast_cancelled",
+        "service_principal.created",
+        "service_principal.rotated",
+        "service_principal.paused",
+        "service_principal.revoked",
     ]
     object_type: Literal[
         "platform_account",
@@ -2417,6 +2484,8 @@ class AuditEventResponse(BaseModel):
         "risk_override",
         "release_gate",
         "pilot_enrollment",
+        "notification_broadcast",
+        "service_principal",
     ]
     object_id: str
     outcome: Literal["succeeded", "blocked", "failed"]

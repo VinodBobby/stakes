@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from app.auth import AuthContext
 from app.main import app
 from app.notifications import (
     NotificationList,
@@ -11,6 +12,7 @@ from app.notifications import (
     preview_notification,
 )
 from app.schemas import NotificationHtmlContentRequest, NotificationSendRequest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
@@ -76,7 +78,7 @@ class NotificationApiTests(unittest.TestCase):
 
         self.assertFalse(created)
         self.assertEqual(response.broadcast_id, "broadcast-1")
-        self.assertEqual(len(queue.envelopes), 1)
+        self.assertEqual(len(queue.envelopes), 0)
         audit_event.assert_not_called()
 
     def test_routes_return_202_then_200_for_an_idempotent_retry(self) -> None:
@@ -104,6 +106,74 @@ class NotificationApiTests(unittest.TestCase):
         self.assertEqual(first.status_code, 202)
         self.assertEqual(second.status_code, 200)
         self.assertEqual(first.json()["broadcast_id"], "broadcast-1")
+
+    def test_service_principal_cannot_send_raw_html_without_permission(self) -> None:
+        repository = FakeNotificationRepository()
+        context = FakeAccountContext(
+            actor=AuthContext(
+                user_id="service:service-1",
+                email="",
+                role="service",
+                claims={},
+                principal_type="service",
+                service_principal_id="service-1",
+                platform_account_id=ACCOUNT_ID,
+                scopes=frozenset({"notifications:broadcast"}),
+                allowed_audience_types=frozenset({"subscribers"}),
+            )
+        )
+
+        with self.assertRaises(HTTPException) as raised:
+            create_notification_broadcast(
+                ACCOUNT_ID,
+                _send_request("<p>Hello</p>"),
+                repository=repository,
+                queue_producer=FakeNotificationQueue(),
+                account_context=context,
+            )
+
+        self.assertEqual(raised.exception.status_code, 403)
+        self.assertEqual(raised.exception.detail, "RAW_HTML_NOT_ALLOWED")
+
+    def test_service_principal_send_respects_its_request_rate_limit(self) -> None:
+        context = FakeAccountContext(
+            actor=AuthContext(
+                user_id="service:service-1",
+                email="",
+                role="service",
+                claims={},
+                principal_type="service",
+                service_principal_id="service-1",
+                service_key_id="ABCDEF234567",
+                platform_account_id=ACCOUNT_ID,
+                scopes=frozenset(
+                    {"notifications:send", "notifications:broadcast"}
+                ),
+                allowed_audience_types=frozenset({"subscribers"}),
+                allow_raw_html=True,
+                rate_limit_per_minute=1,
+            )
+        )
+
+        with (
+            patch(
+                "app.notifications.redis.Redis.from_url",
+                return_value=FakeRateLimitClient(request_count=2),
+            ),
+            self.assertRaises(HTTPException) as raised,
+        ):
+            create_notification_broadcast(
+                ACCOUNT_ID,
+                _send_request("<p>Hello</p>"),
+                repository=FakeNotificationRepository(),
+                queue_producer=FakeNotificationQueue(),
+                account_context=context,
+            )
+
+        self.assertEqual(raised.exception.status_code, 429)
+        self.assertEqual(
+            raised.exception.detail, "SERVICE_PRINCIPAL_RATE_LIMIT_EXCEEDED"
+        )
 
 
 @dataclass
@@ -155,6 +225,17 @@ class FakeNotificationQueue:
 
     def enqueue(self, _queue_name: str, envelope: dict[str, object]) -> None:
         self.envelopes.append(envelope)
+
+
+@dataclass
+class FakeRateLimitClient:
+    request_count: int
+
+    def incr(self, _key: str) -> int:
+        return self.request_count
+
+    def expire(self, _key: str, _seconds: int) -> None:
+        return None
 
 
 def _send_request(html: str) -> NotificationSendRequest:

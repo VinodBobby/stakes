@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import Header, HTTPException, Request, status
 
 from app.account_context import clear_current_account_context
 from app.config import settings
+from app.service_principals import verify_service_key
 
 PUBLIC_PATHS = {
     "/health",
@@ -19,6 +21,20 @@ PUBLIC_PATHS = {
     "/openapi.json",
 }
 
+_SERVICE_ROUTE_PATTERNS = (
+    ("POST", re.compile(r"/accounts/[^/]+/notifications/send")),
+    ("POST", re.compile(r"/accounts/[^/]+/notifications/preview")),
+    ("GET", re.compile(r"/accounts/[^/]+/notifications/broadcasts")),
+    (
+        "GET",
+        re.compile(r"/accounts/[^/]+/notifications/broadcasts/[^/]+"),
+    ),
+    (
+        "POST",
+        re.compile(r"/accounts/[^/]+/notifications/broadcasts/[^/]+/cancel"),
+    ),
+)
+
 
 @dataclass(frozen=True)
 class AuthContext:
@@ -26,6 +42,16 @@ class AuthContext:
     email: str
     role: str
     claims: dict[str, Any]
+    principal_type: Literal["user", "service"] = "user"
+    service_principal_id: str | None = None
+    service_key_id: str | None = None
+    platform_account_id: str | None = None
+    scopes: frozenset[str] = frozenset()
+    allowed_list_ids: frozenset[str] | None = None
+    allowed_audience_types: frozenset[str] = frozenset()
+    allow_security: bool = False
+    allow_raw_html: bool = False
+    rate_limit_per_minute: int = 60
 
 
 _current_auth_context: ContextVar[AuthContext | None] = ContextVar(
@@ -49,6 +75,13 @@ async def require_authenticated_request(
 
     token = _extract_bearer_token(authorization)
     auth_context = await verify_bearer_token(token)
+    if auth_context.principal_type == "service" and not _service_route_allowed(
+        request.method, request.url.path
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="SERVICE_PRINCIPAL_NOT_ALLOWED",
+        )
 
     context_token = _current_auth_context.set(auth_context)
     try:
@@ -59,6 +92,24 @@ async def require_authenticated_request(
 
 
 async def verify_bearer_token(token: str) -> AuthContext:
+    if token.startswith("stk_svc_"):
+        principal = verify_service_key(token)
+        return AuthContext(
+            user_id=f"service:{principal.id}",
+            email="",
+            role="service",
+            claims={"sub": f"service:{principal.id}", "role": "service"},
+            principal_type="service",
+            service_principal_id=principal.id,
+            service_key_id=principal.key_id,
+            platform_account_id=principal.platform_account_id,
+            scopes=principal.scopes,
+            allowed_list_ids=principal.allowed_list_ids,
+            allowed_audience_types=principal.allowed_audience_types,
+            allow_security=principal.allow_security,
+            allow_raw_html=principal.allow_raw_html,
+            rate_limit_per_minute=principal.rate_limit_per_minute,
+        )
     auth_mode = settings.auth_mode
     if auth_mode == "local":
         return _verify_local_token(token)
@@ -175,3 +226,10 @@ def _required_string(payload: dict[str, Any], key: str) -> str:
             headers={"WWW-Authenticate": "Bearer"},
         )
     return value
+
+
+def _service_route_allowed(method: str, path: str) -> bool:
+    return any(
+        method == expected_method and pattern.fullmatch(path)
+        for expected_method, pattern in _SERVICE_ROUTE_PATTERNS
+    )

@@ -4,6 +4,7 @@ from app.rbac import (
     Role,
     require_account_context,
     require_account_role,
+    require_principal,
 )
 
 ACCOUNT_READ_DEPENDENCIES = [Depends(require_account_context)]
@@ -17,6 +18,32 @@ ACCOUNT_TRADER_APPROVER_DEPENDENCIES = [
     Depends(require_account_role(Role.TRADER_APPROVER))
 ]
 ACCOUNT_AUDITOR_DEPENDENCIES = [Depends(require_account_role(Role.AUDITOR))]
+
+NOTIFICATION_SEND_DEPENDENCIES = [
+    Depends(
+        require_principal(
+            roles=(Role.ADMIN,),
+            scopes=frozenset({"notifications:send", "notifications:broadcast"}),
+        )
+    )
+]
+NOTIFICATION_PREVIEW_DEPENDENCIES = [
+    Depends(
+        require_principal(
+            roles=(Role.ADMIN,), scopes=frozenset({"notifications:preview"})
+        )
+    )
+]
+NOTIFICATION_READ_DEPENDENCIES = [
+    Depends(require_principal(scopes=frozenset({"notifications:read"})))
+]
+NOTIFICATION_CANCEL_DEPENDENCIES = [
+    Depends(
+        require_principal(
+            roles=(Role.ADMIN,), scopes=frozenset({"notifications:cancel"})
+        )
+    )
+]
 
 PREDICTION_MARKET_REAL_ORDER_STATUS_QUERY = Query(default=None, alias="status")
 PREDICTION_MARKET_POSITION_STATUS_QUERY = Query(default=None, alias="status")

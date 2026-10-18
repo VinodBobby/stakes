@@ -10,6 +10,7 @@ import json
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from html import escape
 from html.parser import HTMLParser
 from typing import Protocol
@@ -85,6 +86,7 @@ class StoredBroadcast:
     platform_account_id: str
     status: str
     audience_type: str
+    service_principal_id: str | None = None
 
 
 class NotificationBroadcastRepository(Protocol):
@@ -101,18 +103,32 @@ class NotificationBroadcastRepository(Protocol):
         notification_list: NotificationList,
         sanitized_html: str,
         correlation_id: str,
+        service_principal_id: str | None,
     ) -> tuple[StoredBroadcast, bool]: ...
 
     def get_broadcast(
-        self, platform_account_id: str, broadcast_id: str
+        self,
+        platform_account_id: str,
+        broadcast_id: str,
+        *,
+        service_principal_id: str | None = None,
     ) -> StoredBroadcast | None: ...
 
     def list_broadcasts(
-        self, platform_account_id: str, *, limit: int, after: str | None
+        self,
+        platform_account_id: str,
+        *,
+        limit: int,
+        after: str | None,
+        service_principal_id: str | None = None,
     ) -> list[StoredBroadcast]: ...
 
     def cancel_broadcast(
-        self, platform_account_id: str, broadcast_id: str
+        self,
+        platform_account_id: str,
+        broadcast_id: str,
+        *,
+        service_principal_id: str | None = None,
     ) -> StoredBroadcast | None: ...
 
 
@@ -164,6 +180,7 @@ class PostgresNotificationBroadcastRepository:
         notification_list: NotificationList,
         sanitized_html: str,
         correlation_id: str,
+        service_principal_id: str | None,
     ) -> tuple[StoredBroadcast, bool]:
         broadcast_id = _new_broadcast_id()
         with self._connect() as connection:
@@ -171,22 +188,26 @@ class PostgresNotificationBroadcastRepository:
                 cursor.execute(
                     """
                     insert into notification_broadcasts (
-                      id, platform_account_id, requested_by_user_id, idempotency_key,
+                      id, platform_account_id, requested_by_user_id,
+                      service_principal_id,
+                      idempotency_key,
                       list_id, category, notification_type, channels, audience,
                       content_mode, subject, preheader, html_body, text_body,
                       correlation_id
                     )
                     values (
-                      %s, %s, %s, %s, %s, %s, %s, %s, %s, 'html', %s,
+                      %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'html', %s,
                       %s, %s, %s, %s
                     )
                     on conflict (platform_account_id, idempotency_key) do nothing
-                    returning id, platform_account_id, status, audience
+                    returning id, platform_account_id, status, audience,
+                      service_principal_id
                     """,
                     (
                         broadcast_id,
                         platform_account_id,
                         requested_by_user_id,
+                        service_principal_id,
                         request.idempotency_key,
                         notification_list.id,
                         notification_list.category,
@@ -205,54 +226,92 @@ class PostgresNotificationBroadcastRepository:
                     return _broadcast_from_row(row), True
                 cursor.execute(
                     """
-                    select id, platform_account_id, status, audience
+                    select id, platform_account_id, status, audience,
+                      service_principal_id
                     from notification_broadcasts
                     where platform_account_id = %s and idempotency_key = %s
+                      and (%s::text is null or service_principal_id = %s)
                     """,
-                    (platform_account_id, request.idempotency_key),
+                    (
+                        platform_account_id,
+                        request.idempotency_key,
+                        service_principal_id,
+                        service_principal_id,
+                    ),
                 )
                 existing = cursor.fetchone()
         if existing is None:
+            if service_principal_id is not None:
+                raise _conflict("NOTIFICATION_IDEMPOTENCY_KEY_IN_USE")
             raise RuntimeError("NOTIFICATION_BROADCAST_IDEMPOTENCY_LOOKUP_FAILED")
         return _broadcast_from_row(existing), False
 
     def get_broadcast(
-        self, platform_account_id: str, broadcast_id: str
+        self,
+        platform_account_id: str,
+        broadcast_id: str,
+        *,
+        service_principal_id: str | None = None,
     ) -> StoredBroadcast | None:
         with self._connect() as connection:
             with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute(
                     """
-                    select id, platform_account_id, status, audience
+                    select id, platform_account_id, status, audience,
+                      service_principal_id
                     from notification_broadcasts
                     where platform_account_id = %s and id = %s
+                      and (%s::text is null or service_principal_id = %s)
                     """,
-                    (platform_account_id, broadcast_id),
+                    (
+                        platform_account_id,
+                        broadcast_id,
+                        service_principal_id,
+                        service_principal_id,
+                    ),
                 )
                 row = cursor.fetchone()
         return _broadcast_from_row(row)
 
     def list_broadcasts(
-        self, platform_account_id: str, *, limit: int, after: str | None
+        self,
+        platform_account_id: str,
+        *,
+        limit: int,
+        after: str | None,
+        service_principal_id: str | None = None,
     ) -> list[StoredBroadcast]:
         with self._connect() as connection:
             with connection.cursor(row_factory=dict_row) as cursor:
                 cursor.execute(
                     """
-                    select id, platform_account_id, status, audience
+                    select id, platform_account_id, status, audience,
+                      service_principal_id
                     from notification_broadcasts
                     where platform_account_id = %s
                       and (%s::text is null or id < %s)
+                      and (%s::text is null or service_principal_id = %s)
                     order by id desc
                     limit %s
                     """,
-                    (platform_account_id, after, after, limit),
+                    (
+                        platform_account_id,
+                        after,
+                        after,
+                        service_principal_id,
+                        service_principal_id,
+                        limit,
+                    ),
                 )
                 rows = cursor.fetchall()
         return [_broadcast_from_row(row) for row in rows]
 
     def cancel_broadcast(
-        self, platform_account_id: str, broadcast_id: str
+        self,
+        platform_account_id: str,
+        broadcast_id: str,
+        *,
+        service_principal_id: str | None = None,
     ) -> StoredBroadcast | None:
         with self._connect() as connection:
             with connection.cursor(row_factory=dict_row) as cursor:
@@ -262,9 +321,16 @@ class PostgresNotificationBroadcastRepository:
                     set status = 'cancelled', updated_at = now()
                     where platform_account_id = %s and id = %s
                       and status in ('queued', 'fanning_out')
-                    returning id, platform_account_id, status, audience
+                      and (%s::text is null or service_principal_id = %s)
+                    returning id, platform_account_id, status, audience,
+                      service_principal_id
                     """,
-                    (platform_account_id, broadcast_id),
+                    (
+                        platform_account_id,
+                        broadcast_id,
+                        service_principal_id,
+                        service_principal_id,
+                    ),
                 )
                 row = cursor.fetchone()
         return _broadcast_from_row(row)
@@ -295,6 +361,8 @@ def create_notification_broadcast(
     )
     if notification_list is None:
         raise _not_found("NOTIFICATION_LIST_NOT_FOUND")
+    service_principal_id = _enforce_service_policy(context, notification_list)
+    _enforce_service_rate_limit(context)
     sanitized_html = sanitize_notification_html(request.content.html)
     _validate_content(request.content, notification_list)
     stored, created = active_repository.save_broadcast(
@@ -304,28 +372,35 @@ def create_notification_broadcast(
         notification_list=notification_list,
         sanitized_html=sanitized_html,
         correlation_id=context.correlation_id,
+        service_principal_id=service_principal_id,
     )
-    from stakes_notifications.enqueue import fanout_envelope
-
-    envelope = fanout_envelope(
-        platform_account_id=platform_account_id,
-        requested_by_user_id=context.actor.user_id,
-        trace_id=context.request_id,
-        broadcast_id=stored.id,
-        correlation_id=context.correlation_id,
-    )
-    try:
-        (queue_producer or default_notification_queue_producer()).enqueue(
-            "stakes:notification_fanout", envelope
-        )
-    except redis.RedisError as exc:
-        logger.exception(
-            "notification fan-out publication failed broadcast_id=%s", stored.id
-        )
-        raise _service_unavailable("NOTIFICATION_FANOUT_QUEUE_UNAVAILABLE") from exc
     if created:
+        from stakes_notifications.enqueue import fanout_envelope
+
+        envelope = fanout_envelope(
+            platform_account_id=platform_account_id,
+            requested_by_user_id=context.actor.user_id,
+            trace_id=context.request_id,
+            broadcast_id=stored.id,
+            correlation_id=context.correlation_id,
+        )
+        try:
+            (queue_producer or default_notification_queue_producer()).enqueue(
+                "stakes:notification_fanout", envelope
+            )
+        except redis.RedisError as exc:
+            logger.exception(
+                "notification fan-out publication failed broadcast_id=%s", stored.id
+            )
+            raise _service_unavailable("NOTIFICATION_FANOUT_QUEUE_UNAVAILABLE") from exc
         record_audit_event(
             platform_account_id=platform_account_id,
+            actor_type=(
+                "service"
+                if service_principal_id is not None
+                else "user"
+            ),
+            actor_id=context.actor.user_id,
             action="notification.broadcast_queued",
             object_type="notification_broadcast",
             object_id=stored.id,
@@ -350,6 +425,7 @@ def preview_notification(
     )
     if notification_list is None:
         raise _not_found("NOTIFICATION_LIST_NOT_FOUND")
+    _enforce_service_policy(context, notification_list)
     _validate_content(content, notification_list)
     from stakes_notifications.render import (
         EmailRenderContext,
@@ -386,9 +462,14 @@ def get_notification_broadcast(
     broadcast_id: str,
     *,
     repository: NotificationBroadcastRepository | None = None,
+    account_context: AccountContext | None = None,
 ) -> NotificationBroadcastResponse:
+    context = account_context or require_current_account_context()
+    context.require_platform_account(platform_account_id)
     stored = (repository or default_notification_repository()).get_broadcast(
-        platform_account_id, broadcast_id
+        platform_account_id,
+        broadcast_id,
+        service_principal_id=_service_principal_id(context),
     )
     if stored is None:
         raise _not_found("NOTIFICATION_BROADCAST_NOT_FOUND")
@@ -401,9 +482,15 @@ def list_notification_broadcasts(
     limit: int,
     cursor: str | None,
     repository: NotificationBroadcastRepository | None = None,
+    account_context: AccountContext | None = None,
 ) -> tuple[list[NotificationBroadcastResponse], str | None]:
+    context = account_context or require_current_account_context()
+    context.require_platform_account(platform_account_id)
     records = (repository or default_notification_repository()).list_broadcasts(
-        platform_account_id, limit=limit + 1, after=cursor
+        platform_account_id,
+        limit=limit + 1,
+        after=cursor,
+        service_principal_id=_service_principal_id(context),
     )
     page = records[:limit]
     next_cursor = page[-1].id if len(records) > limit and page else None
@@ -415,14 +502,21 @@ def cancel_notification_broadcast(
     broadcast_id: str,
     *,
     repository: NotificationBroadcastRepository | None = None,
+    account_context: AccountContext | None = None,
 ) -> NotificationBroadcastResponse:
+    context = account_context or require_current_account_context()
+    context.require_platform_account(platform_account_id)
     stored = (repository or default_notification_repository()).cancel_broadcast(
-        platform_account_id, broadcast_id
+        platform_account_id,
+        broadcast_id,
+        service_principal_id=_service_principal_id(context),
     )
     if stored is None:
         raise _not_found("NOTIFICATION_BROADCAST_NOT_CANCELLABLE")
     record_audit_event(
         platform_account_id=platform_account_id,
+        actor_type=("service" if _service_principal_id(context) else "user"),
+        actor_id=context.actor.user_id,
         action="notification.broadcast_cancelled",
         object_type="notification_broadcast",
         object_id=broadcast_id,
@@ -513,6 +607,11 @@ def _broadcast_from_row(row: Mapping[str, object]) -> StoredBroadcast:
         platform_account_id=str(row["platform_account_id"]),
         status=str(row["status"]),
         audience_type="subscribers",
+        service_principal_id=(
+            str(row["service_principal_id"])
+            if row.get("service_principal_id") is not None
+            else None
+        ),
     )
 
 
@@ -531,6 +630,50 @@ def _new_broadcast_id() -> str:
     return new_id()
 
 
+def _enforce_service_policy(
+    context: AccountContext, notification_list: NotificationList
+) -> str | None:
+    actor = context.actor
+    if getattr(actor, "principal_type", "user") != "service":
+        return None
+    allowed_list_ids = actor.allowed_list_ids
+    if allowed_list_ids is not None and notification_list.id not in allowed_list_ids:
+        raise _forbidden("LIST_NOT_ALLOWED")
+    if "subscribers" not in actor.allowed_audience_types:
+        raise _forbidden("AUDIENCE_NOT_ALLOWED")
+    if not actor.allow_raw_html:
+        raise _forbidden("RAW_HTML_NOT_ALLOWED")
+    if actor.service_principal_id is None:
+        raise RuntimeError("SERVICE_PRINCIPAL_ID_REQUIRED")
+    return actor.service_principal_id
+
+
+def _service_principal_id(context: AccountContext) -> str | None:
+    actor = context.actor
+    if getattr(actor, "principal_type", "user") == "service":
+        return actor.service_principal_id
+    return None
+
+
+def _enforce_service_rate_limit(context: AccountContext) -> None:
+    actor = context.actor
+    if getattr(actor, "principal_type", "user") != "service":
+        return
+    if actor.service_key_id is None:
+        raise RuntimeError("SERVICE_PRINCIPAL_KEY_ID_REQUIRED")
+    now = datetime.now(UTC)
+    key = f"stakes:svc:rl:{actor.service_key_id}:{now:%Y%m%d%H%M}"
+    try:
+        client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
+        request_count = int(client.incr(key))
+        if request_count == 1:
+            client.expire(key, max(1, 60 - now.second))
+    except redis.RedisError as exc:
+        raise _service_unavailable("SERVICE_PRINCIPAL_RATE_LIMIT_UNAVAILABLE") from exc
+    if request_count > actor.rate_limit_per_minute:
+        raise _rate_limited("SERVICE_PRINCIPAL_RATE_LIMIT_EXCEEDED")
+
+
 def _not_found(code: str) -> Exception:
     from fastapi import HTTPException
 
@@ -541,6 +684,28 @@ def _unprocessable(code: str) -> Exception:
     from fastapi import HTTPException
 
     return HTTPException(status_code=422, detail=code)
+
+
+def _forbidden(code: str) -> Exception:
+    from fastapi import HTTPException
+
+    return HTTPException(status_code=403, detail=code)
+
+
+def _conflict(code: str) -> Exception:
+    from fastapi import HTTPException
+
+    return HTTPException(status_code=409, detail=code)
+
+
+def _rate_limited(code: str) -> Exception:
+    from fastapi import HTTPException
+
+    return HTTPException(
+        status_code=429,
+        detail=code,
+        headers={"Retry-After": "60"},
+    )
 
 
 def _service_unavailable(code: str) -> Exception:

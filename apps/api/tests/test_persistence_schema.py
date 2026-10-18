@@ -70,6 +70,11 @@ NOTIFICATION_FOUNDATION_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202610170001_add_notification_foundation.py"
 )
+SERVICE_PRINCIPAL_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/"
+    "202610180001_add_notification_service_principals.py"
+)
 PRODUCTION_PROVISION_SCRIPT = REPO_ROOT / "infra/postgres/provision-production.sh"
 POSTGRES_RESTORE_SCRIPT = REPO_ROOT / "infra/scripts/restore-postgres.sh"
 RISK_LIMIT_OVERRIDES_MIGRATION = (
@@ -346,6 +351,27 @@ class PersistenceSchemaTests(unittest.TestCase):
             "notifications_account_dedupe_key",
             "notification_deliveries_notification_channel_key",
             "server_default=sa.text(\"'active'\")",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+    def test_service_principal_migration_scopes_notification_callers(self) -> None:
+        migration = SERVICE_PRINCIPAL_MIGRATION.read_text()
+
+        for expected in (
+            '"service_principals"',
+            '"key_id"',
+            '"secret_hash"',
+            '"previous_secret_hash"',
+            '"platform_account_id"',
+            '"allowed_list_ids"',
+            '"allowed_audience_types"',
+            '"rate_limit_per_minute"',
+            '"daily_recipient_quota"',
+            '"per_recipient_hourly_cap"',
+            "service_principals_status_check",
+            "notification_broadcasts_service_principal_id_fkey",
+            "notifications_service_principal_id_fkey",
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, migration)

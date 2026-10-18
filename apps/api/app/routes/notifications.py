@@ -22,7 +22,10 @@ from app.notifications import (
 from app.route_compat import resolve_service
 from app.routes.dependencies import (
     ACCOUNT_ADMIN_DEPENDENCIES,
-    ACCOUNT_READ_DEPENDENCIES,
+    NOTIFICATION_CANCEL_DEPENDENCIES,
+    NOTIFICATION_PREVIEW_DEPENDENCIES,
+    NOTIFICATION_READ_DEPENDENCIES,
+    NOTIFICATION_SEND_DEPENDENCIES,
 )
 from app.schemas import (
     NotificationBroadcastPageResponse,
@@ -30,6 +33,24 @@ from app.schemas import (
     NotificationPreviewRequest,
     NotificationPreviewResponse,
     NotificationSendRequest,
+    ServicePrincipalCreateRequest,
+    ServicePrincipalCreateResponse,
+    ServicePrincipalResponse,
+)
+from app.service_principals import (
+    create_service_principal as _create_service_principal,
+)
+from app.service_principals import (
+    list_service_principals as _list_service_principals,
+)
+from app.service_principals import (
+    pause_service_principal as _pause_service_principal,
+)
+from app.service_principals import (
+    revoke_service_principal as _revoke_service_principal,
+)
+from app.service_principals import (
+    rotate_service_principal as _rotate_service_principal,
 )
 
 router = APIRouter()
@@ -55,13 +76,18 @@ list_notification_broadcasts = _proxy(
 cancel_notification_broadcast = _proxy(
     "cancel_notification_broadcast", _cancel_notification_broadcast
 )
+create_service_principal = _proxy("create_service_principal", _create_service_principal)
+list_service_principals = _proxy("list_service_principals", _list_service_principals)
+rotate_service_principal = _proxy("rotate_service_principal", _rotate_service_principal)
+pause_service_principal = _proxy("pause_service_principal", _pause_service_principal)
+revoke_service_principal = _proxy("revoke_service_principal", _revoke_service_principal)
 
 
 @router.post(
     "/accounts/{platform_account_id}/notifications/send",
     response_model=NotificationBroadcastResponse,
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    dependencies=NOTIFICATION_SEND_DEPENDENCIES,
 )
 def send_notification(
     platform_account_id: str,
@@ -82,7 +108,7 @@ def send_notification(
 @router.post(
     "/accounts/{platform_account_id}/notifications/preview",
     response_model=NotificationPreviewResponse,
-    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    dependencies=NOTIFICATION_PREVIEW_DEPENDENCIES,
 )
 def notification_preview(
     platform_account_id: str,
@@ -100,15 +126,19 @@ def notification_preview(
 @router.get(
     "/accounts/{platform_account_id}/notifications/broadcasts",
     response_model=NotificationBroadcastPageResponse,
-    dependencies=ACCOUNT_READ_DEPENDENCIES,
+    dependencies=NOTIFICATION_READ_DEPENDENCIES,
 )
 def notification_broadcasts(
     platform_account_id: str,
+    http_request: Request,
     limit: int = Query(default=50, ge=1, le=100),
     cursor: str | None = Query(default=None, max_length=64),
 ) -> NotificationBroadcastPageResponse:
     items, next_cursor = list_notification_broadcasts(
-        platform_account_id, limit=limit, cursor=cursor
+        platform_account_id,
+        limit=limit,
+        cursor=cursor,
+        account_context=http_request.state.account_context,
     )
     return NotificationBroadcastPageResponse(items=items, next_cursor=next_cursor)
 
@@ -116,20 +146,108 @@ def notification_broadcasts(
 @router.get(
     "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}",
     response_model=NotificationBroadcastResponse,
-    dependencies=ACCOUNT_READ_DEPENDENCIES,
+    dependencies=NOTIFICATION_READ_DEPENDENCIES,
 )
 def notification_broadcast(
-    platform_account_id: str, broadcast_id: str
+    platform_account_id: str, broadcast_id: str, http_request: Request
 ) -> NotificationBroadcastResponse:
-    return get_notification_broadcast(platform_account_id, broadcast_id)
+    return get_notification_broadcast(
+        platform_account_id,
+        broadcast_id,
+        account_context=http_request.state.account_context,
+    )
 
 
 @router.post(
     "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}/cancel",
     response_model=NotificationBroadcastResponse,
-    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    dependencies=NOTIFICATION_CANCEL_DEPENDENCIES,
 )
 def cancel_notification(
-    platform_account_id: str, broadcast_id: str
+    platform_account_id: str, broadcast_id: str, http_request: Request
 ) -> NotificationBroadcastResponse:
-    return cancel_notification_broadcast(platform_account_id, broadcast_id)
+    return cancel_notification_broadcast(
+        platform_account_id,
+        broadcast_id,
+        account_context=http_request.state.account_context,
+    )
+
+
+@router.post(
+    "/accounts/{platform_account_id}/service-principals",
+    response_model=ServicePrincipalCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def create_account_service_principal(
+    platform_account_id: str,
+    request: ServicePrincipalCreateRequest,
+    http_request: Request,
+) -> ServicePrincipalCreateResponse:
+    return create_service_principal(
+        platform_account_id,
+        request,
+        created_by_user_id=http_request.state.account_context.actor.user_id,
+    )
+
+
+@router.get(
+    "/accounts/{platform_account_id}/service-principals",
+    response_model=list[ServicePrincipalResponse],
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def account_service_principals(
+    platform_account_id: str,
+) -> list[ServicePrincipalResponse]:
+    return list_service_principals(platform_account_id)
+
+
+@router.post(
+    "/accounts/{platform_account_id}/service-principals/{service_principal_id}/rotate",
+    response_model=ServicePrincipalCreateResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def rotate_account_service_principal(
+    platform_account_id: str,
+    service_principal_id: str,
+    http_request: Request,
+) -> ServicePrincipalCreateResponse:
+    return rotate_service_principal(
+        platform_account_id,
+        service_principal_id,
+        actor_id=http_request.state.account_context.actor.user_id,
+    )
+
+
+@router.post(
+    "/accounts/{platform_account_id}/service-principals/{service_principal_id}/pause",
+    response_model=ServicePrincipalResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def pause_account_service_principal(
+    platform_account_id: str,
+    service_principal_id: str,
+    http_request: Request,
+) -> ServicePrincipalResponse:
+    return pause_service_principal(
+        platform_account_id,
+        service_principal_id,
+        actor_id=http_request.state.account_context.actor.user_id,
+    )
+
+
+@router.post(
+    "/accounts/{platform_account_id}/service-principals/{service_principal_id}/revoke",
+    response_model=ServicePrincipalResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def revoke_account_service_principal(
+    platform_account_id: str,
+    service_principal_id: str,
+    http_request: Request,
+) -> ServicePrincipalResponse:
+    return revoke_service_principal(
+        platform_account_id,
+        service_principal_id,
+        actor_id=http_request.state.account_context.actor.user_id,
+    )

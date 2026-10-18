@@ -305,6 +305,13 @@ from app.schwab import (
     fetch_schwab_account_numbers,
     verify_schwab_oauth_state,
 )
+from app.service_principals import (
+    create_service_principal,
+    list_service_principals,
+    pause_service_principal,
+    revoke_service_principal,
+    rotate_service_principal,
+)
 from app.strategies import (
     build_strategy_version,
     validate_strategy_assets,

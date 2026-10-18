@@ -283,6 +283,20 @@ EXPECTED_ROUTES = frozenset(
             "POST",
             "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}/cancel",
         ),
+        ("POST", "/accounts/{platform_account_id}/service-principals"),
+        ("GET", "/accounts/{platform_account_id}/service-principals"),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/service-principals/{service_principal_id}/rotate",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/service-principals/{service_principal_id}/pause",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/service-principals/{service_principal_id}/revoke",
+        ),
     }
 )
 
@@ -673,6 +687,20 @@ EXPECTED_ROUTE_MODULES = {
         "POST",
         "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}/cancel",
     ): "notifications",
+    ("POST", "/accounts/{platform_account_id}/service-principals"): "notifications",
+    ("GET", "/accounts/{platform_account_id}/service-principals"): "notifications",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/service-principals/{service_principal_id}/rotate",
+    ): "notifications",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/service-principals/{service_principal_id}/pause",
+    ): "notifications",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/service-principals/{service_principal_id}/revoke",
+    ): "notifications",
 }
 
 EXPECTED_AUTH_POLICY = {
@@ -1004,6 +1032,20 @@ EXPECTED_AUTH_POLICY = {
         "POST",
         "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}/cancel",
     ): "admin",
+    ("POST", "/accounts/{platform_account_id}/service-principals"): "admin",
+    ("GET", "/accounts/{platform_account_id}/service-principals"): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/service-principals/{service_principal_id}/rotate",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/service-principals/{service_principal_id}/pause",
+    ): "admin",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/service-principals/{service_principal_id}/revoke",
+    ): "admin",
 }
 
 
@@ -1037,6 +1079,8 @@ def _route_policy(route: APIRoute) -> str | None:
         )
     )
     allowed_roles = closure["allowed_roles"].cell_contents
+    if not allowed_roles:
+        return "read"
     return allowed_roles[0].value
 
 

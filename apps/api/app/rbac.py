@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import StrEnum
 
 from fastapi import HTTPException, Path, Request, status
 
 from app.account_context import AccountContext
+from app.auth import AuthContext, get_current_auth_context
 from app.identity import current_user_profile, resolve_account_context
 from app.schemas import UserProfileResponse
 
@@ -32,6 +34,23 @@ PROFILE_ROLES = {
     ),
     "regular_user": frozenset({Role.STRATEGY_AUTHOR, Role.AUDITOR}),
 }
+
+
+@dataclass(frozen=True)
+class ServicePrincipalAccountContext:
+    """The small account context available to a service principal."""
+
+    actor: AuthContext
+    platform_account_id: str
+    request_id: str
+    correlation_id: str
+
+    def require_platform_account(self, platform_account_id: str) -> None:
+        if platform_account_id != self.platform_account_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="PLATFORM_ACCOUNT_NOT_FOUND",
+            )
 
 
 def roles_for_profile(profile: UserProfileResponse) -> frozenset[Role]:
@@ -88,6 +107,56 @@ def require_account_role(
         profile = context.profile
         _require_role(profile, set(allowed_roles))
         return profile
+
+    return dependency
+
+
+def require_principal(
+    *,
+    roles: tuple[Role, ...] = (),
+    scopes: frozenset[str] = frozenset(),
+) -> Callable[[Request, str], AccountContext | ServicePrincipalAccountContext]:
+    """Authorize an account user or a service principal on an allowlisted route."""
+
+    allowed_roles = roles
+    required_scopes = scopes
+
+    def dependency(
+        request: Request,
+        platform_account_id: str = Path(min_length=1),
+    ) -> AccountContext | ServicePrincipalAccountContext:
+        actor = get_current_auth_context()
+        if actor is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="AUTHORIZATION_REQUIRED",
+            )
+        if actor.principal_type != "service":
+            context = require_account_context(request, platform_account_id)
+            if allowed_roles:
+                _require_role(context.profile, set(allowed_roles))
+            return context
+        if actor.platform_account_id != platform_account_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="PLATFORM_ACCOUNT_NOT_FOUND",
+            )
+        if not required_scopes.issubset(actor.scopes):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="SERVICE_PRINCIPAL_SCOPE_REQUIRED",
+            )
+        request_id = getattr(request.state, "request_id", None) or request.headers.get(
+            "x-request-id"
+        ) or "account-request"
+        context = ServicePrincipalAccountContext(
+            actor=actor,
+            platform_account_id=platform_account_id,
+            request_id=request_id,
+            correlation_id=request.headers.get("x-correlation-id") or request_id,
+        )
+        request.state.account_context = context
+        return context
 
     return dependency
 
