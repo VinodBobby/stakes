@@ -418,6 +418,30 @@ class EligibilityTests(unittest.TestCase):
             EligibilityResult.NO_RECIPIENT,
         )
 
+    def test_pending_confirmation_can_restore_a_self_service_opt_out(self) -> None:
+        self.assertEqual(
+            check_eligibility(
+                EligibilityInput(
+                    category="subscription",
+                    contact_status="unsubscribed_all",
+                    stored_subscription_status="pending",
+                    is_suppressed=False,
+                )
+            ).result,
+            EligibilityResult.SEND,
+        )
+        self.assertEqual(
+            check_eligibility(
+                EligibilityInput(
+                    category="subscription",
+                    contact_status="erased",
+                    stored_subscription_status="pending",
+                    is_suppressed=True,
+                )
+            ).result,
+            EligibilityResult.SUPPRESSED,
+        )
+
 
 class RenderTests(unittest.TestCase):
     def setUp(self) -> None:

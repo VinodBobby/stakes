@@ -82,6 +82,75 @@ class NotificationBroadcastPageResponse(ContractResponseModel):
     next_cursor: str | None = None
 
 
+class PublicSubscriptionRequest(BaseModel):
+    """The deliberately small, public signup contract."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    public_id: str = Field(min_length=1, max_length=128)
+    email: EmailStr
+    first_name: str | None = Field(default=None, max_length=256)
+    country_code: str | None = Field(default=None, max_length=2)
+    region_code: str | None = Field(default=None, max_length=16)
+    consent_text_version: str = Field(min_length=1, max_length=128)
+    turnstile_token: str = Field(min_length=1, max_length=2048)
+
+
+class PublicSubscriptionAcceptedResponse(ContractResponseModel):
+    status: Literal["check_your_inbox"]
+
+
+class SubscriptionConfirmationResponse(ContractResponseModel):
+    status: Literal["confirmed", "already_confirmed"]
+    list_name: str
+
+
+class SubscriptionUnsubscribeResponse(ContractResponseModel):
+    list_name: str
+    undo_token: str
+
+
+class SubscriptionPreviewResponse(ContractResponseModel):
+    list_name: str
+    list_description: str | None = None
+    currently_subscribed: bool
+
+
+class SubscriptionPreferenceResponse(ContractResponseModel):
+    list_id: str
+    list_name: str
+    list_description: str | None = None
+    subscribed: bool
+
+
+class SubscriptionPreferencesResponse(ContractResponseModel):
+    email: str
+    lists: list[SubscriptionPreferenceResponse]
+
+
+class SubscriptionPreferenceChangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    list_id: str = Field(min_length=1, max_length=64)
+    subscribed: bool
+
+
+class SubscriptionPreferencesUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    changes: list[SubscriptionPreferenceChangeRequest] = Field(
+        default_factory=list,
+        max_length=100,
+    )
+    unsubscribe_all: bool = False
+
+
+class SubscriptionReasonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=1_000)
+
+
 class ServicePrincipalCreateRequest(BaseModel):
     """The narrowly scoped permissions for one notification service key."""
 
@@ -2455,6 +2524,9 @@ class AuditEventResponse(BaseModel):
         "pilot.enrollment_renewed",
         "notification.broadcast_queued",
         "notification.broadcast_cancelled",
+        "subscription.confirmed",
+        "subscription.unsubscribed",
+        "subscription.resubscribed",
         "service_principal.created",
         "service_principal.rotated",
         "service_principal.paused",
@@ -2485,6 +2557,7 @@ class AuditEventResponse(BaseModel):
         "release_gate",
         "pilot_enrollment",
         "notification_broadcast",
+        "subscription",
         "service_principal",
     ]
     object_id: str

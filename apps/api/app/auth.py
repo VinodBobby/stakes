@@ -19,6 +19,13 @@ PUBLIC_PATHS = {
     "/docs",
     "/redoc",
     "/openapi.json",
+    "/subscriptions/subscribe",
+    "/subscriptions/confirm",
+    "/subscriptions/unsubscribe",
+    "/subscriptions/unsubscribe/preview",
+    "/subscriptions/unsubscribe/reason",
+    "/subscriptions/resubscribe",
+    "/subscriptions/preferences",
 }
 
 _SERVICE_ROUTE_PATTERNS = (

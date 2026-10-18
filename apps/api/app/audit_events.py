@@ -61,6 +61,9 @@ AuditAction = Literal[
     "pilot.enrollment_renewed",
     "notification.broadcast_queued",
     "notification.broadcast_cancelled",
+    "subscription.confirmed",
+    "subscription.unsubscribed",
+    "subscription.resubscribed",
     "service_principal.created",
     "service_principal.rotated",
     "service_principal.paused",
@@ -91,6 +94,7 @@ AuditObjectType = Literal[
     "release_gate",
     "pilot_enrollment",
     "notification_broadcast",
+    "subscription",
     "service_principal",
 ]
 AuditOutcome = Literal["succeeded", "blocked", "failed"]

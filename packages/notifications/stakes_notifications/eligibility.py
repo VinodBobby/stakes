@@ -60,10 +60,19 @@ def check_eligibility(context: EligibilityInput) -> EligibilityDecision:
     contact_status = ContactStatus(context.contact_status)
     category = NotificationCategory(context.category)
 
-    if contact_status == ContactStatus.ERASED:
-        return _deny(EligibilityResult.NO_RECIPIENT)
     if context.is_suppressed:
         return _deny(EligibilityResult.SUPPRESSED)
+
+    # A pending double-opt-in is the one transactional message that may be
+    # sent before a self-service re-subscription restores contact status.
+    if (
+        category == NotificationCategory.SUBSCRIPTION
+        and context.stored_subscription_status == SubscriptionStatus.PENDING
+    ):
+        return _allow()
+
+    if contact_status == ContactStatus.ERASED:
+        return _deny(EligibilityResult.NO_RECIPIENT)
     if contact_status == ContactStatus.UNSUBSCRIBED_ALL:
         return _deny(EligibilityResult.UNSUBSCRIBED)
 
@@ -73,8 +82,6 @@ def check_eligibility(context: EligibilityInput) -> EligibilityDecision:
         return _deny(EligibilityResult.NO_RECIPIENT)
 
     if category == NotificationCategory.SUBSCRIPTION:
-        if context.stored_subscription_status == SubscriptionStatus.PENDING:
-            return _allow()
         return _deny(EligibilityResult.UNSUBSCRIBED)
 
     if context.list_kind is None:

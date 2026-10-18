@@ -326,6 +326,16 @@ from app.strategy_lifecycle import (
     transition_strategy_lifecycle,
     validate_backtest_strategy,
 )
+from app.subscriptions import (
+    confirm_public_subscription,
+    preview_public_unsubscribe,
+    public_subscription_preferences,
+    record_public_unsubscribe_reason,
+    resubscribe_public_subscription,
+    subscribe_from_public_form,
+    unsubscribe_public_subscription,
+    update_public_subscription_preferences,
+)
 from app.supabase_broker_credentials import (
     create_alpaca_broker_credential,
     create_robinhood_broker_credential,
@@ -580,10 +590,12 @@ def _register_domain_routers() -> None:
     from app.routes.prediction_markets import router as prediction_markets_router
     from app.routes.release_controls import router as release_controls_router
     from app.routes.strategies import router as strategies_router
+    from app.routes.subscriptions import router as subscriptions_router
 
     for domain_router in (
         identity_router,
         notifications_router,
+        subscriptions_router,
         brokers_router,
         portfolio_router,
         strategies_router,

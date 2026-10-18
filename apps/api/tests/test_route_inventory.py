@@ -11,6 +11,14 @@ EXPECTED_ROUTES = frozenset(
     {
         ("GET", "/health"),
         ("GET", "/health/ready"),
+        ("POST", "/subscriptions/subscribe"),
+        ("POST", "/subscriptions/confirm"),
+        ("GET", "/subscriptions/unsubscribe/preview"),
+        ("POST", "/subscriptions/unsubscribe"),
+        ("POST", "/subscriptions/resubscribe"),
+        ("GET", "/subscriptions/preferences"),
+        ("POST", "/subscriptions/preferences"),
+        ("POST", "/subscriptions/unsubscribe/reason"),
         ("GET", "/me"),
         ("GET", "/me/profile"),
         ("GET", "/me/accounts"),
@@ -311,11 +319,20 @@ DOMAIN_MODULES = (
     "prediction_markets",
     "release_controls",
     "strategies",
+    "subscriptions",
 )
 
 EXPECTED_ROUTE_MODULES = {
     ("GET", "/health"): "app.main",
     ("GET", "/health/ready"): "app.main",
+    ("POST", "/subscriptions/subscribe"): "subscriptions",
+    ("POST", "/subscriptions/confirm"): "subscriptions",
+    ("GET", "/subscriptions/unsubscribe/preview"): "subscriptions",
+    ("POST", "/subscriptions/unsubscribe"): "subscriptions",
+    ("POST", "/subscriptions/resubscribe"): "subscriptions",
+    ("GET", "/subscriptions/preferences"): "subscriptions",
+    ("POST", "/subscriptions/preferences"): "subscriptions",
+    ("POST", "/subscriptions/unsubscribe/reason"): "subscriptions",
     ("GET", "/me"): "identity",
     ("GET", "/me/profile"): "identity",
     ("GET", "/me/accounts"): "identity",
@@ -706,6 +723,14 @@ EXPECTED_ROUTE_MODULES = {
 EXPECTED_AUTH_POLICY = {
     ("GET", "/health"): None,
     ("GET", "/health/ready"): None,
+    ("POST", "/subscriptions/subscribe"): None,
+    ("POST", "/subscriptions/confirm"): None,
+    ("GET", "/subscriptions/unsubscribe/preview"): None,
+    ("POST", "/subscriptions/unsubscribe"): None,
+    ("POST", "/subscriptions/resubscribe"): None,
+    ("GET", "/subscriptions/preferences"): None,
+    ("POST", "/subscriptions/preferences"): None,
+    ("POST", "/subscriptions/unsubscribe/reason"): None,
     ("GET", "/me"): None,
     ("GET", "/me/profile"): None,
     ("GET", "/me/accounts"): None,
@@ -1089,10 +1114,16 @@ class RouteInventoryTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[3]
         api_root = repo_root / "apps" / "api"
         execution_policy_root = repo_root / "packages" / "execution-policy"
+        notifications_root = repo_root / "packages" / "notifications"
         runtime_config_root = repo_root / "packages" / "runtime-config"
         env = os.environ.copy()
         env["PYTHONPATH"] = os.pathsep.join(
-            (str(api_root), str(execution_policy_root), str(runtime_config_root))
+            (
+                str(api_root),
+                str(execution_policy_root),
+                str(notifications_root),
+                str(runtime_config_root),
+            )
         )
         module_imports = "; ".join(
             f"import app.routes.{module}" for module in DOMAIN_MODULES
