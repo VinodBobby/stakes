@@ -64,6 +64,13 @@ from app.identity import (
     set_active_platform_account,
 )
 from app.market_data import get_price_history
+from app.notifications import (
+    cancel_notification_broadcast,
+    create_notification_broadcast,
+    get_notification_broadcast,
+    list_notification_broadcasts,
+    preview_notification,
+)
 from app.operations import (
     active_risk_overrides,
     create_automation_deployment,
@@ -560,6 +567,7 @@ def _register_domain_routers() -> None:
     from app.routes.brokers import router as brokers_router
     from app.routes.execution import router as execution_router
     from app.routes.identity import router as identity_router
+    from app.routes.notifications import router as notifications_router
     from app.routes.operations import router as operations_router
     from app.routes.portfolio import router as portfolio_router
     from app.routes.prediction_markets import router as prediction_markets_router
@@ -568,6 +576,7 @@ def _register_domain_routers() -> None:
 
     for domain_router in (
         identity_router,
+        notifications_router,
         brokers_router,
         portfolio_router,
         strategies_router,

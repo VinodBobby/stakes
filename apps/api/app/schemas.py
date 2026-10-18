@@ -28,6 +28,60 @@ class ContractResponseModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class NotificationHtmlContentRequest(BaseModel):
+    """The safe, list-scoped content accepted by the first send API slice."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["html"]
+    subject: str = Field(min_length=1, max_length=998)
+    html: str = Field(min_length=1)
+    text: str | None = None
+    preheader: str | None = Field(default=None, max_length=256)
+
+
+class NotificationSubscribersAudienceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["subscribers"]
+
+
+class NotificationSendRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    idempotency_key: str = Field(min_length=1, max_length=160)
+    list_key: str = Field(min_length=1, max_length=128)
+    notification_type: str = Field(min_length=1, max_length=128)
+    channels: list[Literal["email"]] = Field(min_length=1, max_length=1)
+    audience: NotificationSubscribersAudienceRequest
+    content: NotificationHtmlContentRequest
+
+
+class NotificationPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    list_key: str = Field(min_length=1, max_length=128)
+    content: NotificationHtmlContentRequest
+
+
+class NotificationPreviewResponse(ContractResponseModel):
+    subject: str
+    html: str
+    text: str
+
+
+class NotificationBroadcastResponse(ContractResponseModel):
+    broadcast_id: str
+    platform_account_id: str
+    status: Literal["queued", "fanning_out", "dispatched", "cancelled", "failed"]
+    audience_type: Literal["subscribers"]
+
+
+class NotificationBroadcastPageResponse(ContractResponseModel):
+    items: list[NotificationBroadcastResponse]
+    next_cursor: str | None = None
+
+
 class HealthResponse(ContractResponseModel):
     service: str
     status: Literal["ok"]

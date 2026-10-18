@@ -272,6 +272,17 @@ EXPECTED_ROUTES = frozenset(
         ("PATCH", "/accounts/{platform_account_id}/execution-controls/emergency-stop"),
         ("GET", "/accounts/{platform_account_id}/performance/attribution"),
         ("GET", "/accounts/{platform_account_id}/audit-events"),
+        ("POST", "/accounts/{platform_account_id}/notifications/send"),
+        ("POST", "/accounts/{platform_account_id}/notifications/preview"),
+        ("GET", "/accounts/{platform_account_id}/notifications/broadcasts"),
+        (
+            "GET",
+            "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}",
+        ),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}/cancel",
+        ),
     }
 )
 
@@ -280,6 +291,7 @@ DOMAIN_MODULES = (
     "brokers",
     "execution",
     "identity",
+    "notifications",
     "operations",
     "portfolio",
     "prediction_markets",
@@ -647,6 +659,20 @@ EXPECTED_ROUTE_MODULES = {
     ): "execution",
     ("GET", "/accounts/{platform_account_id}/performance/attribution"): "operations",
     ("GET", "/accounts/{platform_account_id}/audit-events"): "operations",
+    ("POST", "/accounts/{platform_account_id}/notifications/send"): "notifications",
+    ("POST", "/accounts/{platform_account_id}/notifications/preview"): "notifications",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/notifications/broadcasts",
+    ): "notifications",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}",
+    ): "notifications",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}/cancel",
+    ): "notifications",
 }
 
 EXPECTED_AUTH_POLICY = {
@@ -967,6 +993,17 @@ EXPECTED_AUTH_POLICY = {
     ): "operator",
     ("GET", "/accounts/{platform_account_id}/performance/attribution"): "read",
     ("GET", "/accounts/{platform_account_id}/audit-events"): "auditor",
+    ("POST", "/accounts/{platform_account_id}/notifications/send"): "admin",
+    ("POST", "/accounts/{platform_account_id}/notifications/preview"): "admin",
+    ("GET", "/accounts/{platform_account_id}/notifications/broadcasts"): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}",
+    ): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}/cancel",
+    ): "admin",
 }
 
 

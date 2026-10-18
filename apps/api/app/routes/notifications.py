@@ -1,0 +1,135 @@
+"""Notification broadcast routes."""
+
+from collections.abc import Callable
+
+from fastapi import APIRouter, Query, Request, Response, status
+
+from app.notifications import (
+    cancel_notification_broadcast as _cancel_notification_broadcast,
+)
+from app.notifications import (
+    create_notification_broadcast as _create_notification_broadcast,
+)
+from app.notifications import (
+    get_notification_broadcast as _get_notification_broadcast,
+)
+from app.notifications import (
+    list_notification_broadcasts as _list_notification_broadcasts,
+)
+from app.notifications import (
+    preview_notification as _preview_notification,
+)
+from app.route_compat import resolve_service
+from app.routes.dependencies import (
+    ACCOUNT_ADMIN_DEPENDENCIES,
+    ACCOUNT_READ_DEPENDENCIES,
+)
+from app.schemas import (
+    NotificationBroadcastPageResponse,
+    NotificationBroadcastResponse,
+    NotificationPreviewRequest,
+    NotificationPreviewResponse,
+    NotificationSendRequest,
+)
+
+router = APIRouter()
+
+
+def _proxy(name: str, fallback: Callable[..., object]) -> Callable[..., object]:
+    def call(*args: object, **kwargs: object) -> object:
+        return resolve_service(name, fallback)(*args, **kwargs)
+
+    return call
+
+
+create_notification_broadcast = _proxy(
+    "create_notification_broadcast", _create_notification_broadcast
+)
+preview_notification = _proxy("preview_notification", _preview_notification)
+get_notification_broadcast = _proxy(
+    "get_notification_broadcast", _get_notification_broadcast
+)
+list_notification_broadcasts = _proxy(
+    "list_notification_broadcasts", _list_notification_broadcasts
+)
+cancel_notification_broadcast = _proxy(
+    "cancel_notification_broadcast", _cancel_notification_broadcast
+)
+
+
+@router.post(
+    "/accounts/{platform_account_id}/notifications/send",
+    response_model=NotificationBroadcastResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def send_notification(
+    platform_account_id: str,
+    request: NotificationSendRequest,
+    response: Response,
+    http_request: Request,
+) -> NotificationBroadcastResponse:
+    broadcast, created = create_notification_broadcast(
+        platform_account_id,
+        request,
+        account_context=http_request.state.account_context,
+    )
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return broadcast
+
+
+@router.post(
+    "/accounts/{platform_account_id}/notifications/preview",
+    response_model=NotificationPreviewResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def notification_preview(
+    platform_account_id: str,
+    request: NotificationPreviewRequest,
+    http_request: Request,
+) -> NotificationPreviewResponse:
+    return preview_notification(
+        platform_account_id,
+        list_key=request.list_key,
+        content=request.content,
+        account_context=http_request.state.account_context,
+    )
+
+
+@router.get(
+    "/accounts/{platform_account_id}/notifications/broadcasts",
+    response_model=NotificationBroadcastPageResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def notification_broadcasts(
+    platform_account_id: str,
+    limit: int = Query(default=50, ge=1, le=100),
+    cursor: str | None = Query(default=None, max_length=64),
+) -> NotificationBroadcastPageResponse:
+    items, next_cursor = list_notification_broadcasts(
+        platform_account_id, limit=limit, cursor=cursor
+    )
+    return NotificationBroadcastPageResponse(items=items, next_cursor=next_cursor)
+
+
+@router.get(
+    "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}",
+    response_model=NotificationBroadcastResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def notification_broadcast(
+    platform_account_id: str, broadcast_id: str
+) -> NotificationBroadcastResponse:
+    return get_notification_broadcast(platform_account_id, broadcast_id)
+
+
+@router.post(
+    "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}/cancel",
+    response_model=NotificationBroadcastResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def cancel_notification(
+    platform_account_id: str, broadcast_id: str
+) -> NotificationBroadcastResponse:
+    return cancel_notification_broadcast(platform_account_id, broadcast_id)
