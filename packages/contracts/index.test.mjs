@@ -125,6 +125,51 @@ test("worker envelopes reject empty typed payloads", () => {
   assert.equal(result.success, false);
 });
 
+test("notification jobs keep recipients and content out of Redis", () => {
+  const context = {
+    platform_account_id: "account-1",
+    requested_by_user_id: "user-1",
+    trace_id: "trace-1",
+  };
+  const payloads = [
+    ["notification", {
+      delivery_id: "delivery-1",
+      notification_id: "notification-1",
+      channel: "email",
+    }],
+    ["notification_fanout", { broadcast_id: "broadcast-1" }],
+    ["contact_import", { import_id: "import-1" }],
+  ];
+
+  for (const [job_name, payload] of payloads) {
+    assert.equal(
+      WorkerJobEnvelopeSchema.safeParse({
+        schema_version: 1,
+        job_id: `job-${job_name}`,
+        job_name,
+        ...context,
+        payload,
+      }).success,
+      true,
+    );
+  }
+  assert.equal(
+    WorkerJobEnvelopeSchema.safeParse({
+      schema_version: 1,
+      job_id: "job-notification",
+      job_name: "notification",
+      ...context,
+      payload: {
+        delivery_id: "delivery-1",
+        notification_id: "notification-1",
+        channel: "email",
+        recipient_email: "person@example.com",
+      },
+    }).success,
+    false,
+  );
+});
+
 test("worker contracts accept the exact producer wire shape", () => {
   const envelope = {
     schema_version: 1,

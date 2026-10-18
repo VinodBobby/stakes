@@ -2017,9 +2017,9 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
                             "payload": {
-                                "notification_type": "test",
-                                "recipient_user_id": "user-id",
-                                "message": "test message",
+                                "delivery_id": "delivery-1",
+                                "notification_id": "notification-1",
+                                "channel": "email",
                             },
                         }
                     ),
@@ -2034,9 +2034,9 @@ class RedisQueueConsumerTests(unittest.TestCase):
                             "requested_by_user_id": "user-id",
                             "trace_id": "trace-id",
                             "payload": {
-                                "notification_type": "test",
-                                "recipient_user_id": "user-id",
-                                "message": "test message",
+                                "delivery_id": "delivery-2",
+                                "notification_id": "notification-2",
+                                "channel": "email",
                             },
                         }
                     ),
@@ -2223,13 +2223,15 @@ def _job_payload(
         "account_sync": {"provider": "paper"},
         "ai_generation": {"prompt": "test prompt"},
         "backtest": {"strategy_version_id": "version-1"},
+        "contact_import": {"import_id": "import-1"},
         "connector_sandbox": {"connector": "test", "operation": "check"},
         "data_ingestion": {"symbol": "SPY"},
         "notification": {
-            "notification_type": "test",
-            "recipient_user_id": "user-id",
-            "message": "test message",
+            "delivery_id": "delivery-1",
+            "notification_id": "notification-1",
+            "channel": "email",
         },
+        "notification_fanout": {"broadcast_id": "broadcast-1"},
         "optimization": {"optimization_run_id": "optimization-1"},
         "paper_execution": {
             "automation_deployment_id": "deployment-1",

@@ -8,6 +8,7 @@ runtime boundaries.
 from .categories import SYSTEM_LISTS, SystemList
 from .contacts import email_hash, normalize_email
 from .eligibility import EligibilityDecision, EligibilityInput, check_eligibility
+from .enqueue import delivery_envelope, fanout_envelope, import_envelope
 from .subscriptions import (
     SubscriptionDecision,
     effective_subscription_status,
@@ -24,5 +25,8 @@ __all__ = [
     "ensure_system_lists",
     "effective_subscription_status",
     "email_hash",
+    "delivery_envelope",
+    "fanout_envelope",
+    "import_envelope",
     "normalize_email",
 ]

@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 
 import redis
-from stakes_runtime.config import WorkerProfile
+from stakes_runtime.config import NotificationEmailProvider, WorkerProfile
 
 from app.automation.cycles import PostgresAutomationCycleStore
 from app.automation.execution import PostgresPaperExecutionEngine
@@ -28,6 +28,21 @@ from app.jobs import (
     supported_queue_names,
 )
 from app.kill_switch import SupabaseKillSwitchGuard, UnavailableKillSwitchGuard
+from app.notifications.audience import SupabaseAudienceSource
+from app.notifications.delivery import (
+    NotificationDeliveryHandler,
+    PostgresDeliveryRepository,
+)
+from app.notifications.fanout import (
+    NotificationFanoutHandler,
+    PostgresFanoutRepository,
+)
+from app.notifications.imports import (
+    ContactImportHandler,
+    PostgresContactImportRepository,
+)
+from app.notifications.relay import NotificationOutboxRelay, NotificationRelayRepository
+from app.notifications.senders import ConsoleEmailSender, SmtpEmailSender
 from app.strategy_execution_guard import PostgresStrategyExecutionGuard
 
 logging.basicConfig(level=logging.WARNING)
@@ -74,10 +89,56 @@ def main() -> None:
         kill_switch_reader=kill_switch_guard,
         pool=database_pool,
     )
+    audience_source = (
+        SupabaseAudienceSource(
+            supabase_url=settings.supabase_url,
+            service_role_key=settings.supabase_service_role_key,
+            timeout_seconds=settings.supabase_timeout_seconds,
+        )
+        if settings.supabase_url and settings.supabase_service_role_key
+        else None
+    )
+    email_sender = (
+        SmtpEmailSender(
+            host=settings.notifications.smtp_host,
+            port=settings.notifications.smtp_port,
+            username=settings.notifications.smtp_username,
+            password=settings.notifications.smtp_password,
+        )
+        if settings.notifications.email_provider == NotificationEmailProvider.SMTP
+        else ConsoleEmailSender(logger)
+    )
+    notification_delivery_handler = NotificationDeliveryHandler(
+        repository=PostgresDeliveryRepository(
+            settings.database_url,
+            pool=database_pool,
+        ),
+        sender=email_sender,
+        settings=settings.notifications,
+        audience_source=audience_source,
+    )
+    notification_fanout_handler = NotificationFanoutHandler(
+        repository=PostgresFanoutRepository(
+            settings.database_url,
+            pool=database_pool,
+        ),
+        settings=settings.notifications,
+        audience_source=audience_source,
+    )
+    contact_import_handler = ContactImportHandler(
+        repository=PostgresContactImportRepository(
+            settings.database_url,
+            pool=database_pool,
+            confirmation_daily_cap=settings.notifications.confirmation_daily_cap,
+        )
+    )
     handlers = default_job_handlers(
         logger,
         paper_execution_engine=paper_execution_engine,
         disabled_job_names=disabled_job_names,
+        notification_delivery_handler=notification_delivery_handler,
+        notification_fanout_handler=notification_fanout_handler,
+        contact_import_handler=contact_import_handler,
     )
     queue_classes = queue_classes_for_profile(settings.execution.worker_profile)
     concurrency_by_class = {
@@ -160,6 +221,17 @@ def main() -> None:
         }
         else None
     )
+    notification_relay = NotificationOutboxRelay(
+        repository=NotificationRelayRepository(
+            settings.database_url,
+            pool=database_pool,
+        ),
+        queue_client=client,
+        stream_maxlen=settings.worker_stream_maxlen,
+        backpressure_limit=settings.execution.worker_queue_backpressure_limit,
+        email_enabled=settings.notifications.email_enabled,
+        proof_retention_days=settings.notifications.consent_proof_retention_days,
+    )
     stop_event = threading.Event()
     previous_handlers = _install_shutdown_handlers(stop_event)
     logger.info(
@@ -189,6 +261,7 @@ def main() -> None:
                 ]
                 last_scheduler_scan = 0.0
                 last_metrics_scan = 0.0
+                last_notification_relay_scan = 0.0
                 while not stop_event.is_set():
                     for future in futures:
                         if future.done():
@@ -214,6 +287,22 @@ def main() -> None:
                                 )
                         except Exception:
                             logger.exception("automation scheduler scan failed")
+
+                    if (
+                        now - last_notification_relay_scan
+                        >= settings.notifications.relay_interval_seconds
+                    ):
+                        last_notification_relay_scan = now
+                        try:
+                            published = notification_relay.republish_unpublished()
+                            if published:
+                                logger.info(
+                                    "republished notification deliveries count=%s",
+                                    published,
+                                )
+                            notification_relay.run_maintenance_if_due()
+                        except Exception:
+                            logger.exception("notification outbox relay failed")
 
                     if (
                         now - last_metrics_scan

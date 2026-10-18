@@ -1288,6 +1288,9 @@ def default_job_handlers(
     *,
     paper_execution_engine: PaperExecutionEngine | None = None,
     disabled_job_names: set[JobName] | None = None,
+    notification_delivery_handler: JobHandler | None = None,
+    notification_fanout_handler: JobHandler | None = None,
+    contact_import_handler: JobHandler | None = None,
 ) -> dict[JobName, JobHandlerRegistration]:
     def handle_strategy_validation(
         envelope: WorkerJobEnvelope,
@@ -1336,6 +1339,16 @@ def default_job_handlers(
     }
     if paper_execution_engine is None and disabled_job_names is not None:
         disabled_job_names.add("paper_execution")
+    for job_name, handler in (
+        ("notification", notification_delivery_handler),
+        ("notification_fanout", notification_fanout_handler),
+        ("contact_import", contact_import_handler),
+    ):
+        if handler is not None:
+            handlers[job_name] = JobHandlerRegistration(
+                handler=handler,
+                supported_schema_versions=frozenset({WORKER_JOB_SCHEMA_VERSION}),
+            )
     logger.info(
         "worker job handlers configured implemented=%s",
         ",".join(sorted(handlers)),

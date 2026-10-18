@@ -3739,9 +3739,11 @@ export const WorkerJobNameSchema = z.enum([
   "account_sync",
   "ai_generation",
   "backtest",
+  "contact_import",
   "connector_sandbox",
   "data_ingestion",
   "notification",
+  "notification_fanout",
   "optimization",
   "paper_execution",
   "reconciliation",
@@ -3813,6 +3815,11 @@ const WorkerJobPayloadSchemas = {
       input: z.unknown().optional(),
     })
     .strict(),
+  contact_import: z
+    .object({
+      import_id: z.string().min(1),
+    })
+    .strict(),
   data_ingestion: z
     .object({
       symbol: z.string().min(1),
@@ -3824,12 +3831,14 @@ const WorkerJobPayloadSchemas = {
     .strict(),
   notification: z
     .object({
-      notification_type: z.string().min(1),
-      recipient_user_id: z.string().min(1),
-      message: z.string().min(1),
-      subject: z.string().min(1).optional(),
-      template: z.string().min(1).optional(),
-      data: z.unknown().optional(),
+      delivery_id: z.string().min(1),
+      notification_id: z.string().min(1),
+      channel: z.enum(["email", "sms", "chat"]),
+    })
+    .strict(),
+  notification_fanout: z
+    .object({
+      broadcast_id: z.string().min(1),
     })
     .strict(),
   optimization: z
