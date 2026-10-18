@@ -88,6 +88,12 @@ revoke_service_principal = _proxy("revoke_service_principal", _revoke_service_pr
     response_model=NotificationBroadcastResponse,
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=NOTIFICATION_SEND_DEPENDENCIES,
+    tags=["Notification broadcasts"],
+    summary="Queue a notification broadcast to subscribed contacts",
+    description=(
+        "Requires an idempotency key. Repeating a completed request returns "
+        "the existing broadcast."
+    ),
 )
 def send_notification(
     platform_account_id: str,
@@ -109,6 +115,8 @@ def send_notification(
     "/accounts/{platform_account_id}/notifications/preview",
     response_model=NotificationPreviewResponse,
     dependencies=NOTIFICATION_PREVIEW_DEPENDENCIES,
+    tags=["Notification broadcasts"],
+    summary="Render a notification without sending it",
 )
 def notification_preview(
     platform_account_id: str,
@@ -127,6 +135,8 @@ def notification_preview(
     "/accounts/{platform_account_id}/notifications/broadcasts",
     response_model=NotificationBroadcastPageResponse,
     dependencies=NOTIFICATION_READ_DEPENDENCIES,
+    tags=["Notification broadcasts"],
+    summary="List notification broadcasts",
 )
 def notification_broadcasts(
     platform_account_id: str,
@@ -147,6 +157,8 @@ def notification_broadcasts(
     "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}",
     response_model=NotificationBroadcastResponse,
     dependencies=NOTIFICATION_READ_DEPENDENCIES,
+    tags=["Notification broadcasts"],
+    summary="Get one notification broadcast",
 )
 def notification_broadcast(
     platform_account_id: str, broadcast_id: str, http_request: Request
@@ -162,6 +174,8 @@ def notification_broadcast(
     "/accounts/{platform_account_id}/notifications/broadcasts/{broadcast_id}/cancel",
     response_model=NotificationBroadcastResponse,
     dependencies=NOTIFICATION_CANCEL_DEPENDENCIES,
+    tags=["Notification broadcasts"],
+    summary="Cancel a queued or active notification broadcast",
 )
 def cancel_notification(
     platform_account_id: str, broadcast_id: str, http_request: Request
@@ -178,6 +192,12 @@ def cancel_notification(
     response_model=ServicePrincipalCreateResponse,
     status_code=status.HTTP_201_CREATED,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    tags=["Notification service principals"],
+    summary="Create a scoped notification service key",
+    description=(
+        "The token is returned only from this endpoint. Store it securely "
+        "before closing the response."
+    ),
 )
 def create_account_service_principal(
     platform_account_id: str,
@@ -195,6 +215,8 @@ def create_account_service_principal(
     "/accounts/{platform_account_id}/service-principals",
     response_model=list[ServicePrincipalResponse],
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    tags=["Notification service principals"],
+    summary="List notification service principals",
 )
 def account_service_principals(
     platform_account_id: str,
@@ -206,6 +228,8 @@ def account_service_principals(
     "/accounts/{platform_account_id}/service-principals/{service_principal_id}/rotate",
     response_model=ServicePrincipalCreateResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    tags=["Notification service principals"],
+    summary="Rotate a notification service key",
 )
 def rotate_account_service_principal(
     platform_account_id: str,
@@ -223,6 +247,8 @@ def rotate_account_service_principal(
     "/accounts/{platform_account_id}/service-principals/{service_principal_id}/pause",
     response_model=ServicePrincipalResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    tags=["Notification service principals"],
+    summary="Pause a notification service key",
 )
 def pause_account_service_principal(
     platform_account_id: str,
@@ -240,6 +266,8 @@ def pause_account_service_principal(
     "/accounts/{platform_account_id}/service-principals/{service_principal_id}/revoke",
     response_model=ServicePrincipalResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    tags=["Notification service principals"],
+    summary="Revoke a notification service key",
 )
 def revoke_account_service_principal(
     platform_account_id: str,

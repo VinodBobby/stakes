@@ -19,6 +19,25 @@ ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
 
 
 class NotificationApiTests(unittest.TestCase):
+    def test_openapi_groups_notification_routes_for_swagger(self) -> None:
+        schema = app.openapi()
+
+        self.assertEqual(schema["info"]["title"], "Stakes API")
+        self.assertIn(
+            "Notification broadcasts",
+            {tag["name"] for tag in schema["tags"]},
+        )
+        self.assertEqual(
+            schema["paths"][
+                "/accounts/{platform_account_id}/notifications/send"
+            ]["post"]["summary"],
+            "Queue a notification broadcast to subscribed contacts",
+        )
+        self.assertEqual(
+            schema["paths"]["/subscriptions/subscribe"]["post"]["tags"],
+            ["Public subscriptions"],
+        )
+
     def test_send_persists_sanitized_broadcast_and_enqueues_only_its_id(self) -> None:
         repository = FakeNotificationRepository()
         queue = FakeNotificationQueue()

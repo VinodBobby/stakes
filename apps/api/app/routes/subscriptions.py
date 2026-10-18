@@ -180,6 +180,12 @@ update_my_subscriptions = _proxy("update_my_subscriptions", _update_my_subscript
     "/subscriptions/subscribe",
     response_model=PublicSubscriptionAcceptedResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    tags=["Public subscriptions"],
+    summary="Start a public double-opt-in subscription",
+    description=(
+        "Always returns the same accepted response so callers cannot enumerate "
+        "list membership."
+    ),
 )
 def subscribe(
     payload: PublicSubscriptionRequest,
@@ -197,6 +203,8 @@ def subscribe(
 @router.post(
     "/subscriptions/confirm",
     response_model=SubscriptionConfirmationResponse,
+    tags=["Public subscriptions"],
+    summary="Confirm a public subscription",
 )
 def confirm(
     token: str = Query(min_length=1, max_length=4096),
@@ -207,6 +215,8 @@ def confirm(
 @router.get(
     "/subscriptions/unsubscribe/preview",
     response_model=SubscriptionPreviewResponse,
+    tags=["Public subscriptions"],
+    summary="Preview an unsubscribe link without changing subscription state",
 )
 def unsubscribe_preview(
     token: str = Query(min_length=1, max_length=4096),
@@ -217,6 +227,12 @@ def unsubscribe_preview(
 @router.post(
     "/subscriptions/unsubscribe",
     response_model=SubscriptionUnsubscribeResponse,
+    tags=["Public subscriptions"],
+    summary="Unsubscribe using an email link or one-click request",
+    description=(
+        "Use an empty `List-Unsubscribe=One-Click` form body for RFC 8058 "
+        "one-click unsubscribe."
+    ),
 )
 async def unsubscribe(
     request: Request,
@@ -235,6 +251,8 @@ async def unsubscribe(
 @router.post(
     "/subscriptions/resubscribe",
     response_model=SubscriptionConfirmationResponse,
+    tags=["Public subscriptions"],
+    summary="Undo a recent unsubscribe",
 )
 def resubscribe(
     token: str = Query(min_length=1, max_length=4096),
@@ -245,6 +263,8 @@ def resubscribe(
 @router.get(
     "/subscriptions/preferences",
     response_model=SubscriptionPreferencesResponse,
+    tags=["Public subscriptions"],
+    summary="Read preferences for a signed preference-center token",
 )
 def preferences(
     token: str = Query(min_length=1, max_length=4096),
@@ -255,6 +275,8 @@ def preferences(
 @router.post(
     "/subscriptions/preferences",
     response_model=SubscriptionPreferencesResponse,
+    tags=["Public subscriptions"],
+    summary="Update preferences for a signed preference-center token",
 )
 def update_preferences(
     payload: SubscriptionPreferencesUpdateRequest,
@@ -266,6 +288,8 @@ def update_preferences(
 @router.post(
     "/subscriptions/unsubscribe/reason",
     status_code=status.HTTP_204_NO_CONTENT,
+    tags=["Public subscriptions"],
+    summary="Record an optional unsubscribe reason",
 )
 def unsubscribe_reason(
     payload: SubscriptionReasonRequest,
@@ -275,14 +299,24 @@ def unsubscribe_reason(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.get("/me/subscriptions", response_model=list[MeSubscriptionResponse])
+@router.get(
+    "/me/subscriptions",
+    response_model=list[MeSubscriptionResponse],
+    tags=["Subscription settings"],
+    summary="List the signed-in user's subscriptions for an account",
+)
 def me_subscriptions(
     platform_account_id: str = Query(min_length=1, max_length=64),
 ) -> list[MeSubscriptionResponse]:
     return my_subscriptions(platform_account_id)
 
 
-@router.put("/me/subscriptions", response_model=list[MeSubscriptionResponse])
+@router.put(
+    "/me/subscriptions",
+    response_model=list[MeSubscriptionResponse],
+    tags=["Subscription settings"],
+    summary="Update the signed-in user's subscriptions for an account",
+)
 def update_me_subscriptions(
     payload: MeSubscriptionsUpdateRequest,
     platform_account_id: str = Query(min_length=1, max_length=64),
@@ -294,6 +328,8 @@ def update_me_subscriptions(
     "/accounts/{platform_account_id}/lists",
     response_model=list[SubscriptionListResponse],
     dependencies=LIST_READ_DEPENDENCIES,
+    tags=["Subscription administration"],
+    summary="List account subscription lists",
 )
 def account_subscription_lists(
     platform_account_id: str,
@@ -310,6 +346,8 @@ def account_subscription_lists(
     response_model=SubscriptionListResponse,
     status_code=status.HTTP_201_CREATED,
     dependencies=LIST_WRITE_DEPENDENCIES,
+    tags=["Subscription administration"],
+    summary="Create a custom subscription list",
 )
 def create_subscription_list(
     platform_account_id: str,
@@ -327,6 +365,8 @@ def create_subscription_list(
     "/accounts/{platform_account_id}/lists/{list_id}",
     response_model=SubscriptionListResponse,
     dependencies=LIST_READ_DEPENDENCIES,
+    tags=["Subscription administration"],
+    summary="Get a subscription list",
 )
 def account_subscription_list(
     platform_account_id: str,
@@ -344,6 +384,8 @@ def account_subscription_list(
     "/accounts/{platform_account_id}/lists/{list_id}",
     response_model=SubscriptionListResponse,
     dependencies=LIST_WRITE_DEPENDENCIES,
+    tags=["Subscription administration"],
+    summary="Update a custom subscription list",
 )
 def update_subscription_list(
     platform_account_id: str,
@@ -363,6 +405,8 @@ def update_subscription_list(
     "/accounts/{platform_account_id}/lists/{list_id}/subscriptions",
     response_model=ContactSubscriptionBatchResponse,
     dependencies=LIST_WRITE_DEPENDENCIES,
+    tags=["Subscription administration"],
+    summary="Add or update contacts on a list",
 )
 def upsert_contact_subscriptions(
     platform_account_id: str,
@@ -382,6 +426,8 @@ def upsert_contact_subscriptions(
     "/accounts/{platform_account_id}/lists/{list_id}/subscriptions",
     response_model=ContactSubscriptionBatchResponse,
     dependencies=LIST_WRITE_DEPENDENCIES,
+    tags=["Subscription administration"],
+    summary="Unsubscribe contacts from a list",
 )
 def unsubscribe_contact_subscriptions(
     platform_account_id: str,
@@ -402,6 +448,8 @@ def unsubscribe_contact_subscriptions(
     response_model=ContactImportResponse,
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=LIST_IMPORT_DEPENDENCIES,
+    tags=["Subscription administration"],
+    summary="Queue a CSV contact import",
 )
 async def create_contact_import(
     platform_account_id: str,
@@ -431,6 +479,8 @@ async def create_contact_import(
     "/accounts/{platform_account_id}/lists/{list_id}/imports/{import_id}",
     response_model=ContactImportResponse,
     dependencies=LIST_IMPORT_DEPENDENCIES,
+    tags=["Subscription administration"],
+    summary="Get CSV import progress",
 )
 def account_contact_import(
     platform_account_id: str,
@@ -450,6 +500,8 @@ def account_contact_import(
     "/accounts/{platform_account_id}/lists/{list_id}/imports/{import_id}/rows",
     response_model=list[ContactImportRowResponse],
     dependencies=LIST_IMPORT_DEPENDENCIES,
+    tags=["Subscription administration"],
+    summary="List CSV import rows by result",
 )
 def account_contact_import_rows(
     platform_account_id: str,
@@ -471,6 +523,8 @@ def account_contact_import_rows(
     "/accounts/{platform_account_id}/contacts",
     response_model=list[SubscriptionContactResponse],
     dependencies=CONTACT_READ_DEPENDENCIES,
+    tags=["Subscription administration"],
+    summary="Find account contacts by email",
 )
 def account_contacts(
     platform_account_id: str,
@@ -488,6 +542,8 @@ def account_contacts(
     "/accounts/{platform_account_id}/contacts/{contact_id}",
     response_model=ContactDetailResponse,
     dependencies=CONTACT_READ_DEPENDENCIES,
+    tags=["Subscription administration"],
+    summary="Get an account contact and its history",
 )
 def account_contact(
     platform_account_id: str,
@@ -505,6 +561,8 @@ def account_contact(
     "/accounts/{platform_account_id}/contacts/{contact_id}/export",
     response_model=ContactExportResponse,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    tags=["Subscription administration"],
+    summary="Export a contact's compliance and subscription record",
 )
 def account_contact_export(
     platform_account_id: str,
@@ -522,6 +580,8 @@ def account_contact_export(
     "/accounts/{platform_account_id}/contacts/{contact_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+    tags=["Subscription administration"],
+    summary="Erase a contact's personal data",
 )
 def erase_contact(
     platform_account_id: str,

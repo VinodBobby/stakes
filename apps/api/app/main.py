@@ -409,7 +409,46 @@ logger.setLevel(logging.INFO)
 
 app = FastAPI(
     title="Stakes API",
+    description=(
+        "Stakes application API. Public subscription lifecycle endpoints do not "
+        "require a bearer token. All account and user settings endpoints require "
+        "a Supabase session token or a scoped service-principal key. "
+        "See `docs/notifications-api.md` in the repository for request examples "
+        "and access requirements."
+    ),
     version=settings.app_version,
+    openapi_tags=[
+        {
+            "name": "Public subscriptions",
+            "description": (
+                "Double-opt-in signup, confirmation, unsubscribe, and "
+                "preference-center routes."
+            ),
+        },
+        {
+            "name": "Subscription settings",
+            "description": (
+                "Signed-in users manage their own account subscription choices."
+            ),
+        },
+        {
+            "name": "Subscription administration",
+            "description": (
+                "Account administrators manage lists, contacts, and CSV imports."
+            ),
+        },
+        {
+            "name": "Notification broadcasts",
+            "description": "Preview, send, monitor, and cancel list broadcasts.",
+        },
+        {
+            "name": "Notification service principals",
+            "description": (
+                "Account administrators create and manage narrowly scoped "
+                "notification keys."
+            ),
+        },
+    ],
     dependencies=[Depends(require_authenticated_request)],
 )
 

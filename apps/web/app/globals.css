@@ -40,7 +40,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
 }
 
@@ -86,7 +87,8 @@ button:disabled {
 }
 
 input,
-select {
+select,
+textarea {
   background: #ffffff;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -94,6 +96,158 @@ select {
   min-height: 36px;
   padding: 0 10px;
   width: 100%;
+}
+
+textarea {
+  min-height: 96px;
+  padding: 10px;
+  resize: vertical;
+}
+
+.subscription-page {
+  align-items: center;
+  background: var(--background);
+  display: flex;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 24px;
+}
+
+.subscription-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  display: grid;
+  gap: 18px;
+  max-width: 560px;
+  padding: 32px;
+  width: 100%;
+}
+
+.subscription-card h1,
+.subscription-card p {
+  margin: 0;
+}
+
+.subscription-kicker {
+  color: var(--muted);
+  font-size: var(--theme-font-size-control);
+  font-weight: var(--theme-font-weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.subscription-form {
+  display: grid;
+  gap: 14px;
+}
+
+.subscription-form label {
+  color: var(--muted);
+  display: grid;
+  font-size: var(--theme-font-size-control);
+  gap: 6px;
+}
+
+.subscription-form label span {
+  color: var(--muted);
+  font-weight: var(--theme-font-weight-regular);
+}
+
+.subscription-form label input,
+.subscription-form label select,
+.subscription-form label textarea {
+  color: var(--foreground);
+}
+
+.turnstile-widget {
+  min-height: 65px;
+}
+
+.subscription-error,
+.subscription-success {
+  border: 1px solid var(--danger-border);
+  color: var(--danger);
+  padding: 10px 12px;
+}
+
+.subscription-success {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+
+.subscription-email,
+.subscription-loading {
+  color: var(--muted);
+}
+
+.subscription-choices {
+  border: 1px solid var(--border);
+  display: grid;
+}
+
+.subscription-choice {
+  align-items: center;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  padding: 14px;
+}
+
+.subscription-choice + .subscription-choice {
+  border-top: 1px solid var(--border);
+}
+
+.subscription-choice > span {
+  display: grid;
+  gap: 4px;
+}
+
+.subscription-choice small {
+  color: var(--muted);
+}
+
+.subscription-choice input {
+  accent-color: var(--accent-strong);
+  flex: 0 0 auto;
+  height: 20px;
+  min-height: 0;
+  width: 20px;
+}
+
+.subscription-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.subscription-danger-button {
+  background: transparent;
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.subscription-danger-button:hover {
+  background: var(--danger-bg);
+  box-shadow: none;
+}
+
+.subscription-feedback {
+  border-top: 1px solid var(--border);
+  margin-top: 8px;
+  padding-top: 18px;
+}
+
+@media (max-width: 640px) {
+  .subscription-page {
+    align-items: flex-start;
+    padding: 16px;
+  }
+
+  .subscription-card {
+    padding: 24px;
+  }
 }
 
 code {

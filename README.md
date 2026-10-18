@@ -157,6 +157,16 @@ session tokens through Supabase Auth. Local demos can set
 `NEXT_PUBLIC_LOCAL_API_AUTH_TOKEN`, but that mode should not be used outside
 local development.
 
+## API Documentation
+
+Start the API, then open [Swagger UI](http://localhost:8000/docs) to inspect
+the live request and response schemas. The OpenAPI document is available at
+`http://localhost:8000/openapi.json`.
+
+The notification and subscription endpoint guide, including required scopes,
+request examples, public lifecycle routes, and CSV import fields, is in
+[docs/notifications-api.md](/Users/vinod.valluri/Projects/stakes/docs/notifications-api.md).
+
 ## Verification
 
 ```sh
