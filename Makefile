@@ -11,11 +11,12 @@ setup-python:
 	$(PYTHON_BIN) -m pip install -r apps/api/requirements-dev.txt -r apps/worker/requirements-dev.txt
 
 lint-python:
-	$(PYTHON_BIN) -m ruff check apps/api apps/worker packages/runtime-config
+	$(PYTHON_BIN) -m ruff check apps/api apps/worker packages/notifications packages/runtime-config
 
 test-python:
-	cd apps/api && PYTHONPATH=../../packages/execution-policy:../../packages/runtime-config STAKES_AUTH_MODE=local STAKES_ENVIRONMENT=local STAKES_DEMO_MODE=true STAKES_LOCAL_AUTH_TOKEN=local-test-token ../../$(PYTHON_BIN) -m unittest discover -s tests
-	cd apps/worker && PYTHONPATH=../../packages/execution-policy:../../packages/runtime-config ../../$(PYTHON_BIN) -m unittest discover -s tests
+	cd apps/api && PYTHONPATH=../../packages/execution-policy:../../packages/notifications:../../packages/runtime-config STAKES_AUTH_MODE=local STAKES_ENVIRONMENT=local STAKES_DEMO_MODE=true STAKES_LOCAL_AUTH_TOKEN=local-test-token ../../$(PYTHON_BIN) -m unittest discover -s tests
+	cd apps/worker && PYTHONPATH=../../packages/execution-policy:../../packages/notifications:../../packages/runtime-config ../../$(PYTHON_BIN) -m unittest discover -s tests
+	PYTHONPATH=packages/notifications $(PYTHON_BIN) -m unittest discover -s packages/notifications/tests
 
 db-migrate:
 	cd apps/api && ../../$(PYTHON_BIN) -m alembic upgrade head

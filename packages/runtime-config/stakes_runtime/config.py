@@ -52,6 +52,11 @@ class WorkerProfile(StrEnum):
     LEAN_COMPUTE = "lean_compute"
 
 
+class NotificationEmailProvider(StrEnum):
+    CONSOLE = "console"
+    SMTP = "smtp"
+
+
 WORKER_QUEUE_CLASSES = (
     WorkerQueueClass.EXECUTION,
     WorkerQueueClass.SYNCHRONIZATION,
@@ -108,6 +113,34 @@ class ExecutionRuntimeSettings:
     worker_scheduler_lease_ttl_seconds: int
     worker_metrics_interval_seconds: float
     worker_queue_backpressure_limit: int
+
+
+@dataclass(frozen=True)
+class NotificationRuntimeSettings:
+    email_enabled: bool
+    email_provider: NotificationEmailProvider
+    smtp_host: str
+    smtp_port: int
+    smtp_username: str
+    smtp_password: str
+    email_from: str
+    reply_to: str
+    unsubscribe_secrets: str
+    public_api_base_url: str
+    web_base_url: str
+    postal_address: str
+    logo_url: str
+    relay_interval_seconds: float
+    fanout_page_size: int
+    max_html_bytes: int
+    confirmation_daily_cap: int
+    import_max_rows: int
+    import_max_bytes: int
+    turnstile_secret_key: str
+    enforce_jurisdiction_rules: bool
+    consent_proof_retention_days: int | None
+    undo_window_days: int
+    suspected_automated_seconds: int
 
 
 STORE_ENV_NAMES = (
@@ -194,6 +227,22 @@ class EnvReader:
 
     def text(self, name: str, default: str = "") -> str:
         return self.values.get(name, default).strip()
+
+    def boolean(self, name: str, default: bool = False) -> bool:
+        value = self.text(name, "true" if default else "false").lower()
+        if value in {"1", "true", "yes", "on"}:
+            return True
+        if value in {"0", "false", "no", "off"}:
+            return False
+        raise StakesError(
+            ErrorDescriptor(
+                code="CONFIGURATION_VALUE_INVALID",
+                category=ErrorCategory.CONFIGURATION,
+                message=f"{name} must be a boolean.",
+                http_status=503,
+            ),
+            details={"field": name},
+        )
 
     def enum[T: StrEnum](
         self,
@@ -284,6 +333,11 @@ class EnvReader:
                 details={"field": name},
             )
         return value
+
+    def optional_positive_integer(self, name: str) -> int | None:
+        if not self.text(name):
+            return None
+        return self.positive_integer(name, 1)
 
     def nonnegative_number(self, name: str, default: float) -> float:
         value = self.number(name, default)
@@ -414,6 +468,93 @@ def read_execution_settings(env: EnvReader) -> ExecutionRuntimeSettings:
             details={"missing": ["WORKER_CONSUMER_GROUP"]},
         )
     return settings
+
+
+def read_notification_settings(env: EnvReader) -> NotificationRuntimeSettings:
+    """Read notification settings without requiring secrets while sending is off."""
+
+    settings = NotificationRuntimeSettings(
+        email_enabled=env.boolean("NOTIFICATIONS_EMAIL_ENABLED", False),
+        email_provider=env.enum(
+            "NOTIFICATIONS_EMAIL_PROVIDER",
+            NotificationEmailProvider.CONSOLE,
+            NotificationEmailProvider,
+        ),
+        smtp_host=env.text("NOTIFICATIONS_SMTP_HOST"),
+        smtp_port=env.positive_integer("NOTIFICATIONS_SMTP_PORT", 587),
+        smtp_username=env.text("NOTIFICATIONS_SMTP_USERNAME"),
+        smtp_password=env.text("NOTIFICATIONS_SMTP_PASSWORD"),
+        email_from=env.text("NOTIFICATIONS_EMAIL_FROM"),
+        reply_to=env.text("NOTIFICATIONS_REPLY_TO"),
+        unsubscribe_secrets=env.text("NOTIFICATIONS_UNSUBSCRIBE_SECRETS"),
+        public_api_base_url=_optional_http_url(
+            env,
+            "NOTIFICATIONS_PUBLIC_API_BASE_URL",
+        ),
+        web_base_url=_optional_http_url(env, "NOTIFICATIONS_WEB_BASE_URL"),
+        postal_address=env.text("NOTIFICATIONS_POSTAL_ADDRESS"),
+        logo_url=_optional_http_url(env, "NOTIFICATIONS_LOGO_URL"),
+        relay_interval_seconds=env.positive_number(
+            "NOTIFICATIONS_RELAY_INTERVAL_SECONDS",
+            30,
+        ),
+        fanout_page_size=env.positive_integer("NOTIFICATIONS_FANOUT_PAGE_SIZE", 500),
+        max_html_bytes=env.positive_integer("NOTIFICATIONS_MAX_HTML_BYTES", 100_000),
+        confirmation_daily_cap=env.positive_integer(
+            "NOTIFICATIONS_CONFIRMATION_DAILY_CAP",
+            1_000,
+        ),
+        import_max_rows=env.positive_integer("NOTIFICATIONS_IMPORT_MAX_ROWS", 50_000),
+        import_max_bytes=env.positive_integer(
+            "NOTIFICATIONS_IMPORT_MAX_BYTES",
+            10_485_760,
+        ),
+        turnstile_secret_key=env.text("TURNSTILE_SECRET_KEY"),
+        enforce_jurisdiction_rules=env.boolean(
+            "NOTIFICATIONS_ENFORCE_JURISDICTION_RULES",
+            False,
+        ),
+        consent_proof_retention_days=env.optional_positive_integer(
+            "NOTIFICATIONS_CONSENT_PROOF_RETENTION_DAYS"
+        ),
+        undo_window_days=env.positive_integer("NOTIFICATIONS_UNDO_WINDOW_DAYS", 30),
+        suspected_automated_seconds=env.positive_integer(
+            "NOTIFICATIONS_SUSPECTED_AUTOMATED_SECONDS",
+            10,
+        ),
+    )
+    if (
+        settings.email_enabled
+        and settings.email_provider == NotificationEmailProvider.SMTP
+    ):
+        missing = [
+            name
+            for name, value in {
+                "NOTIFICATIONS_SMTP_HOST": settings.smtp_host,
+                "NOTIFICATIONS_SMTP_USERNAME": settings.smtp_username,
+                "NOTIFICATIONS_SMTP_PASSWORD": settings.smtp_password,
+                "NOTIFICATIONS_EMAIL_FROM": settings.email_from,
+            }.items()
+            if not value
+        ]
+        if missing:
+            raise StakesError(
+                ErrorDescriptor(
+                    code="CONFIGURATION_REQUIRED_MISSING",
+                    category=ErrorCategory.CONFIGURATION,
+                    message="SMTP notification settings are missing.",
+                    http_status=503,
+                ),
+                details={"missing": missing},
+            )
+    return settings
+
+
+def _optional_http_url(env: EnvReader, name: str) -> str:
+    value = env.text(name)
+    if not value:
+        return ""
+    return env.url(name, value, schemes=("http", "https"))
 
 
 @dataclass(frozen=True)

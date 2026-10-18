@@ -18,6 +18,9 @@ ACTIVE_ACCOUNT_MIGRATION = (
     REPO_ROOT
     / "supabase/migrations/20260823000200_persist_active_platform_account.sql"
 )
+NOTIFICATION_AUDIENCE_MIGRATION = (
+    REPO_ROOT / "supabase/migrations/20261017000100_add_notification_audience_rpc.sql"
+)
 BROKER_CREDENTIAL_LIFECYCLE_MIGRATION = (
     REPO_ROOT
     / "supabase/migrations/20260828050000_add_broker_credential_lifecycle.sql"
@@ -62,6 +65,10 @@ PORTFOLIO_SNAPSHOT_HISTORY_MIGRATION = (
 SCHEDULER_DUE_INDEX_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608300002_add_scheduler_due_indexes.py"
+)
+NOTIFICATION_FOUNDATION_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202610170001_add_notification_foundation.py"
 )
 PRODUCTION_PROVISION_SCRIPT = REPO_ROOT / "infra/postgres/provision-production.sh"
 POSTGRES_RESTORE_SCRIPT = REPO_ROOT / "infra/scripts/restore-postgres.sh"
@@ -288,6 +295,60 @@ class PersistenceSchemaTests(unittest.TestCase):
             "create or replace function public.set_active_platform_account"
         )
         self.assertLess(private_function, public_function)
+
+    def test_notification_audience_rpc_is_service_role_only_and_paged(self) -> None:
+        migration = NOTIFICATION_AUDIENCE_MIGRATION.read_text().lower()
+        normalized_migration = " ".join(migration.split())
+
+        for expected in (
+            "create or replace function public.list_notification_audience",
+            "security invoker",
+            "profiles.status = 'active'",
+            "memberships.status = 'active'",
+            "accounts.status = 'active'",
+            "least(coalesce(p_limit, 500), 500)",
+            "grant select on public.app_user_profiles to service_role",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+
+        signature = "(uuid, uuid, integer)"
+        self.assertIn(
+            "revoke all on function public.list_notification_audience"
+            f"{signature} from public, anon, authenticated",
+            normalized_migration,
+        )
+        self.assertIn(
+            "grant execute on function public.list_notification_audience"
+            f"{signature} to service_role",
+            normalized_migration,
+        )
+
+    def test_notification_foundation_migration_has_isolated_delivery_state(
+        self,
+    ) -> None:
+        migration = NOTIFICATION_FOUNDATION_MIGRATION.read_text()
+
+        for expected in (
+            '"contacts"',
+            '"subscription_lists"',
+            '"list_subscriptions"',
+            '"contact_compliance"',
+            '"contact_imports"',
+            '"contact_import_rows"',
+            '"notification_broadcasts"',
+            '"notifications"',
+            '"notification_deliveries"',
+            '"notification_suppressions"',
+            '"subscription_events"',
+            "contacts_account_email_hash_key",
+            "notification_broadcasts_account_idempotency_key",
+            "notifications_account_dedupe_key",
+            "notification_deliveries_notification_channel_key",
+            "server_default=sa.text(\"'active'\")",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
 
     def test_broker_replacement_promotions_clear_legacy_defaults(self) -> None:
         migration = BROKER_CREDENTIAL_LIFECYCLE_MIGRATION.read_text().lower()

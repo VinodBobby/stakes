@@ -6,6 +6,7 @@ from stakes_runtime.config import (
     EnvReader,
     read_broker_settings,
     read_execution_settings,
+    read_notification_settings,
     read_storage_settings,
     validate_runtime_startup,
 )
@@ -36,6 +37,7 @@ class Settings:
         self.demo_mode = self.requested_demo_mode
         self.storage = read_storage_settings(env, demo_mode=self.requested_demo_mode)
         self.execution = read_execution_settings(env)
+        self.notifications = read_notification_settings(env)
         self.trade_call_create_mode = self.execution.trade_call_create_mode.value
         self.redis_url = env.url(
             "REDIS_URL", "redis://localhost:6379/0", schemes=("redis", "rediss")

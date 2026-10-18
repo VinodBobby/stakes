@@ -81,6 +81,27 @@ Server-only values:
 | `OBJECT_STORAGE_SECRET_ACCESS_KEY` | API, worker | Backend only. |
 | `CREDENTIAL_ENCRYPTION_KEY` | API, worker | Backend only. Required before storing broker credentials. |
 
+## Notification Settings
+
+Keep notification delivery disabled until the SMTP provider, sending domain,
+unsubscribe secret, and postal address are configured. The default is
+`NOTIFICATIONS_EMAIL_ENABLED=false` with the console provider.
+
+| Name | Used by | Notes |
+| --- | --- | --- |
+| `NOTIFICATIONS_EMAIL_ENABLED` | Worker | Kill switch. Defaults to `false`. |
+| `NOTIFICATIONS_EMAIL_PROVIDER` | Worker | `console` for safe local work or `smtp` for a provider. |
+| `NOTIFICATIONS_SMTP_HOST`, `NOTIFICATIONS_SMTP_PORT` | Worker | SMTP host and port. SMTP uses port `587` in production. |
+| `NOTIFICATIONS_SMTP_USERNAME`, `NOTIFICATIONS_SMTP_PASSWORD` | Worker | SMTP credentials. Keep both in Doppler. |
+| `NOTIFICATIONS_EMAIL_FROM`, `NOTIFICATIONS_REPLY_TO` | Worker | Sender identity. The reply-to address is optional. |
+| `NOTIFICATIONS_UNSUBSCRIBE_SECRETS` | API, worker | Ordered `kid:secret` entries used to sign unsubscribe, confirmation, and undo tokens. |
+| `NOTIFICATIONS_PUBLIC_API_BASE_URL`, `NOTIFICATIONS_WEB_BASE_URL` | API, worker | Public origins for one-click and browser links. |
+| `NOTIFICATIONS_POSTAL_ADDRESS`, `NOTIFICATIONS_LOGO_URL` | API, worker | Footer identity values. The postal address is required before list mail is enabled. |
+| `TURNSTILE_SECRET_KEY` | API | Server-side Turnstile verification key. |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Web | Browser-safe Turnstile site key. |
+| `NOTIFICATIONS_ENFORCE_JURISDICTION_RULES` | Worker | Defaults to `false`; compliance fields are recorded but do not block delivery until enabled. |
+| `NOTIFICATIONS_CONSENT_PROOF_RETENTION_DAYS` | Worker | Optional retention window for purgeable consent proof. |
+
 ## Local Commands
 
 ```sh

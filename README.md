@@ -131,6 +131,13 @@ docker compose -f infra/docker-compose.yml up -d postgres redis
 pnpm dev
 ```
 
+For notification development, start the local SMTP sink in the optional `dev`
+profile. It is not part of the normal stack and does not deliver mail.
+
+```sh
+docker compose -f infra/docker-compose.yml --profile dev up -d mailpit
+```
+
 Node.js 24 and pnpm 10.23.0 are required for local web and contracts development.
 Python 3.12 is required for local API and worker development. The Docker images and CI use Python 3.12 as well.
 

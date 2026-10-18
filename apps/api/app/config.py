@@ -4,6 +4,7 @@ from stakes_runtime.config import (
     EnvReader,
     read_broker_settings,
     read_execution_settings,
+    read_notification_settings,
     read_storage_settings,
     validate_runtime_startup,
 )
@@ -45,6 +46,7 @@ class Settings:
                 storage.value,
             )
         self.execution = read_execution_settings(env)
+        self.notifications = read_notification_settings(env)
         self.trade_call_create_mode = self.execution.trade_call_create_mode.value
         self.trade_call_queue_name = self.execution.trade_call_queue_name
         self.queue_stream_maxlen = self.execution.queue_stream_maxlen

@@ -8,6 +8,7 @@ from stakes_runtime.config import (
     WorkerProfile,
     read_broker_settings,
     read_execution_settings,
+    read_notification_settings,
     validate_runtime_startup,
 )
 from stakes_runtime.errors import (
@@ -203,6 +204,36 @@ class RuntimeConfigurationTests(unittest.TestCase):
             read_execution_settings(EnvReader({"WORKER_PROFILE": "unknown"}))
 
         self.assertEqual(context.exception.error_code, "CONFIGURATION_VALUE_INVALID")
+
+    def test_notification_settings_keep_delivery_disabled_by_default(self) -> None:
+        settings = read_notification_settings(EnvReader({}))
+
+        self.assertFalse(settings.email_enabled)
+        self.assertEqual(settings.email_provider.value, "console")
+        self.assertEqual(settings.smtp_port, 587)
+        self.assertFalse(settings.enforce_jurisdiction_rules)
+
+    def test_enabled_smtp_requires_its_credentials(self) -> None:
+        with self.assertRaises(StakesError) as context:
+            read_notification_settings(
+                EnvReader(
+                    {
+                        "NOTIFICATIONS_EMAIL_ENABLED": "true",
+                        "NOTIFICATIONS_EMAIL_PROVIDER": "smtp",
+                    }
+                )
+            )
+
+        self.assertEqual(context.exception.error_code, "CONFIGURATION_REQUIRED_MISSING")
+        self.assertEqual(
+            context.exception.details["missing"],
+            [
+                "NOTIFICATIONS_SMTP_HOST",
+                "NOTIFICATIONS_SMTP_USERNAME",
+                "NOTIFICATIONS_SMTP_PASSWORD",
+                "NOTIFICATIONS_EMAIL_FROM",
+            ],
+        )
 
     def test_legacy_http_categories_preserve_auth_and_tenancy_boundaries(self) -> None:
         self.assertEqual(
