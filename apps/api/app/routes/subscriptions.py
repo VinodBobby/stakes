@@ -1,15 +1,22 @@
-"""Public, token-authenticated subscription routes."""
+"""Public and account-admin subscription routes."""
 
 from collections.abc import Callable
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Query, Request, Response, status
+from pydantic import EmailStr
 
 from app.route_compat import resolve_service
+from app.routes.dependencies import ACCOUNT_ADMIN_DEPENDENCIES
 from app.schemas import (
+    ContactDetailResponse,
     PublicSubscriptionAcceptedResponse,
     PublicSubscriptionRequest,
     SubscriptionConfirmationResponse,
+    SubscriptionContactResponse,
+    SubscriptionListCreateRequest,
+    SubscriptionListResponse,
+    SubscriptionListUpdateRequest,
     SubscriptionPreferencesResponse,
     SubscriptionPreferencesUpdateRequest,
     SubscriptionPreviewResponse,
@@ -18,6 +25,24 @@ from app.schemas import (
 )
 from app.subscriptions import (
     confirm_public_subscription as _confirm_public_subscription,
+)
+from app.subscriptions import (
+    create_account_subscription_list as _create_account_subscription_list,
+)
+from app.subscriptions import (
+    erase_account_contact as _erase_account_contact,
+)
+from app.subscriptions import (
+    find_account_contacts_by_email as _find_account_contacts_by_email,
+)
+from app.subscriptions import (
+    get_account_contact as _get_account_contact,
+)
+from app.subscriptions import (
+    get_account_subscription_list as _get_account_subscription_list,
+)
+from app.subscriptions import (
+    list_account_subscription_lists as _list_account_subscription_lists,
 )
 from app.subscriptions import (
     preview_public_unsubscribe as _preview_public_unsubscribe,
@@ -36,6 +61,9 @@ from app.subscriptions import (
 )
 from app.subscriptions import (
     unsubscribe_public_subscription as _unsubscribe_public_subscription,
+)
+from app.subscriptions import (
+    update_account_subscription_list as _update_account_subscription_list,
 )
 from app.subscriptions import (
     update_public_subscription_preferences as _update_public_subscription_preferences,
@@ -75,6 +103,23 @@ resubscribe_public_subscription = _proxy(
 record_public_unsubscribe_reason = _proxy(
     "record_public_unsubscribe_reason", _record_public_unsubscribe_reason
 )
+list_account_subscription_lists = _proxy(
+    "list_account_subscription_lists", _list_account_subscription_lists
+)
+get_account_subscription_list = _proxy(
+    "get_account_subscription_list", _get_account_subscription_list
+)
+create_account_subscription_list = _proxy(
+    "create_account_subscription_list", _create_account_subscription_list
+)
+update_account_subscription_list = _proxy(
+    "update_account_subscription_list", _update_account_subscription_list
+)
+find_account_contacts_by_email = _proxy(
+    "find_account_contacts_by_email", _find_account_contacts_by_email
+)
+get_account_contact = _proxy("get_account_contact", _get_account_contact)
+erase_account_contact = _proxy("erase_account_contact", _erase_account_contact)
 
 
 @router.post(
@@ -173,6 +218,127 @@ def unsubscribe_reason(
     token: str = Query(min_length=1, max_length=4096),
 ) -> Response:
     record_public_unsubscribe_reason(token, payload.reason)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/accounts/{platform_account_id}/lists",
+    response_model=list[SubscriptionListResponse],
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def account_subscription_lists(
+    platform_account_id: str,
+    http_request: Request,
+) -> list[SubscriptionListResponse]:
+    return list_account_subscription_lists(
+        platform_account_id,
+        account_context=http_request.state.account_context,
+    )
+
+
+@router.post(
+    "/accounts/{platform_account_id}/lists",
+    response_model=SubscriptionListResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def create_subscription_list(
+    platform_account_id: str,
+    payload: SubscriptionListCreateRequest,
+    http_request: Request,
+) -> SubscriptionListResponse:
+    return create_account_subscription_list(
+        platform_account_id,
+        payload,
+        account_context=http_request.state.account_context,
+    )
+
+
+@router.get(
+    "/accounts/{platform_account_id}/lists/{list_id}",
+    response_model=SubscriptionListResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def account_subscription_list(
+    platform_account_id: str,
+    list_id: str,
+    http_request: Request,
+) -> SubscriptionListResponse:
+    return get_account_subscription_list(
+        platform_account_id,
+        list_id,
+        account_context=http_request.state.account_context,
+    )
+
+
+@router.patch(
+    "/accounts/{platform_account_id}/lists/{list_id}",
+    response_model=SubscriptionListResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def update_subscription_list(
+    platform_account_id: str,
+    list_id: str,
+    payload: SubscriptionListUpdateRequest,
+    http_request: Request,
+) -> SubscriptionListResponse:
+    return update_account_subscription_list(
+        platform_account_id,
+        list_id,
+        payload,
+        account_context=http_request.state.account_context,
+    )
+
+
+@router.get(
+    "/accounts/{platform_account_id}/contacts",
+    response_model=list[SubscriptionContactResponse],
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def account_contacts(
+    platform_account_id: str,
+    http_request: Request,
+    email: EmailStr,
+) -> list[SubscriptionContactResponse]:
+    return find_account_contacts_by_email(
+        platform_account_id,
+        str(email),
+        account_context=http_request.state.account_context,
+    )
+
+
+@router.get(
+    "/accounts/{platform_account_id}/contacts/{contact_id}",
+    response_model=ContactDetailResponse,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def account_contact(
+    platform_account_id: str,
+    contact_id: str,
+    http_request: Request,
+) -> ContactDetailResponse:
+    return get_account_contact(
+        platform_account_id,
+        contact_id,
+        account_context=http_request.state.account_context,
+    )
+
+
+@router.delete(
+    "/accounts/{platform_account_id}/contacts/{contact_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=ACCOUNT_ADMIN_DEPENDENCIES,
+)
+def erase_contact(
+    platform_account_id: str,
+    contact_id: str,
+    http_request: Request,
+) -> Response:
+    erase_account_contact(
+        platform_account_id,
+        contact_id,
+        account_context=http_request.state.account_context,
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

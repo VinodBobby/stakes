@@ -328,12 +328,19 @@ from app.strategy_lifecycle import (
 )
 from app.subscriptions import (
     confirm_public_subscription,
+    create_account_subscription_list,
+    erase_account_contact,
+    find_account_contacts_by_email,
+    get_account_contact,
+    get_account_subscription_list,
+    list_account_subscription_lists,
     preview_public_unsubscribe,
     public_subscription_preferences,
     record_public_unsubscribe_reason,
     resubscribe_public_subscription,
     subscribe_from_public_form,
     unsubscribe_public_subscription,
+    update_account_subscription_list,
     update_public_subscription_preferences,
 )
 from app.supabase_broker_credentials import (

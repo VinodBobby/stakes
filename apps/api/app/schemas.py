@@ -151,6 +151,109 @@ class SubscriptionReasonRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=1_000)
 
 
+class SubscriptionListCreateRequest(BaseModel):
+    """An administrator-created custom subscription list."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[a-z][a-z0-9._-]*$",
+    )
+    name: str = Field(min_length=1, max_length=160)
+    description: str | None = Field(default=None, max_length=5_000)
+    category: Literal[
+        "trading_activity", "strategy_alerts", "product", "marketing"
+    ]
+    public_signup: bool = False
+    signup_allowed_origins: list[str] = Field(default_factory=list, max_length=25)
+
+
+class SubscriptionListUpdateRequest(BaseModel):
+    """Mutable fields of a custom subscription list."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = Field(default=None, max_length=5_000)
+    category: Literal[
+        "trading_activity", "strategy_alerts", "product", "marketing"
+    ] | None = None
+    public_signup: bool | None = None
+    signup_allowed_origins: list[str] | None = Field(default=None, max_length=25)
+    status: Literal["active", "archived"] | None = None
+
+
+class SubscriptionListResponse(ContractResponseModel):
+    list_id: str
+    platform_account_id: str
+    key: str
+    name: str
+    description: str | None = None
+    kind: Literal["system", "custom"]
+    category: Literal[
+        "trading_activity", "strategy_alerts", "product", "marketing"
+    ]
+    public_signup: bool
+    public_id: str | None = None
+    signup_allowed_origins: list[str]
+    status: Literal["active", "archived"]
+
+
+class SubscriptionContactResponse(ContractResponseModel):
+    contact_id: str
+    platform_account_id: str
+    email: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    status: Literal["active", "unsubscribed_all", "erased"]
+    source: Literal["user_sync", "signup_form", "import", "api", "admin"]
+    created_at: datetime
+    updated_at: datetime
+
+
+class ContactSubscriptionResponse(ContractResponseModel):
+    list_id: str
+    key: str
+    name: str
+    kind: Literal["system", "custom"]
+    status: Literal["pending", "subscribed", "unsubscribed", "cleaned"]
+    last_source: Literal[
+        "signup_form",
+        "import",
+        "api",
+        "admin",
+        "user_settings",
+        "preference_center",
+        "link_click",
+        "one_click",
+        "undo",
+        "provider",
+    ]
+    subscribed_at: datetime | None = None
+    confirmed_at: datetime | None = None
+    unsubscribed_at: datetime | None = None
+    updated_at: datetime
+
+
+class ContactDeliveryResponse(ContractResponseModel):
+    delivery_id: str
+    notification_type: str
+    list_id: str | None = None
+    list_name: str | None = None
+    channel: Literal["email", "sms", "chat"]
+    status: str
+    sent_at: datetime | None = None
+    created_at: datetime
+
+
+class ContactDetailResponse(SubscriptionContactResponse):
+    subscriptions: list[ContactSubscriptionResponse]
+    deliveries: list[ContactDeliveryResponse]
+
+
 class ServicePrincipalCreateRequest(BaseModel):
     """The narrowly scoped permissions for one notification service key."""
 
@@ -2527,6 +2630,9 @@ class AuditEventResponse(BaseModel):
         "subscription.confirmed",
         "subscription.unsubscribed",
         "subscription.resubscribed",
+        "subscription_list.created",
+        "subscription_list.updated",
+        "contact.erased",
         "service_principal.created",
         "service_principal.rotated",
         "service_principal.paused",
@@ -2558,6 +2664,8 @@ class AuditEventResponse(BaseModel):
         "pilot_enrollment",
         "notification_broadcast",
         "subscription",
+        "subscription_list",
+        "contact",
         "service_principal",
     ]
     object_id: str
