@@ -38,7 +38,7 @@ trap cleanup EXIT
   STAKES_RUN_INTEGRATION=1 \
   STAKES_TEST_DATABASE_URL="${database_url}" \
   STAKES_TEST_REDIS_URL="${redis_url}" \
-  PYTHONPATH="${repo_root}/apps/api:${repo_root}/packages/execution-policy:${repo_root}/packages/runtime-config" \
+  PYTHONPATH="${repo_root}/apps/api:${repo_root}/packages/execution-policy:${repo_root}/packages/notifications:${repo_root}/packages/runtime-config" \
   "${python_bin}" -m unittest apps.api.tests.test_integration_architecture
 )
 
@@ -47,7 +47,7 @@ trap cleanup EXIT
   STAKES_RUN_INTEGRATION=1 \
   STAKES_TEST_DATABASE_URL="${database_url}" \
   STAKES_TEST_REDIS_URL="${redis_url}" \
-  PYTHONPATH="${repo_root}/apps/worker:${repo_root}/packages/execution-policy:${repo_root}/packages/runtime-config" \
+  PYTHONPATH="${repo_root}/apps/worker:${repo_root}/packages/execution-policy:${repo_root}/packages/notifications:${repo_root}/packages/runtime-config" \
   "${python_bin}" -m unittest apps.worker.tests.test_integration_architecture
 )
 
