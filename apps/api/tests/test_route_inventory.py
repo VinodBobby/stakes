@@ -1235,6 +1235,7 @@ class RouteInventoryTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[3]
         api_root = repo_root / "apps" / "api"
         execution_policy_root = repo_root / "packages" / "execution-policy"
+        market_signals_root = repo_root / "packages" / "market-signals"
         notifications_root = repo_root / "packages" / "notifications"
         portfolio_rules_root = repo_root / "packages" / "portfolio-rules"
         runtime_config_root = repo_root / "packages" / "runtime-config"
@@ -1243,6 +1244,7 @@ class RouteInventoryTests(unittest.TestCase):
             (
                 str(api_root),
                 str(execution_policy_root),
+                str(market_signals_root),
                 str(notifications_root),
                 str(portfolio_rules_root),
                 str(runtime_config_root),

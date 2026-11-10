@@ -1293,6 +1293,7 @@ def default_job_handlers(
     contact_import_handler: JobHandler | None = None,
     data_ingestion_handler: JobHandler | None = None,
     holdings_review_handler: JobHandler | None = None,
+    verified_trade_call_handler: JobHandler | None = None,
 ) -> dict[JobName, JobHandlerRegistration]:
     def handle_strategy_validation(
         envelope: WorkerJobEnvelope,
@@ -1306,7 +1307,13 @@ def default_job_handlers(
                 ),
             )
 
-        result = build_verified_trade_call_job_result(envelope)
+        result = (
+            verified_trade_call_handler(envelope)
+            if verified_trade_call_handler is not None
+            else build_verified_trade_call_job_result(envelope)
+        )
+        if result is None:
+            return None
         logger.info(
             "accepted verified trade call job job_id=%s run_id=%s ticker=%s",
             envelope.job_id,

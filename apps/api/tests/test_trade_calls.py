@@ -3,10 +3,15 @@ import os
 import subprocess
 import sys
 import unittest
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.account_context import clear_current_account_context
+from app.alpaca import AlpacaQuoteRecord, AlpacaRequestMetadataResponse
 from app.audit_events import (
     MemoryAuditEventStore,
     PostgresAuditEventStore,
@@ -17,20 +22,36 @@ from app.auth import AuthContext
 from app.config import settings
 from app.identity import resolve_account_context
 from app.main import app
-from app.schemas import CreateTradeCallRequest
+from app.market_features import (
+    MemoryMarketFeatureReader,
+    trade_call_session_clock,
+    us_equity_sessions,
+)
+from app.schemas import CreateTradeCallRequest, RiskPolicyResponse
 from app.trade_calls import (
     MemoryTradeCallQueueProducer,
     MemoryTradeCallStore,
     PostgresTradeCallStore,
+    TradeCallMarketSources,
     build_trade_call,
     create_trade_call,
     create_trade_call_paper_preview,
     create_trade_call_submission,
+    default_trade_call_market_sources,
+    enqueue_trade_call,
     get_trade_call,
     list_trade_calls,
+    live_trade_call_market_sources,
 )
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from stakes_market_signals import DailyBar
+from stakes_market_signals.trade_call import (
+    AccountInputs,
+    StoredSnapshot,
+    build_stored_inputs,
+    feature_row_mapping,
+)
 from stakes_runtime.database import DatabasePoolSettings, PostgresConnectionPool
 
 PLATFORM_ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
@@ -98,12 +119,41 @@ class TradeCallTests(unittest.TestCase):
         self.assertEqual(result.final_call, "NO_TRADE")
         self.assertIsNone(result.direction)
         self.assertIsNone(result.entry_zone)
+        self.assertEqual(result.verification.status, "PASS")
         self.assertEqual(result.targets, [])
         self.assertFalse(result.prompt_actions[0].enabled)
         self.assertIn(
             "TECHNICAL_SETUP_NOT_ACTIONABLE",
             result.verification.blocked_reason_codes,
         )
+
+    def test_demo_results_are_labeled_and_verified_from_fixture_snapshots(
+        self,
+    ) -> None:
+        result = build_trade_call(
+            PLATFORM_ACCOUNT_ID,
+            CreateTradeCallRequest(ticker="NVDA"),
+        )
+
+        self.assertEqual(result.as_of, "2026-06-21T15:30:00Z")
+        self.assertEqual(result.verification.calculation_reproducibility, "PASS")
+        market_sources = [
+            source
+            for source in result.sources
+            if source.field not in {"asset_validation"}
+            and source.source != "STAKES_TRADE_CALL_ENGINE"
+        ]
+        self.assertTrue(market_sources)
+        self.assertTrue(
+            all(source.source == "DEMO_FIXTURE" for source in market_sources)
+        )
+        self.assertTrue(
+            any("Local demo data" in note for note in result.contrary_thesis)
+        )
+        market_agent = next(
+            output for output in result.agent_outputs if output.role == "market_data"
+        )
+        self.assertIn("DEMO_FIXTURE_DATA", market_agent.reason_codes)
 
     def test_rejects_missing_market_data(self) -> None:
         result = build_trade_call(
@@ -117,7 +167,7 @@ class TradeCallTests(unittest.TestCase):
         self.assertFalse(result.prompt_actions[0].enabled)
         self.assertEqual(result.verification.failed_items[0].field, "market_data")
 
-    def test_non_demo_mode_rejects_static_market_data(self) -> None:
+    def test_non_demo_mode_rejects_missing_features_without_fixtures(self) -> None:
         with (
             patch.dict(
                 "os.environ",
@@ -128,20 +178,27 @@ class TradeCallTests(unittest.TestCase):
                 },
                 clear=True,
             ),
-            patch("app.trade_calls.validate_asset") as validate_asset,
+            _live_account_patches(),
+            patch(
+                "app.trade_calls.default_market_feature_reader",
+                return_value=MemoryMarketFeatureReader(),
+            ),
         ):
+            sources = default_trade_call_market_sources()
             result = build_trade_call(
                 PLATFORM_ACCOUNT_ID,
                 CreateTradeCallRequest(ticker="NVDA"),
             )
 
+        self.assertIsNone(sources.demo_label)
         self.assertEqual(result.final_call, "DATA_REJECTED")
-        self.assertIn(
-            "MARKET_DATA_UNAVAILABLE_OUTSIDE_DEMO",
+        self.assertEqual(
             result.verification.blocked_reason_codes,
+            ["MARKET_FEATURES_UNAVAILABLE"],
         )
-        self.assertEqual(result.sources[0].source, "unavailable")
-        validate_asset.assert_not_called()
+        self.assertEqual(result.verification.failed_items[0].field, "market_data")
+        self.assertEqual(result.sources[1].source, "unavailable")
+        self.assertNotEqual(result.as_of, "2026-06-21T15:30:00Z")
 
     def test_rejects_when_liquidity_threshold_fails(self) -> None:
         result = build_trade_call(
@@ -155,7 +212,10 @@ class TradeCallTests(unittest.TestCase):
             "LIQUIDITY_BELOW_MINIMUM",
             result.verification.blocked_reason_codes,
         )
-        self.assertEqual(result.verification.failed_items[0].field, "volume_today")
+        self.assertEqual(
+            result.verification.failed_items[0].field, "avg_dollar_volume_20"
+        )
+        self.assertIn("STATIC-derived", result.verification.failed_items[0].issue)
 
     def test_trade_call_api_create_list_and_detail(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
@@ -240,8 +300,10 @@ class TradeCallTests(unittest.TestCase):
             envelope["request_key"],
             f"{PLATFORM_ACCOUNT_ID}:{queued.run_id}:verified_trade_call",
         )
+        payload = dict(envelope["payload"])
+        account_inputs = payload.pop("account_inputs")
         self.assertEqual(
-            envelope["payload"],
+            payload,
             {
                 "kind": "verified_trade_call",
                 "run_id": queued.run_id,
@@ -251,10 +313,16 @@ class TradeCallTests(unittest.TestCase):
                 "minimum_rr": 2.5,
                 "risk_per_trade_pct": 0.5,
                 "max_spread_pct": 0.5,
-                "minimum_liquidity": 1_000_000,
                 "require_human_approval": True,
             },
         )
+        self.assertEqual(
+            AccountInputs.from_payload(account_inputs).position_quantity, 0.0
+        )
+        self.assertEqual(
+            account_inputs["risk_policy"]["data_freshness_tolerance_minutes"], 15
+        )
+        self.assertTrue(account_inputs["risk_policy"]["paper_only"])
 
         repo_root = Path(__file__).resolve().parents[3]
         worker_environment = os.environ.copy()
@@ -263,6 +331,7 @@ class TradeCallTests(unittest.TestCase):
             for path in (
                 repo_root / "apps" / "worker",
                 repo_root / "packages" / "execution-policy",
+                repo_root / "packages" / "market-signals",
                 repo_root / "packages" / "runtime-config",
             )
         )
@@ -443,6 +512,269 @@ class TradeCallTests(unittest.TestCase):
                 self.assertIn(expected_reason_code, audit_events[0].reason_codes)
 
 
+class LiveTradeCallTests(unittest.TestCase):
+    """Demo mode off: calls are computed from stored feature rows."""
+
+    def setUp(self) -> None:
+        self.stack = ExitStack()
+        self.stack.enter_context(
+            patch("app.trade_calls.is_demo_mode_enabled", return_value=False)
+        )
+        self.stack.enter_context(_live_account_patches(held={"SPY": 10.0}))
+        self.addCleanup(self.stack.close)
+
+    def test_live_buy_call_uses_stored_features_and_clock(self) -> None:
+        market = _live_market({"NVDA": breakout_bars()})
+
+        result = build_trade_call(
+            PLATFORM_ACCOUNT_ID, CreateTradeCallRequest(ticker="NVDA"), market=market
+        )
+
+        self.assertEqual(result.final_call, "BUY_CALL")
+        self.assertEqual(result.as_of, "2026-11-10T14:00:00Z")
+        self.assertEqual(result.run_id, f"tc-{PLATFORM_ACCOUNT_ID}-nvda-20261110")
+        verification = result.verification
+        self.assertEqual(verification.status, "PASS")
+        self.assertEqual(verification.data_freshness, "PASS")
+        self.assertEqual(verification.source_traceability, "PASS")
+        self.assertEqual(verification.calculation_reproducibility, "PASS")
+        self.assertEqual(result.confidence_score, 69)
+        self.assertTrue(
+            any("IEX-derived" in note for note in result.contrary_thesis)
+        )
+        fields = {source.field: source for source in result.sources}
+        for name in ("current_price", "entry_zone", "stop_loss", "targets", "sma_20"):
+            self.assertIn(name, fields)
+            self.assertEqual(fields[name].feed, "iex")
+            self.assertEqual(
+                fields[name].provider_request_ids, ["alpaca-x-request-bars-nvda"]
+            )
+        self.assertEqual(fields["bid_ask"].provider_request_ids, ["alpaca-quote-nvda"])
+        self.assertTrue(result.prompt_actions[0].enabled)
+
+    def test_live_default_sources_use_real_clock_and_stored_rows(self) -> None:
+        with patch(
+            "app.trade_calls.default_market_feature_reader",
+            return_value=MemoryMarketFeatureReader(),
+        ):
+            sources = default_trade_call_market_sources()
+            live = live_trade_call_market_sources()
+
+        self.assertIsNone(sources.demo_label)
+        self.assertIsInstance(sources.features, MemoryMarketFeatureReader)
+        self.assertEqual(sources.features.rows, {})
+        self.assertLess(
+            abs((live.now() - datetime.now(UTC)).total_seconds()),
+            5,
+        )
+
+    def test_live_api_create_returns_computed_call(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        market = _live_market({"NVDA": breakout_bars()})
+
+        with patch(
+            "app.trade_calls.live_trade_call_market_sources",
+            return_value=market,
+        ):
+            response = client.post(
+                f"/accounts/{PLATFORM_ACCOUNT_ID}/trade-calls",
+                json={"ticker": "NVDA", "minimum_dollar_volume": 1_000_000},
+            )
+
+        self.assertEqual(response.status_code, 201)
+        created = response.json()
+        self.assertEqual(created["final_call"], "BUY_CALL")
+        self.assertEqual(created["as_of"], "2026-11-10T14:00:00Z")
+        detail = client.get(
+            f"/accounts/{PLATFORM_ACCOUNT_ID}/trade-calls/{created['run_id']}"
+        )
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["sources"], created["sources"])
+
+    def test_stale_features_fail_freshness(self) -> None:
+        market = _live_market({"NVDA": breakout_bars(end=date(2026, 11, 6))})
+
+        result = build_trade_call(
+            PLATFORM_ACCOUNT_ID, CreateTradeCallRequest(ticker="NVDA"), market=market
+        )
+
+        self.assertEqual(result.final_call, "DATA_REJECTED")
+        self.assertEqual(result.verification.data_freshness, "FAIL")
+        self.assertEqual(result.verification.calculation_reproducibility, "PASS")
+        self.assertIn("MARKET_FEATURES_STALE", result.verification.blocked_reason_codes)
+        self.assertIsNone(result.entry_zone)
+
+    def test_stale_quote_fails_freshness(self) -> None:
+        market = _live_market(
+            {"NVDA": breakout_bars()}, quote_time="2026-11-09T18:00:00Z"
+        )
+
+        result = build_trade_call(
+            PLATFORM_ACCOUNT_ID, CreateTradeCallRequest(ticker="NVDA"), market=market
+        )
+
+        self.assertEqual(result.final_call, "DATA_REJECTED")
+        self.assertIn("QUOTE_STALE", result.verification.blocked_reason_codes)
+
+    def test_hash_mismatch_fails_reproducibility(self) -> None:
+        market = _live_market({"NVDA": breakout_bars()})
+        row = market.features.rows["NVDA"]  # type: ignore[attr-defined]
+        market.features.rows["NVDA"] = replace(  # type: ignore[attr-defined]
+            row, input_hash="0" * 64
+        )
+
+        result = build_trade_call(
+            PLATFORM_ACCOUNT_ID, CreateTradeCallRequest(ticker="NVDA"), market=market
+        )
+
+        self.assertEqual(result.final_call, "DATA_REJECTED")
+        self.assertEqual(result.verification.calculation_reproducibility, "FAIL")
+        self.assertIn(
+            "FEATURE_RECOMPUTE_MISMATCH", result.verification.blocked_reason_codes
+        )
+
+    def test_missing_snapshot_fails_reproducibility(self) -> None:
+        market = _live_market({"NVDA": breakout_bars()})
+        market.features.stored_snapshots.clear()  # type: ignore[attr-defined]
+
+        result = build_trade_call(
+            PLATFORM_ACCOUNT_ID, CreateTradeCallRequest(ticker="NVDA"), market=market
+        )
+
+        self.assertEqual(result.final_call, "DATA_REJECTED")
+        self.assertIn(
+            "INPUT_SNAPSHOT_MISSING", result.verification.blocked_reason_codes
+        )
+
+    def test_missing_quote_fails_verification(self) -> None:
+        market = replace(_live_market({"NVDA": breakout_bars()}), quotes=_NoQuotes())
+
+        result = build_trade_call(
+            PLATFORM_ACCOUNT_ID, CreateTradeCallRequest(ticker="NVDA"), market=market
+        )
+
+        self.assertEqual(result.final_call, "DATA_REJECTED")
+        self.assertEqual(result.verification.data_freshness, "FAIL")
+        self.assertIn("QUOTE_UNAVAILABLE", result.verification.blocked_reason_codes)
+        self.assertEqual(
+            [item.field for item in result.verification.failed_items],
+            ["provider_request"],
+        )
+
+    def test_missing_provider_request_ids_fail_traceability(self) -> None:
+        market = _live_market({"NVDA": breakout_bars()}, provider_request_ids=[])
+
+        result = build_trade_call(
+            PLATFORM_ACCOUNT_ID, CreateTradeCallRequest(ticker="NVDA"), market=market
+        )
+
+        self.assertEqual(result.final_call, "DATA_REJECTED")
+        self.assertEqual(result.verification.source_traceability, "FAIL")
+
+    def test_exit_signal_requires_a_held_position(self) -> None:
+        market = _live_market({"SPY": breakdown_bars(), "QQQ": breakdown_bars()})
+
+        held = build_trade_call(
+            PLATFORM_ACCOUNT_ID, CreateTradeCallRequest(ticker="SPY"), market=market
+        )
+        not_held = build_trade_call(
+            PLATFORM_ACCOUNT_ID, CreateTradeCallRequest(ticker="QQQ"), market=market
+        )
+
+        self.assertEqual(held.final_call, "SELL_CALL")
+        self.assertEqual(held.direction, "CASH")
+        self.assertEqual(held.targets, [])
+        self.assertIsNone(held.risk_reward)
+        self.assertEqual(not_held.final_call, "NO_TRADE")
+        self.assertIn("NO_POSITION_TO_EXIT", not_held.verification.blocked_reason_codes)
+
+    def test_unreadable_portfolio_never_produces_sell_call(self) -> None:
+        market = _live_market({"SPY": breakdown_bars()})
+
+        with patch(
+            "app.trade_calls.get_current_portfolio",
+            side_effect=HTTPException(status_code=404, detail="NOT_FOUND"),
+        ):
+            result = build_trade_call(
+                PLATFORM_ACCOUNT_ID, CreateTradeCallRequest(ticker="SPY"), market=market
+            )
+
+        self.assertEqual(result.final_call, "NO_TRADE")
+        self.assertIn(
+            "POSITION_DATA_UNAVAILABLE", result.verification.blocked_reason_codes
+        )
+
+    def test_dollar_volume_threshold_defaults_by_feed_and_maps_share_volume(
+        self,
+    ) -> None:
+        thin = _live_market({"NVDA": breakout_bars(volume_scale=0.001)})
+        cases = [
+            ({}, "LIQUIDITY_BELOW_MINIMUM"),
+            ({"minimum_dollar_volume": 100_000}, None),
+            ({"minimum_liquidity": 10_000}, "LIQUIDITY_BELOW_MINIMUM"),
+            ({"minimum_liquidity": 10}, None),
+        ]
+        for overrides, expected in cases:
+            with self.subTest(overrides=overrides):
+                result = build_trade_call(
+                    PLATFORM_ACCOUNT_ID,
+                    CreateTradeCallRequest(ticker="NVDA", **overrides),
+                    market=thin,
+                )
+                codes = result.verification.blocked_reason_codes
+                if expected is None:
+                    self.assertNotIn("LIQUIDITY_BELOW_MINIMUM", codes)
+                else:
+                    self.assertIn(expected, codes)
+                    self.assertEqual(result.final_call, "DATA_REJECTED")
+
+    def test_sync_and_queued_modes_return_identical_payloads(self) -> None:
+        market = _live_market({"NVDA": breakout_bars()})
+        request = CreateTradeCallRequest(ticker="NVDA", minimum_rr=2.5)
+        account_context = SimpleNamespace(
+            actor=SimpleNamespace(user_id="usr-admin"),
+            correlation_id="correlation-parity",
+            environment="test",
+            connected_financial_account_id=None,
+            require_platform_account=lambda _requested: None,
+        )
+        producer = MemoryTradeCallQueueProducer()
+
+        sync = create_trade_call(
+            PLATFORM_ACCOUNT_ID,
+            request,
+            store=MemoryTradeCallStore(),
+            audit_store=MemoryAuditEventStore(),
+            market=market,
+        )
+        enqueue_trade_call(
+            PLATFORM_ACCOUNT_ID,
+            request,
+            queue_producer=producer,
+            account_context=account_context,  # type: ignore[arg-type]
+            market=market,
+        )
+        envelope = producer.items[0][1]
+        features = market.features
+        worker_input = {
+            "envelope": envelope,
+            "rows": {
+                symbol: feature_row_mapping(row)
+                for symbol, row in features.rows.items()  # type: ignore[attr-defined]
+            },
+            "snapshots": [
+                _snapshot_mapping(snapshot)
+                for snapshot in features.stored_snapshots.values()  # type: ignore[attr-defined]
+            ],
+            "quote": {"bid": QUOTE_BID, "ask": QUOTE_ASK, "timestamp": QUOTE_TIME},
+            "now": NOW.isoformat(),
+        }
+
+        worker_payload = _run_worker_handler(worker_input)
+
+        self.assertEqual(worker_payload, sync.model_dump(mode="json"))
+
+
 class PostgresTradeCallStoreTests(unittest.TestCase):
     def test_create_uses_decision_runs_for_verified_trade_calls(self) -> None:
         state: dict[str, object] = {"runs": {}, "executed": []}
@@ -616,3 +948,232 @@ def _connect_stub(state: dict[str, object]):
         return _ConnectionStub(state)
 
     return connect
+
+
+SESSION = date(2026, 11, 9)
+# 09:00 US/Eastern on the next session: the latest completed session is SESSION.
+NOW = datetime(2026, 11, 10, 14, 0, tzinfo=UTC)
+QUOTE_TIME = "2026-11-09T20:59:59.123456789Z"
+QUOTE_BID = 209.15
+QUOTE_ASK = 209.25
+
+
+def sessions(count: int, end: date = SESSION) -> list[str]:
+    days = us_equity_sessions(end - timedelta(days=count * 2), end)
+    return [day.isoformat() for day, _open, _close in days[-count:]]
+
+
+def breakout_bars(
+    end: date = SESSION,
+    count: int = 260,
+    *,
+    volume_scale: float = 1.0,
+) -> list[DailyBar]:
+    days = sessions(count, end)
+    volume = int(1_000_000 * volume_scale)
+    bars = []
+    for index, day in enumerate(days[:-1]):
+        close = 100 + 0.4 * index
+        high = close + (3 if index == count - 8 else 0.5)
+        low = close - (3 if index == count - 12 else 0.5)
+        bars.append(DailyBar(day, close, high, low, close, volume))
+    previous = bars[-1].close
+    close = previous + 6
+    bars.append(
+        DailyBar(days[-1], previous, close + 0.5, previous - 0.5, close, volume * 3)
+    )
+    return bars
+
+
+def breakdown_bars(end: date = SESSION, count: int = 260) -> list[DailyBar]:
+    days = sessions(count, end)
+    bars = []
+    for index, day in enumerate(days[:-1]):
+        close = 300 - 0.4 * index
+        bars.append(DailyBar(day, close, close + 0.5, close - 0.5, close, 1_000_000))
+    previous = bars[-1].close
+    close = previous - 6
+    bars.append(
+        DailyBar(days[-1], previous, previous + 0.5, close - 0.5, close, 3_000_000)
+    )
+    return bars
+
+
+class _StaticQuotes:
+    def __init__(self, timestamp: str = QUOTE_TIME) -> None:
+        self.timestamp = timestamp
+
+    def fetch_latest_quote(
+        self, symbol: str, mode: str = "paper"
+    ) -> tuple[AlpacaQuoteRecord, AlpacaRequestMetadataResponse]:
+        return (
+            AlpacaQuoteRecord(
+                symbol=symbol,
+                bid_price=QUOTE_BID,
+                ask_price=QUOTE_ASK,
+                timestamp=self.timestamp,
+            ),
+            AlpacaRequestMetadataResponse(
+                provider="ALPACA",
+                provider_environment="paper",
+                request_id=f"alpaca-quote-{symbol.lower()}",
+                endpoint="/v2/stocks/quotes/latest",
+                requested_at="2026-11-10T14:00:00Z",
+                raw_payload_stored=False,
+                feed="iex",
+            ),
+        )
+
+
+class _NoQuotes:
+    def fetch_latest_quote(self, symbol: str, mode: str = "paper") -> None:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "ALPACA_MARKET_DATA_CREDENTIALS_REQUIRED"},
+        )
+
+
+def _live_market(
+    bars_by_symbol: dict[str, list[DailyBar]],
+    *,
+    quote_time: str = QUOTE_TIME,
+    provider_request_ids: list[str] | None = None,
+) -> TradeCallMarketSources:
+    reader = MemoryMarketFeatureReader()
+    for symbol, bars in bars_by_symbol.items():
+        row, snapshots = build_stored_inputs(
+            symbol=symbol,
+            bars=bars,
+            benchmark_bars=breakout_bars(end=date.fromisoformat(bars[-1].session_date)),
+            provider="ALPACA",
+            feed="iex",
+            provider_request_ids=(
+                provider_request_ids
+                if provider_request_ids is not None
+                else [f"alpaca-x-request-bars-{symbol.lower()}"]
+            ),
+            request_fingerprint=f"alpaca-bars-{symbol.lower()}",
+            computed_at=datetime(2026, 11, 9, 21, 35, tzinfo=UTC),
+        )
+        reader.rows[symbol] = row
+        reader.stored_snapshots.update(snapshots)
+    return TradeCallMarketSources(
+        now=lambda: NOW,
+        features=reader,
+        quotes=_StaticQuotes(quote_time),
+        session_clock=trade_call_session_clock,
+    )
+
+
+@contextmanager
+def _live_account_patches(held: dict[str, float] | None = None):
+    policy = RiskPolicyResponse(
+        platform_account_id=PLATFORM_ACCOUNT_ID,
+        no_margin=True,
+        no_shorting=True,
+        no_options=True,
+        paper_only=True,
+        cash_buffer_pct=5,
+        max_single_position_pct=10,
+        max_strategy_allocation_pct=50,
+        data_freshness_tolerance_minutes=15,
+        confidence_threshold=40,
+    )
+    portfolio = SimpleNamespace(
+        as_of="2026-11-10T13:55:00Z",
+        holdings=[
+            SimpleNamespace(holding_type="stock", symbol=symbol, quantity=quantity)
+            for symbol, quantity in (held or {}).items()
+        ],
+    )
+    asset = SimpleNamespace(
+        validated_at="2026-11-10T13:59:00Z",
+        request_metadata=SimpleNamespace(request_id="alpaca-assets-paper-req"),
+    )
+    with (
+        patch("app.trade_calls.validate_asset", return_value=asset),
+        patch("app.trade_calls.get_risk_policy", return_value=policy),
+        patch("app.trade_calls.get_current_portfolio", return_value=portfolio),
+    ):
+        yield
+
+
+def _snapshot_mapping(snapshot: StoredSnapshot) -> dict[str, object]:
+    from stakes_market_signals import canonical_series
+
+    return {
+        "snapshot_hash": snapshot.snapshot_hash,
+        "provider": snapshot.provider,
+        "feed": snapshot.feed,
+        "adjustment": snapshot.adjustment,
+        "symbol": snapshot.symbol,
+        "bars": canonical_series(snapshot.bars),
+    }
+
+
+WORKER_PARITY_SCRIPT = """
+import json, sys
+from datetime import datetime
+from app.jobs import parse_worker_job
+from app.market_calendar import MarketCalendar
+from app.trade_calls import (
+    MemoryTradeCallMarketInputs, MemoryTradeCallResultStore, VerifiedTradeCallHandler,
+)
+from stakes_market_signals.trade_call import (
+    LatestQuote, feature_row_from_mapping, snapshot_from_mapping,
+)
+
+data = json.load(sys.stdin)
+envelope = parse_worker_job(json.dumps(data["envelope"]))
+inputs = MemoryTradeCallMarketInputs(
+    rows={k: feature_row_from_mapping(v) for k, v in data["rows"].items()},
+    stored_snapshots={
+        s["snapshot_hash"]: snapshot_from_mapping(s) for s in data["snapshots"]
+    },
+)
+quote = data["quote"]
+
+class Quotes:
+    def fetch_latest_quote(self, symbol):
+        return LatestQuote(
+            bid=quote["bid"], ask=quote["ask"], timestamp=quote["timestamp"],
+            request_id=f"alpaca-quote-{symbol.lower()}", provider="ALPACA",
+            feed="iex", source="ALPACA_LATEST_QUOTE",
+        )
+
+store = MemoryTradeCallResultStore()
+now = datetime.fromisoformat(data["now"])
+VerifiedTradeCallHandler(
+    inputs=inputs, quotes=Quotes(), calendar=MarketCalendar(), store=store,
+    max_attempts=3, now=lambda: now,
+)(envelope)
+run = store.runs[envelope.payload["run_id"]]
+print(json.dumps(run["decision_payload"]["trade_call"]))
+"""
+
+
+def _run_worker_handler(worker_input: dict[str, object]) -> dict[str, object]:
+    repo_root = Path(__file__).resolve().parents[3]
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = ":".join(
+        str(repo_root / path)
+        for path in (
+            "apps/worker",
+            "packages/execution-policy",
+            "packages/market-signals",
+            "packages/notifications",
+            "packages/runtime-config",
+        )
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", WORKER_PARITY_SCRIPT],
+        input=json.dumps(worker_input),
+        text=True,
+        capture_output=True,
+        env=environment,
+        cwd=repo_root,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise AssertionError(completed.stderr)
+    return json.loads(completed.stdout)

@@ -130,6 +130,7 @@ JOB_PAYLOAD_FIELDS: dict[str, frozenset[str]] = {
         "kind", "run_id", "ticker", "timeframe", "strategy_type", "minimum_rr",
         "risk_per_trade_pct", "max_spread_pct", "minimum_liquidity",
         "require_human_approval", "retryable_verifier_fields",
+        "minimum_dollar_volume", "account_inputs",
     }),
 }
 JOB_PAYLOAD_REQUIRED_FIELDS: dict[str, frozenset[str]] = {

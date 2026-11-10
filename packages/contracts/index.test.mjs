@@ -15,7 +15,9 @@ import {
   PilotEnrollmentSchema,
   RepositionProposalSchema,
   ReleaseGateReadinessResponseSchema,
+  CreateTradeCallRequestSchema,
   TradeCallEntryZoneSchema,
+  TradeCallSourceSchema,
   VerifiedTradeCallJobPayloadSchema,
   WorkerJobEnvelopeSchema,
 } from "./src/index.ts";
@@ -723,5 +725,69 @@ test("holdings review jobs and reposition proposals keep sales behind a tax gate
       },
     }).success,
     true,
+  );
+});
+
+test("trade-call contracts carry dollar-volume liquidity and source provenance", () => {
+  const request = CreateTradeCallRequestSchema.parse({
+    ticker: "NVDA",
+    minimumDollarVolume: 500_000,
+  });
+  assert.equal(request.minimumDollarVolume, 500_000);
+  assert.equal(request.minimumLiquidity, undefined);
+
+  const legacySource = TradeCallSourceSchema.parse({
+    field: "ohlcv",
+    source: "ALPACA_STATIC_SAMPLE",
+    timestamp: "2026-06-21T20:00:00Z",
+    urlOrFeedId: "alpaca-bars-nvda-1day",
+  });
+  assert.deepEqual(legacySource.providerRequestIds, []);
+  assert.equal(
+    TradeCallSourceSchema.safeParse({
+      field: "sma_20",
+      source: "MARKET_DAILY_FEATURES",
+      timestamp: "2026-11-09T21:35:00Z",
+      urlOrFeedId: "market_daily_features:NVDA:2026-11-09:abc",
+      provider: "ALPACA",
+      feed: "iex",
+      providerRequestIds: ["alpaca-x-request-1"],
+    }).success,
+    true,
+  );
+
+  const payload = {
+    kind: "verified_trade_call",
+    run_id: "tc-platform-account-id-nvda-20261110",
+    ticker: "NVDA",
+    timeframe: "swing",
+    strategy_type: "long_only",
+    minimum_rr: 2,
+    risk_per_trade_pct: 0.5,
+    max_spread_pct: 0.5,
+    minimum_dollar_volume: 500_000,
+    require_human_approval: true,
+    account_inputs: {
+      risk_policy: {
+        paper_only: true,
+        no_shorting: true,
+        no_options: true,
+        max_single_position_pct: 10,
+        data_freshness_tolerance_minutes: 15,
+      },
+      position: { quantity: 0, as_of: "2026-11-10T13:55:00Z" },
+      asset_validation: {
+        validated_at: "2026-11-10T13:59:00Z",
+        request_id: "alpaca-assets-paper-nvda",
+      },
+    },
+  };
+  assert.equal(VerifiedTradeCallJobPayloadSchema.safeParse(payload).success, true);
+  assert.equal(
+    VerifiedTradeCallJobPayloadSchema.safeParse({
+      ...payload,
+      account_inputs: { ...payload.account_inputs, extra: true },
+    }).success,
+    false,
   );
 });

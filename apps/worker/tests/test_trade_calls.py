@@ -1,13 +1,37 @@
+import json
 import math
 import unittest
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 
+from app.consumer import RedisQueueConsumer, default_job_handlers
+from app.job_store import MemoryWorkerJobStore
 from app.jobs import WorkerJobEnvelope
+from app.market_calendar import MarketCalendar, us_equity_trading_dates
 from app.trade_calls import (
+    MemoryTradeCallMarketInputs,
+    MemoryTradeCallResultStore,
     RetryableTradeCallVerificationError,
+    VerifiedTradeCallHandler,
     VerifiedTradeCallPayloadError,
     build_verified_trade_call_job_result,
     is_verified_trade_call_job,
+    trade_call_audit_event,
 )
+from stakes_market_signals import DailyBar
+from stakes_market_signals.trade_call import (
+    AccountInputs,
+    LatestQuote,
+    StoredSnapshot,
+    build_stored_inputs,
+)
+from tests.test_consumer import FakeRedisClient
+from tests.test_consumer import test_logger as consumer_logger
+
+SESSION = date(2026, 11, 9)
+# 09:00 US/Eastern on the next session: the latest completed session is SESSION.
+NOW = datetime(2026, 11, 10, 14, 0, tzinfo=UTC)
+QUOTE_TIME = "2026-11-09T20:59:59.123456789Z"
 
 
 class VerifiedTradeCallWorkerTests(unittest.TestCase):
@@ -85,6 +109,7 @@ class VerifiedTradeCallWorkerTests(unittest.TestCase):
             ("risk_per_trade_pct", True),
             ("risk_per_trade_pct", 10.1),
             ("minimum_liquidity", True),
+            ("minimum_dollar_volume", -1),
         ):
             with self.subTest(key=key, value=value):
                 payload = {
@@ -107,6 +132,380 @@ class VerifiedTradeCallWorkerTests(unittest.TestCase):
         envelope = _envelope({"kind": "strategy_schema"})
 
         self.assertFalse(is_verified_trade_call_job(envelope))
+
+
+class VerifiedTradeCallHandlerTests(unittest.TestCase):
+    def test_live_path_computes_and_persists_buy_call_before_notifying(self) -> None:
+        inputs = _market_inputs("NVDA", breakout_bars())
+        store = MemoryTradeCallResultStore()
+
+        result = _handler(inputs, store)(_trade_call_envelope("NVDA"))
+
+        self.assertEqual(result["final_call"], "BUY_CALL")
+        self.assertEqual(result["verification_status"], "PASS")
+        trade_call = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
+        self.assertEqual(trade_call["as_of"], "2026-11-10T14:00:00Z")
+        self.assertEqual(trade_call["direction"], "LONG")
+        verification = trade_call["verification"]
+        for flag in (
+            "data_freshness",
+            "source_traceability",
+            "calculation_reproducibility",
+            "risk_rules",
+        ):
+            self.assertEqual(verification[flag], "PASS")
+        self.assertEqual(trade_call["confidence_score"], 69)
+        self.assertTrue(
+            all(source["provider_request_ids"] for source in trade_call["sources"])
+        )
+        self.assertEqual(
+            store.events,
+            [f"persist:{_run_id('nvda')}", f"notify:{_run_id('nvda')}"],
+        )
+        audit = next(iter(store.audit_events.values()))
+        self.assertEqual(audit["action"], "decision.evaluated")
+        self.assertEqual(audit["outcome"], "succeeded")
+        self.assertIn("TRADE_CALL_BUY_CALL", audit["reason_codes"])
+        input_snapshot = store.runs[_run_id("nvda")]["input_snapshot"]
+        self.assertEqual(
+            input_snapshot["market_inputs"]["feature_row"]["session_date"],
+            SESSION.isoformat(),
+        )
+
+    def test_stale_features_retry_then_reject_on_final_attempt(self) -> None:
+        stale_bars = breakout_bars(end=date(2026, 11, 6))
+        inputs = _market_inputs("NVDA", stale_bars)
+        store = MemoryTradeCallResultStore()
+        handler = _handler(inputs, store)
+
+        with self.assertRaises(RetryableTradeCallVerificationError) as ctx:
+            handler(_trade_call_envelope("NVDA", attempts=0))
+        self.assertEqual(ctx.exception.fields, ["data_freshness"])
+        self.assertEqual(store.runs, {})
+
+        result = handler(_trade_call_envelope("NVDA", attempts=2))
+
+        self.assertEqual(result["final_call"], "DATA_REJECTED")
+        trade_call = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
+        self.assertEqual(trade_call["verification"]["data_freshness"], "FAIL")
+        self.assertIn(
+            "MARKET_FEATURES_STALE",
+            trade_call["verification"]["blocked_reason_codes"],
+        )
+
+    def test_hash_mismatch_rejects_without_retry(self) -> None:
+        inputs = _market_inputs("NVDA", breakout_bars())
+        row = inputs.rows["NVDA"]
+        inputs.rows["NVDA"] = replace(
+            row,
+            values={**row.values, "sma_20": (row.value("sma_20") or 0) + 1},
+        )
+        store = MemoryTradeCallResultStore()
+
+        result = _handler(inputs, store)(_trade_call_envelope("NVDA", attempts=0))
+
+        self.assertEqual(result["final_call"], "DATA_REJECTED")
+        trade_call = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
+        self.assertEqual(
+            trade_call["verification"]["calculation_reproducibility"], "FAIL"
+        )
+        self.assertIn(
+            "Recomputed sma_20 does not match the stored row.",
+            [item["issue"] for item in trade_call["verification"]["failed_items"]],
+        )
+
+    def test_tampered_snapshot_fails_content_hash(self) -> None:
+        inputs = _market_inputs("NVDA", breakout_bars())
+        row = inputs.rows["NVDA"]
+        snapshot = inputs.stored_snapshots[row.bars_snapshot_hash]
+        last = snapshot.bars[-1]
+        inputs.stored_snapshots[row.bars_snapshot_hash] = StoredSnapshot(
+            snapshot_hash=snapshot.snapshot_hash,
+            provider=snapshot.provider,
+            feed=snapshot.feed,
+            adjustment=snapshot.adjustment,
+            symbol=snapshot.symbol,
+            bars=(*snapshot.bars[:-1], replace(last, volume=last.volume + 1)),
+        )
+        store = MemoryTradeCallResultStore()
+
+        result = _handler(inputs, store)(_trade_call_envelope("NVDA"))
+
+        self.assertEqual(result["final_call"], "DATA_REJECTED")
+        self.assertIn(
+            "calculation_reproducibility",
+            result["result_summary"]["failed_fields"],
+        )
+
+    def test_missing_quote_retries_then_rejects(self) -> None:
+        inputs = _market_inputs("NVDA", breakout_bars())
+        store = MemoryTradeCallResultStore()
+        handler = _handler(inputs, store, quotes=_FailingQuoteGateway())
+
+        with self.assertRaises(RetryableTradeCallVerificationError) as ctx:
+            handler(_trade_call_envelope("NVDA", attempts=1))
+        self.assertEqual(ctx.exception.fields, ["provider_request"])
+
+        result = handler(_trade_call_envelope("NVDA", attempts=2))
+
+        self.assertEqual(result["final_call"], "DATA_REJECTED")
+        trade_call = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
+        self.assertIn(
+            "QUOTE_UNAVAILABLE", trade_call["verification"]["blocked_reason_codes"]
+        )
+        self.assertIn(
+            "ALPACA_QUOTE_PROVIDER_ERROR",
+            trade_call["verification"]["failed_items"][0]["issue"],
+        )
+
+    def test_exit_signal_without_position_is_no_trade(self) -> None:
+        inputs = _market_inputs("SPY", breakdown_bars())
+        store = MemoryTradeCallResultStore()
+
+        result = _handler(inputs, store)(
+            _trade_call_envelope("SPY", position_quantity=0)
+        )
+
+        self.assertEqual(result["final_call"], "NO_TRADE")
+        trade_call = store.runs[_run_id("spy")]["decision_payload"]["trade_call"]
+        self.assertIn(
+            "NO_POSITION_TO_EXIT", trade_call["verification"]["blocked_reason_codes"]
+        )
+        self.assertIsNone(trade_call["direction"])
+
+    def test_exit_signal_with_position_is_cash_exit_without_short_target(
+        self,
+    ) -> None:
+        inputs = _market_inputs("SPY", breakdown_bars())
+        store = MemoryTradeCallResultStore()
+
+        result = _handler(inputs, store)(
+            _trade_call_envelope("SPY", position_quantity=25)
+        )
+
+        self.assertEqual(result["final_call"], "SELL_CALL")
+        trade_call = store.runs[_run_id("spy")]["decision_payload"]["trade_call"]
+        self.assertEqual(trade_call["direction"], "CASH")
+        self.assertEqual(trade_call["targets"], [])
+        self.assertIsNone(trade_call["risk_reward"])
+        self.assertIn("invalidation", trade_call["stop_loss"]["basis"])
+
+    def test_missing_account_inputs_is_a_payload_error(self) -> None:
+        envelope = _trade_call_envelope("NVDA")
+        del envelope.payload["account_inputs"]
+
+        with self.assertRaises(VerifiedTradeCallPayloadError):
+            _handler(MemoryTradeCallMarketInputs(), MemoryTradeCallResultStore())(
+                envelope
+            )
+
+    def test_consumer_retries_then_persists_data_rejected_after_max_attempts(
+        self,
+    ) -> None:
+        inputs = _market_inputs("NVDA", breakout_bars())
+        store = MemoryTradeCallResultStore()
+        handler = _handler(
+            inputs, store, quotes=_FailingQuoteGateway(), max_attempts=2
+        )
+        envelope = _trade_call_envelope("NVDA")
+        client = FakeRedisClient(
+            [
+                (
+                    "stakes:strategy_validation",
+                    json.dumps(
+                        {
+                            "id": envelope.job_id,
+                            "job_name": "strategy_validation",
+                            "request_key": envelope.request_key,
+                            "platform_account_id": envelope.platform_account_id,
+                            "requested_by_user_id": envelope.requested_by_user_id,
+                            "trace_id": envelope.trace_id,
+                            "payload": envelope.payload,
+                        }
+                    ),
+                )
+            ]
+        )
+        job_store = MemoryWorkerJobStore()
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:strategy_validation"],
+            handlers=default_job_handlers(
+                consumer_logger(), verified_trade_call_handler=handler
+            ),
+            poll_timeout_seconds=1,
+            max_attempts=2,
+            job_store=job_store,
+            logger=consumer_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+        self.assertEqual(job_store.records[envelope.request_key].status, "queued")
+        self.assertEqual(store.runs, {})
+
+        self.assertTrue(consumer.poll_once())
+        record = job_store.records[envelope.request_key]
+        self.assertEqual(record.status, "succeeded")
+        self.assertEqual(record.result["final_call"], "DATA_REJECTED")
+        self.assertEqual(client.dead_letters, [])
+        trade_call = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
+        self.assertEqual(trade_call["final_call"], "DATA_REJECTED")
+
+    def test_audit_event_matches_api_shape(self) -> None:
+        inputs = _market_inputs("NVDA", breakout_bars())
+        store = MemoryTradeCallResultStore()
+        _handler(inputs, store)(_trade_call_envelope("NVDA"))
+        payload = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
+
+        event = trade_call_audit_event(payload)
+
+        self.assertTrue(event["audit_event_id"].startswith("aud-"))
+        self.assertEqual(
+            event["idempotency_key"], f"audit:{event['audit_event_id'][4:]}"
+        )
+        self.assertEqual(event["occurred_at"], payload["created_at"])
+        self.assertIsNone(event["request_metadata"])
+
+
+class _StaticQuoteGateway:
+    def __init__(self, bid: float, ask: float) -> None:
+        self.bid = bid
+        self.ask = ask
+
+    def fetch_latest_quote(self, symbol: str) -> LatestQuote:
+        return LatestQuote(
+            bid=self.bid,
+            ask=self.ask,
+            timestamp=QUOTE_TIME,
+            request_id=f"alpaca-x-request-{symbol.lower()}",
+            provider="ALPACA",
+            feed="iex",
+        )
+
+
+class _FailingQuoteGateway:
+    def fetch_latest_quote(self, symbol: str) -> LatestQuote:
+        raise ValueError("ALPACA_QUOTE_PROVIDER_ERROR")
+
+
+def sessions(count: int, end: date = SESSION) -> list[str]:
+    dates = sorted(us_equity_trading_dates(end - timedelta(days=count * 2), end))
+    return [item.isoformat() for item in dates[-count:]]
+
+
+def breakout_bars(end: date = SESSION, count: int = 260) -> list[DailyBar]:
+    days = sessions(count, end)
+    bars = []
+    for index, day in enumerate(days[:-1]):
+        close = 100 + 0.4 * index
+        high = close + (3 if index == count - 8 else 0.5)
+        low = close - (3 if index == count - 12 else 0.5)
+        bars.append(DailyBar(day, close, high, low, close, 1_000_000))
+    previous = bars[-1].close
+    close = previous + 6
+    bars.append(
+        DailyBar(days[-1], previous, close + 0.5, previous - 0.5, close, 3_000_000)
+    )
+    return bars
+
+
+def breakdown_bars(end: date = SESSION, count: int = 260) -> list[DailyBar]:
+    days = sessions(count, end)
+    bars = []
+    for index, day in enumerate(days[:-1]):
+        close = 300 - 0.4 * index
+        bars.append(DailyBar(day, close, close + 0.5, close - 0.5, close, 1_000_000))
+    previous = bars[-1].close
+    close = previous - 6
+    bars.append(
+        DailyBar(days[-1], previous, previous + 0.5, close - 0.5, close, 3_000_000)
+    )
+    return bars
+
+
+def _market_inputs(symbol: str, bars: list[DailyBar]) -> MemoryTradeCallMarketInputs:
+    benchmark = breakout_bars(end=date.fromisoformat(bars[-1].session_date))
+    row, snapshots = build_stored_inputs(
+        symbol=symbol,
+        bars=bars,
+        benchmark_bars=benchmark,
+        provider="ALPACA",
+        feed="iex",
+        provider_request_ids=[f"alpaca-x-request-bars-{symbol.lower()}"],
+        request_fingerprint=f"alpaca-bars-{symbol.lower()}",
+        computed_at=datetime(2026, 11, 9, 21, 35, tzinfo=UTC),
+    )
+    return MemoryTradeCallMarketInputs(rows={symbol: row}, stored_snapshots=snapshots)
+
+
+def _handler(
+    inputs: MemoryTradeCallMarketInputs,
+    store: MemoryTradeCallResultStore,
+    *,
+    quotes: object | None = None,
+    max_attempts: int = 3,
+) -> VerifiedTradeCallHandler:
+    if quotes is None:
+        symbol = next(iter(inputs.rows), "NVDA")
+        close = inputs.rows[symbol].close if symbol in inputs.rows else 100
+        quotes = _StaticQuoteGateway(round(close - 0.05, 2), round(close + 0.05, 2))
+    return VerifiedTradeCallHandler(
+        inputs=inputs,
+        quotes=quotes,  # type: ignore[arg-type]
+        calendar=MarketCalendar(),
+        store=store,
+        max_attempts=max_attempts,
+        now=lambda: NOW,
+    )
+
+
+def _run_id(symbol: str) -> str:
+    return f"tc-platform-account-id-{symbol}-20261110"
+
+
+def _account_inputs(position_quantity: float | None) -> dict[str, object]:
+    return AccountInputs(
+        paper_only=True,
+        no_shorting=True,
+        no_options=True,
+        max_single_position_pct=10,
+        data_freshness_tolerance_minutes=15,
+        position_quantity=position_quantity,
+        position_as_of="2026-11-10T13:55:00Z",
+        asset_validated_at="2026-11-10T13:59:00Z",
+        asset_request_id="alpaca-assets-paper-req",
+    ).as_payload()
+
+
+def _trade_call_envelope(
+    symbol: str,
+    *,
+    attempts: int = 0,
+    position_quantity: float | None = 0,
+) -> WorkerJobEnvelope:
+    run_id = _run_id(symbol.lower())
+    return WorkerJobEnvelope(
+        job_id=f"job-{run_id}",
+        job_name="strategy_validation",
+        queue_name="stakes:strategy_validation",
+        platform_account_id="platform-account-id",
+        requested_by_user_id="user-id",
+        trace_id="trace-id",
+        request_key=f"platform-account-id:{run_id}:verified_trade_call",
+        attempts=attempts,
+        payload={
+            "kind": "verified_trade_call",
+            "run_id": run_id,
+            "ticker": symbol,
+            "timeframe": "swing",
+            "strategy_type": "long_only",
+            "minimum_rr": 2,
+            "risk_per_trade_pct": 0.5,
+            "max_spread_pct": 0.5,
+            "require_human_approval": True,
+            "account_inputs": _account_inputs(position_quantity),
+        },
+    )
 
 
 def _envelope(payload: dict[str, object]) -> WorkerJobEnvelope:

@@ -2246,7 +2246,10 @@ export const CreateTradeCallRequestSchema = z.object({
   riskPerTradePct: z.number().min(0).max(10).default(0.5),
   avoidEarningsWindow: z.boolean().default(true),
   maxSpreadPct: z.number().gt(0).max(10).default(0.5),
-  minimumLiquidity: z.number().int().min(0).default(1_000_000),
+  /** @deprecated Share volume; converted to dollar volume at the latest close. */
+  minimumLiquidity: z.number().int().min(0).optional(),
+  /** Defaults per feed: sip 20,000,000; iex 500,000; static 0. */
+  minimumDollarVolume: z.number().min(0).finite().optional(),
   requireHumanApproval: z.boolean().default(true),
 });
 export type CreateTradeCallRequest = z.infer<
@@ -2329,6 +2332,9 @@ export const TradeCallSourceSchema = z.object({
   source: z.string().min(1),
   timestamp: z.string().datetime(),
   urlOrFeedId: z.string().min(1),
+  provider: z.string().min(1).nullable().optional(),
+  feed: z.string().min(1).nullable().optional(),
+  providerRequestIds: z.array(z.string().min(1)).default([]),
 }).strict();
 export type TradeCallSource = z.infer<typeof TradeCallSourceSchema>;
 
@@ -3764,6 +3770,35 @@ export const WorkerJobContextSchema = z
   .strict();
 export type WorkerJobContext = z.infer<typeof WorkerJobContextSchema>;
 
+export const VerifiedTradeCallAccountInputsSchema = z
+  .object({
+    risk_policy: z
+      .object({
+        paper_only: z.boolean(),
+        no_shorting: z.boolean(),
+        no_options: z.boolean(),
+        max_single_position_pct: z.number().finite(),
+        data_freshness_tolerance_minutes: z.number().int().positive().nullable(),
+      })
+      .strict(),
+    position: z
+      .object({
+        quantity: z.number().finite().nullable(),
+        as_of: z.string().min(1).nullable(),
+      })
+      .strict(),
+    asset_validation: z
+      .object({
+        validated_at: z.string().min(1),
+        request_id: z.string().min(1),
+      })
+      .strict(),
+  })
+  .strict();
+export type VerifiedTradeCallAccountInputs = z.infer<
+  typeof VerifiedTradeCallAccountInputsSchema
+>;
+
 export const VerifiedTradeCallJobPayloadSchema = z
   .object({
     kind: z.literal("verified_trade_call"),
@@ -3774,9 +3809,11 @@ export const VerifiedTradeCallJobPayloadSchema = z
     minimum_rr: z.number().positive().finite(),
     risk_per_trade_pct: z.number().nonnegative().max(10).finite(),
     max_spread_pct: z.number().positive().max(10).finite(),
-    minimum_liquidity: z.number().int().nonnegative().finite(),
+    minimum_liquidity: z.number().int().nonnegative().finite().optional(),
+    minimum_dollar_volume: z.number().nonnegative().finite().optional(),
     require_human_approval: z.boolean().default(true),
     retryable_verifier_fields: z.array(z.string().min(1)).default([]),
+    account_inputs: VerifiedTradeCallAccountInputsSchema.optional(),
   })
   .strict();
 export type VerifiedTradeCallJobPayload = z.infer<
