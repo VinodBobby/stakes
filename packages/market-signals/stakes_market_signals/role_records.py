@@ -98,7 +98,7 @@ class RiskMetrics:
 class RiskAssessment:
     label: RiskLabel | None
     drivers: Mapping[str, RiskLabel]
-    cohort_size: int
+    cohort_size: int | None
     missing_inputs: tuple[str, ...]
     event_forced: bool
 
@@ -576,7 +576,7 @@ def _risk_assessment(
     # The ranking column uses the plan invalidation separately.
     if inputs.cohort is None:
         # A cohort read failure yields a null label with a distinct missing input.
-        return RiskAssessment(None, {}, 0, ("risk_cohort",), False)
+        return RiskAssessment(None, {}, None, ("risk_cohort",), False)
     return risk_label(
         risk_metrics_from_row(row),
         [risk_metrics_from_row(item) for item in inputs.cohort],
@@ -860,11 +860,13 @@ def _risk(
         if facts.policy_blocks
         else "passed account policy"
     )
-    label_text = (
-        f"risk label {assessment.label} against {assessment.cohort_size} cohort rows"
-        if assessment.label is not None
-        else f"no risk label ({assessment.cohort_size} cohort rows)"
-    )
+    if assessment.label is not None:
+        size = assessment.cohort_size
+        label_text = f"risk label {assessment.label} against {size} cohort rows"
+    elif "risk_cohort" in assessment.missing_inputs:
+        label_text = "no risk label (cohort read failed)"
+    else:
+        label_text = f"no risk label ({assessment.cohort_size} cohort rows)"
     return _record(
         "risk",
         status,
@@ -1158,6 +1160,15 @@ def cohort_reference(inputs: TradeCallInputs) -> dict[str, Any]:
     """
 
     row = inputs.feature_row
+    if row is not None and inputs.cohort is None:
+        return {
+            "provider": None,
+            "feed": None,
+            "adjustment": None,
+            "session_date": None,
+            "members": None,
+            "fingerprint": None,
+        }
     members = sorted(
         [item.symbol, item.input_hash]
         for item in inputs.cohort or ()

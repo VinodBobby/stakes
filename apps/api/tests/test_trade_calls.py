@@ -887,6 +887,44 @@ class LiveTradeCallTests(unittest.TestCase):
         self.assertEqual(sync.ranking_columns.cohort_size, len(COHORT_SYMBOLS))
         self.assertEqual(worker_payload, sync.model_dump(mode="json"))
 
+    def test_sync_and_queued_modes_match_on_cohort_read_failure(self) -> None:
+        base = _live_market({"NVDA": breakout_bars()})
+
+        class FailingFeatureReader(MemoryMarketFeatureReader):
+            def cohort_feature_rows(self, *args, **kwargs):
+                raise RuntimeError("Simulated cohort read failure")
+
+        reader = FailingFeatureReader()
+        reader.rows = dict(base.features.rows)  # type: ignore[attr-defined]
+        reader.stored_snapshots = dict(base.features.stored_snapshots)  # type: ignore[attr-defined]
+        market = replace(base, features=reader, run_nonce=lambda: "0parity0")
+        request = CreateTradeCallRequest(ticker="NVDA")
+        producer = MemoryTradeCallQueueProducer()
+
+        sync = create_trade_call(
+            PLATFORM_ACCOUNT_ID,
+            request,
+            store=MemoryTradeCallStore(),
+            audit_store=MemoryAuditEventStore(),
+            market=market,
+        )
+        enqueue_trade_call(
+            PLATFORM_ACCOUNT_ID,
+            request,
+            queue_producer=producer,
+            account_context=_parity_account_context(),  # type: ignore[arg-type]
+            market=market,
+        )
+
+        worker_payload = _run_worker_script(
+            WORKER_COHORT_FAILURE_PARITY_SCRIPT,
+            _worker_input(producer.items[0][1], market),
+        )
+
+        self.assertIsNone(sync.risk_label)
+        self.assertIsNone(sync.ranking_columns.cohort_size)
+        self.assertEqual(worker_payload, sync.model_dump(mode="json"))
+
     def test_live_buy_call_with_cohort_reports_labels_and_ranking_columns(
         self,
     ) -> None:
@@ -1306,6 +1344,8 @@ class PostgresTradeCallStoreTests(unittest.TestCase):
         self.assertIn(
             "RISK_COHORT_READ_FAILED", risk_role.reason_codes
         )
+        self.assertIn("cohort read failed", risk_role.summary)
+        self.assertIsNone(result.ranking_columns.cohort_size)
         self.assertIn(result.final_call, ["BUY_CALL", "NO_TRADE"])
 
     def test_create_uses_decision_runs_for_verified_trade_calls(self) -> None:
@@ -1692,6 +1732,51 @@ from stakes_market_signals.trade_call import (
 data = json.load(sys.stdin)
 envelope = parse_worker_job(json.dumps(data["envelope"]))
 inputs = MemoryTradeCallMarketInputs(
+    rows={k: feature_row_from_mapping(v) for k, v in data["rows"].items()},
+    stored_snapshots={
+        s["snapshot_hash"]: snapshot_from_mapping(s) for s in data["snapshots"]
+    },
+)
+quote = data["quote"]
+
+class Quotes:
+    def fetch_latest_quote(self, symbol):
+        return LatestQuote(
+            bid=quote["bid"], ask=quote["ask"], timestamp=quote["timestamp"],
+            request_id=f"alpaca-quote-{symbol.lower()}", provider="ALPACA",
+            feed="iex", source="ALPACA_LATEST_QUOTE",
+        )
+
+store = MemoryTradeCallResultStore()
+now = datetime.fromisoformat(data["now"])
+VerifiedTradeCallHandler(
+    inputs=inputs, quotes=Quotes(), calendar=MarketCalendar(), store=store,
+    max_attempts=3, now=lambda: now,
+)(envelope)
+run = store.runs[envelope.payload["run_id"]]
+print(json.dumps(run["decision_payload"]["trade_call"]))
+"""
+
+WORKER_COHORT_FAILURE_PARITY_SCRIPT = """
+import json, sys
+from datetime import datetime
+from app.jobs import parse_worker_job
+from app.market_calendar import MarketCalendar
+from app.trade_calls import (
+    MemoryTradeCallMarketInputs, MemoryTradeCallResultStore, VerifiedTradeCallHandler,
+)
+from stakes_market_signals.trade_call import (
+    LatestQuote, feature_row_from_mapping, snapshot_from_mapping,
+)
+
+data = json.load(sys.stdin)
+envelope = parse_worker_job(json.dumps(data["envelope"]))
+
+class FailingMarketInputs(MemoryTradeCallMarketInputs):
+    def cohort_feature_rows(self, *args, **kwargs):
+        raise RuntimeError("Simulated cohort read failure")
+
+inputs = FailingMarketInputs(
     rows={k: feature_row_from_mapping(v) for k, v in data["rows"].items()},
     stored_snapshots={
         s["snapshot_hash"]: snapshot_from_mapping(s) for s in data["snapshots"]

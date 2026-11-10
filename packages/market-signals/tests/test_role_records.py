@@ -19,6 +19,7 @@ from stakes_market_signals.role_records import (  # noqa: E402
     enforce_blocked_roles,
     event_view,
     risk_label,
+    risk_metrics_from_row,
     tercile,
 )
 from stakes_market_signals.setup_fixtures import (  # noqa: E402
@@ -1035,23 +1036,50 @@ class ReviewFixRoundTwoTests(unittest.TestCase):
     def test_risk_label_compares_swing_low_for_both_subject_and_cohort(
         self,
     ) -> None:
-        """I-1: risk label uses swing low for both, not plan invalidation."""
-        # The fix is that _risk_assessment calls risk_metrics_from_row(row)
-        # without passing invalidation_price=, so it defaults to swing_low.
-        # The ranking column separately uses the plan invalidation.
-        # This is verified by checking that a call with a plan records
-        # plan_invalidation as the basis.
-        entry = compute(breakout_base_bars(sessions(60))).payload
-        self.assertEqual(
-            entry["ranking_columns"]["distance_to_invalidation_basis"],
-            "plan_invalidation",
+        """D-1 / I-1: label driver uses swing low; ranking column uses plan."""
+        bars = breakout_base_bars(sessions(60))
+        row, snapshots = build_stored_inputs(
+            symbol="AAA",
+            bars=bars,
+            provider="ALPACA",
+            feed="iex",
+            provider_request_ids=["bars-req"],
+            request_fingerprint="fp",
+            computed_at=NOW,
         )
-        # Without a plan, the basis is swing_low.
-        row, snapshots = wave_stored()
-        no_trade = compute_trade_call(inputs(row, snapshots)).payload
-        self.assertEqual(
-            no_trade["ranking_columns"]["distance_to_invalidation_basis"],
-            "swing_low",
+        cohort = tuple(
+            cohort_row(row, f"P{index:02d}", atr_pct=1.0, dollar_volume=5e7)
+            for index in range(12)
+        )
+        payload = compute(
+            bars,
+            cohort=(*cohort, row),
+        ).payload
+
+        self.assertEqual(payload["final_call"], "BUY_CALL")
+        peers = [risk_metrics_from_row(item) for item in cohort]
+        expected = risk_label(risk_metrics_from_row(row), peers)
+        self.assertEqual(payload["risk_label"], expected.label)
+
+        swing_distance = risk_metrics_from_row(row).distance_to_invalidation_pct
+        columns = payload["ranking_columns"]
+        self.assertEqual(columns["distance_to_invalidation_basis"], "plan_invalidation")
+        self.assertIsNotNone(swing_distance)
+        self.assertIsNotNone(columns["distance_to_invalidation_pct"])
+        self.assertNotAlmostEqual(
+            swing_distance,
+            columns["distance_to_invalidation_pct"],
+            places=1,
+        )
+        self.assertAlmostEqual(
+            columns["distance_to_invalidation_pct"],
+            round(
+                (payload["current_price"] - payload["invalidation"]["price"])
+                / payload["current_price"]
+                * 100,
+                2,
+            ),
+            places=1,
         )
 
     def test_cohort_read_error_degrades_to_null_risk_label(
@@ -1072,6 +1100,12 @@ class ReviewFixRoundTwoTests(unittest.TestCase):
         self.assertIn(
             "RISK_COHORT_READ_FAILED", risk_role["reason_codes"]
         )
+        self.assertIn("cohort read failed", risk_role["summary"])
+        self.assertIsNone(computation.payload["ranking_columns"]["cohort_size"])
+        reference = computation.input_references["risk_cohort"]
+        self.assertIsNone(reference["members"])
+        self.assertIsNone(reference["fingerprint"])
+        self.assertIsNone(reference["session_date"])
         # The call must not fail; it must remain actionable.
         self.assertIn(
             computation.payload["final_call"], ["BUY_CALL", "NO_TRADE"]

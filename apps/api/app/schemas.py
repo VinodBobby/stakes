@@ -2507,7 +2507,7 @@ class TradeCallRankingColumnsResponse(BaseModel):
         None
     )
     event_flag: bool | None
-    cohort_size: int = Field(ge=0)
+    cohort_size: int | None = Field(default=None, ge=0)
     cohort_fingerprint: str | None = None
 
 

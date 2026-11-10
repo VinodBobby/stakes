@@ -2433,7 +2433,7 @@ export const TradeCallRankingColumnsSchema = z.object({
     .enum(["plan_invalidation", "swing_low"])
     .nullable(),
   eventFlag: z.boolean().nullable(),
-  cohortSize: z.number().int().min(0),
+  cohortSize: z.number().int().min(0).nullable(),
   /** sha256 of the sorted cohort symbol:input_hash pairs. */
   cohortFingerprint: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
 }).strict();
