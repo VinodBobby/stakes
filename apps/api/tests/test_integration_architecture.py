@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -24,6 +27,7 @@ from app.paper_orders import (
     list_paper_orders,
     submit_paper_order,
 )
+from app.portfolio import PostgresPortfolioSnapshotStore
 from app.schemas import (
     CreateTradeCallRequest,
     OrderPreviewAllocationResponse,
@@ -76,6 +80,10 @@ class PostgresArchitectureIntegrationTests(unittest.TestCase):
                         "delete from paper_orders where platform_account_id = %s",
                         (account_id,),
                     )
+                    cursor.execute(
+                        "delete from decision_runs where platform_account_id = %s",
+                        (account_id,),
+                    )
         redis.Redis.from_url(self.redis_url).delete(self.redis_queue)
 
     def test_api_producer_publishes_worker_contract_to_redis(self) -> None:
@@ -91,6 +99,10 @@ class PostgresArchitectureIntegrationTests(unittest.TestCase):
         with (
             patch("app.trade_calls.validate_asset"),
             patch("app.trade_calls.get_risk_policy"),
+            patch(
+                "app.portfolio.default_portfolio_snapshot_store",
+                return_value=PostgresPortfolioSnapshotStore(self.database_url),
+            ),
             patch.object(settings, "trade_call_queue_name", self.redis_queue),
         ):
             queued = enqueue_trade_call(
@@ -107,6 +119,63 @@ class PostgresArchitectureIntegrationTests(unittest.TestCase):
         self.assertEqual(envelope["platform_account_id"], account_id)
         self.assertEqual(envelope["requested_by_user_id"], "integration-user")
         self.assertEqual(envelope["payload"]["kind"], "verified_trade_call")
+        self.assertEqual(
+            envelope["payload"]["account_inputs"]["position"],
+            {"quantity": None, "as_of": None},
+        )
+
+    def test_queued_trade_call_for_four_letter_ticker_persists_through_worker(
+        self,
+    ) -> None:
+        account_id = self.account_ids[0]
+        account_context = SimpleNamespace(
+            actor=SimpleNamespace(user_id="integration-user"),
+            correlation_id="integration-correlation",
+            environment="paper",
+            connected_financial_account_id=None,
+            require_platform_account=lambda requested: None,
+        )
+        with (
+            patch("app.trade_calls.validate_asset"),
+            patch("app.trade_calls.get_risk_policy"),
+            patch(
+                "app.portfolio.default_portfolio_snapshot_store",
+                return_value=PostgresPortfolioSnapshotStore(self.database_url),
+            ),
+            patch.object(settings, "trade_call_queue_name", self.redis_queue),
+        ):
+            queued = enqueue_trade_call(
+                account_id,
+                CreateTradeCallRequest(ticker="AAPL"),
+                queue_producer=RedisTradeCallQueueProducer(self.redis_url),
+                account_context=account_context,
+            )
+
+        worker = _run_worker_consumer(
+            queue=self.redis_queue,
+            database_url=self.database_url,
+            redis_url=self.redis_url,
+        )
+        self.assertEqual(worker.returncode, 0, worker.stderr)
+
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "select status, attempts from worker_jobs where id = %s",
+                    (queued.job_id,),
+                )
+                job_row = cursor.fetchone()
+                cursor.execute(
+                    "select decision_payload from decision_runs where id = %s",
+                    (queued.run_id,),
+                )
+                decision_row = cursor.fetchone()
+        self.assertEqual(job_row, ("succeeded", 1))
+        self.assertIsNotNone(decision_row)
+        self.assertLessEqual(len(queued.job_id), 64)
+        trade_call = decision_row[0]["trade_call"]
+        self.assertEqual(trade_call["ticker"], "AAPL")
+        self.assertEqual(trade_call["final_call"], "DATA_REJECTED")
 
     def test_paper_order_submission_is_concurrent_and_idempotent(self) -> None:
         account_id = self.account_ids[0]
@@ -493,3 +562,75 @@ class PostgresArchitectureIntegrationTests(unittest.TestCase):
                     (account_id,),
                 )
                 self.assertEqual(cursor.fetchone()[0], "provider")
+
+
+WORKER_CONSUMER_SCRIPT = """
+import logging, sys
+import redis
+from app.consumer import RedisQueueConsumer, default_job_handlers
+from app.job_store import PostgresWorkerJobStore
+from app.market_calendar import MarketCalendar
+from app.trade_calls import (
+    PostgresTradeCallMarketInputs, PostgresTradeCallResultStore,
+    UnavailableLatestQuoteGateway, VerifiedTradeCallHandler,
+)
+
+queue, database_url, redis_url = sys.argv[1:4]
+logger = logging.getLogger("integration-worker")
+handler = VerifiedTradeCallHandler(
+    inputs=PostgresTradeCallMarketInputs(database_url),
+    quotes=UnavailableLatestQuoteGateway(),
+    calendar=MarketCalendar(),
+    store=PostgresTradeCallResultStore(database_url),
+    max_attempts=1,
+)
+consumer = RedisQueueConsumer(
+    client=redis.Redis.from_url(redis_url),
+    queues=[queue],
+    handlers=default_job_handlers(logger, verified_trade_call_handler=handler),
+    poll_timeout_seconds=1,
+    max_attempts=1,
+    consumer_group="integration-trade-call",
+    job_store=PostgresWorkerJobStore(database_url),
+    logger=logger,
+)
+assert consumer.poll_once()
+"""
+
+
+def _run_worker_consumer(
+    *,
+    queue: str,
+    database_url: str,
+    redis_url: str,
+) -> subprocess.CompletedProcess[str]:
+    repo_root = Path(__file__).resolve().parents[3]
+    environment = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            str(repo_root / path)
+            for path in (
+                "apps/worker",
+                "packages/execution-policy",
+                "packages/market-signals",
+                "packages/notifications",
+            "packages/portfolio-rules",
+                "packages/runtime-config",
+            )
+        ),
+    }
+    return subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            WORKER_CONSUMER_SCRIPT,
+            queue,
+            database_url,
+            redis_url,
+        ],
+        cwd=repo_root,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )

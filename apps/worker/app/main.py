@@ -58,6 +58,12 @@ from app.notifications.imports import (
 from app.notifications.relay import NotificationOutboxRelay, NotificationRelayRepository
 from app.notifications.senders import ConsoleEmailSender, SmtpEmailSender
 from app.strategy_execution_guard import PostgresStrategyExecutionGuard
+from app.trade_calls import (
+    PostgresTradeCallMarketInputs,
+    PostgresTradeCallResultStore,
+    VerifiedTradeCallHandler,
+    default_latest_quote_gateway,
+)
 
 logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger(settings.app_name)
@@ -167,6 +173,14 @@ def main() -> None:
         calendar=market_calendar,
         post_close_delay=market_data_delay,
     )
+    verified_trade_call_handler = VerifiedTradeCallHandler(
+        inputs=PostgresTradeCallMarketInputs(settings.database_url, pool=database_pool),
+        quotes=default_latest_quote_gateway(),
+        calendar=market_calendar,
+        store=PostgresTradeCallResultStore(settings.database_url, pool=database_pool),
+        max_attempts=settings.worker_max_attempts,
+        post_close_delay=market_data_delay,
+    )
     handlers = default_job_handlers(
         logger,
         paper_execution_engine=paper_execution_engine,
@@ -176,6 +190,7 @@ def main() -> None:
         contact_import_handler=contact_import_handler,
         data_ingestion_handler=data_ingestion_handler,
         holdings_review_handler=holdings_review_handler,
+        verified_trade_call_handler=verified_trade_call_handler,
     )
     queue_classes = queue_classes_for_profile(settings.execution.worker_profile)
     concurrency_by_class = {

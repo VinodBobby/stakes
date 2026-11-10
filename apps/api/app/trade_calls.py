@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
-import math
 import uuid
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -12,6 +13,22 @@ import psycopg
 import redis
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
+from stakes_market_signals import DailyBar
+from stakes_market_signals.trade_call import (
+    AccountInputs,
+    LatestQuote,
+    SessionClock,
+    TradeCallComputation,
+    TradeCallInputs,
+    TradeCallParameters,
+    build_stored_inputs,
+    compute_trade_call,
+    iso_timestamp,
+    trade_call_audit_outcome,
+    trade_call_audit_reason_codes,
+    trade_call_run_id,
+    trade_call_session_date,
+)
 from stakes_runtime.database import PostgresConnectionPool
 
 from app.account_context import (
@@ -26,7 +43,15 @@ from app.audit_events import (
 )
 from app.config import settings
 from app.decisions import SingleStockDecisionSignal, build_single_stock_decision
-from app.demo import is_demo_mode_enabled
+from app.demo import DEMO_DATA_LABEL, is_demo_mode_enabled
+from app.market_features import (
+    AlpacaTradeCallQuoteGateway,
+    MarketFeatureReader,
+    MemoryMarketFeatureReader,
+    default_market_feature_reader,
+    load_feature_inputs,
+    trade_call_session_clock,
+)
 from app.notification_producers import (
     SystemNotificationProducer,
     emit_user_system_notification,
@@ -42,18 +67,8 @@ from app.schemas import (
     CreateTradeCallRequest,
     PaperOrderPreviewResponse,
     RiskPolicyResponse,
-    TradeCallAgentOutputResponse,
-    TradeCallEntryZoneResponse,
-    TradeCallPromptActionResponse,
     TradeCallQueuedResponse,
     TradeCallResponse,
-    TradeCallRiskRewardResponse,
-    TradeCallScoreBreakdownResponse,
-    TradeCallSourceResponse,
-    TradeCallStopLossResponse,
-    TradeCallTargetResponse,
-    TradeCallVerificationItemResponse,
-    TradeCallVerificationResponse,
 )
 from app.strategies import normalize_strategy_symbol, validate_asset
 from app.strategy_lifecycle import (
@@ -72,6 +87,7 @@ class TradeCallRepository(Protocol):
         request: CreateTradeCallRequest,
         *,
         connection: Any | None = None,
+        input_references: dict[str, Any] | None = None,
     ) -> None: ...
 
     def list(self, platform_account_id: str) -> list[TradeCallResponse]: ...
@@ -85,6 +101,22 @@ class TradeCallRepository(Protocol):
 
 class TradeCallQueueProducer(Protocol):
     def enqueue(self, queue_name: str, envelope: dict[str, Any]) -> None: ...
+
+
+class TradeCallQuoteGateway(Protocol):
+    def fetch_latest_quote(self, symbol: str) -> LatestQuote: ...
+
+
+@dataclass(frozen=True)
+class TradeCallMarketSources:
+    """Clock, stored features, latest quote, and session facts for a call."""
+
+    now: Callable[[], datetime]
+    features: MarketFeatureReader
+    quotes: TradeCallQuoteGateway
+    session_clock: Callable[[datetime], SessionClock]
+    demo_label: str | None = None
+    run_nonce: Callable[[], str] = lambda: uuid.uuid4().hex[:8]
 
 
 @dataclass(frozen=True)
@@ -111,6 +143,7 @@ TRADE_CALL_MARKET_FIXTURES: dict[str, MarketSnapshot] = {
         bid=143.78,
         ask=143.92,
         candles=[
+            MarketCandle("2026-05-26T20:00:00Z", 131.5, 132.4, 130.6, 131.0, 2_500_000),
             MarketCandle("2026-05-27T20:00:00Z", 132.0, 134.1, 131.2, 133.4, 2_600_000),
             MarketCandle("2026-05-28T20:00:00Z", 133.4, 136.4, 132.7, 135.6, 2_780_000),
             MarketCandle("2026-05-29T20:00:00Z", 135.7, 137.3, 134.5, 136.9, 2_840_000),
@@ -138,6 +171,7 @@ TRADE_CALL_MARKET_FIXTURES: dict[str, MarketSnapshot] = {
         bid=191.8,
         ask=192.08,
         candles=[
+            MarketCandle("2026-05-26T20:00:00Z", 189.0, 190.2, 188.1, 189.5, 1_750_000),
             MarketCandle("2026-05-27T20:00:00Z", 188.8, 191.4, 187.2, 190.6, 1_820_000),
             MarketCandle("2026-05-28T20:00:00Z", 190.7, 192.1, 188.8, 189.4, 1_760_000),
             MarketCandle("2026-05-29T20:00:00Z", 189.2, 191.2, 187.9, 190.1, 1_690_000),
@@ -165,6 +199,7 @@ TRADE_CALL_MARKET_FIXTURES: dict[str, MarketSnapshot] = {
         bid=602.1,
         ask=602.7,
         candles=[
+            MarketCandle("2026-05-26T20:00:00Z", 624.2, 626.0, 622.4, 624.5, 2_700_000),
             MarketCandle("2026-05-27T20:00:00Z", 622.0, 625.1, 619.0, 623.8, 2_800_000),
             MarketCandle("2026-05-28T20:00:00Z", 623.5, 624.6, 617.7, 619.2, 2_950_000),
             MarketCandle("2026-05-29T20:00:00Z", 619.0, 621.1, 615.8, 617.3, 3_020_000),
@@ -200,6 +235,7 @@ class MemoryTradeCallStore:
         _request: CreateTradeCallRequest,
         *,
         connection: Any | None = None,
+        input_references: dict[str, Any] | None = None,
     ) -> None:
         self.runs[response.run_id] = response
 
@@ -244,8 +280,9 @@ class PostgresTradeCallStore:
         request: CreateTradeCallRequest,
         *,
         connection: Any | None = None,
+        input_references: dict[str, Any] | None = None,
     ) -> None:
-        row = _decision_run_row(response, request)
+        row = _decision_run_row(response, request, input_references)
         connection_scope = (
             nullcontext(connection) if connection is not None else self._connect()
         )
@@ -482,11 +519,13 @@ def create_trade_call_submission(
     queue_producer: TradeCallQueueProducer | None = None,
     account_context: AccountContext | None = None,
     notification_producer: SystemNotificationProducer | None = None,
+    market: TradeCallMarketSources | None = None,
 ) -> TradeCallResponse | TradeCallQueuedResponse:
     resolved_context = account_context or require_current_account_context()
     resolved_context.require_platform_account(platform_account_id)
     platform_account_id = resolved_context.platform_account_id
-    if settings.trade_call_create_mode == "sync":
+    # The worker has no demo fixtures, so demo calls always run synchronously.
+    if settings.trade_call_create_mode == "sync" or is_demo_mode_enabled():
         return create_trade_call(
             platform_account_id,
             request,
@@ -494,6 +533,7 @@ def create_trade_call_submission(
             audit_store=audit_store,
             account_context=resolved_context,
             notification_producer=notification_producer,
+            market=market,
         )
     if settings.trade_call_create_mode == "queued":
         return enqueue_trade_call(
@@ -501,6 +541,7 @@ def create_trade_call_submission(
             request,
             queue_producer=queue_producer,
             account_context=resolved_context,
+            market=market,
         )
     raise RuntimeError("STAKES_TRADE_CALL_CREATE_MODE must be sync or queued")
 
@@ -513,16 +554,26 @@ def create_trade_call(
     audit_store: AuditEventRepository | None = None,
     account_context: AccountContext | None = None,
     notification_producer: SystemNotificationProducer | None = None,
+    market: TradeCallMarketSources | None = None,
 ) -> TradeCallResponse:
     active_store = _active_store(store)
     active_audit_store = audit_store or default_audit_event_store()
-    response = build_trade_call(platform_account_id, request)
+    computation = compute_trade_call_for_request(
+        platform_account_id,
+        request,
+        market=market,
+        connected_financial_account_id=getattr(
+            account_context, "connected_financial_account_id", None
+        ),
+    )
+    response = TradeCallResponse.model_validate(computation.payload)
+    references = computation.input_references
     transaction_pool = _shared_trade_call_transaction_pool(
         active_store,
         active_audit_store,
     )
     if transaction_pool is None:
-        active_store.upsert(response, request)
+        active_store.upsert(response, request, input_references=references)
         _record_trade_call_audit_event(response, audit_store=active_audit_store)
     else:
         with transaction_pool.unit_of_work() as unit_of_work:
@@ -530,6 +581,7 @@ def create_trade_call(
                 response,
                 request,
                 connection=unit_of_work.connection,
+                input_references=references,
             )
             _record_trade_call_audit_event(
                 response,
@@ -583,15 +635,28 @@ def enqueue_trade_call(
     *,
     queue_producer: TradeCallQueueProducer | None = None,
     account_context: AccountContext | None = None,
+    market: TradeCallMarketSources | None = None,
 ) -> TradeCallQueuedResponse:
     symbol = normalize_strategy_symbol(request.ticker)
-    validate_asset(symbol, platform_account_id=platform_account_id)
-    get_risk_policy(platform_account_id)
+    account_inputs = resolve_trade_call_account_inputs(
+        platform_account_id,
+        symbol,
+        connected_financial_account_id=getattr(
+            account_context, "connected_financial_account_id", None
+        ),
+    )
 
-    now = _timestamp()
-    run_id = _trade_call_run_id(platform_account_id, symbol, now)
+    sources = market or default_trade_call_market_sources()
+    clock = sources.now()
+    now = iso_timestamp(clock)
+    run_id = trade_call_run_id(
+        platform_account_id,
+        symbol,
+        session_date=trade_call_session_date(sources.session_clock(clock), clock),
+        nonce=sources.run_nonce(),
+    )
     queue_name = settings.trade_call_queue_name
-    job_id = f"job-{run_id}"
+    job_id = trade_call_job_id(run_id)
     request_key = f"{platform_account_id}:{run_id}:verified_trade_call"
     trace_id = f"trace-{uuid.uuid4().hex}"
     account_context = account_context or require_current_account_context()
@@ -629,8 +694,19 @@ def enqueue_trade_call(
             "minimum_rr": request.minimum_rr,
             "risk_per_trade_pct": request.risk_per_trade_pct,
             "max_spread_pct": request.max_spread_pct,
-            "minimum_liquidity": request.minimum_liquidity,
+            **(
+                {"minimum_liquidity": request.minimum_liquidity}
+                if request.minimum_liquidity is not None
+                else {}
+            ),
+            **(
+                {"minimum_dollar_volume": request.minimum_dollar_volume}
+                if request.minimum_dollar_volume is not None
+                else {}
+            ),
             "require_human_approval": request.require_human_approval,
+            "account_inputs": account_inputs.as_payload(),
+            **({"demo": True} if is_demo_mode_enabled() else {}),
         },
     }
     _active_queue_producer(queue_producer).enqueue(queue_name, envelope)
@@ -647,6 +723,22 @@ def enqueue_trade_call(
         trace_id=trace_id,
         created_at=now,
     )
+
+
+def trade_call_job_id(run_id: str) -> str:
+    """``worker_jobs.id`` is 64 characters; a full run ID can be 63."""
+
+    return f"job-{_identifier_digest(run_id)}"
+
+
+def trade_call_decision_id(run_id: str) -> str:
+    """``paper_orders.decision_id`` is 64 characters; a full run ID can be 63."""
+
+    return f"dec-{_identifier_digest(run_id)}"
+
+
+def _identifier_digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()[:16]
 
 
 def list_trade_calls(
@@ -769,7 +861,7 @@ def create_trade_call_paper_preview(
                 price_below_exit_moving_average=trade_call.final_call == "SELL_CALL",
                 risk_checks_passed=True,
             ),
-        ).model_copy(update={"decision_id": f"dec-{trade_call.run_id}"})
+        ).model_copy(update={"decision_id": trade_call_decision_id(trade_call.run_id)})
         preview = build_paper_order_preview(
             platform_account_id=platform_account_id,
             connected_financial_account_id=portfolio.connected_financial_account_id,
@@ -798,6 +890,7 @@ def create_trade_call_paper_preview(
 def _decision_run_row(
     response: TradeCallResponse,
     request: CreateTradeCallRequest,
+    input_references: dict[str, Any] | None = None,
 ) -> dict[str, object]:
     return {
         "id": response.run_id,
@@ -815,6 +908,7 @@ def _decision_run_row(
             {
                 "kind": "verified_trade_call",
                 "request": request.model_dump(mode="json"),
+                "market_inputs": input_references,
             }
         ),
         "decision_payload": Jsonb(_decision_payload(response)),
@@ -904,24 +998,11 @@ def _trade_call_audit_outcome(response: TradeCallResponse) -> Literal[
     "blocked",
     "failed",
 ]:
-    if response.status == "failed" or response.final_call == "DATA_REJECTED":
-        return "failed"
-    if response.final_call in {"BUY_CALL", "SELL_CALL"}:
-        return "succeeded"
-    return "blocked"
+    return trade_call_audit_outcome(response.model_dump(mode="json"))  # type: ignore[return-value]
 
 
 def _trade_call_audit_reason_codes(response: TradeCallResponse) -> list[str]:
-    verification_code = (
-        "TRADE_CALL_VERIFICATION_PASSED"
-        if response.verification.status == "PASS"
-        else "TRADE_CALL_VERIFICATION_FAILED"
-    )
-    return [
-        f"TRADE_CALL_{response.final_call}",
-        verification_code,
-        *response.verification.blocked_reason_codes,
-    ]
+    return trade_call_audit_reason_codes(response.model_dump(mode="json"))
 
 
 def _record_trade_call_preview_audit_event(
@@ -957,677 +1038,227 @@ def _record_trade_call_preview_audit_event(
 def build_trade_call(
     platform_account_id: str,
     request: CreateTradeCallRequest,
+    *,
+    market: TradeCallMarketSources | None = None,
+    connected_financial_account_id: str | None = None,
 ) -> TradeCallResponse:
+    computation = compute_trade_call_for_request(
+        platform_account_id,
+        request,
+        market=market,
+        connected_financial_account_id=connected_financial_account_id,
+    )
+    return TradeCallResponse.model_validate(computation.payload)
+
+
+def compute_trade_call_for_request(
+    platform_account_id: str,
+    request: CreateTradeCallRequest,
+    *,
+    market: TradeCallMarketSources | None = None,
+    connected_financial_account_id: str | None = None,
+) -> TradeCallComputation:
+    sources = market or default_trade_call_market_sources()
     symbol = normalize_strategy_symbol(request.ticker)
-    now = _timestamp()
-    run_id = _trade_call_run_id(platform_account_id, symbol, now)
-    if not is_demo_mode_enabled():
-        return _data_rejected_response(
+    now = sources.now()
+    account = resolve_trade_call_account_inputs(
+        platform_account_id,
+        symbol,
+        connected_financial_account_id=connected_financial_account_id,
+    )
+    feature_row, snapshots = load_feature_inputs(sources.features, symbol)
+    quote: LatestQuote | None = None
+    quote_error: str | None = None
+    if feature_row is not None:
+        quote, quote_error = _latest_quote(sources.quotes, symbol)
+    session = sources.session_clock(now)
+    return compute_trade_call(
+        TradeCallInputs(
             platform_account_id=platform_account_id,
-            symbol=symbol,
-            run_id=run_id,
-            now=now,
-            source=TradeCallSourceResponse(
-                field="market_data",
-                source="unavailable",
-                timestamp=now,
-                url_or_feed_id="ALPACA_MARKET_DATA_UNAVAILABLE",
+            run_id=trade_call_run_id(
+                platform_account_id,
+                symbol,
+                session_date=trade_call_session_date(session, now),
+                nonce=sources.run_nonce(),
             ),
-            reason="MARKET_DATA_UNAVAILABLE_OUTSIDE_DEMO",
-        )
-
-    asset_validation = validate_asset(symbol, platform_account_id=platform_account_id)
-    risk_policy = get_risk_policy(platform_account_id)
-    asset_source = TradeCallSourceResponse(
-        field="asset_validation",
-        source="ALPACA",
-        timestamp=asset_validation.validated_at,
-        url_or_feed_id=asset_validation.request_metadata.request_id,
-    )
-
-    snapshot = TRADE_CALL_MARKET_FIXTURES.get(symbol)
-    if snapshot is None:
-        return _data_rejected_response(
-            platform_account_id=platform_account_id,
-            symbol=symbol,
-            run_id=run_id,
             now=now,
-            source=asset_source,
-            reason="MARKET_DATA_FIXTURE_NOT_CONFIGURED",
+            parameters=trade_call_parameters(symbol, request),
+            account=account,
+            session=session,
+            feature_row=feature_row,
+            snapshots=snapshots,
+            quote=quote,
+            quote_error=quote_error,
+            demo_label=sources.demo_label,
         )
-
-    metrics = _market_metrics(snapshot)
-    blocked_reason_codes = _policy_blocks(request, risk_policy, metrics)
-    proposed = _propose_call(request, metrics, blocked_reason_codes)
-    failed_items = _verification_failures(metrics, blocked_reason_codes)
-    verification_status: Literal["PASS", "FAIL"] = "FAIL" if failed_items else "PASS"
-    final_call = proposed if verification_status == "PASS" else "DATA_REJECTED"
-
-    actionable = final_call in {"BUY_CALL", "SELL_CALL"}
-    direction: Literal["LONG", "CASH"] | None = None
-    if final_call == "BUY_CALL":
-        direction = "LONG"
-    elif final_call == "SELL_CALL":
-        direction = "CASH"
-
-    score_breakdown = _score_breakdown(
-        proposed,
-        verification_status,
-        blocked_reason_codes,
     )
-    current_price = metrics["current_price"]
-    entry_zone = _entry_zone(final_call, current_price)
-    stop_loss = _stop_loss(final_call, metrics, entry_zone)
-    targets = _targets(final_call, metrics, entry_zone, stop_loss, request.minimum_rr)
-    risk_reward = _risk_reward(final_call, entry_zone, stop_loss, targets)
-    blocked = list(blocked_reason_codes)
-    if proposed == "NO_TRADE" and not blocked:
-        blocked.append("TECHNICAL_SETUP_NOT_ACTIONABLE")
 
-    return TradeCallResponse(
-        run_id=run_id,
-        platform_account_id=platform_account_id,
+
+def trade_call_parameters(
+    symbol: str,
+    request: CreateTradeCallRequest,
+) -> TradeCallParameters:
+    return TradeCallParameters(
         ticker=symbol,
         timeframe=request.timeframe,
-        status="completed",
-        final_call=final_call,
-        direction=direction,
-        current_price=current_price,
-        entry_zone=entry_zone if actionable else None,
-        targets=targets if actionable else [],
-        stop_loss=stop_loss if actionable else None,
-        risk_reward=risk_reward if actionable else None,
-        confidence_score=_confidence_score(score_breakdown, verification_status),
-        score_breakdown=score_breakdown,
-        verification=TradeCallVerificationResponse(
-            status=verification_status,
-            passes_completed=2 if verification_status == "PASS" else 1,
-            failed_items=failed_items,
-            blocked_reason_codes=blocked,
-            data_freshness="PASS",
-            source_traceability="PASS",
-            calculation_reproducibility="PASS",
-            risk_rules="PASS" if not blocked_reason_codes else "FAIL",
-        ),
-        sources=[
-            asset_source,
-            TradeCallSourceResponse(
-                field="ohlcv",
-                source="ALPACA_STATIC_SAMPLE",
-                timestamp=snapshot.candles[-1].timestamp,
-                url_or_feed_id=f"alpaca-bars-{symbol.lower()}-1day",
-            ),
-            TradeCallSourceResponse(
-                field="bid_ask",
-                source="ALPACA_STATIC_SAMPLE",
-                timestamp=snapshot.candles[-1].timestamp,
-                url_or_feed_id=f"alpaca-quote-{symbol.lower()}",
-            ),
-        ],
-        trade_thesis=_trade_thesis(final_call, metrics),
-        contrary_thesis=_contrary_thesis(final_call, metrics, blocked),
-        prompt_actions=[
-            TradeCallPromptActionResponse(
-                action="create_paper_preview",
-                label="Create paper preview",
-                enabled=actionable and request.require_human_approval,
-                reason_codes=(
-                    [] if actionable else ["VERIFIED_ACTIONABLE_CALL_REQUIRED"]
-                ),
-            )
-        ],
-        agent_outputs=_agent_outputs(
-            proposed=proposed,
-            verification_status=verification_status,
-            blocked_reason_codes=blocked,
-        ),
-        as_of=now,
-        created_at=now,
+        strategy_type=request.strategy_type,
+        minimum_rr=request.minimum_rr,
+        risk_per_trade_pct=request.risk_per_trade_pct,
+        max_spread_pct=request.max_spread_pct,
+        minimum_dollar_volume=request.minimum_dollar_volume,
+        minimum_liquidity=request.minimum_liquidity,
+        require_human_approval=request.require_human_approval,
     )
 
 
-def _timestamp() -> str:
-    return datetime(2026, 6, 21, 15, 30, tzinfo=UTC).isoformat().replace(
-        "+00:00",
-        "Z",
-    )
-
-
-def _trade_call_run_id(platform_account_id: str, symbol: str, timestamp: str) -> str:
-    date_key = timestamp[:10].replace("-", "")
-    return f"tc-{platform_account_id}-{symbol.lower()}-{date_key}"
-
-
-def _data_rejected_response(
-    *,
+def resolve_trade_call_account_inputs(
     platform_account_id: str,
     symbol: str,
-    run_id: str,
-    now: str,
-    source: TradeCallSourceResponse,
-    reason: str,
-) -> TradeCallResponse:
-    failed_item = TradeCallVerificationItemResponse(
-        field="market_data",
-        issue="No verified market data is available for the requested ticker.",
-    )
-    return TradeCallResponse(
-        run_id=run_id,
-        platform_account_id=platform_account_id,
-        ticker=symbol,
-        timeframe="swing",
-        status="completed",
-        final_call="DATA_REJECTED",
-        direction=None,
-        current_price=None,
-        entry_zone=None,
-        targets=[],
-        stop_loss=None,
-        risk_reward=None,
-        confidence_score=0,
-        score_breakdown=TradeCallScoreBreakdownResponse(
-            technical=0,
-            risk_reward=0,
-            source_quality=-30,
-            total=-30,
-        ),
-        verification=TradeCallVerificationResponse(
-            status="FAIL",
-            passes_completed=1,
-            failed_items=[failed_item],
-            blocked_reason_codes=[reason],
-            data_freshness="FAIL",
-            source_traceability="FAIL",
-            calculation_reproducibility="FAIL",
-            risk_rules="FAIL",
-        ),
-        sources=[source],
-        trade_thesis=[],
-        contrary_thesis=["Market data was not available for verification."],
-        prompt_actions=[
-            TradeCallPromptActionResponse(
-                action="create_paper_preview",
-                label="Create paper preview",
-                enabled=False,
-                reason_codes=["VERIFIED_ACTIONABLE_CALL_REQUIRED"],
-            )
-        ],
-        agent_outputs=_agent_outputs(
-            proposed="DATA_REJECTED",
-            verification_status="FAIL",
-            blocked_reason_codes=[reason],
-        ),
-        as_of=now,
-        created_at=now,
-    )
-
-
-def _market_metrics(snapshot: MarketSnapshot) -> dict[str, float | bool | int]:
-    candles = snapshot.candles
-    closes = [candle.close for candle in candles]
-    current = closes[-1]
-    previous = closes[-2]
-    avg_volume_20d = sum(candle.volume for candle in candles) / len(candles)
-    relative_volume = candles[-1].volume / avg_volume_20d if avg_volume_20d > 0 else 0
-    spread_pct = ((snapshot.ask - snapshot.bid) / current) * 100
-    sma_20 = sum(closes[-20:]) / min(len(closes), 20)
-    sma_50 = sum(closes) / len(closes)
-    rsi = _rsi(closes)
-    atr = _atr(candles)
-    prior = candles[:-1]
-    support = min(candle.low for candle in prior[-10:])
-    resistance = max(candle.high for candle in prior[-10:])
-    trend_strength = ((current - closes[0]) / closes[0]) * 100
-
-    return {
-        "current_price": round(current, 2),
-        "previous_close": round(previous, 2),
-        "spread_pct": round(spread_pct, 4),
-        "volume_today": candles[-1].volume,
-        "avg_volume_20d": int(avg_volume_20d),
-        "relative_volume": round(relative_volume, 2),
-        "sma_20": round(sma_20, 2),
-        "sma_50": round(sma_50, 2),
-        "rsi": round(rsi, 2),
-        "atr": round(atr, 2),
-        "support": round(support, 2),
-        "resistance": round(resistance, 2),
-        "trend_strength": round(trend_strength, 2),
-        "above_sma_20": current > sma_20,
-        "below_sma_20": current < sma_20,
-        "breakout": current > resistance,
-        "breakdown": current < support,
-    }
-
-
-def _rsi(closes: list[float], period: int = 14) -> float:
-    if len(closes) <= period:
-        return 50
-    gains: list[float] = []
-    losses: list[float] = []
-    for index in range(len(closes) - period, len(closes)):
-        change = closes[index] - closes[index - 1]
-        if change >= 0:
-            gains.append(change)
-            losses.append(0)
-        else:
-            gains.append(0)
-            losses.append(abs(change))
-    avg_gain = sum(gains) / period
-    avg_loss = sum(losses) / period
-    if math.isclose(avg_loss, 0):
-        return 100
-    relative_strength = avg_gain / avg_loss
-    return 100 - (100 / (1 + relative_strength))
-
-
-def _atr(candles: list[MarketCandle], period: int = 14) -> float:
-    if len(candles) < 2:
-        return 0
-    ranges: list[float] = []
-    for index in range(max(1, len(candles) - period), len(candles)):
-        candle = candles[index]
-        previous_close = candles[index - 1].close
-        ranges.append(
-            max(
-                candle.high - candle.low,
-                abs(candle.high - previous_close),
-                abs(candle.low - previous_close),
-            )
-        )
-    return sum(ranges) / len(ranges)
-
-
-def _policy_blocks(
-    request: CreateTradeCallRequest,
-    risk_policy: RiskPolicyResponse,
-    metrics: dict[str, float | bool | int],
-) -> list[str]:
-    blocked: list[str] = []
-    spread_pct = float(metrics["spread_pct"])
-    volume_today = int(metrics["volume_today"])
-    if spread_pct > request.max_spread_pct:
-        blocked.append("SPREAD_EXCEEDS_LIMIT")
-    if volume_today < request.minimum_liquidity:
-        blocked.append("LIQUIDITY_BELOW_MINIMUM")
-    if request.risk_per_trade_pct > risk_policy.max_single_position_pct:
-        blocked.append("RISK_PER_TRADE_EXCEEDS_POLICY")
-    if not risk_policy.paper_only:
-        blocked.append("PAPER_ONLY_POLICY_REQUIRED_FOR_POC")
-    if not risk_policy.no_shorting:
-        blocked.append("NO_SHORTING_POLICY_REQUIRED_FOR_POC")
-    if not risk_policy.no_options:
-        blocked.append("NO_OPTIONS_POLICY_REQUIRED_FOR_POC")
-    return blocked
-
-
-def _propose_call(
-    request: CreateTradeCallRequest,
-    metrics: dict[str, float | bool | int],
-    blocked_reason_codes: list[str],
-) -> TradeCallFinal:
-    if blocked_reason_codes:
-        return "NO_TRADE"
-
-    current = float(metrics["current_price"])
-    support = float(metrics["support"])
-    resistance = float(metrics["resistance"])
-    atr = max(float(metrics["atr"]), 0.01)
-    relative_volume = float(metrics["relative_volume"])
-    trend_strength = float(metrics["trend_strength"])
-
-    long_risk = current - min(support, current - (1.2 * atr))
-    long_reward = max(
-        resistance + (2 * atr),
-        current + (request.minimum_rr * long_risk),
-    )
-    long_rr = (long_reward - current) / long_risk if long_risk > 0 else 0
-
-    short_risk = max(resistance, current + (1.2 * atr)) - current
-    short_reward = current - min(
-        support - (2 * atr),
-        current - (request.minimum_rr * short_risk),
-    )
-    short_rr = short_reward / short_risk if short_risk > 0 else 0
-
-    if (
-        bool(metrics["above_sma_20"])
-        and bool(metrics["breakout"])
-        and relative_volume >= 1.2
-        and trend_strength > 5
-        and long_rr >= request.minimum_rr
-    ):
-        return "BUY_CALL"
-    if (
-        bool(metrics["below_sma_20"])
-        and bool(metrics["breakdown"])
-        and relative_volume >= 1.1
-        and trend_strength < -5
-        and short_rr >= request.minimum_rr
-    ):
-        return "SELL_CALL"
-    return "NO_TRADE"
-
-
-def _verification_failures(
-    metrics: dict[str, float | bool | int],
-    blocked_reason_codes: list[str],
-) -> list[TradeCallVerificationItemResponse]:
-    failed: list[TradeCallVerificationItemResponse] = []
-    if float(metrics["current_price"]) <= 0:
-        failed.append(
-            TradeCallVerificationItemResponse(
-                field="current_price",
-                issue="Current price must be positive.",
-            )
-        )
-    if float(metrics["atr"]) <= 0:
-        failed.append(
-            TradeCallVerificationItemResponse(
-                field="atr",
-                issue="ATR could not be reproduced from the candle window.",
-            )
-        )
-    if "SPREAD_EXCEEDS_LIMIT" in blocked_reason_codes:
-        failed.append(
-            TradeCallVerificationItemResponse(
-                field="spread_pct",
-                issue="Bid/ask spread exceeds request threshold.",
-            )
-        )
-    if "LIQUIDITY_BELOW_MINIMUM" in blocked_reason_codes:
-        failed.append(
-            TradeCallVerificationItemResponse(
-                field="volume_today",
-                issue="Latest volume is below request threshold.",
-            )
-        )
-    return failed
-
-
-def _score_breakdown(
-    proposed: TradeCallFinal,
-    verification_status: Literal["PASS", "FAIL"],
-    blocked_reason_codes: list[str],
-) -> TradeCallScoreBreakdownResponse:
-    if proposed == "BUY_CALL":
-        technical = 30
-    elif proposed == "SELL_CALL":
-        technical = -30
-    elif proposed == "DATA_REJECTED":
-        technical = 0
-    else:
-        technical = 5
-    risk_reward = 10 if proposed in {"BUY_CALL", "SELL_CALL"} else -10
-    source_quality = 15 if verification_status == "PASS" else -30
-    if blocked_reason_codes:
-        risk_reward = -20
-    total = technical + risk_reward + source_quality
-    return TradeCallScoreBreakdownResponse(
-        technical=technical,
-        risk_reward=risk_reward,
-        source_quality=source_quality,
-        total=total,
-    )
-
-
-def _confidence_score(
-    score_breakdown: TradeCallScoreBreakdownResponse,
-    verification_status: Literal["PASS", "FAIL"],
-) -> int:
-    if verification_status == "FAIL":
-        return 0
-    return max(0, min(100, 50 + score_breakdown.total))
-
-
-def _entry_zone(
-    final_call: TradeCallFinal,
-    current_price: float,
-) -> TradeCallEntryZoneResponse | None:
-    if final_call == "BUY_CALL":
-        return TradeCallEntryZoneResponse(
-            low=round(current_price * 0.9975, 2),
-            high=round(current_price * 1.005, 2),
-            trigger_condition=(
-                "Buy only while price holds the breakout zone with volume "
-                "above the 20-day average."
-            ),
-        )
-    if final_call == "SELL_CALL":
-        return TradeCallEntryZoneResponse(
-            low=round(current_price * 0.995, 2),
-            high=round(current_price * 1.0025, 2),
-            trigger_condition=(
-                "Reduce or exit only while price remains below broken support "
-                "with elevated volume."
-            ),
-        )
-    return None
-
-
-def _stop_loss(
-    final_call: TradeCallFinal,
-    metrics: dict[str, float | bool | int],
-    entry_zone: TradeCallEntryZoneResponse | None,
-) -> TradeCallStopLossResponse | None:
-    if entry_zone is None:
-        return None
-    atr = float(metrics["atr"])
-    if final_call == "BUY_CALL":
-        entry = entry_zone.high
-        price = round(min(float(metrics["support"]) * 0.995, entry - (1.2 * atr)), 2)
-        return TradeCallStopLossResponse(
-            price=price,
-            basis="below support and 1.2x ATR invalidation",
-            max_loss_pct_from_entry=round(((entry - price) / entry) * 100, 2),
-        )
-    if final_call == "SELL_CALL":
-        entry = entry_zone.low
-        price = round(max(float(metrics["resistance"]) * 1.005, entry + (1.2 * atr)), 2)
-        return TradeCallStopLossResponse(
-            price=price,
-            basis="above resistance and 1.2x ATR invalidation",
-            max_loss_pct_from_entry=round(((price - entry) / entry) * 100, 2),
-        )
-    return None
-
-
-def _targets(
-    final_call: TradeCallFinal,
-    metrics: dict[str, float | bool | int],
-    entry_zone: TradeCallEntryZoneResponse | None,
-    stop_loss: TradeCallStopLossResponse | None,
-    minimum_rr: float,
-) -> list[TradeCallTargetResponse]:
-    if entry_zone is None or stop_loss is None:
-        return []
-    atr = float(metrics["atr"])
-    if final_call == "BUY_CALL":
-        entry = entry_zone.high
-        risk = entry - stop_loss.price
-        target_1 = max(float(metrics["resistance"]) + atr, entry + risk)
-        target_2 = max(
-            float(metrics["resistance"]) + (2 * atr),
-            entry + (minimum_rr * risk),
-        )
-        return [
-            TradeCallTargetResponse(
-                label="T1",
-                price=round(target_1, 2),
-                basis="nearest resistance plus ATR / 1R",
-                expected_gain_pct=round(((target_1 - entry) / entry) * 100, 2),
-            ),
-            TradeCallTargetResponse(
-                label="T2",
-                price=round(target_2, 2),
-                basis="next resistance extension / configured R multiple",
-                expected_gain_pct=round(((target_2 - entry) / entry) * 100, 2),
-            ),
-        ]
-    if final_call == "SELL_CALL":
-        entry = entry_zone.low
-        risk = stop_loss.price - entry
-        target_1 = min(float(metrics["support"]) - atr, entry - risk)
-        target_2 = min(
-            float(metrics["support"]) - (2 * atr),
-            entry - (minimum_rr * risk),
-        )
-        return [
-            TradeCallTargetResponse(
-                label="T1",
-                price=round(target_1, 2),
-                basis="nearest support minus ATR / 1R",
-                expected_gain_pct=round(((entry - target_1) / entry) * 100, 2),
-            ),
-            TradeCallTargetResponse(
-                label="T2",
-                price=round(target_2, 2),
-                basis="next support extension / configured R multiple",
-                expected_gain_pct=round(((entry - target_2) / entry) * 100, 2),
-            ),
-        ]
-    return []
-
-
-def _risk_reward(
-    final_call: TradeCallFinal,
-    entry_zone: TradeCallEntryZoneResponse | None,
-    stop_loss: TradeCallStopLossResponse | None,
-    targets: list[TradeCallTargetResponse],
-) -> TradeCallRiskRewardResponse | None:
-    if entry_zone is None or stop_loss is None or len(targets) < 2:
-        return None
-    entry = entry_zone.high if final_call == "BUY_CALL" else entry_zone.low
-    if final_call == "BUY_CALL":
-        risk = entry - stop_loss.price
-        reward_1 = targets[0].price - entry
-        reward_2 = targets[1].price - entry
-    elif final_call == "SELL_CALL":
-        risk = stop_loss.price - entry
-        reward_1 = entry - targets[0].price
-        reward_2 = entry - targets[1].price
-    else:
-        return None
-    return TradeCallRiskRewardResponse(
-        risk_per_share=round(risk, 2),
-        reward_to_t1=round(reward_1, 2),
-        reward_to_t2=round(reward_2, 2),
-        rr_to_t1=round(reward_1 / risk, 2) if risk > 0 else 0,
-        rr_to_t2=round(reward_2 / risk, 2) if risk > 0 else 0,
-    )
-
-
-def _trade_thesis(
-    final_call: TradeCallFinal,
-    metrics: dict[str, float | bool | int],
-) -> list[str]:
-    if final_call == "BUY_CALL":
-        return [
-            "Price is above the 20-day average.",
-            "The latest close broke prior resistance on elevated volume.",
-            (
-                "The proposed stop and targets reproduce against support, ATR, "
-                "and R-multiple checks."
-            ),
-        ]
-    if final_call == "SELL_CALL":
-        return [
-            "Price is below the 20-day average.",
-            "The latest close broke recent support on elevated volume.",
-            (
-                "The exit target and stop reproduce against resistance, ATR, "
-                "and R-multiple checks."
-            ),
-        ]
-    if final_call == "NO_TRADE":
-        return [
-            "Verified data is available, but the technical setup is not actionable.",
-            (
-                f"Relative volume is {metrics['relative_volume']}x and trend "
-                f"strength is {metrics['trend_strength']}%."
-            ),
-        ]
-    return []
-
-
-def _contrary_thesis(
-    final_call: TradeCallFinal,
-    metrics: dict[str, float | bool | int],
-    blocked_reason_codes: list[str],
-) -> list[str]:
-    if blocked_reason_codes:
-        return [f"Blocked by {reason_code}." for reason_code in blocked_reason_codes]
-    if final_call == "BUY_CALL":
-        return [
-            "A failed breakout back below support would invalidate the setup.",
-            f"RSI is {metrics['rsi']}, so momentum may already be extended.",
-        ]
-    if final_call == "SELL_CALL":
-        return [
-            "A reclaim of broken support would invalidate the exit signal.",
-            (
-                "Short exposure is not enabled; this call only supports moving "
-                "long exposure to cash."
-            ),
-        ]
-    if final_call == "NO_TRADE":
-        return ["The ticker remains between reproducible support and resistance."]
-    return ["Verification failed before a thesis could be produced."]
-
-
-def _agent_outputs(
     *,
-    proposed: TradeCallFinal,
-    verification_status: Literal["PASS", "FAIL"],
-    blocked_reason_codes: list[str],
-) -> list[TradeCallAgentOutputResponse]:
+    connected_financial_account_id: str | None = None,
+) -> AccountInputs:
+    asset_validation = validate_asset(symbol, platform_account_id=platform_account_id)
+    risk_policy = get_risk_policy(platform_account_id)
+    quantity, as_of = _held_quantity(
+        platform_account_id,
+        symbol,
+        connected_financial_account_id,
+    )
+    tolerance = int(risk_policy.data_freshness_tolerance_minutes)
+    return AccountInputs(
+        paper_only=bool(risk_policy.paper_only),
+        no_shorting=bool(risk_policy.no_shorting),
+        no_options=bool(risk_policy.no_options),
+        max_single_position_pct=float(risk_policy.max_single_position_pct),
+        data_freshness_tolerance_minutes=tolerance if tolerance > 0 else None,
+        position_quantity=quantity,
+        position_as_of=as_of,
+        asset_validated_at=str(asset_validation.validated_at),
+        asset_request_id=str(asset_validation.request_metadata.request_id),
+    )
+
+
+def _held_quantity(
+    platform_account_id: str,
+    symbol: str,
+    connected_financial_account_id: str | None,
+) -> tuple[float | None, str | None]:
+    """Shares held, or ``None`` when the portfolio cannot be read."""
+
+    try:
+        portfolio = get_current_portfolio(
+            platform_account_id,
+            connected_financial_account_id,
+        )
+    except HTTPException:
+        return None, None
+    holdings = [
+        holding
+        for holding in portfolio.holdings
+        if holding.holding_type == "stock" and holding.symbol.upper() == symbol
+    ]
+    if any(holding.quantity is None for holding in holdings):
+        return None, portfolio.as_of
+    return float(sum(holding.quantity or 0 for holding in holdings)), portfolio.as_of
+
+
+def _latest_quote(
+    gateway: TradeCallQuoteGateway,
+    symbol: str,
+) -> tuple[LatestQuote | None, str | None]:
+    try:
+        return gateway.fetch_latest_quote(symbol), None
+    except HTTPException as error:
+        return None, _trade_call_preview_reason_code(error)
+    except ValueError as error:
+        return None, str(error) or error.__class__.__name__
+
+
+def live_trade_call_market_sources() -> TradeCallMarketSources:
+    return TradeCallMarketSources(
+        now=lambda: datetime.now(UTC),
+        features=default_market_feature_reader(),
+        quotes=AlpacaTradeCallQuoteGateway(),
+        session_clock=trade_call_session_clock,
+    )
+
+
+def default_trade_call_market_sources() -> TradeCallMarketSources:
+    if is_demo_mode_enabled():
+        return DemoTradeCallAdapter().sources()
+    return live_trade_call_market_sources()
+
+
+DEMO_TRADE_CALL_CLOCK = datetime(2026, 6, 21, 15, 30, tzinfo=UTC)
+
+
+class DemoTradeCallAdapter:
+    """Local demo only: fixture bars and quotes behind a frozen clock.
+
+    Rows and snapshots are built in memory exactly as ingestion would store
+    them, so the verifier recomputes and traces them like live data. Every
+    source is labeled ``DEMO_FIXTURE``.
+    """
+
+    provider = "ALPACA_STATIC_SAMPLE"
+    feed = "static"
+
+    def sources(self) -> TradeCallMarketSources:
+        computed_at = DEMO_TRADE_CALL_CLOCK
+        benchmark = _fixture_bars(TRADE_CALL_MARKET_FIXTURES["SPY"])
+        reader = MemoryMarketFeatureReader()
+        for symbol, snapshot in TRADE_CALL_MARKET_FIXTURES.items():
+            row, snapshots = build_stored_inputs(
+                symbol=symbol,
+                bars=_fixture_bars(snapshot),
+                benchmark_bars=benchmark,
+                provider=self.provider,
+                feed=self.feed,
+                provider_request_ids=[f"demo-alpaca-bars-{symbol.lower()}-1day"],
+                request_fingerprint=f"demo-fixture-{symbol.lower()}",
+                computed_at=computed_at,
+            )
+            reader.rows[symbol] = row
+            reader.stored_snapshots.update(snapshots)
+        session_date = TRADE_CALL_MARKET_FIXTURES["SPY"].candles[-1].timestamp[:10]
+        return TradeCallMarketSources(
+            now=lambda: DEMO_TRADE_CALL_CLOCK,
+            features=reader,
+            quotes=_DemoQuoteGateway(),
+            session_clock=lambda _now: SessionClock(
+                expected_session_date=session_date,
+                latest_close_at=None,
+                in_session=True,
+            ),
+            demo_label=DEMO_DATA_LABEL,
+        )
+
+
+class _DemoQuoteGateway:
+    def fetch_latest_quote(self, symbol: str) -> LatestQuote:
+        snapshot = TRADE_CALL_MARKET_FIXTURES.get(symbol)
+        if snapshot is None:
+            raise ValueError("DEMO_QUOTE_NOT_CONFIGURED")
+        return LatestQuote(
+            bid=snapshot.bid,
+            ask=snapshot.ask,
+            timestamp=iso_timestamp(DEMO_TRADE_CALL_CLOCK),
+            request_id=f"demo-alpaca-quote-{symbol.lower()}",
+            provider="ALPACA",
+            feed="static",
+            source="ALPACA_STATIC_SAMPLE",
+        )
+
+
+def _fixture_bars(snapshot: MarketSnapshot) -> list[DailyBar]:
     return [
-        TradeCallAgentOutputResponse(
-            role="planner",
-            status="PASS",
-            summary="Built single-ticker swing checklist for the POC scope.",
-            reason_codes=[],
-        ),
-        TradeCallAgentOutputResponse(
-            role="market_data",
-            status="FAIL" if proposed == "DATA_REJECTED" else "PASS",
-            summary="Validated ticker and market snapshot traceability.",
-            reason_codes=blocked_reason_codes if proposed == "DATA_REJECTED" else [],
-        ),
-        TradeCallAgentOutputResponse(
-            role="technical",
-            status="PASS" if proposed != "DATA_REJECTED" else "FAIL",
-            summary=(
-                "Calculated trend, moving average, RSI, ATR, support, and "
-                "resistance."
-            ),
-            reason_codes=[],
-        ),
-        TradeCallAgentOutputResponse(
-            role="risk",
-            status="FAIL" if blocked_reason_codes else "PASS",
-            summary=(
-                "Checked spread, liquidity, account policy, stop, targets, "
-                "and risk/reward."
-            ),
-            reason_codes=blocked_reason_codes,
-        ),
-        TradeCallAgentOutputResponse(
-            role="synthesis",
-            status="PASS" if proposed != "DATA_REJECTED" else "FAIL",
-            summary=f"Proposed {proposed}.",
-            reason_codes=[],
-        ),
-        TradeCallAgentOutputResponse(
-            role="verifier",
-            status=verification_status,
-            summary="Recomputed required calculations and source checks.",
-            reason_codes=[] if verification_status == "PASS" else blocked_reason_codes,
-        ),
-        TradeCallAgentOutputResponse(
-            role="explanation",
-            status="PASS" if verification_status == "PASS" else "NOT_CONFIGURED",
-            summary="Explanation is constrained to verified deterministic outputs.",
-            reason_codes=[],
-        ),
+        DailyBar(
+            session_date=candle.timestamp[:10],
+            open=candle.open,
+            high=candle.high,
+            low=candle.low,
+            close=candle.close,
+            volume=candle.volume,
+        )
+        for candle in snapshot.candles
     ]

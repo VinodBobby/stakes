@@ -153,6 +153,7 @@ class AccountContextTests(unittest.TestCase):
         producer = MemoryTradeCallQueueProducer()
         with (
             patch.object(settings, "trade_call_create_mode", "queued"),
+            patch("app.trade_calls.is_demo_mode_enabled", return_value=False),
             patch.object(
                 settings,
                 "trade_call_queue_name",

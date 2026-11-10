@@ -2330,7 +2330,23 @@ class CreateTradeCallRequest(BaseModel):
     risk_per_trade_pct: float = Field(default=0.5, ge=0, le=10)
     avoid_earnings_window: bool = True
     max_spread_pct: float = Field(default=0.5, gt=0, le=10)
-    minimum_liquidity: int = Field(default=1_000_000, ge=0)
+    minimum_liquidity: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Deprecated share-volume threshold; converted to dollar volume at "
+            "the latest close when minimum_dollar_volume is omitted."
+        ),
+        json_schema_extra={"deprecated": True},
+    )
+    minimum_dollar_volume: float | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Minimum 20-session average dollar volume. Defaults per feed: "
+            "sip 20,000,000; iex 500,000; static 0."
+        ),
+    )
     require_human_approval: bool = True
 
 
@@ -2389,6 +2405,9 @@ class TradeCallSourceResponse(BaseModel):
     source: str
     timestamp: str
     url_or_feed_id: str
+    provider: str | None = None
+    feed: str | None = None
+    provider_request_ids: list[str] = Field(default_factory=list)
 
 
 class TradeCallAgentOutputResponse(BaseModel):

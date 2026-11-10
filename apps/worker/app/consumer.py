@@ -9,7 +9,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -64,6 +64,9 @@ JobHandler = Callable[[WorkerJobEnvelope], dict[str, Any] | None]
 class JobHandlerRegistration:
     handler: JobHandler
     supported_schema_versions: frozenset[int]
+    # The handler sees ``attempts`` as the consumer's persisted count, which
+    # runs ahead of the envelope after a crash-reclaimed delivery.
+    receives_resolved_attempt: bool = False
 
 
 @dataclass(frozen=True)
@@ -520,7 +523,11 @@ class RedisQueueConsumer:
                 lock_lease.ensure_held()
             self._enforce_kill_switch(envelope)
             self._enforce_strategy_execution(envelope)
-            result = registration.handler(envelope)
+            result = registration.handler(
+                replace(envelope, attempts=attempt - 1)
+                if registration.receives_resolved_attempt
+                else envelope
+            )
             if lock_lease is not None:
                 lock_lease.ensure_held()
             if (
@@ -1293,6 +1300,7 @@ def default_job_handlers(
     contact_import_handler: JobHandler | None = None,
     data_ingestion_handler: JobHandler | None = None,
     holdings_review_handler: JobHandler | None = None,
+    verified_trade_call_handler: JobHandler | None = None,
 ) -> dict[JobName, JobHandlerRegistration]:
     def handle_strategy_validation(
         envelope: WorkerJobEnvelope,
@@ -1306,7 +1314,13 @@ def default_job_handlers(
                 ),
             )
 
-        result = build_verified_trade_call_job_result(envelope)
+        result = (
+            verified_trade_call_handler(envelope)
+            if verified_trade_call_handler is not None
+            else build_verified_trade_call_job_result(envelope)
+        )
+        if result is None:
+            return None
         logger.info(
             "accepted verified trade call job job_id=%s run_id=%s ticker=%s",
             envelope.job_id,
@@ -1337,6 +1351,7 @@ def default_job_handlers(
         "strategy_validation": JobHandlerRegistration(
             handler=handle_strategy_validation,
             supported_schema_versions=frozenset({WORKER_JOB_SCHEMA_VERSION}),
+            receives_resolved_attempt=True,
         ),
     }
     if paper_execution_engine is None and disabled_job_names is not None:
