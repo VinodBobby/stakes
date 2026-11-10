@@ -89,6 +89,9 @@ MARKET_DAILY_FEATURES_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202611100001_add_market_daily_features.py"
 )
+TRADE_PLANS_MIGRATION = (
+    REPO_ROOT / "apps/api/migrations/versions/202611120001_add_trade_plans.py"
+)
 PRODUCTION_PROVISION_SCRIPT = REPO_ROOT / "infra/postgres/provision-production.sh"
 POSTGRES_RESTORE_SCRIPT = REPO_ROOT / "infra/scripts/restore-postgres.sh"
 RISK_LIMIT_OVERRIDES_MIGRATION = (
@@ -539,6 +542,49 @@ class PersistenceSchemaTests(unittest.TestCase):
             'sa.Column("sma_200", PRICE, nullable=True)',
             migration,
         )
+
+    def test_trade_plans_migration_scopes_plans_and_appends_events(self) -> None:
+        migration = TRADE_PLANS_MIGRATION.read_text()
+
+        for expected in (
+            'revision: str = "202611120001"',
+            'down_revision: str | Sequence[str] | None = "202611100001"',
+            '"trade_plans"',
+            '"trade_plan_events"',
+            '"platform_account_id", sa.String(length=64), nullable=False',
+            'sa.ForeignKey("decision_runs.id")',
+            '"scan_run_id", sa.String(length=64), nullable=True',
+            'sa.ForeignKey("trade_plans.id")',
+            "setup_type in ('breakout_base', 'pullback_trend', 'reclaim')",
+            "event_check in ('PASS', 'BLOCKED', 'NOT_CONFIGURED')",
+            '"GAPPED_ABANDON"',
+            '"CONVERTED"',
+            "trade_plan_events rows are append-only",
+            "before update or delete on trade_plan_events",
+            'op.drop_table("trade_plan_events")',
+            'op.drop_table("trade_plans")',
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+        for column in (
+            "trigger",
+            "entry_low",
+            "entry_high",
+            "invalidation_price",
+            "invalidation_basis",
+            "targets",
+            "size_hint",
+            "state",
+            "valid_until",
+            "parameters_version",
+            "from_state",
+            "to_state",
+            "reason_code",
+            "observed_price",
+            "observed_at",
+        ):
+            with self.subTest(column=column):
+                self.assertIn(f'"{column}"', migration)
 
     def test_worker_jobs_migration_adds_request_key_idempotency(self) -> None:
         migration = WORKER_JOB_MIGRATION.read_text()

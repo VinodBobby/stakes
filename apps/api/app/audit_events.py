@@ -74,6 +74,8 @@ AuditAction = Literal[
     "service_principal.rotated",
     "service_principal.paused",
     "service_principal.revoked",
+    "trade_plan.created",
+    "trade_plan.state_changed",
 ]
 AuditObjectType = Literal[
     "platform_account",
@@ -105,6 +107,7 @@ AuditObjectType = Literal[
     "contact",
     "contact_import",
     "service_principal",
+    "trade_plan",
 ]
 AuditOutcome = Literal["succeeded", "blocked", "failed"]
 

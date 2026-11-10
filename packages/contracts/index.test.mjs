@@ -17,7 +17,11 @@ import {
   ReleaseGateReadinessResponseSchema,
   CreateTradeCallRequestSchema,
   TradeCallEntryZoneSchema,
+  TradeCallEventCheckSchema,
+  TradeCallRiskRewardSchema,
+  TradeCallSizeHintSchema,
   TradeCallSourceSchema,
+  TradeCallTriggerSchema,
   VerifiedTradeCallJobPayloadSchema,
   WorkerJobEnvelopeSchema,
 } from "./src/index.ts";
@@ -791,6 +795,128 @@ test("trade-call contracts carry dollar-volume liquidity and source provenance",
     VerifiedTradeCallJobPayloadSchema.safeParse({
       ...payload,
       account_inputs: { ...payload.account_inputs, extra: true },
+    }).success,
+    false,
+  );
+});
+
+test("trade-call plan fields and sizing account inputs match the API payload", () => {
+  const trigger = TradeCallTriggerSchema.parse({
+    condition: "Close above the 28-session base high.",
+    level: 151.76,
+    observedClose: 152.24,
+    sessionDate: "2026-11-09",
+    met: true,
+    parametersVersion: 1,
+    evidence: { baseSessions: 28, baseHigh: 151.7634, breakdownSession: null },
+  });
+  assert.equal(trigger.evidence.baseSessions, 28);
+
+  const sizeHint = {
+    method: "fixed_fractional_risk",
+    entryPrice: 152.57,
+    invalidationPrice: 150.15,
+    riskPerShare: 2.42,
+    riskPctPerShare: 1.59,
+    riskPerTradePct: 0.5,
+    accountEquity: 100000,
+    riskBudget: 500,
+    riskBasedShares: 206,
+    caps: [
+      {
+        name: "max_single_position_pct",
+        status: "EVALUATED",
+        limitPct: 10,
+        maxShares: 65,
+        applied: true,
+      },
+      {
+        name: "cash_buffer_pct",
+        status: "UNAVAILABLE",
+        limitPct: 5,
+        maxShares: null,
+        applied: false,
+      },
+    ],
+    appliedCaps: ["max_single_position_pct"],
+    regime: "not_configured",
+    regimeSizeMultiplier: 1,
+    shares: 65,
+    positionValue: 9917.05,
+    positionPctOfEquity: 9.92,
+    reasonCodes: ["CASH_BALANCE_UNAVAILABLE"],
+  };
+  assert.equal(TradeCallSizeHintSchema.safeParse(sizeHint).success, true);
+  assert.equal(
+    TradeCallSizeHintSchema.safeParse({ ...sizeHint, shares: -1 }).success,
+    false,
+  );
+
+  assert.equal(
+    TradeCallEventCheckSchema.safeParse({
+      status: "NOT_CONFIGURED",
+      avoidEarningsWindow: true,
+      source: null,
+      earningsDatesInWindow: [],
+      reasonCodes: ["EVENT_CHECK_NOT_CONFIGURED"],
+    }).success,
+    true,
+  );
+  assert.equal(
+    TradeCallRiskRewardSchema.safeParse({
+      riskPerShare: 2.42,
+      rewardToT1: 5.36,
+      rewardToT2: null,
+      rrToT1: 2.21,
+      rrToT2: null,
+      entryPrice: 152.57,
+      invalidationPrice: 150.15,
+      downsidePct: 1.59,
+      upsidePctToT1: 3.51,
+      upsidePctToT2: null,
+    }).success,
+    true,
+  );
+
+  const payload = {
+    kind: "verified_trade_call",
+    run_id: "tc-platform-account-id-nvda-20261110",
+    ticker: "NVDA",
+    timeframe: "swing",
+    strategy_type: "long_only",
+    minimum_rr: 2,
+    risk_per_trade_pct: 0.5,
+    max_spread_pct: 0.5,
+    require_human_approval: true,
+    avoid_earnings_window: true,
+    account_inputs: {
+      risk_policy: {
+        paper_only: true,
+        no_shorting: true,
+        no_options: true,
+        max_single_position_pct: 10,
+        data_freshness_tolerance_minutes: 15,
+      },
+      position: { quantity: 0, as_of: "2026-11-10T13:55:00Z" },
+      asset_validation: {
+        validated_at: "2026-11-10T13:59:00Z",
+        request_id: "alpaca-assets-paper-nvda",
+      },
+      sizing: {
+        equity: 100000,
+        cash_balance: 60000,
+        position_market_value: 0,
+        cash_buffer_pct: 5,
+        strategy_allocation_limit_pct: 10,
+        strategy_remaining_budget_value: 10000,
+      },
+    },
+  };
+  assert.equal(VerifiedTradeCallJobPayloadSchema.safeParse(payload).success, true);
+  assert.equal(
+    VerifiedTradeCallJobPayloadSchema.safeParse({
+      ...payload,
+      avoid_earnings_window: "yes",
     }).success,
     false,
   );

@@ -2289,9 +2289,14 @@ export type TradeCallStopLoss = z.infer<typeof TradeCallStopLossSchema>;
 export const TradeCallRiskRewardSchema = z.object({
   riskPerShare: z.number(),
   rewardToT1: z.number(),
-  rewardToT2: z.number(),
+  rewardToT2: z.number().nullable(),
   rrToT1: z.number(),
-  rrToT2: z.number(),
+  rrToT2: z.number().nullable(),
+  entryPrice: z.number().nullable().optional(),
+  invalidationPrice: z.number().nullable().optional(),
+  downsidePct: z.number().nullable().optional(),
+  upsidePctToT1: z.number().nullable().optional(),
+  upsidePctToT2: z.number().nullable().optional(),
 }).strict();
 export type TradeCallRiskReward = z.infer<typeof TradeCallRiskRewardSchema>;
 
@@ -2366,6 +2371,96 @@ export type TradeCallPromptAction = z.infer<
   typeof TradeCallPromptActionSchema
 >;
 
+export const TradeSetupTypeSchema = z.enum([
+  "breakout_base",
+  "pullback_trend",
+  "reclaim",
+]);
+export type TradeSetupType = z.infer<typeof TradeSetupTypeSchema>;
+
+export const TradePlanStateSchema = z.enum([
+  "WAITING",
+  "ARMED",
+  "GAPPED_ABANDON",
+  "EXPIRED",
+  "INVALIDATED",
+  "CONVERTED",
+]);
+export type TradePlanState = z.infer<typeof TradePlanStateSchema>;
+
+export const TradeCallTriggerSchema = z.object({
+  condition: z.string().min(1),
+  level: z.number(),
+  observedClose: z.number(),
+  sessionDate: z.string().date(),
+  met: z.boolean(),
+  parametersVersion: z.number().int().positive(),
+  evidence: z
+    .record(z.union([z.number(), z.string(), z.null()]))
+    .default({}),
+}).strict();
+export type TradeCallTrigger = z.infer<typeof TradeCallTriggerSchema>;
+
+export const TradeCallInvalidationSchema = z.object({
+  price: z.number(),
+  basis: z.string().min(1),
+}).strict();
+export type TradeCallInvalidation = z.infer<
+  typeof TradeCallInvalidationSchema
+>;
+
+export const TradeCallSizeCapSchema = z.object({
+  name: z.enum([
+    "max_single_position_pct",
+    "cash_buffer_pct",
+    "strategy_allocation_limit_pct",
+  ]),
+  status: z.enum(["EVALUATED", "UNAVAILABLE"]),
+  limitPct: z.number().nullable(),
+  maxShares: z.number().int().nonnegative().nullable(),
+  applied: z.boolean(),
+}).strict();
+export type TradeCallSizeCap = z.infer<typeof TradeCallSizeCapSchema>;
+
+export const TradeCallSizeHintSchema = z.object({
+  method: z.literal("fixed_fractional_risk"),
+  entryPrice: z.number(),
+  invalidationPrice: z.number(),
+  riskPerShare: z.number(),
+  riskPctPerShare: z.number().nullable(),
+  riskPerTradePct: z.number(),
+  accountEquity: z.number().nullable(),
+  riskBudget: z.number().nullable(),
+  riskBasedShares: z.number().int().nonnegative().nullable(),
+  caps: z.array(TradeCallSizeCapSchema),
+  appliedCaps: z.array(z.string()),
+  regime: z.string().min(1),
+  regimeSizeMultiplier: z.number(),
+  shares: z.number().int().nonnegative().nullable(),
+  positionValue: z.number().nullable(),
+  positionPctOfEquity: z.number().nullable(),
+  reasonCodes: z.array(z.string()),
+}).strict();
+export type TradeCallSizeHint = z.infer<typeof TradeCallSizeHintSchema>;
+
+export const TradeCallEventCheckSchema = z.object({
+  status: z.enum(["PASS", "BLOCKED", "NOT_CONFIGURED"]),
+  avoidEarningsWindow: z.boolean(),
+  source: z.string().min(1).nullable(),
+  earningsDatesInWindow: z.array(z.string().date()).default([]),
+  reasonCodes: z.array(z.string()),
+}).strict();
+export type TradeCallEventCheck = z.infer<typeof TradeCallEventCheckSchema>;
+
+export const TradeCallConfidenceCapSchema = z.object({
+  label: z.enum(["lower", "medium"]),
+  maxScore: z.number().int().min(0).max(100),
+  reasonCodes: z.array(z.string()),
+}).strict();
+export type TradeCallConfidenceCap = z.infer<
+  typeof TradeCallConfidenceCapSchema
+>;
+
 export const TradeCallSchema = z.object({
   runId: z.string().min(1),
   platformAccountId: z.string().min(1),
@@ -2389,6 +2484,16 @@ export const TradeCallSchema = z.object({
   agentOutputs: z.array(TradeCallAgentOutputSchema),
   asOf: z.string().datetime(),
   createdAt: z.string().datetime(),
+  setupType: TradeSetupTypeSchema.nullable().optional(),
+  planId: z.string().min(1).nullable().optional(),
+  trigger: TradeCallTriggerSchema.nullable().optional(),
+  invalidation: TradeCallInvalidationSchema.nullable().optional(),
+  sizeHint: TradeCallSizeHintSchema.nullable().optional(),
+  eventCheck: TradeCallEventCheckSchema.nullable().optional(),
+  validUntil: z.string().date().nullable().optional(),
+  missingInputs: z.array(z.string()).default([]),
+  confidenceCap: TradeCallConfidenceCapSchema.nullable().optional(),
+  regime: z.string().min(1).nullable().optional(),
 }).strict();
 export type TradeCall = z.infer<typeof TradeCallSchema>;
 
@@ -3376,6 +3481,8 @@ export const AuditEventActionSchema = z.enum([
   "pilot.enrollment_deactivated",
   "pilot.enrollment_expired",
   "pilot.enrollment_renewed",
+  "trade_plan.created",
+  "trade_plan.state_changed",
 ]);
 export type AuditEventAction = z.infer<typeof AuditEventActionSchema>;
 
@@ -3403,6 +3510,7 @@ export const AuditEventObjectTypeSchema = z.enum([
   "risk_override",
   "release_gate",
   "pilot_enrollment",
+  "trade_plan",
 ]);
 export type AuditEventObjectType = z.infer<
   typeof AuditEventObjectTypeSchema
@@ -3793,6 +3901,17 @@ export const VerifiedTradeCallAccountInputsSchema = z
         request_id: z.string().min(1),
       })
       .strict(),
+    sizing: z
+      .object({
+        equity: z.number().finite().nullable(),
+        cash_balance: z.number().finite().nullable(),
+        position_market_value: z.number().finite().nullable(),
+        cash_buffer_pct: z.number().finite().nullable(),
+        strategy_allocation_limit_pct: z.number().finite().nullable(),
+        strategy_remaining_budget_value: z.number().finite().nullable(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type VerifiedTradeCallAccountInputs = z.infer<
@@ -3812,6 +3931,7 @@ export const VerifiedTradeCallJobPayloadSchema = z
     minimum_liquidity: z.number().int().nonnegative().finite().optional(),
     minimum_dollar_volume: z.number().nonnegative().finite().optional(),
     require_human_approval: z.boolean().default(true),
+    avoid_earnings_window: z.boolean().default(true),
     retryable_verifier_fields: z.array(z.string().min(1)).default([]),
     account_inputs: VerifiedTradeCallAccountInputsSchema.optional(),
     demo: z.boolean().optional(),

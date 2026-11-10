@@ -16,6 +16,10 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from stakes_market_signals.sessions import static_session_rows
+from stakes_market_signals.setups import (
+    plan_creation_event,
+    trade_plan_record,
+)
 from stakes_market_signals.trade_call import (
     INPUT_SNAPSHOTS_SQL,
     LATEST_FEATURE_ROW_SQL,
@@ -61,6 +65,7 @@ VERIFIED_TRADE_CALL_PAYLOAD_FIELDS = frozenset(
         "minimum_liquidity",
         "minimum_dollar_volume",
         "require_human_approval",
+        "avoid_earnings_window",
         "retryable_verifier_fields",
         "account_inputs",
         "demo",
@@ -112,6 +117,10 @@ def validate_verified_trade_call_payload(payload: dict[str, Any]) -> None:
     if not isinstance(require_human_approval, bool):
         raise VerifiedTradeCallPayloadError(
             "Verified trade call require_human_approval must be a boolean"
+        )
+    if not isinstance(payload.get("avoid_earnings_window", True), bool):
+        raise VerifiedTradeCallPayloadError(
+            "Verified trade call avoid_earnings_window must be a boolean"
         )
     _retryable_verifier_fields(payload)
     if payload.get("account_inputs") is not None:
@@ -173,6 +182,7 @@ def trade_call_parameters_from_payload(payload: dict[str, Any]) -> TradeCallPara
         minimum_dollar_volume=minimum_dollar_volume,
         minimum_liquidity=_optional_non_negative_int(payload, "minimum_liquidity"),
         require_human_approval=bool(payload.get("require_human_approval", True)),
+        avoid_earnings_window=bool(payload.get("avoid_earnings_window", True)),
     )
 
 
@@ -306,6 +316,8 @@ class MemoryTradeCallResultStore:
         self.audit_events: dict[str, dict[str, Any]] = {}
         self.notifications: list[dict[str, Any]] = []
         self.events: list[str] = []
+        self.plans: dict[str, dict[str, Any]] = {}
+        self.plan_events: dict[str, dict[str, Any]] = {}
 
     def persist(
         self,
@@ -316,6 +328,12 @@ class MemoryTradeCallResultStore:
         self.runs[payload["run_id"]] = _decision_run_row(envelope, computation)
         event = trade_call_audit_event(payload)
         self.audit_events.setdefault(event["audit_event_id"], event)
+        plan = trade_plan_rows(payload)
+        if plan is not None and plan[0]["id"] not in self.plans:
+            record, creation, audit = plan
+            self.plans[record["id"]] = record
+            self.plan_events.setdefault(creation["id"], creation)
+            self.audit_events.setdefault(audit["audit_event_id"], audit)
         self.events.append(f"persist:{payload['run_id']}")
 
     def notify_ready(
@@ -400,6 +418,9 @@ class PostgresTradeCallResultStore:
                         _parse(event["occurred_at"]),
                     ),
                 )
+                plan = trade_plan_rows(computation.payload)
+                if plan is not None:
+                    _insert_trade_plan(cursor, *plan)
 
     def notify_ready(
         self,
@@ -620,6 +641,9 @@ class VerifiedTradeCallHandler:
                 start.isoformat(),
                 local_today.isoformat(),
             )
+        upcoming = self.calendar.sessions_between(
+            local_today, local_today + timedelta(days=45)
+        )
         return compute_trade_call(
             TradeCallInputs(
                 platform_account_id=envelope.platform_account_id,
@@ -633,6 +657,9 @@ class VerifiedTradeCallHandler:
                 quote=quote,
                 quote_error=quote_error,
                 forced_failures=forced_failures,
+                upcoming_sessions=tuple(
+                    session.session_date.isoformat() for session in upcoming
+                ),
             )
         )
 
@@ -672,6 +699,127 @@ def trade_call_audit_event(payload: dict[str, Any]) -> dict[str, Any]:
         "occurred_at": occurred_at,
         "error": None,
     }
+
+
+def trade_plan_rows(
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]] | None:
+    """Plan, creation event, and ``trade_plan.created`` audit for a BUY_CALL."""
+
+    record = trade_plan_record(payload)
+    if record is None:
+        return None
+    creation = plan_creation_event(record, payload["current_price"])
+    outcome = "succeeded"
+    key_parts = [
+        record["platform_account_id"],
+        "trade_plan.created",
+        "trade_plan",
+        record["id"],
+        outcome,
+        record["created_at"],
+    ]
+    suffix = hashlib.sha256("|".join(key_parts).encode()).hexdigest()[:16]
+    audit = {
+        "audit_event_id": f"aud-{suffix}",
+        "platform_account_id": record["platform_account_id"],
+        "actor_type": "service",
+        "actor_id": "stakes-worker",
+        "action": "trade_plan.created",
+        "object_type": "trade_plan",
+        "object_id": record["id"],
+        "outcome": outcome,
+        "reason_codes": [
+            creation["reason_code"],
+            f"TRADE_PLAN_{record['state']}",
+            f"SETUP_{record['setup_type'].upper()}",
+            f"EVENT_CHECK_{record['event_check']}",
+        ],
+        "reason": None,
+        "evidence_fingerprint": None,
+        "policy_version": None,
+        "policy_evaluated_inputs": None,
+        "policy_audit_evidence": None,
+        "test_run_id": None,
+        "request_metadata": None,
+        "idempotency_key": f"audit:{suffix}",
+        "occurred_at": record["created_at"],
+        "error": None,
+    }
+    return record, creation, audit
+
+
+def _insert_trade_plan(
+    cursor: Any,
+    record: dict[str, Any],
+    creation: dict[str, Any],
+    audit: dict[str, Any],
+) -> None:
+    cursor.execute(
+        """
+        insert into trade_plans (
+          id, platform_account_id, decision_run_id, scan_run_id, symbol,
+          setup_type, trigger, entry_low, entry_high, invalidation_price,
+          invalidation_basis, targets, size_hint, event_check, state,
+          valid_until, parameters_version, created_at, updated_at
+        )
+        values (
+          %(id)s, %(platform_account_id)s, %(decision_run_id)s, %(scan_run_id)s,
+          %(symbol)s, %(setup_type)s, %(trigger)s, %(entry_low)s, %(entry_high)s,
+          %(invalidation_price)s, %(invalidation_basis)s, %(targets)s,
+          %(size_hint)s, %(event_check)s, %(state)s, %(valid_until)s,
+          %(parameters_version)s, %(created_at)s, %(updated_at)s
+        )
+        on conflict (id) do nothing
+        returning id
+        """,
+        {
+            **record,
+            "trigger": Jsonb(record["trigger"]),
+            "targets": Jsonb(record["targets"]),
+            "size_hint": Jsonb(record["size_hint"]),
+            "created_at": _parse(record["created_at"]),
+            "updated_at": _parse(record["updated_at"]),
+        },
+    )
+    if cursor.fetchone() is None:
+        return
+    cursor.execute(
+        """
+        insert into trade_plan_events (
+          id, plan_id, platform_account_id, from_state, to_state, reason_code,
+          observed_price, observed_at
+        )
+        values (
+          %(id)s, %(plan_id)s, %(platform_account_id)s, %(from_state)s,
+          %(to_state)s, %(reason_code)s, %(observed_price)s, %(observed_at)s
+        )
+        on conflict (id) do nothing
+        """,
+        {**creation, "observed_at": _parse(creation["observed_at"])},
+    )
+    cursor.execute(
+        """
+        insert into audit_events (
+          id, platform_account_id, supabase_user_id, supabase_profile_id,
+          connected_broker_account_id, broker_credential_id, credential_source,
+          event_type, actor_user_id, action, resource_type, resource_id,
+          metadata, created_at
+        )
+        values (
+          %s, %s, null, null, null, null, 'none', 'trade_plan.created', null,
+          'trade_plan.created', 'trade_plan', %s, %s, %s
+        )
+        on conflict (id) do nothing
+        """,
+        (
+            audit["audit_event_id"],
+            audit["platform_account_id"],
+            audit["object_id"],
+            Jsonb(audit),
+            _parse(audit["occurred_at"]),
+        ),
+    )
 
 
 def trade_call_ready_notification(
@@ -758,6 +906,7 @@ def _request_summary(parameters: TradeCallParameters) -> dict[str, Any]:
         "minimum_liquidity": parameters.minimum_liquidity,
         "minimum_dollar_volume": parameters.minimum_dollar_volume,
         "require_human_approval": parameters.require_human_approval,
+        "avoid_earnings_window": parameters.avoid_earnings_window,
     }
 
 

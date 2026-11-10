@@ -49,6 +49,7 @@ from app.trade_calls import (
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from stakes_market_signals import DailyBar
+from stakes_market_signals.setup_fixtures import breakout_base_bars
 from stakes_market_signals.trade_call import (
     AccountInputs,
     LatestQuote,
@@ -94,7 +95,11 @@ class TradeCallTests(unittest.TestCase):
         self.assertIsNotNone(result.entry_zone)
         self.assertIsNotNone(result.stop_loss)
         self.assertIsNotNone(result.risk_reward)
-        self.assertGreaterEqual(result.risk_reward.rr_to_t2, 2)
+        self.assertGreaterEqual(result.risk_reward.rr_to_t1, 2)
+        self.assertEqual(result.setup_type, "breakout_base")
+        self.assertEqual(result.targets[0].basis, "MEASURED_MOVE")
+        self.assertEqual(result.event_check.status, "NOT_CONFIGURED")
+        self.assertIsNotNone(result.size_hint.shares)
         self.assertTrue(result.prompt_actions[0].enabled)
         self.assertIn("verifier", {output.role for output in result.agent_outputs})
 
@@ -319,6 +324,7 @@ class TradeCallTests(unittest.TestCase):
                 "risk_per_trade_pct": 0.5,
                 "max_spread_pct": 0.5,
                 "require_human_approval": True,
+                "avoid_earnings_window": True,
             },
         )
         self.assertEqual(
@@ -583,7 +589,8 @@ class LiveTradeCallTests(unittest.TestCase):
         self.assertEqual(verification.data_freshness, "PASS")
         self.assertEqual(verification.source_traceability, "PASS")
         self.assertEqual(verification.calculation_reproducibility, "PASS")
-        self.assertEqual(result.confidence_score, 69)
+        self.assertEqual(result.confidence_score, 39)
+        self.assertEqual(result.missing_inputs, ["earnings_calendar"])
         self.assertTrue(
             any("IEX-derived" in note for note in result.contrary_thesis)
         )
@@ -1219,20 +1226,9 @@ def breakout_bars(
     *,
     volume_scale: float = 1.0,
 ) -> list[DailyBar]:
-    days = sessions(count, end)
-    volume = int(1_000_000 * volume_scale)
-    bars = []
-    for index, day in enumerate(days[:-1]):
-        close = 100 + 0.4 * index
-        high = close + (3 if index == count - 8 else 0.5)
-        low = close - (3 if index == count - 12 else 0.5)
-        bars.append(DailyBar(day, close, high, low, close, volume))
-    previous = bars[-1].close
-    close = previous + 6
-    bars.append(
-        DailyBar(days[-1], previous, close + 0.5, previous - 0.5, close, volume * 3)
+    return breakout_base_bars(
+        sessions(count, end), volume=int(1_000_000 * volume_scale)
     )
-    return bars
 
 
 def breakdown_bars(end: date = SESSION, count: int = 260) -> list[DailyBar]:
