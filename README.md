@@ -120,7 +120,7 @@ The UI deploys to Vercel. The API and worker are built as Docker images and depl
 
 Cloudflare routes the public frontend domain to Vercel and the public API domain to the server origin proxy. Postgres, Redis, and worker ports should not be exposed publicly.
 
-See [docs/mvp-architecture.md](/Users/vinod.valluri/Projects/stakes/docs/mvp-architecture.md), [docs/secrets.md](/Users/vinod.valluri/Projects/stakes/docs/secrets.md), and [docs/database-operations.md](/Users/vinod.valluri/Projects/stakes/docs/database-operations.md) for the deeper operating model. See [docs/recommendation-engine-design.md](/Users/vinod.valluri/Projects/stakes/docs/recommendation-engine-design.md) for the daily scan, entry plan, and repositioning design.
+See [docs/mvp-architecture.md](/Users/vinod.valluri/Projects/stakes/docs/mvp-architecture.md), [docs/secrets.md](/Users/vinod.valluri/Projects/stakes/docs/secrets.md), and [docs/database-operations.md](/Users/vinod.valluri/Projects/stakes/docs/database-operations.md) for the deeper operating model. See [docs/recommendation-engine-design.md](docs/recommendation-engine-design.md) for the daily scan, entry plan, and repositioning design.
 
 ## Local Setup
 

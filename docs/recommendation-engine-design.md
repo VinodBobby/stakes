@@ -110,17 +110,29 @@ The worker determines trading sessions, early closes, and holidays from Alpaca's
 
 ### Daily Ingestion And Indicator Rows
 
-`data_ingestion` fetches daily bars for the universe in batches and writes one derived row per symbol per session. Raw OHLCV is not persisted beyond what the indicators need; the row stores a hash of its input bars so any value can be reproduced by refetching.
+`data_ingestion` fetches daily bars for the universe in batches and writes one derived row per symbol per session.
+
+Refetching is not a reliable way to reproduce a stored value: Alpaca rewrites adjusted historical bars after splits and dividends, so a later fetch can legitimately differ. Each calculation therefore keeps the exact normalized bars it used:
+
+- `market_input_snapshots` stores one immutable, content-addressed series per symbol window: canonical OHLCV for the sessions used, with provider, feed, adjustment, first and last session, bar count, and format version. The key is the sha256 of the canonical series, so identical inputs are stored once and the SPY window is shared by every row of a session.
+- Each feature row references its own series snapshot and, when relative strength is computed, the benchmark snapshot. The verifier recomputes from these snapshots. A fresh fetch is used only to detect provider revisions, which are reported rather than treated as calculation errors.
+- Snapshots are retained at least as long as any decision, plan, or outcome references the feature row. Moving older snapshots to object storage with a Postgres reference is an option once volume warrants it.
 
 Each `market_daily_features` row carries:
 
-- Session date, symbol, feed, adjustment, provider request ID, input bar hash, and computed-at time.
+- Session date, symbol, feed, adjustment, computed-at time, the combined input hash, the series and benchmark snapshot hashes, a deterministic request fingerprint, and the `X-Request-ID` values Alpaca returned for the requests that supplied the symbol's and benchmark's bars.
 - Close, true SMA 20, SMA 50, SMA 200 (null when history is insufficient, never approximated).
 - ATR 14, ATR as a percent of close, RSI 14 (Wilder smoothing).
 - 20-session average share volume and dollar volume.
 - 52-week high and low, recent swing high and low.
-- 20- and 60-session return and relative strength versus SPY.
+- 20- and 60-session return and relative strength versus SPY. Relative strength uses SPY closes on the same two session dates as the symbol's return; when SPY lacks either date, relative strength is null.
 - A `data_status` of `fresh`, `stale`, `incomplete`, or `missing`.
+
+Scheduling and session rules:
+
+- Only completed sessions are ingested: the session must be on the calendar and its close plus the configured delay must have passed. This applies to explicitly requested dates as well as scheduled runs, so an intraday daily bar is never stored as `fresh`.
+- The scheduler looks back over recent completed sessions and enqueues every one that has no feature rows, oldest first, so sessions missed during worker downtime are caught up.
+- Publishing a job and recording its deduplication marker happen in one atomic Redis operation, so a failed publish never suppresses a later attempt.
 
 Market reference tables follow the `market_data_cache_index` precedent: shared data with a nullable `platform_account_id`. Account-specific universes and all recommendation outputs are account-scoped.
 
@@ -259,7 +271,8 @@ New tables in the application Postgres schema, managed by Alembic:
 
 | Table | Scope | Purpose |
 | --- | --- | --- |
-| `market_daily_features` | Shared, nullable `platform_account_id` | Derived indicators per symbol per session |
+| `market_input_snapshots` | Shared | Immutable, content-addressed normalized bar series used by feature calculations |
+| `market_daily_features` | Shared, nullable `platform_account_id` | Derived indicators per symbol per session, referencing their input snapshots |
 | `market_regime_snapshots` | Shared | Regime classification per session |
 | `scan_runs` | Account | Scan parameters, filters, exclusions, match count, ranked candidates |
 | `trade_plans` | Account | Plan levels, setup, state, `valid_until`, links to `scan_run_id` and `decision_runs` |
@@ -313,8 +326,8 @@ Plane tracking: parent work item STAKES-53, slices STAKES-54 through STAKES-62 i
 
 | # | Slice | Scope | Acceptance |
 | --- | --- | --- | --- |
-| 1 | `REC-MARKET-DATA-FOUNDATION` | Session calendar, `data_ingestion` handler, `market_daily_features` migration and writer, feed labeling | A daily ingestion run for a universe writes reproducible feature rows with input hashes; SMA 200 is null with insufficient history; holidays skip; unit tests cover indicators and calendar. |
-| 2 | `REC-TRADE-CALL-LIVE-ENGINE` | Trade calls read feature rows; fixtures and frozen clock removed from production paths; verifier recomputes indicators and checks freshness | Non-demo trade calls produce verified results from stored features; verification flags reflect real checks; failures produce `NO_TRADE` or `DATA_REJECTED`. |
+| 1 | `REC-MARKET-DATA-FOUNDATION` | Session calendar, `data_ingestion` handler, `market_input_snapshots` and `market_daily_features` migration and writer, feed labeling, missed-session catch-up | A daily ingestion run for a universe writes feature rows that recompute exactly from their stored input snapshots; SMA 200 is null with insufficient history; holidays skip; unit tests cover indicators and calendar. |
+| 2 | `REC-TRADE-CALL-LIVE-ENGINE` | Trade calls read feature rows; fixtures and frozen clock removed from production paths; verifier recomputes indicators from the stored input snapshots and checks freshness | Non-demo trade calls produce verified results from stored features; verification flags reflect real checks; failures produce `NO_TRADE` or `DATA_REJECTED`. |
 | 3 | `REC-SETUPS-AND-PLANS` | Setup types, structural entry zones, extension and gap rules, risk-budget sizing, event check, `trade_plans` with states | Each actionable call names a setup and its trigger, zone, invalidation, and targets with basis; extended or gapped setups are blocked; tests cover each setup. |
 | 4 | `REC-REGIME-AND-DAILY-SCAN` | `market_regime_snapshots`, `market_scan` job, `scan_runs`, fan-out to trade calls | A scan run records universe, filters, exclusions, match count, and ranked candidates; regime changes entry rules and size. |
 | 5 | `REC-HOLDINGS-REPOSITIONING` | Holding states, tolerance bands, tax gate, replacement of `evaluate_paper_cycle` rebalance logic, removal of default-true decision signals | Inside-band holdings propose no trade; exits and trims carry tax gate results; no order is created without approval. |
