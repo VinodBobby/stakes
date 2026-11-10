@@ -1119,7 +1119,11 @@ def compute_trade_call_for_request(
     cohort: tuple[StoredFeatureRow, ...] | None = None
     if feature_row is not None:
         quote, quote_error = _latest_quote(sources.quotes, symbol)
-        cohort = load_risk_cohort(sources.features, feature_row)
+        try:
+            cohort = load_risk_cohort(sources.features, feature_row)
+        except Exception:
+            # Cohort read failure degrades to null risk label
+            cohort = None
     session = sources.session_clock(now)
     return compute_trade_call(
         TradeCallInputs(

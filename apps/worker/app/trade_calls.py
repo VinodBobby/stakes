@@ -676,15 +676,25 @@ class VerifiedTradeCallHandler:
             if row.benchmark_snapshot_hash:
                 hashes.append(row.benchmark_snapshot_hash)
             snapshots = self.inputs.snapshots(hashes)
-            cohort = tuple(
-                self.inputs.cohort_feature_rows(
-                    row.session_date,
-                    row.feed,
-                    resolve_universe(PLATFORM_DEFAULT_UNIVERSE_ID),
-                    provider=row.provider,
-                    adjustment=row.adjustment,
+            try:
+                cohort = tuple(
+                    self.inputs.cohort_feature_rows(
+                        row.session_date,
+                        row.feed,
+                        resolve_universe(PLATFORM_DEFAULT_UNIVERSE_ID),
+                        provider=row.provider,
+                        adjustment=row.adjustment,
+                    )
                 )
-            )
+            except Exception:
+                # Cohort read failure degrades to null risk label
+                logger.exception(
+                    "Cohort read failed for %s session %s; "
+                    "continuing with null risk label",
+                    parameters.ticker,
+                    row.session_date,
+                )
+                cohort = None
             try:
                 quote = self.quotes.fetch_latest_quote(parameters.ticker)
             except Exception as error:

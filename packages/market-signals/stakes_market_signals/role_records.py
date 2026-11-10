@@ -48,6 +48,7 @@ RiskLabel = Literal["lower", "moderate", "higher"]
 
 MINIMUM_RISK_COHORT = 10
 RISK_COHORT_INSUFFICIENT = "risk_cohort_insufficient"
+RISK_COHORT_READ_FAILED = "RISK_COHORT_READ_FAILED"
 # Event check statuses emitted by ``stakes_market_signals.setups.event_check``.
 EVENT_CHECK_NOT_CONFIGURED = "NOT_CONFIGURED"
 EVENT_CHECKED_STATUSES = frozenset({"PASS", "BLOCKED"})
@@ -571,9 +572,14 @@ def _risk_assessment(
     row = inputs.feature_row
     if row is None:
         return RiskAssessment(None, {}, 0, ("market_daily_features",), False)
+    # Compare like with like: use swing low for both subject and cohort.
+    # The ranking column uses the plan invalidation separately.
+    if inputs.cohort is None:
+        # A cohort read failure yields a null label with a distinct missing input.
+        return RiskAssessment(None, {}, 0, ("risk_cohort",), False)
     return risk_label(
-        risk_metrics_from_row(row, invalidation_price=_plan_invalidation(payload)),
-        [risk_metrics_from_row(item) for item in inputs.cohort or ()],
+        risk_metrics_from_row(row),
+        [risk_metrics_from_row(item) for item in inputs.cohort],
         event_inside_horizon=event.inside_horizon,
     )
 
@@ -790,6 +796,8 @@ def _risk(
 
     label_missing = list(assessment.missing_inputs)
     event_codes: list[str] = []
+    if "risk_cohort" in label_missing:
+        event_codes.append(RISK_COHORT_READ_FAILED)
     if event.status is None:
         label_missing.append("earnings_calendar")
         event_codes.append("EVENT_CHECK_NOT_RUN")

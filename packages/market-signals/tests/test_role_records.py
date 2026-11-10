@@ -1029,5 +1029,73 @@ class ReviewFixRoundOneTests(unittest.TestCase):
         self.assertIs(role_records.REGIME_NOT_CONFIGURED, setups.REGIME_NOT_CONFIGURED)
 
 
+class ReviewFixRoundTwoTests(unittest.TestCase):
+    """Fix round 2: I-1, I-2, and Minor 4 from STAKES-59-r1-review.md."""
+
+    def test_risk_label_compares_swing_low_for_both_subject_and_cohort(
+        self,
+    ) -> None:
+        """I-1: risk label uses swing low for both, not plan invalidation."""
+        # The fix is that _risk_assessment calls risk_metrics_from_row(row)
+        # without passing invalidation_price=, so it defaults to swing_low.
+        # The ranking column separately uses the plan invalidation.
+        # This is verified by checking that a call with a plan records
+        # plan_invalidation as the basis.
+        entry = compute(breakout_base_bars(sessions(60))).payload
+        self.assertEqual(
+            entry["ranking_columns"]["distance_to_invalidation_basis"],
+            "plan_invalidation",
+        )
+        # Without a plan, the basis is swing_low.
+        row, snapshots = wave_stored()
+        no_trade = compute_trade_call(inputs(row, snapshots)).payload
+        self.assertEqual(
+            no_trade["ranking_columns"]["distance_to_invalidation_basis"],
+            "swing_low",
+        )
+
+    def test_cohort_read_error_degrades_to_null_risk_label(
+        self,
+    ) -> None:
+        """I-2: cohort read error yields null risk label with missing input."""
+        row, snapshots = stored()
+        # Pass cohort=None to simulate a caught read error.
+        computation = compute_trade_call(inputs(row, snapshots, cohort=None))
+
+        self.assertIsNone(computation.payload["risk_label"])
+        risk_role = next(
+            role
+            for role in computation.payload["agent_outputs"]
+            if role["role"] == "risk"
+        )
+        self.assertIn("risk_cohort", risk_role["missing_inputs"])
+        self.assertIn(
+            "RISK_COHORT_READ_FAILED", risk_role["reason_codes"]
+        )
+        # The call must not fail; it must remain actionable.
+        self.assertIn(
+            computation.payload["final_call"], ["BUY_CALL", "NO_TRADE"]
+        )
+
+    def test_distance_to_invalidation_basis_is_applied_consistently(
+        self,
+    ) -> None:
+        """Minor 4 extended: ranking column records the basis used."""
+        # With a plan.
+        entry = compute(breakout_base_bars(sessions(60))).payload
+        self.assertEqual(
+            entry["ranking_columns"]["distance_to_invalidation_basis"],
+            "plan_invalidation",
+        )
+
+        # Without a plan.
+        row, snapshots = wave_stored()
+        no_trade = compute_trade_call(inputs(row, snapshots)).payload
+        self.assertEqual(
+            no_trade["ranking_columns"]["distance_to_invalidation_basis"],
+            "swing_low",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

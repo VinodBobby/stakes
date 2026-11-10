@@ -1264,6 +1264,50 @@ class PostgresTradeCallStoreTests(unittest.TestCase):
             params, ("2026-11-09", "iex", "ALPACA", "all", ["AAPL", "SPY"])
         )
 
+    def test_cohort_read_error_degrades_to_null_risk_label(self) -> None:
+        """I-2 API path: cohort read error yields null risk label."""
+
+        class FailingFeatureReader(MemoryMarketFeatureReader):
+            def cohort_feature_rows(self, *args, **kwargs):
+                raise RuntimeError("Simulated cohort read failure")
+
+        reader = FailingFeatureReader()
+        row, snapshots = build_stored_inputs(
+            symbol="NVDA",
+            bars=breakout_bars(),
+            benchmark_bars=breakout_bars(),
+            provider="ALPACA",
+            feed="iex",
+            provider_request_ids=["alpaca-req"],
+            request_fingerprint="alpaca-nvda",
+            computed_at=datetime(2026, 11, 9, 21, 35, tzinfo=UTC),
+        )
+        reader.rows["NVDA"] = row
+        reader.stored_snapshots.update(snapshots)
+
+        sources = TradeCallMarketSources(
+            now=lambda: NOW,
+            features=reader,
+            quotes=_StaticQuotes(QUOTE_TIME),
+            session_clock=trade_call_session_clock,
+        )
+
+        result = build_trade_call(
+            PLATFORM_ACCOUNT_ID,
+            CreateTradeCallRequest(ticker="NVDA"),
+            market=sources,
+        )
+
+        self.assertIsNone(result.risk_label)
+        risk_role = next(
+            r for r in result.agent_outputs if r.role == "risk"
+        )
+        self.assertIn("risk_cohort", risk_role.missing_inputs)
+        self.assertIn(
+            "RISK_COHORT_READ_FAILED", risk_role.reason_codes
+        )
+        self.assertIn(result.final_call, ["BUY_CALL", "NO_TRADE"])
+
     def test_create_uses_decision_runs_for_verified_trade_calls(self) -> None:
         state: dict[str, object] = {"runs": {}, "executed": []}
         store = PostgresTradeCallStore("postgresql://db/stakes")
