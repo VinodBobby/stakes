@@ -417,6 +417,33 @@ class TradeCallRetryAuthorityTests(unittest.TestCase):
         )
 
 
+class TradeCallIdentifierLengthTests(unittest.TestCase):
+    def test_worker_identifiers_for_worst_case_run_id_fit_their_columns(
+        self,
+    ) -> None:
+        account = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+        run_id = f"tc-{account}-googl-20261109-ffffffff"
+        inputs = _market_inputs("GOOGL", breakout_bars())
+        store = MemoryTradeCallResultStore()
+        envelope = _trade_call_envelope("GOOGL")
+        envelope = replace(
+            envelope,
+            platform_account_id=account,
+            payload={**envelope.payload, "run_id": run_id},
+        )
+
+        _handler(inputs, store)(envelope)
+        payload = store.runs[run_id]["decision_payload"]["trade_call"]
+        event = trade_call_audit_event(payload)
+        notification = store.notifications[0]
+
+        self.assertEqual(len(run_id), 63)
+        self.assertLessEqual(len(store.runs[run_id]["id"]), 64)
+        self.assertLessEqual(len(event["audit_event_id"]), 64)
+        self.assertLessEqual(len(event["object_id"]), 128)
+        self.assertLessEqual(len(notification["dedupe_key"]), 160)
+
+
 class TradeCallDemoIsolationTests(unittest.TestCase):
     def test_demo_marked_payload_is_rejected_without_reading_market_data(
         self,

@@ -43,6 +43,8 @@ from app.trade_calls import (
     get_trade_call,
     list_trade_calls,
     live_trade_call_market_sources,
+    trade_call_decision_id,
+    trade_call_job_id,
 )
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -335,6 +337,7 @@ class TradeCallTests(unittest.TestCase):
                 repo_root / "apps" / "worker",
                 repo_root / "packages" / "execution-policy",
                 repo_root / "packages" / "market-signals",
+                repo_root / "packages" / "portfolio-rules",
                 repo_root / "packages" / "runtime-config",
             )
         )
@@ -941,6 +944,87 @@ class TradeCallRunIdentityTests(unittest.TestCase):
             self.assertIn("-20261109-", run_id)
 
 
+class TradeCallIdentifierLengthTests(unittest.TestCase):
+    """Every identifier derived from a run ID fits its Postgres column."""
+
+    # Column widths from apps/api/migrations (character varying lengths).
+    COLUMN_LIMITS = {
+        "decision_runs.id": 64,
+        "worker_jobs.id": 64,
+        "worker_jobs.request_key": 256,
+        "audit_events.id": 64,
+        "audit_events.resource_id": 128,
+        "notifications.dedupe_key": 160,
+        "paper_orders.decision_id": 64,
+    }
+
+    def test_worst_case_identifiers_fit_their_columns(self) -> None:
+        self.assertEqual(len(PLATFORM_ACCOUNT_ID), 36)
+        market = replace(
+            _live_market({"GOOGL": breakout_bars()}), run_nonce=lambda: "f" * 8
+        )
+        account_context = SimpleNamespace(
+            actor=SimpleNamespace(user_id="usr-admin"),
+            correlation_id="correlation-lengths",
+            environment="test",
+            connected_financial_account_id=None,
+            require_platform_account=lambda _requested: None,
+        )
+        producer = MemoryTradeCallQueueProducer()
+        audit_store = MemoryAuditEventStore()
+        notifications = _RecordingNotifications()
+
+        with (
+            patch("app.trade_calls.is_demo_mode_enabled", return_value=False),
+            _live_account_patches(),
+        ):
+            queued = enqueue_trade_call(
+                PLATFORM_ACCOUNT_ID,
+                CreateTradeCallRequest(ticker="GOOGL"),
+                queue_producer=producer,
+                account_context=account_context,  # type: ignore[arg-type]
+                market=market,
+            )
+            created = create_trade_call(
+                PLATFORM_ACCOUNT_ID,
+                CreateTradeCallRequest(ticker="GOOGL"),
+                store=MemoryTradeCallStore(),
+                audit_store=audit_store,
+                account_context=account_context,  # type: ignore[arg-type]
+                notification_producer=notifications,
+                market=market,
+            )
+        with self.assertRaises(HTTPException):
+            create_trade_call_paper_preview(
+                PLATFORM_ACCOUNT_ID,
+                created.run_id,
+                store=MemoryTradeCallStore(),
+                audit_store=audit_store,
+            )
+        events = list_audit_events(PLATFORM_ACCOUNT_ID, store=audit_store)
+
+        self.assertEqual(queued.run_id, created.run_id)
+        self.assertTrue(created.run_id.endswith("-googl-20261109-ffffffff"))
+        identifiers = {
+            "decision_runs.id": [created.run_id],
+            "worker_jobs.id": [queued.job_id, producer.items[0][1]["job_id"]],
+            "worker_jobs.request_key": [queued.request_key],
+            "audit_events.id": [event.audit_event_id for event in events],
+            "audit_events.resource_id": [event.object_id for event in events],
+            "notifications.dedupe_key": [
+                notification.dedupe_key  # type: ignore[attr-defined]
+                for notification in notifications.items
+            ],
+            "paper_orders.decision_id": [trade_call_decision_id(created.run_id)],
+        }
+        for column, values in identifiers.items():
+            self.assertTrue(values, column)
+            for value in values:
+                with self.subTest(column=column, value=value):
+                    self.assertLessEqual(len(value), self.COLUMN_LIMITS[column])
+        self.assertEqual(queued.job_id, trade_call_job_id(created.run_id))
+
+
 class PostgresTradeCallStoreTests(unittest.TestCase):
     def test_create_uses_decision_runs_for_verified_trade_calls(self) -> None:
         state: dict[str, object] = {"runs": {}, "executed": []}
@@ -1332,6 +1416,7 @@ def _run_worker_script(
             "packages/execution-policy",
             "packages/market-signals",
             "packages/notifications",
+            "packages/portfolio-rules",
             "packages/runtime-config",
         )
     )

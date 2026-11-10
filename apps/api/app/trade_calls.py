@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from collections.abc import Callable
@@ -655,7 +656,7 @@ def enqueue_trade_call(
         nonce=sources.run_nonce(),
     )
     queue_name = settings.trade_call_queue_name
-    job_id = f"job-{run_id}"
+    job_id = trade_call_job_id(run_id)
     request_key = f"{platform_account_id}:{run_id}:verified_trade_call"
     trace_id = f"trace-{uuid.uuid4().hex}"
     account_context = account_context or require_current_account_context()
@@ -722,6 +723,22 @@ def enqueue_trade_call(
         trace_id=trace_id,
         created_at=now,
     )
+
+
+def trade_call_job_id(run_id: str) -> str:
+    """``worker_jobs.id`` is 64 characters; a full run ID can be 63."""
+
+    return f"job-{_identifier_digest(run_id)}"
+
+
+def trade_call_decision_id(run_id: str) -> str:
+    """``paper_orders.decision_id`` is 64 characters; a full run ID can be 63."""
+
+    return f"dec-{_identifier_digest(run_id)}"
+
+
+def _identifier_digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()[:16]
 
 
 def list_trade_calls(
@@ -844,7 +861,7 @@ def create_trade_call_paper_preview(
                 price_below_exit_moving_average=trade_call.final_call == "SELL_CALL",
                 risk_checks_passed=True,
             ),
-        ).model_copy(update={"decision_id": f"dec-{trade_call.run_id}"})
+        ).model_copy(update={"decision_id": trade_call_decision_id(trade_call.run_id)})
         preview = build_paper_order_preview(
             platform_account_id=platform_account_id,
             connected_financial_account_id=portfolio.connected_financial_account_id,
