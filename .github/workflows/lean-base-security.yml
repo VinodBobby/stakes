@@ -19,7 +19,7 @@ concurrency:
 
 env:
   LEAN_COMPUTE_IMAGE: stakes-lean-compute:audit
-  AUDIT_REGISTRY_IMAGE: localhost:5000/stakes-lean-compute:audit
+  AUDIT_REGISTRY_IMAGE: 127.0.0.1:5000/stakes-lean-compute:audit
 
 jobs:
   scan:
@@ -101,6 +101,11 @@ jobs:
             --publish 127.0.0.1:5000:5000 \
             --volume "${RUNNER_TEMP}/registry:/var/lib/registry" \
             registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+          for _ in $(seq 1 30); do
+            curl --silent --fail http://127.0.0.1:5000/v2/ > /dev/null && break
+            sleep 1
+          done
+          curl --silent --show-error --fail http://127.0.0.1:5000/v2/ > /dev/null
           docker tag "${LEAN_COMPUTE_IMAGE}" "${AUDIT_REGISTRY_IMAGE}"
           docker push "${AUDIT_REGISTRY_IMAGE}"
           docker image rm "${LEAN_COMPUTE_IMAGE}" "${AUDIT_REGISTRY_IMAGE}"

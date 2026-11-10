@@ -35,7 +35,7 @@ class LeanBaseSecurityWorkflowTests(unittest.TestCase):
         self.assertIn(
             'docker tag "${LEAN_COMPUTE_IMAGE}" "${AUDIT_REGISTRY_IMAGE}"', workflow
         )
-        self.assertIn("AUDIT_REGISTRY_IMAGE: localhost:5000/", workflow)
+        self.assertIn("AUDIT_REGISTRY_IMAGE: 127.0.0.1:5000/", workflow)
         self.assertIn("image-ref: ${{ env.AUDIT_REGISTRY_IMAGE }}", workflow)
         self.assertIn("*@sha256:*", workflow)
         self.assertIn("trivyignores: .trivyignore.yaml", workflow)
