@@ -15,9 +15,10 @@ import hashlib
 import math
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from typing import Any, Literal
 from urllib.parse import urlencode
 
@@ -29,6 +30,14 @@ from stakes_market_signals import (
     select_feature_inputs,
     snapshot_key,
 )
+from stakes_market_signals.role_records import (
+    RoleRecordInputs,
+    attach_role_outputs,
+    cohort_reference,
+    confidence_notes,
+    contrary_thesis,
+    trade_thesis,
+)
 from stakes_market_signals.sessions import MARKET_TIMEZONE
 from stakes_market_signals.setups import (
     DEFAULT_SETUP_PARAMETERS,
@@ -38,7 +47,6 @@ from stakes_market_signals.setups import (
     SetupParameters,
     SizingInputs,
     call_levels,
-    confidence_cap,
     empty_call_levels,
     missing_inputs,
     propose_call,
@@ -56,8 +64,6 @@ DEFAULT_MINIMUM_DOLLAR_VOLUME: Mapping[str, float] = {
     "iex": 500_000.0,
     "static": 0.0,
 }
-# Confidence labels over the numeric score: lower < 40 <= medium < 70 <= higher.
-MEDIUM_CONFIDENCE_MAX = 69
 PRIOR_RANGE_SESSIONS = 10
 RUN_ID_MAX_LENGTH = 64
 LATEST_QUOTE_ENDPOINT = "/v2/stocks/quotes/latest"
@@ -117,6 +123,27 @@ LATEST_FEATURE_ROW_SQL = """
       case feed when 'sip' then 0 when 'iex' then 1 else 2 end,
       computed_at desc
     limit 1
+"""
+# Risk-label cohort: shared fresh rows of the given symbols for one session,
+# pinned to the subject row's provider, feed, and adjustment.
+COHORT_FEATURE_ROWS_SQL = """
+    select distinct on (symbol)
+      provider, feed, adjustment, symbol, session_date,
+      close, sma_20, sma_50, sma_200, atr_14, atr_pct, rsi_14,
+      avg_volume_20, avg_dollar_volume_20, high_52w, low_52w,
+      swing_high, swing_low, return_20, return_60, rs_spy_20, rs_spy_60,
+      bars_used, input_hash, feature_version,
+      bars_snapshot_hash, benchmark_snapshot_hash,
+      request_fingerprint, provider_request_ids, data_status, computed_at
+    from market_daily_features
+    where platform_account_id is null
+      and session_date = %s::date
+      and feed = %s
+      and provider = %s
+      and adjustment = %s
+      and data_status = 'fresh'
+      and symbol = any(%s)
+    order by symbol, computed_at desc
 """
 INPUT_SNAPSHOTS_SQL = """
     select snapshot_hash, provider, feed, adjustment, symbol, bars
@@ -552,6 +579,7 @@ class TradeCallInputs:
     # ``None`` means no earnings source is configured.
     earnings_dates: tuple[str, ...] | None = None
     setup_parameters: SetupParameters = DEFAULT_SETUP_PARAMETERS
+    cohort: tuple[StoredFeatureRow, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -623,11 +651,13 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
     metrics = _metrics(row, bars_snapshot, inputs.quote)
 
     failures: list[tuple[str, str]] = []
-    reason_codes: list[str] = []
-    _check_freshness(inputs, row, failures, reason_codes)
+    freshness_codes: list[str] = []
+    reproducibility_codes: list[str] = []
+    _check_freshness(inputs, row, failures, freshness_codes)
     _check_reproducibility(
-        row, bars_snapshot, benchmark_snapshot, failures, reason_codes
+        row, bars_snapshot, benchmark_snapshot, failures, reproducibility_codes
     )
+    reason_codes: list[str] = [*freshness_codes, *reproducibility_codes]
 
     threshold, threshold_basis = _liquidity_threshold(parameters, row)
     policy_blocks = _policy_blocks(parameters, account, metrics, threshold)
@@ -654,11 +684,13 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
         failures.append(("current_price", "Current price must be positive."))
     if metrics.atr is not None and metrics.atr <= 0:
         failures.append(("atr", "ATR could not be reproduced from the bar window."))
+    forced_codes: list[str] = []
     for forced in inputs.forced_failures:
         failures.append(
             (forced, f"Verifier field {forced} failed a transient source check.")
         )
-        reason_codes.append(f"VERIFIER_{forced.upper()}_FAILED")
+        forced_codes.append(f"VERIFIER_{forced.upper()}_FAILED")
+    reason_codes.extend(forced_codes)
 
     sources = _sources(inputs, row, metrics)
     trace_issues = _traceability_issues(sources, _traced_fields(row, metrics))
@@ -667,7 +699,8 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
     if trace_issues:
         reason_codes.append("SOURCE_TRACE_MISSING")
 
-    proposal = propose_call(
+    propose = partial(
+        propose_call,
         setup_inputs=SetupInputs(
             session_date=row.session_date,
             close=row.close,
@@ -688,7 +721,6 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
             missing=tuple(metrics.missing()),
             position_quantity=account.position_quantity,
         ),
-        policy_blocks=policy_blocks,
         minimum_rr=parameters.minimum_rr,
         risk_per_trade_pct=parameters.risk_per_trade_pct,
         avoid_earnings_window=parameters.avoid_earnings_window,
@@ -697,6 +729,8 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
         upcoming_sessions=inputs.upcoming_sessions,
         parameters=inputs.setup_parameters,
     )
+    proposal = propose(policy_blocks=policy_blocks)
+    technical = propose(policy_blocks=[]) if policy_blocks else proposal
     proposed: TradeCallFinal = proposal.final_call
     setup_reasons = list(proposal.reason_codes)
     failed_fields = tuple(name for name, _ in failures)
@@ -717,7 +751,6 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
     stop_loss = levels["stop_loss"]
     targets = levels["targets"]
     risk_reward = levels["risk_reward"]
-    plan = proposal.plan if final_call == "BUY_CALL" else None
     sources.extend(
         _derived_sources(
             inputs,
@@ -743,18 +776,7 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
     if proposed == "NO_TRADE" and not policy_blocks and not setup_reasons:
         blocked.append("TECHNICAL_SETUP_NOT_ACTIONABLE")
 
-    score_breakdown = _score_breakdown(proposed, verification_status, policy_blocks)
-    confidence, confidence_notes = _confidence(
-        score_breakdown, verification_status, row.feed, inputs.demo_label
-    )
     checked_event = proposal.event_check
-    cap = confidence_cap(checked_event, plan)
-    if cap is not None and confidence > cap["max_score"]:
-        confidence = cap["max_score"]
-        confidence_notes = [
-            *confidence_notes,
-            "Confidence is capped at lower: " + ", ".join(cap["reason_codes"]) + ".",
-        ]
     direction = (
         "LONG"
         if final_call == "BUY_CALL"
@@ -784,10 +806,10 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
         "event_check": checked_event,
         "valid_until": levels["valid_until"],
         "missing_inputs": missing_inputs(checked_event),
-        "confidence_cap": cap,
+        "confidence_cap": None,
         "regime": REGIME_NOT_CONFIGURED,
-        "confidence_score": confidence,
-        "score_breakdown": score_breakdown,
+        "confidence_score": None,
+        "score_breakdown": None,
         "verification": {
             "status": verification_status,
             "passes_completed": 2 if verification_status == "PASS" else 1,
@@ -803,10 +825,21 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
             "risk_rules": "FAIL" if policy_blocks else "PASS",
         },
         "sources": sources,
-        "trade_thesis": _trade_thesis(final_call, metrics),
+        "trade_thesis": trade_thesis(
+            final_call,
+            metrics,
+            setup_type=levels["setup_type"],
+            trigger=levels["trigger"],
+        ),
         "contrary_thesis": [
-            *_contrary_thesis(final_call, metrics, blocked),
-            *confidence_notes,
+            *contrary_thesis(
+                final_call,
+                metrics,
+                blocked,
+                setup_type=levels["setup_type"],
+                invalidation=levels["invalidation"],
+            ),
+            *confidence_notes(inputs, verification_status),
         ],
         "prompt_actions": [
             {
@@ -818,20 +851,41 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
                 else ["VERIFIED_ACTIONABLE_CALL_REQUIRED"],
             }
         ],
-        "agent_outputs": _agent_outputs(
-            proposed=proposed if verification_status == "PASS" else "DATA_REJECTED",
-            verification_status=verification_status,
-            blocked_reason_codes=blocked,
-            feed=row.feed,
-            demo_label=inputs.demo_label,
-        ),
         "as_of": now_iso,
         "created_at": now_iso,
     }
+    attach_role_outputs(
+        payload,
+        RoleRecordInputs(
+            inputs=inputs,
+            now_iso=now_iso,
+            metrics=metrics,
+            freshness_codes=tuple(freshness_codes),
+            reproducibility_codes=tuple(reproducibility_codes),
+            trace_issues=tuple(trace_issues),
+            forced_codes=tuple(forced_codes),
+            policy_blocks=tuple(policy_blocks),
+            missing_indicators=tuple(metrics.missing()),
+            technical_call=technical.final_call,
+            technical_reasons=tuple(technical.reason_codes),
+            final_call=final_call,
+            verification_status=verification_status,
+            liquidity_threshold=threshold,
+            liquidity_basis=threshold_basis,
+            reproducibility_issues=tuple(
+                issue
+                for name, issue in failures
+                if name == "calculation_reproducibility"
+            ),
+        ),
+    )
     return TradeCallComputation(
         payload=payload,
         failed_fields=failed_fields,
-        input_references=_input_references(row, inputs.quote),
+        input_references={
+            **_input_references(row, inputs.quote),
+            "risk_cohort": cohort_reference(inputs),
+        },
     )
 
 
@@ -898,13 +952,8 @@ def _features_unavailable(
         "targets": [],
         "stop_loss": None,
         "risk_reward": None,
-        "confidence_score": 0,
-        "score_breakdown": {
-            "technical": 0,
-            "risk_reward": 0,
-            "source_quality": -30,
-            "total": -30,
-        },
+        "confidence_score": None,
+        "score_breakdown": None,
         "verification": {
             "status": "FAIL",
             "passes_completed": 1,
@@ -939,16 +988,31 @@ def _features_unavailable(
                 "reason_codes": ["VERIFIED_ACTIONABLE_CALL_REQUIRED"],
             }
         ],
-        "agent_outputs": _agent_outputs(
-            proposed="DATA_REJECTED",
-            verification_status="FAIL",
-            blocked_reason_codes=[reason],
-            feed=None,
-            demo_label=inputs.demo_label,
-        ),
         "as_of": now_iso,
         "created_at": now_iso,
     }
+    attach_role_outputs(
+        payload,
+        RoleRecordInputs(
+            inputs=replace(inputs, feature_row=None, quote=None, cohort=None),
+            now_iso=now_iso,
+            metrics=None,
+            freshness_codes=(),
+            reproducibility_codes=(),
+            trace_issues=(),
+            forced_codes=(),
+            policy_blocks=(),
+            missing_indicators=(),
+            technical_call="NO_TRADE",
+            technical_reasons=(),
+            final_call="DATA_REJECTED",
+            verification_status="FAIL",
+            liquidity_threshold=None,
+            liquidity_basis=None,
+            rejection_reason=reason,
+            rejection_issue=issue,
+        ),
+    )
     return TradeCallComputation(
         payload=payload,
         failed_fields=("market_data",),
@@ -1189,52 +1253,6 @@ def _policy_blocks(
     return blocked
 
 
-def _score_breakdown(
-    proposed: TradeCallFinal,
-    verification_status: CheckStatus,
-    policy_blocks: list[str],
-) -> dict[str, int]:
-    if proposed == "BUY_CALL":
-        technical = 30
-    elif proposed == "SELL_CALL":
-        technical = -30
-    elif proposed == "DATA_REJECTED":
-        technical = 0
-    else:
-        technical = 5
-    risk_reward = 10 if proposed in {"BUY_CALL", "SELL_CALL"} else -10
-    source_quality = 15 if verification_status == "PASS" else -30
-    if policy_blocks:
-        risk_reward = -20
-    return {
-        "technical": technical,
-        "risk_reward": risk_reward,
-        "source_quality": source_quality,
-        "total": technical + risk_reward + source_quality,
-    }
-
-
-def _confidence(
-    score_breakdown: Mapping[str, int],
-    verification_status: CheckStatus,
-    feed: str,
-    demo_label: str | None,
-) -> tuple[int, list[str]]:
-    notes: list[str] = []
-    if demo_label:
-        notes.append(f"{demo_label}: fixture bars and quote, not live market data.")
-    if verification_status == "FAIL":
-        return 0, notes
-    score = max(0, min(100, 50 + score_breakdown["total"]))
-    if feed == "iex" and score > MEDIUM_CONFIDENCE_MAX:
-        score = MEDIUM_CONFIDENCE_MAX
-        notes.append(
-            "Liquidity and spread checks are IEX-derived, so confidence is capped "
-            "at medium."
-        )
-    return score, notes
-
-
 def _asset_source(account: AccountInputs) -> dict[str, Any]:
     return _source(
         field_name="asset_validation",
@@ -1388,134 +1406,6 @@ def _flag(
     return "FAIL" if any(name in fields for name in failed_fields) else "PASS"
 
 
-def _trade_thesis(final_call: TradeCallFinal, metrics: _Metrics) -> list[str]:
-    if final_call == "BUY_CALL":
-        return [
-            "Price is above the 20-day average.",
-            "The latest close broke prior resistance on elevated volume.",
-            (
-                "The proposed stop and targets reproduce against support, ATR, "
-                "and R-multiple checks."
-            ),
-        ]
-    if final_call == "SELL_CALL":
-        return [
-            "Price is below the 20-day average.",
-            "The latest close broke recent support on elevated volume.",
-            (
-                "The exit is judged by its invalidation level, a close back "
-                "above broken support, not by a short target."
-            ),
-        ]
-    if final_call == "NO_TRADE":
-        return [
-            "Verified data is available, but the technical setup is not actionable.",
-            (
-                f"Relative volume is {_display(metrics.relative_volume)}x and trend "
-                f"strength is {_display(metrics.trend_strength)}%."
-            ),
-        ]
-    return []
-
-
-def _contrary_thesis(
-    final_call: TradeCallFinal,
-    metrics: _Metrics,
-    blocked_reason_codes: list[str],
-) -> list[str]:
-    if blocked_reason_codes:
-        return [f"Blocked by {reason_code}." for reason_code in blocked_reason_codes]
-    if final_call == "BUY_CALL":
-        return [
-            "A failed breakout back below support would invalidate the setup.",
-            f"RSI is {_display(metrics.rsi)}, so momentum may already be extended.",
-        ]
-    if final_call == "SELL_CALL":
-        return [
-            "A reclaim of broken support would invalidate the exit signal.",
-            (
-                "Short exposure is not enabled; this call only supports moving "
-                "long exposure to cash."
-            ),
-        ]
-    if final_call == "NO_TRADE":
-        return ["The ticker remains between reproducible support and resistance."]
-    return ["Verification failed before a thesis could be produced."]
-
-
-def _agent_outputs(
-    *,
-    proposed: TradeCallFinal,
-    verification_status: CheckStatus,
-    blocked_reason_codes: list[str],
-    feed: str | None,
-    demo_label: str | None,
-) -> list[dict[str, Any]]:
-    market_reason_codes = (
-        list(blocked_reason_codes) if proposed == "DATA_REJECTED" else []
-    )
-    if demo_label:
-        market_reason_codes.append("DEMO_FIXTURE_DATA")
-    risk_reason_codes = list(blocked_reason_codes)
-    if feed is not None:
-        risk_reason_codes.append(f"LIQUIDITY_FEED_{feed.upper()}")
-    return [
-        {
-            "role": "planner",
-            "status": "PASS",
-            "summary": "Built single-ticker swing checklist for the POC scope.",
-            "reason_codes": [],
-        },
-        {
-            "role": "market_data",
-            "status": "FAIL" if proposed == "DATA_REJECTED" else "PASS",
-            "summary": "Validated ticker, stored daily features, and latest quote.",
-            "reason_codes": market_reason_codes,
-        },
-        {
-            "role": "technical",
-            "status": "PASS" if proposed != "DATA_REJECTED" else "FAIL",
-            "summary": (
-                "Read stored SMA, RSI, ATR, swing support and resistance, and "
-                "relative volume."
-            ),
-            "reason_codes": [],
-        },
-        {
-            "role": "risk",
-            "status": "FAIL" if blocked_reason_codes else "PASS",
-            "summary": (
-                "Checked spread, dollar-volume liquidity, account policy, "
-                "position, stop, targets, and risk/reward."
-            ),
-            "reason_codes": risk_reason_codes,
-        },
-        {
-            "role": "synthesis",
-            "status": "PASS" if proposed != "DATA_REJECTED" else "FAIL",
-            "summary": f"Proposed {proposed}.",
-            "reason_codes": [],
-        },
-        {
-            "role": "verifier",
-            "status": verification_status,
-            "summary": (
-                "Checked session freshness, recomputed features from stored "
-                "snapshots, and traced every numeric field to its source."
-            ),
-            "reason_codes": (
-                [] if verification_status == "PASS" else list(blocked_reason_codes)
-            ),
-        },
-        {
-            "role": "explanation",
-            "status": "PASS" if verification_status == "PASS" else "NOT_CONFIGURED",
-            "summary": "Explanation is constrained to verified deterministic outputs.",
-            "reason_codes": [],
-        },
-    ]
-
-
 def _input_references(
     row: StoredFeatureRow,
     quote: LatestQuote | None,
@@ -1546,10 +1436,6 @@ def _normalized_timestamp(value: str) -> str:
         return iso_timestamp(parse_timestamp(value))
     except ValueError:
         return value
-
-
-def _display(value: float | None) -> str:
-    return "n/a" if value is None else str(value)
 
 
 def _round(value: float | None) -> float | None:

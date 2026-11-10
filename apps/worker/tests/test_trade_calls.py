@@ -167,8 +167,12 @@ class VerifiedTradeCallHandlerTests(unittest.TestCase):
             "risk_rules",
         ):
             self.assertEqual(verification[flag], "PASS")
-        self.assertEqual(trade_call["confidence_score"], 39)
         self.assertEqual(trade_call["setup_type"], "breakout_base")
+        self.assertIsNone(trade_call["confidence_score"])
+        self.assertIsNone(trade_call["score_breakdown"])
+        self.assertEqual(trade_call["confidence_label"], "lower")
+        roles = {record["role"]: record for record in trade_call["agent_outputs"]}
+        self.assertIn("risk_cohort_insufficient", roles["risk"]["missing_inputs"])
         self.assertTrue(
             all(source["provider_request_ids"] for source in trade_call["sources"])
         )
@@ -185,6 +189,75 @@ class VerifiedTradeCallHandlerTests(unittest.TestCase):
             input_snapshot["market_inputs"]["feature_row"]["session_date"],
             SESSION.isoformat(),
         )
+
+    def test_risk_cohort_uses_platform_universe_rows_for_session_and_feed(
+        self,
+    ) -> None:
+        inputs = _market_inputs("NVDA", breakout_bars())
+        universe = ("AAPL", "ABBV", "ABT", "ACN", "ADBE", "AMAT", "AMD", "AMZN")
+        extra = ("AVGO", "BAC", "ZZZZ")
+        for symbol in (*universe, *extra):
+            row = _market_inputs(symbol, breakout_bars()).rows[symbol]
+            if symbol == "BAC":
+                row = replace(row, feed="sip")
+            if symbol == "AVGO":
+                row = replace(row, adjustment="raw")
+            inputs.rows[symbol] = row
+        store = MemoryTradeCallResultStore()
+
+        _handler(inputs, store)(_trade_call_envelope("NVDA"))
+
+        trade_call = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
+        roles = {record["role"]: record for record in trade_call["agent_outputs"]}
+        self.assertEqual(trade_call["ranking_columns"]["cohort_size"], 8)
+        cohort = store.runs[_run_id("nvda")]["input_snapshot"]["market_inputs"][
+            "risk_cohort"
+        ]
+        self.assertEqual(
+            (cohort["provider"], cohort["feed"], cohort["adjustment"]),
+            ("ALPACA", "iex", "all"),
+        )
+        self.assertNotIn("AVGO", [symbol for symbol, _hash in cohort["members"]])
+        self.assertIsNone(trade_call["risk_label"])
+        self.assertIn("risk_cohort_insufficient", roles["risk"]["missing_inputs"])
+
+        inputs.rows["BAC"] = replace(inputs.rows["BAC"], feed="iex")
+        inputs.rows["AVGO"] = replace(inputs.rows["AVGO"], adjustment="all")
+        store = MemoryTradeCallResultStore()
+        _handler(inputs, store)(_trade_call_envelope("NVDA"))
+
+        trade_call = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
+        self.assertEqual(trade_call["ranking_columns"]["cohort_size"], 10)
+        self.assertIn(trade_call["risk_label"], {"lower", "moderate", "higher"})
+
+    def test_cohort_read_error_degrades_to_null_risk_label(self) -> None:
+        """I-2 worker path: cohort read error yields null risk label."""
+
+        class FailingMarketInputs(MemoryTradeCallMarketInputs):
+            def cohort_feature_rows(self, *args, **kwargs):
+                raise RuntimeError("Simulated cohort read failure")
+
+        inputs = _market_inputs("NVDA", breakout_bars())
+        failing_inputs = FailingMarketInputs(
+            rows=inputs.rows,
+            stored_snapshots=inputs.stored_snapshots,
+        )
+
+        store = MemoryTradeCallResultStore()
+        _handler(failing_inputs, store)(_trade_call_envelope("NVDA"))
+
+        trade_call = store.runs[_run_id("nvda")][
+            "decision_payload"
+        ]["trade_call"]
+        self.assertIsNone(trade_call["risk_label"])
+        risk_role = next(
+            r for r in trade_call["agent_outputs"] if r["role"] == "risk"
+        )
+        self.assertIn("risk_cohort", risk_role["missing_inputs"])
+        self.assertIn(
+            "RISK_COHORT_READ_FAILED", risk_role["reason_codes"]
+        )
+        self.assertIn(trade_call["final_call"], ["BUY_CALL", "NO_TRADE"])
 
     def test_stale_features_retry_then_reject_on_final_attempt(self) -> None:
         stale_bars = breakout_bars(end=date(2026, 11, 6))

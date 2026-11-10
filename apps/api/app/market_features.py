@@ -14,6 +14,7 @@ import psycopg
 from psycopg.rows import dict_row
 from stakes_market_signals.sessions import MARKET_TIMEZONE, static_session_rows
 from stakes_market_signals.trade_call import (
+    COHORT_FEATURE_ROWS_SQL,
     INPUT_SNAPSHOTS_SQL,
     LATEST_FEATURE_ROW_SQL,
     LatestQuote,
@@ -25,6 +26,10 @@ from stakes_market_signals.trade_call import (
     parse_latest_quote,
     session_clock,
     snapshot_from_mapping,
+)
+from stakes_market_signals.universes import (
+    PLATFORM_DEFAULT_UNIVERSE_ID,
+    resolve_universe,
 )
 from stakes_runtime.config import EnvReader, read_broker_settings
 from stakes_runtime.database import PostgresConnectionPool
@@ -41,6 +46,16 @@ class MarketFeatureReader(Protocol):
     def snapshots(
         self, snapshot_hashes: Sequence[str]
     ) -> dict[str, StoredSnapshot]: ...
+
+    def cohort_feature_rows(
+        self,
+        session_date: str,
+        feed: str,
+        symbols: Sequence[str],
+        *,
+        provider: str,
+        adjustment: str,
+    ) -> list[StoredFeatureRow]: ...
 
 
 class MemoryMarketFeatureReader:
@@ -61,6 +76,27 @@ class MemoryMarketFeatureReader:
             for key in snapshot_hashes
             if key in self.stored_snapshots
         }
+
+    def cohort_feature_rows(
+        self,
+        session_date: str,
+        feed: str,
+        symbols: Sequence[str],
+        *,
+        provider: str,
+        adjustment: str,
+    ) -> list[StoredFeatureRow]:
+        wanted = set(symbols)
+        return [
+            row
+            for symbol, row in sorted(self.rows.items())
+            if symbol in wanted
+            and row.session_date == session_date
+            and row.feed == feed
+            and row.provider == provider
+            and row.adjustment == adjustment
+            and row.data_status == "fresh"
+        ]
 
 
 class PostgresMarketFeatureReader:
@@ -93,6 +129,24 @@ class PostgresMarketFeatureReader:
             snapshot.snapshot_hash: snapshot
             for snapshot in (snapshot_from_mapping(row) for row in rows)
         }
+
+    def cohort_feature_rows(
+        self,
+        session_date: str,
+        feed: str,
+        symbols: Sequence[str],
+        *,
+        provider: str,
+        adjustment: str,
+    ) -> list[StoredFeatureRow]:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    COHORT_FEATURE_ROWS_SQL,
+                    (session_date, feed, provider, adjustment, list(symbols)),
+                )
+                rows = cursor.fetchall()
+        return [feature_row_from_mapping(row) for row in rows]
 
     def _connect(self):
         if self.pool is not None:
@@ -157,6 +211,23 @@ class AlpacaTradeCallQuoteGateway:
             feed=feed,
             request_id=str(request_id) if request_id else None,
         )
+
+
+def load_risk_cohort(
+    reader: MarketFeatureReader,
+    row: StoredFeatureRow,
+) -> tuple[StoredFeatureRow, ...]:
+    """Platform default universe rows for the row's session and feed."""
+
+    return tuple(
+        reader.cohort_feature_rows(
+            row.session_date,
+            row.feed,
+            resolve_universe(PLATFORM_DEFAULT_UNIVERSE_ID),
+            provider=row.provider,
+            adjustment=row.adjustment,
+        )
+    )
 
 
 def trade_call_session_clock(now: datetime) -> SessionClock:

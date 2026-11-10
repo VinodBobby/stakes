@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import uuid
 from collections.abc import Callable
@@ -21,6 +22,7 @@ from stakes_market_signals.trade_call import (
     AccountInputs,
     LatestQuote,
     SessionClock,
+    StoredFeatureRow,
     TradeCallComputation,
     TradeCallInputs,
     TradeCallParameters,
@@ -53,6 +55,7 @@ from app.market_features import (
     MemoryMarketFeatureReader,
     default_market_feature_reader,
     load_feature_inputs,
+    load_risk_cohort,
     trade_call_session_clock,
 )
 from app.notification_producers import (
@@ -86,6 +89,8 @@ from app.trade_plans import (
     default_trade_plan_store,
     record_trade_plan,
 )
+
+logger = logging.getLogger(__name__)
 
 TradeCallFinal = Literal["BUY_CALL", "SELL_CALL", "NO_TRADE", "DATA_REJECTED"]
 DecisionRunStatus = Literal["queued", "running", "approved", "rejected", "failed"]
@@ -1114,8 +1119,20 @@ def compute_trade_call_for_request(
     feature_row, snapshots = load_feature_inputs(sources.features, symbol)
     quote: LatestQuote | None = None
     quote_error: str | None = None
+    cohort: tuple[StoredFeatureRow, ...] | None = None
     if feature_row is not None:
         quote, quote_error = _latest_quote(sources.quotes, symbol)
+        try:
+            cohort = load_risk_cohort(sources.features, feature_row)
+        except Exception:
+            # Cohort read failure degrades to null risk label
+            logger.exception(
+                "Cohort read failed for %s session %s; "
+                "continuing with null risk label",
+                symbol,
+                feature_row.session_date,
+            )
+            cohort = None
     session = sources.session_clock(now)
     return compute_trade_call(
         TradeCallInputs(
@@ -1135,6 +1152,7 @@ def compute_trade_call_for_request(
             quote=quote,
             quote_error=quote_error,
             demo_label=sources.demo_label,
+            cohort=cohort,
             upcoming_sessions=sources.upcoming_sessions(now),
         )
     )

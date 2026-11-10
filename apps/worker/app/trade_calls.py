@@ -22,6 +22,7 @@ from stakes_market_signals.setups import (
     trade_plan_record,
 )
 from stakes_market_signals.trade_call import (
+    COHORT_FEATURE_ROWS_SQL,
     INPUT_SNAPSHOTS_SQL,
     LATEST_FEATURE_ROW_SQL,
     AccountInputs,
@@ -49,6 +50,7 @@ from stakes_runtime.database import PostgresConnectionPool
 
 from app.jobs import WorkerJobEnvelope
 from app.market_calendar import MARKET_TIMEZONE, MarketCalendar
+from app.universes import PLATFORM_DEFAULT_UNIVERSE_ID, resolve_universe
 
 TRADE_CALL_JOB_KIND = "verified_trade_call"
 SUPPORTED_US_SYMBOL_PATTERN = re.compile(r"^[A-Z]{1,5}$")
@@ -194,6 +196,16 @@ class TradeCallMarketInputs(Protocol):
         self, snapshot_hashes: Sequence[str]
     ) -> dict[str, StoredSnapshot]: ...
 
+    def cohort_feature_rows(
+        self,
+        session_date: str,
+        feed: str,
+        symbols: Sequence[str],
+        *,
+        provider: str,
+        adjustment: str,
+    ) -> list[StoredFeatureRow]: ...
+
 
 class LatestQuoteGateway(Protocol):
     def fetch_latest_quote(self, symbol: str) -> LatestQuote: ...
@@ -228,6 +240,27 @@ class MemoryTradeCallMarketInputs:
             if key in self.stored_snapshots
         }
 
+    def cohort_feature_rows(
+        self,
+        session_date: str,
+        feed: str,
+        symbols: Sequence[str],
+        *,
+        provider: str,
+        adjustment: str,
+    ) -> list[StoredFeatureRow]:
+        wanted = set(symbols)
+        return [
+            row
+            for symbol, row in sorted(self.rows.items())
+            if symbol in wanted
+            and row.session_date == session_date
+            and row.feed == feed
+            and row.provider == provider
+            and row.adjustment == adjustment
+            and row.data_status == "fresh"
+        ]
+
 
 class PostgresTradeCallMarketInputs:
     """Shared feature rows and snapshots, read with the API's queries."""
@@ -259,6 +292,24 @@ class PostgresTradeCallMarketInputs:
             snapshot.snapshot_hash: snapshot
             for snapshot in (snapshot_from_mapping(row) for row in rows)
         }
+
+    def cohort_feature_rows(
+        self,
+        session_date: str,
+        feed: str,
+        symbols: Sequence[str],
+        *,
+        provider: str,
+        adjustment: str,
+    ) -> list[StoredFeatureRow]:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    COHORT_FEATURE_ROWS_SQL,
+                    (session_date, feed, provider, adjustment, list(symbols)),
+                )
+                rows = cursor.fetchall()
+        return [feature_row_from_mapping(row) for row in rows]
 
     def _connect(self):
         if self.pool is not None:
@@ -619,11 +670,31 @@ class VerifiedTradeCallHandler:
         snapshots: dict[str, StoredSnapshot] = {}
         quote: LatestQuote | None = None
         quote_error: str | None = None
+        cohort: tuple[StoredFeatureRow, ...] | None = None
         if row is not None:
             hashes = [row.bars_snapshot_hash]
             if row.benchmark_snapshot_hash:
                 hashes.append(row.benchmark_snapshot_hash)
             snapshots = self.inputs.snapshots(hashes)
+            try:
+                cohort = tuple(
+                    self.inputs.cohort_feature_rows(
+                        row.session_date,
+                        row.feed,
+                        resolve_universe(PLATFORM_DEFAULT_UNIVERSE_ID),
+                        provider=row.provider,
+                        adjustment=row.adjustment,
+                    )
+                )
+            except Exception:
+                # Cohort read failure degrades to null risk label
+                logger.exception(
+                    "Cohort read failed for %s session %s; "
+                    "continuing with null risk label",
+                    parameters.ticker,
+                    row.session_date,
+                )
+                cohort = None
             try:
                 quote = self.quotes.fetch_latest_quote(parameters.ticker)
             except Exception as error:
@@ -656,6 +727,7 @@ class VerifiedTradeCallHandler:
                 quote_error=quote_error,
                 forced_failures=forced_failures,
                 upcoming_sessions=static_upcoming_sessions(now),
+                cohort=cohort,
             )
         )
 

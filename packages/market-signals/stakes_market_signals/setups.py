@@ -49,8 +49,6 @@ PLAN_TRANSITIONS: Mapping[str, frozenset[str]] = {
     "CONVERTED": frozenset(),
 }
 
-# Confidence labels over the numeric score: lower < 40 <= medium < 70 <= higher.
-LOWER_CONFIDENCE_MAX = 39
 REGIME_NOT_CONFIGURED = "not_configured"
 EARNINGS_CALENDAR_INPUT = "earnings_calendar"
 SIZE_HINT_METHOD = "fixed_fractional_risk"
@@ -600,26 +598,6 @@ def event_check(
 
 def missing_inputs(event: Mapping[str, Any]) -> list[str]:
     return [EARNINGS_CALENDAR_INPUT] if event["status"] == "NOT_CONFIGURED" else []
-
-
-def confidence_cap(
-    event: Mapping[str, Any],
-    plan: TradePlan | None,
-) -> dict[str, Any] | None:
-    """Reasons that cap confidence at the lower label; applied by the engine."""
-
-    reasons: list[str] = []
-    if event["status"] == "NOT_CONFIGURED":
-        reasons.append(EVENT_CHECK_NOT_CONFIGURED)
-    if plan is not None and not plan.evidence_targets:
-        reasons.append(TARGETS_R_MULTIPLE_ONLY)
-    if not reasons:
-        return None
-    return {
-        "label": "lower",
-        "max_score": LOWER_CONFIDENCE_MAX,
-        "reason_codes": reasons,
-    }
 
 
 def session_after(
