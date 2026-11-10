@@ -25,6 +25,7 @@ from stakes_portfolio_rules import (
     feature_is_stale,
     lot_activities_from_transaction_evidence,
     position_opened_on,
+    reconstruct_fifo_lots,
     relative_strength_percentile,
     reposition_trade,
     tolerance_band,
@@ -179,11 +180,21 @@ class MemoryHoldingsReviewRepository:
                 proposal["status"] = "superseded"
         for proposal in record.proposals:
             existing = self.proposals.get(proposal["id"])
-            status = (
-                "converted"
-                if existing is not None and existing["status"] == "converted"
-                else "open"
+            newer_open = any(
+                other["platform_account_id"] == proposal["platform_account_id"]
+                and other["connected_financial_account_id"]
+                == proposal["connected_financial_account_id"]
+                and other["symbol"] == proposal["symbol"]
+                and other["status"] == "open"
+                and other["session_date"] > proposal["session_date"]
+                for other in self.proposals.values()
             )
+            if existing is not None and existing["status"] == "converted":
+                status = "converted"
+            elif newer_open:
+                status = "superseded"
+            else:
+                status = "open"
             self.proposals[proposal["id"]] = {**proposal, "status": status}
         for stop in record.trailing_stops:
             key = (
@@ -406,7 +417,19 @@ class PostgresHoldingsReviewRepository:
                         )
                         values (
                           %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                          %s, %s, %s, %s, 'open'
+                          %s, %s, %s, %s,
+                          case
+                            when exists (
+                              select 1
+                              from reposition_proposals newer
+                              where newer.platform_account_id = %s
+                                and newer.connected_financial_account_id = %s
+                                and newer.symbol = %s
+                                and newer.session_date > %s
+                                and newer.status = 'open'
+                            ) then 'superseded'
+                            else 'open'
+                          end
                         )
                         on conflict (id) do update
                         set state = excluded.state,
@@ -423,7 +446,7 @@ class PostgresHoldingsReviewRepository:
                             status = case
                               when reposition_proposals.status = 'converted'
                                 then 'converted'
-                              else 'open'
+                              else excluded.status
                             end,
                             updated_at = now()
                         """,
@@ -448,6 +471,10 @@ class PostgresHoldingsReviewRepository:
                                 Jsonb(proposal["reason_codes"]),
                                 Jsonb(proposal["missing_inputs"]),
                                 Jsonb(proposal["input_snapshot"]),
+                                proposal["platform_account_id"],
+                                proposal["connected_financial_account_id"],
+                                proposal["symbol"],
+                                date.fromisoformat(proposal["session_date"]),
                             )
                             for proposal in record.proposals
                         ],
@@ -594,6 +621,39 @@ class HoldingsReviewHandler:
         }
         coverage.setdefault(connected_account_id, "unavailable")
         available_cash = _float(snapshot.get("cash_balance"))
+        entries = {
+            str(holding["symbol"]).upper(): position_opened_on(
+                activities,
+                symbol=str(holding["symbol"]).upper(),
+                connected_financial_account_id=connected_account_id,
+            )
+            for holding in holdings
+        }
+        history_start = min(
+            (
+                entry
+                for entry in [
+                    *entries.values(),
+                    *(
+                        inputs.trailing_stops[symbol].entry_date
+                        for symbol in entries
+                        if symbol in inputs.trailing_stops
+                    ),
+                ]
+                if entry is not None and entry <= session_date
+            ),
+            default=None,
+        )
+        history_sessions = (
+            frozenset(
+                session.session_date
+                for session in self.calendar.sessions_between(
+                    history_start, session_date
+                )
+            )
+            if history_start is not None
+            else frozenset()
+        )
 
         proposals: list[dict[str, Any]] = []
         stops: list[TrailingStopWrite] = []
@@ -611,6 +671,9 @@ class HoldingsReviewHandler:
                 inputs=inputs,
                 activities=activities,
                 coverage=coverage,
+                entry_date=entries[str(holding["symbol"]).upper()],
+                history_start=history_start,
+                history_sessions=history_sessions,
             )
             proposals.append(proposal)
             if stop_write is not None:
@@ -651,6 +714,9 @@ class HoldingsReviewHandler:
         inputs: HoldingsReviewInputs,
         activities: Sequence[LotActivity],
         coverage: Mapping[str, str],
+        entry_date: date | None,
+        history_start: date | None,
+        history_sessions: frozenset[date],
     ) -> tuple[dict[str, Any], TrailingStopWrite | None]:
         symbol = str(holding["symbol"]).upper()
         market_value = float(holding["market_value"])
@@ -677,19 +743,30 @@ class HoldingsReviewHandler:
             market = replace(market, data_status="stale")
         fresh_market = market if market and market.data_status == "fresh" else None
 
-        entry_date = position_opened_on(
-            activities,
-            symbol=symbol,
-            connected_financial_account_id=connected_account_id,
-        )
         stored = inputs.trailing_stops.get(symbol)
+        entry_missing: list[str] = []
         if stored is not None and _reopened(stored.entry_date, entry_date):
-            stored = None
+            evidence_gap = _reopen_evidence_gap(
+                activities,
+                coverage,
+                symbol=symbol,
+                connected_account_id=connected_account_id,
+                quantity=quantity,
+            )
+            if evidence_gap is None:
+                stored = None
+            else:
+                entry_missing.append(evidence_gap)
+                entry_date = stored.entry_date
         stop: TrailingStop | None = None
         stop_missing: tuple[str, ...] = ()
         if fresh_market is not None:
             history_high, history_complete = self._highest_close_since_entry(
-                symbol, entry_date, session_date
+                symbol,
+                entry_date,
+                session_date,
+                history_start=history_start,
+                history_sessions=history_sessions,
             )
             known_highs = [
                 value
@@ -772,6 +849,7 @@ class HoldingsReviewHandler:
             dict.fromkeys(
                 [
                     *result.missing_inputs,
+                    *entry_missing,
                     *stop_missing,
                     *(tax_gate["missing_inputs"] if tax_gate else []),
                 ]
@@ -844,22 +922,48 @@ class HoldingsReviewHandler:
         symbol: str,
         entry_date: date | None,
         session_date: date,
+        *,
+        history_start: date | None,
+        history_sessions: frozenset[date],
     ) -> tuple[float | None, bool]:
         """Highest stored close from entry through the review session.
 
-        The history is complete only when every trading session in that range
-        has a stored row.
+        ``history_sessions`` is the review's session list from
+        ``history_start``; the history is complete only when every trading
+        session from entry onward has a stored row.
         """
 
         if entry_date is None or entry_date > session_date:
             return None, False
         closes = self.repository.close_history(symbol, entry_date, session_date)
-        expected = {
-            session.session_date
-            for session in self.calendar.sessions_between(entry_date, session_date)
-        }
+        if history_start is None or entry_date < history_start:
+            return (max(closes.values()) if closes else None), False
+        expected = {session for session in history_sessions if session >= entry_date}
         complete = bool(expected) and expected <= set(closes)
         return (max(closes.values()) if closes else None), complete
+
+
+def _reopen_evidence_gap(
+    activities: Sequence[LotActivity],
+    coverage: Mapping[str, str],
+    *,
+    symbol: str,
+    connected_account_id: str,
+    quantity: float | None,
+) -> str | None:
+    """Missing input that makes a later entry date untrustworthy, if any."""
+
+    if coverage.get(connected_account_id) != "complete":
+        return "activity_history"
+    lots, issues = reconstruct_fifo_lots(
+        activities,
+        symbol=symbol,
+        connected_financial_account_id=connected_account_id,
+    )
+    replayed = sum(lot.quantity for lot in lots)
+    if issues or quantity is None or abs(replayed - quantity) > 1e-6:
+        return "tax_lots"
+    return None
 
 
 def _reopened(stored_entry: date | None, current_entry: date | None) -> bool:

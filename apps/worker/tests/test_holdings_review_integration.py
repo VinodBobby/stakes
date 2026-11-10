@@ -213,7 +213,18 @@ class HoldingsReviewPostgresTests(unittest.TestCase):
         self._run("2026-11-10")
 
         self.assertEqual(self._proposal("2026-11-12")["status"], "open")
-        self.assertEqual(self._proposal("2026-11-10")["status"], "open")
+        self.assertEqual(self._proposal("2026-11-10")["status"], "superseded")
+
+    def test_rerunning_an_older_session_keeps_it_superseded(self) -> None:
+        lots = [self._fill("f1", "buy", 200, 60, "2026-10-01")]
+        self._snapshot("cfa-a", market_value=20_000, quantity=200, evidence=lots)
+
+        self._run("2026-11-10")
+        self._run("2026-11-12")
+        self._run("2026-11-10")
+
+        self.assertEqual(self._proposal("2026-11-12")["status"], "open")
+        self.assertEqual(self._proposal("2026-11-10")["status"], "superseded")
 
     def test_trigger_rejects_a_lower_stop_unless_the_position_reopened(self) -> None:
         with self._cursor() as cursor:

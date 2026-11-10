@@ -3,9 +3,15 @@ from __future__ import annotations
 import os
 import unittest
 import uuid
+from datetime import date
+from unittest.mock import patch
 
 import psycopg
-from app.reposition_proposals import PostgresRepositionProposalStore
+from app.reposition_proposals import (
+    PostgresRepositionProposalStore,
+    create_reposition_paper_preview,
+)
+from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
 RUN_INTEGRATION = os.getenv("STAKES_RUN_INTEGRATION") == "1"
@@ -70,6 +76,59 @@ class PostgresRepositionProposalStoreTests(unittest.TestCase):
         self.assertIsNone(
             self.store.record_preview(self.account_id, self.foreign_id, "op-x")
         )
+
+    def test_preview_rejects_a_proposal_older_than_the_latest_session(self) -> None:
+        snapshot_hash = f"rp-{uuid.uuid4().hex[:12]}"
+        with psycopg.connect(self.database_url, autocommit=True) as connection:
+            connection.execute(
+                """
+                insert into market_input_snapshots (
+                  snapshot_hash, provider, feed, adjustment, symbol,
+                  first_session, last_session, bar_count, format_version, bars
+                )
+                values (%s, 'ALPACA', 'iex', 'all', 'AAPL', '2026-11-11',
+                        '2026-11-11', 1, 1, %s)
+                """,
+                (snapshot_hash, Jsonb([["2026-11-11", "1", "1", "1", "1", 1]])),
+            )
+            connection.execute(
+                """
+                insert into market_daily_features (
+                  id, provider, feed, adjustment, symbol, session_date, close,
+                  bars_used, input_hash, feature_version, bars_snapshot_hash,
+                  request_fingerprint, data_status, computed_at
+                )
+                values (%s, 'ALPACA', 'iex', 'all', %s, '2026-11-11', 100, 1,
+                        'hash', 1, %s, 'fixture', 'fresh', now())
+                """,
+                (uuid.uuid4().hex, f"RP{snapshot_hash[-6:].upper()}", snapshot_hash),
+            )
+        try:
+            self.assertGreaterEqual(
+                self.store.latest_ingested_session(), date(2026, 11, 11)
+            )
+            with (
+                patch(
+                    "app.reposition_proposals.market_today",
+                    return_value=date(2026, 11, 11),
+                ),
+                self.assertRaises(HTTPException) as raised,
+            ):
+                create_reposition_paper_preview(
+                    self.account_id, self.trim_id, store=self.store
+                )
+            self.assertEqual(raised.exception.status_code, 409)
+            self.assertEqual(raised.exception.detail, "REPOSITION_PROPOSAL_STALE")
+        finally:
+            with psycopg.connect(self.database_url, autocommit=True) as connection:
+                connection.execute(
+                    "delete from market_daily_features where bars_snapshot_hash = %s",
+                    (snapshot_hash,),
+                )
+                connection.execute(
+                    "delete from market_input_snapshots where snapshot_hash = %s",
+                    (snapshot_hash,),
+                )
 
     def test_sale_proposals_require_a_tax_gate(self) -> None:
         with self.assertRaises(psycopg.errors.CheckViolation):

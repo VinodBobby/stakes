@@ -3,14 +3,18 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
+import psycopg
 from app.audit_events import list_audit_events
 from app.main import app
 from app.portfolio import PortfolioPosition, build_portfolio_snapshot
 from app.reposition_proposals import (
     MemoryHoldingsReviewQueueProducer,
+    PostgresRepositionProposalStore,
     _memory_reposition_proposal_store,
+    latest_ingested_session,
 )
 from app.schemas import RepositionProposalResponse
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
@@ -132,6 +136,28 @@ class RepositionProposalMigrationTests(unittest.TestCase):
                 self.assertIn(expected, migration)
 
 
+class RepositionStalenessSourceTests(unittest.TestCase):
+    def test_postgres_session_read_failure_fails_closed(self) -> None:
+        store = PostgresRepositionProposalStore("postgresql://unused")
+        with (
+            patch.object(
+                store,
+                "_connect",
+                side_effect=psycopg.OperationalError("database unavailable"),
+            ),
+            self.assertRaises(HTTPException) as raised,
+        ):
+            latest_ingested_session(store)
+
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertEqual(
+            raised.exception.detail, "REPOSITION_STALENESS_CHECK_UNAVAILABLE"
+        )
+
+    def test_memory_store_has_no_session_source(self) -> None:
+        self.assertIsNone(latest_ingested_session(_memory_reposition_proposal_store))
+
+
 class RepositionProposalRouteTests(unittest.TestCase):
     def setUp(self) -> None:
         _memory_reposition_proposal_store.clear()
@@ -141,7 +167,7 @@ class RepositionProposalRouteTests(unittest.TestCase):
         self.latest_session = date(2026, 11, 10)
         for name, value in (
             ("market_today", lambda: date(2026, 11, 10)),
-            ("latest_ingested_session", lambda: self.latest_session),
+            ("latest_ingested_session", lambda _store: self.latest_session),
         ):
             patcher = patch(f"app.reposition_proposals.{name}", side_effect=value)
             patcher.start()

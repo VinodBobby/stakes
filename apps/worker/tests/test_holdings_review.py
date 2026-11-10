@@ -1,6 +1,7 @@
 import json
 import logging
 import unittest
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -170,6 +171,19 @@ LOTS = [
     _fill("f1", "buy", 50, 60, "2024-01-05"),
     _fill("f2", "buy", 50, 80, "2026-03-02"),
 ]
+
+
+class _CountingCalendar:
+    def __init__(self) -> None:
+        self.calendar = MarketCalendar()
+        self.sessions_between_calls = 0
+
+    def sessions_between(self, start: date, end: date):
+        self.sessions_between_calls += 1
+        return self.calendar.sessions_between(start, end)
+
+    def latest_completed_session(self, now: datetime, *, delay):
+        return self.calendar.latest_completed_session(now, delay=delay)
 
 
 class HoldingsReviewHandlerTests(unittest.TestCase):
@@ -377,13 +391,103 @@ class HoldingsReviewHandlerTests(unittest.TestCase):
             proposal["session_date"]: proposal["status"]
             for proposal in repository.proposals.values()
         }
-        self.assertEqual(statuses, {"2026-11-12": "open", "2026-11-10": "open"})
-        handler(_envelope(session_date="2026-11-12"))
+        self.assertEqual(statuses, {"2026-11-12": "open", "2026-11-10": "superseded"})
+
+    def test_rerunning_an_older_session_keeps_it_superseded(self) -> None:
+        snapshot = _snapshot(market_value=10_000, quantity=100, evidence=LOTS)
+        repository = MemoryHoldingsReviewRepository()
+        handler = _handler(repository, now=datetime(2026, 11, 12, 22, tzinfo=UTC))
+        for session in ("2026-11-10", "2026-11-12", "2026-11-10"):
+            repository.inputs = _inputs(snapshot, market=_market(session_date=session))
+            handler(_envelope(session_date=session))
+
         statuses = {
             proposal["session_date"]: proposal["status"]
             for proposal in repository.proposals.values()
         }
-        self.assertEqual(statuses["2026-11-10"], "superseded")
+        self.assertEqual(statuses, {"2026-11-12": "open", "2026-11-10": "superseded"})
+
+    def test_later_entry_date_without_complete_evidence_keeps_the_stop(
+        self,
+    ) -> None:
+        lots = [_fill("f1", "buy", 100, 60, "2026-10-01")]
+        reopened = [
+            *lots,
+            _fill("f2", "sell", 100, 140, "2026-10-28"),
+            _fill("f3", "buy", 100, 100, "2026-11-02"),
+        ]
+        for name, evidence, status, holding_quantity, missing in (
+            ("partial coverage", reopened, "partial", 100, "activity_history"),
+            ("quantity mismatch", reopened, "complete", 150, "tax_lots"),
+        ):
+            with self.subTest(name):
+                repository = MemoryHoldingsReviewRepository(
+                    _inputs(
+                        _snapshot(market_value=10_000, quantity=100, evidence=lots)
+                    ),
+                    closes=_closes(
+                        "2026-10-01", "2026-11-12", overrides={"2026-10-20": 150.0}
+                    ),
+                )
+                _handler(repository)(_envelope())
+                self.assertEqual(_only_proposal(repository)["trailing_stop"], 144.0)
+
+                repository.inputs = _inputs(
+                    _snapshot(
+                        market_value=10_000,
+                        quantity=holding_quantity,
+                        evidence=evidence,
+                        evidence_status=status,
+                    ),
+                    market=_market(session_date="2026-11-12"),
+                )
+                _handler(repository, now=datetime(2026, 11, 12, 22, tzinfo=UTC))(
+                    _envelope(session_date="2026-11-12")
+                )
+
+                proposal = _only_proposal(repository)
+                self.assertEqual(proposal["trailing_stop"], 144.0)
+                self.assertIn(missing, proposal["missing_inputs"])
+                stored = repository.trailing_stops[(ACCOUNT_ID, BROKER_A, "AAPL")]
+                self.assertEqual(stored.trailing_stop, 144.0)
+                self.assertEqual(stored.entry_date, date(2026, 10, 1))
+
+    def test_calendar_sessions_are_fetched_once_per_review(self) -> None:
+        def run(symbols: list[str]) -> int:
+            calendar = _CountingCalendar()
+            snapshot = _snapshot(market_value=10_000, quantity=100, evidence=[])
+            snapshot["holdings"] = [
+                {
+                    "holding_type": "stock",
+                    "symbol": symbol,
+                    "quantity": 100,
+                    "market_value": 10_000,
+                    "allocation_pct": 10,
+                    "data_status": "fresh",
+                }
+                for symbol in symbols
+            ]
+            snapshot["transaction_evidence"] = [
+                _fill(f"f-{symbol}", "buy", 100, 60, "2026-10-01", symbol=symbol)
+                for symbol in symbols
+            ]
+            inputs = _inputs(snapshot)
+            repository = MemoryHoldingsReviewRepository(
+                replace(
+                    inputs,
+                    features={symbol: _market() for symbol in symbols},
+                )
+            )
+            HoldingsReviewHandler(
+                repository=repository,
+                calendar=calendar,  # type: ignore[arg-type]
+                now=lambda: datetime(2026, 11, 10, 22, tzinfo=UTC),
+            )(_envelope())
+            self.assertEqual(len(repository.records[-1].proposals), len(symbols))
+            return calendar.sessions_between_calls
+
+        self.assertEqual(run(["AAPL"]), 2)
+        self.assertEqual(run(["AAPL", "MSFT", "NVDA"]), 2)
 
     def test_action_ids_are_stable_per_symbol(self) -> None:
         snapshot = _snapshot(market_value=10_000, quantity=100, evidence=LOTS)

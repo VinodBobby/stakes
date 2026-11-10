@@ -223,6 +223,24 @@ class PostgresRepositionProposalStore:
                 row = cursor.fetchone()
         return _proposal_from_row(row) if row is not None else None
 
+    def latest_ingested_session(self) -> date | None:
+        try:
+            with self._connect() as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        select max(session_date)
+                        from market_daily_features
+                        where platform_account_id is null
+                        """
+                    )
+                    row = cursor.fetchone()
+        except (psycopg.Error, RuntimeError, TimeoutError) as error:
+            raise HTTPException(
+                status_code=503, detail="REPOSITION_STALENESS_CHECK_UNAVAILABLE"
+            ) from error
+        return row[0] if row else None
+
     def _connect(self):
         if self.pool is not None:
             return self.pool.connection()
@@ -270,27 +288,16 @@ def default_reposition_proposal_store() -> RepositionProposalRepository:
     return _postgres_reposition_proposal_store
 
 
-def latest_ingested_session() -> date | None:
-    """Latest completed session with shared market feature rows, if known."""
+def latest_ingested_session(store: RepositionProposalRepository) -> date | None:
+    """Latest completed session with shared feature rows, when the store knows.
 
-    if settings.portfolio_store == "memory":
-        return None
-    from app.database import database_pool
+    Postgres stores read it from ``market_daily_features`` and fail closed
+    with 503 when the read fails; memory stores have no source and return
+    ``None``, leaving only the age rule.
+    """
 
-    try:
-        with database_pool.connection() as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    select max(session_date)
-                    from market_daily_features
-                    where platform_account_id is null
-                    """
-                )
-                row = cursor.fetchone()
-    except (psycopg.Error, RuntimeError, TimeoutError):
-        return None
-    return row[0] if row else None
+    reader = getattr(store, "latest_ingested_session", None)
+    return reader() if callable(reader) else None
 
 
 def market_today() -> date:
@@ -421,7 +428,7 @@ def create_reposition_paper_preview(
         raise HTTPException(status_code=409, detail="REPOSITION_PROPOSAL_NOT_OPEN")
     if feature_is_stale(
         date.fromisoformat(proposal.session_date),
-        reference_session=latest_ingested_session(),
+        reference_session=latest_ingested_session(active_store),
         review_date=market_today(),
     ):
         raise HTTPException(status_code=409, detail="REPOSITION_PROPOSAL_STALE")
