@@ -22,6 +22,7 @@ from stakes_market_signals import (
     select_feature_inputs,
     snapshot_key,
 )
+from stakes_market_signals.regime import RegimeSnapshot, compute_regime_snapshot
 from stakes_runtime.database import PostgresConnectionPool
 
 from app.alpaca import AlpacaBarRecord, DailyBarsBatch, normalize_alpaca_symbol
@@ -29,7 +30,8 @@ from app.jobs import WorkerJobEnvelope, stream_queue_name
 from app.market_calendar import MARKET_TIMEZONE, MarketCalendar, MarketSession
 from app.universes import BENCHMARK_SYMBOL, resolve_universe
 
-INGESTION_LOOKBACK_DAYS = 400
+# 430 days holds ~290 sessions for SPY (volatility percentile needs 272 plus buffer).
+INGESTION_LOOKBACK_DAYS = 430
 DATA_INGESTION_QUEUE = "stakes:data_ingestion"
 DEFAULT_CATCH_UP_SESSIONS = 10
 SCHEDULER_MARKER_TTL_SECONDS = 21 * 24 * 60 * 60
@@ -110,6 +112,80 @@ class MarketFeatureRepository(Protocol):
     ) -> int: ...
 
     def sessions_with_rows(self, session_dates: Sequence[date]) -> set[date]: ...
+
+
+class MarketRegimeRepository(Protocol):
+    def write(self, snapshot: RegimeSnapshot) -> None: ...
+
+
+PostIngestionHook = Callable[[str, RegimeSnapshot], int]
+
+
+class MemoryMarketRegimeRepository:
+    def __init__(self) -> None:
+        self.snapshots: dict[tuple[str, str], RegimeSnapshot] = {}
+
+    def write(self, snapshot: RegimeSnapshot) -> None:
+        self.snapshots[(snapshot.feed, snapshot.session_date)] = snapshot
+
+
+class PostgresMarketRegimeRepository:
+    """Shared regime rows; a rerun for the same session and feed replaces it."""
+
+    _COLUMNS = (
+        "spy_close",
+        "spy_sma_50",
+        "spy_sma_200",
+        "breadth_above_sma50_pct",
+        "breadth_symbols",
+        "breadth_excluded_null_sma50",
+        "spy_realized_vol_20",
+        "spy_vol_percentile_252",
+        "regime",
+        "inputs_hash",
+        "missing_inputs",
+        "regime_version",
+        "computed_at",
+    )
+
+    def __init__(
+        self,
+        database_url: str,
+        *,
+        pool: PostgresConnectionPool | None = None,
+    ) -> None:
+        self.database_url = database_url
+        self.pool = pool
+
+    def write(self, snapshot: RegimeSnapshot) -> None:
+        values = snapshot.as_dict()
+        values["missing_inputs"] = Jsonb(values["missing_inputs"])
+        values["computed_at"] = datetime.fromisoformat(
+            snapshot.computed_at.replace("Z", "+00:00")
+        )
+        columns = ("id", "feed", "session_date", *self._COLUMNS)
+        updates = ", ".join(f"{name} = excluded.{name}" for name in self._COLUMNS)
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    insert into market_regime_snapshots ({", ".join(columns)})
+                    values ({", ".join(f"%({name})s" for name in columns)})
+                    on conflict (feed, session_date)
+                      where platform_account_id is null
+                    do update set {updates}, updated_at = now()
+                    """,
+                    {
+                        **values,
+                        "id": uuid.uuid4().hex,
+                        "session_date": date.fromisoformat(snapshot.session_date),
+                    },
+                )
+
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
+        return psycopg.connect(self.database_url, connect_timeout=2)
 
 
 class DailyBarsGateway(Protocol):
@@ -302,6 +378,8 @@ class DataIngestionHandler:
         provider: str = "ALPACA",
         now: Callable[[], datetime] | None = None,
         post_close_delay: timedelta = timedelta(minutes=30),
+        regime_repository: MarketRegimeRepository | None = None,
+        post_ingestion: PostIngestionHook | None = None,
     ) -> None:
         self.repository = repository
         self.gateway = gateway
@@ -311,6 +389,8 @@ class DataIngestionHandler:
         self.provider = provider
         self.now = now or (lambda: datetime.now(UTC))
         self.post_close_delay = post_close_delay
+        self.regime_repository = regime_repository
+        self.post_ingestion = post_ingestion
 
     def __call__(self, envelope: WorkerJobEnvelope) -> dict[str, object]:
         payload = envelope.payload
@@ -415,6 +495,14 @@ class DataIngestionHandler:
             )
 
         written = self.repository.write(rows, list(snapshots.values()))
+        regime, regime_reason, scans = self._after_ingestion(
+            universe_id=universe_id,
+            session_date=session_date,
+            feed=feed,
+            benchmark_bars=benchmark_bars,
+            rows=rows,
+            now=now,
+        )
         return _summary(
             status="completed",
             reason_code=None,
@@ -431,7 +519,57 @@ class DataIngestionHandler:
             request_fingerprint=batch.request_metadata.request_id,
             provider_request_ids=batch.request_metadata.provider_request_ids,
             source=batch.request_metadata.source,
+            regime=regime.as_dict() if regime is not None else None,
+            regime_reason=regime_reason,
+            market_scans_enqueued=scans,
         )
+
+    def _after_ingestion(
+        self,
+        *,
+        universe_id: str | None,
+        session_date: date,
+        feed: str,
+        benchmark_bars: Sequence[DailyBar],
+        rows: Sequence[MarketFeatureRow],
+        now: datetime,
+    ) -> tuple[RegimeSnapshot | None, str | None, int]:
+        """Classify the regime for a universe run, then enqueue account scans.
+
+        Scans are enqueued only for the latest completed session, so catch-up
+        runs for older sessions record their regime without scanning.
+        """
+
+        if self.regime_repository is None:
+            return None, "REGIME_NOT_CONFIGURED", 0
+        if universe_id is None:
+            return None, "REGIME_REQUIRES_UNIVERSE_RUN", 0
+        session = session_date.isoformat()
+        if not benchmark_bars or benchmark_bars[-1].session_date != session:
+            return None, "REGIME_BENCHMARK_SESSION_BAR_MISSING", 0
+        snapshot = compute_regime_snapshot(
+            session_date=session,
+            feed=feed,
+            spy_bars=benchmark_bars,
+            breadth_rows=[
+                (row.features.symbol, row.features.close, row.features.sma_50)
+                for row in rows
+                if row.features.session_date == session
+            ],
+            computed_at=now.astimezone(UTC)
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z"),
+        )
+        self.regime_repository.write(snapshot)
+        if self.post_ingestion is None:
+            return snapshot, None, 0
+        latest = self.calendar.latest_completed_session(
+            now, delay=self.post_close_delay
+        )
+        if latest is None or latest.session_date != session_date:
+            return snapshot, "MARKET_SCAN_SESSION_NOT_LATEST", 0
+        return snapshot, None, self.post_ingestion(session, snapshot)
 
     def _snapshot(
         self, feed: str, symbol: str, bars: Sequence[DailyBar]
@@ -689,6 +827,9 @@ def _summary(
     request_fingerprint: str | None = None,
     provider_request_ids: Sequence[str] = (),
     source: str | None = None,
+    regime: Mapping[str, object] | None = None,
+    regime_reason: str | None = None,
+    market_scans_enqueued: int = 0,
 ) -> dict[str, object]:
     return {
         "kind": "market_daily_features",
@@ -707,4 +848,7 @@ def _summary(
         "request_fingerprint": request_fingerprint,
         "provider_request_ids": list(provider_request_ids),
         "source": source,
+        "regime": dict(regime) if regime is not None else None,
+        "regime_reason": regime_reason,
+        "market_scans_enqueued": market_scans_enqueued,
     }

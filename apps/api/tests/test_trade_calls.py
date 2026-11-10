@@ -51,7 +51,10 @@ from app.trade_calls import (
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from stakes_market_signals import DailyBar
-from stakes_market_signals.setup_fixtures import breakout_base_bars
+from stakes_market_signals.setup_fixtures import (
+    breakout_base_bars,
+    regime_snapshot_fixture,
+)
 from stakes_market_signals.setups import session_after, static_upcoming_sessions
 from stakes_market_signals.trade_call import (
     AccountInputs,
@@ -1639,6 +1642,7 @@ def _live_market(
         features=reader,
         quotes=_StaticQuotes(quote_time),
         session_clock=trade_call_session_clock,
+        regime=regime_snapshot_fixture,
     )
 
 
@@ -1725,6 +1729,7 @@ from app.market_calendar import MarketCalendar
 from app.trade_calls import (
     MemoryTradeCallMarketInputs, MemoryTradeCallResultStore, VerifiedTradeCallHandler,
 )
+from stakes_market_signals.setup_fixtures import regime_snapshot_fixture
 from stakes_market_signals.trade_call import (
     LatestQuote, feature_row_from_mapping, snapshot_from_mapping,
 )
@@ -1749,9 +1754,13 @@ class Quotes:
 
 store = MemoryTradeCallResultStore()
 now = datetime.fromisoformat(data["now"])
+class Regimes:
+    def regime(self, session_date):
+        return regime_snapshot_fixture(session_date)
+
 VerifiedTradeCallHandler(
     inputs=inputs, quotes=Quotes(), calendar=MarketCalendar(), store=store,
-    max_attempts=3, now=lambda: now,
+    max_attempts=3, now=lambda: now, regimes=Regimes(),
 )(envelope)
 run = store.runs[envelope.payload["run_id"]]
 print(json.dumps(run["decision_payload"]["trade_call"]))
@@ -1765,6 +1774,7 @@ from app.market_calendar import MarketCalendar
 from app.trade_calls import (
     MemoryTradeCallMarketInputs, MemoryTradeCallResultStore, VerifiedTradeCallHandler,
 )
+from stakes_market_signals.setup_fixtures import regime_snapshot_fixture
 from stakes_market_signals.trade_call import (
     LatestQuote, feature_row_from_mapping, snapshot_from_mapping,
 )
@@ -1792,11 +1802,15 @@ class Quotes:
             feed="iex", source="ALPACA_LATEST_QUOTE",
         )
 
+class Regimes:
+    def regime(self, session_date):
+        return regime_snapshot_fixture(session_date)
+
 store = MemoryTradeCallResultStore()
 now = datetime.fromisoformat(data["now"])
 VerifiedTradeCallHandler(
     inputs=inputs, quotes=Quotes(), calendar=MarketCalendar(), store=store,
-    max_attempts=3, now=lambda: now,
+    max_attempts=3, now=lambda: now, regimes=Regimes(),
 )(envelope)
 run = store.runs[envelope.payload["run_id"]]
 print(json.dumps(run["decision_payload"]["trade_call"]))

@@ -4,7 +4,6 @@ import unittest
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -26,6 +25,7 @@ from stakes_market_signals.setup_fixtures import (  # noqa: E402
     breakout_base_bars,
     pullback_trend_bars,
     reclaim_bars,
+    regime_snapshot_fixture,
 )
 from stakes_market_signals.trade_call import (  # noqa: E402
     FEATURE_VALUE_FIELDS,
@@ -957,8 +957,12 @@ class ReviewFixRoundOneTests(unittest.TestCase):
         row, snapshots = stored()
 
         unchecked = records(compute_trade_call(inputs(row, snapshots)).payload)
-        with patch("stakes_market_signals.trade_call.REGIME_NOT_CONFIGURED", "risk_on"):
-            supplied = compute_trade_call(inputs(row, snapshots)).payload
+        supplied = compute_trade_call(
+            replace(
+                inputs(row, snapshots),
+                regime=regime_snapshot_fixture(row.session_date),
+            )
+        ).payload
 
         self.assertIn(
             "market regime agreement was not checked: no regime input",

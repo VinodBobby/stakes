@@ -2605,6 +2605,147 @@ export type TradeCallCreateResponse = z.infer<
   typeof TradeCallCreateResponseSchema
 >;
 
+export const MarketRegimeSchema = z.enum([
+  "risk_on",
+  "neutral",
+  "risk_off",
+  "not_configured",
+]);
+export type MarketRegime = z.infer<typeof MarketRegimeSchema>;
+
+export const ScanExclusionCodeSchema = z.enum([
+  "STALE_DATA",
+  "PRICE_BELOW_MIN",
+  "LIQUIDITY_BELOW_MIN",
+  "INSUFFICIENT_HISTORY",
+  "VOLATILITY_OUT_OF_RANGE",
+  "NO_SETUP",
+  "EXTENDED",
+  "REGIME_RISK_OFF",
+]);
+export type ScanExclusionCode = z.infer<typeof ScanExclusionCodeSchema>;
+
+export const ScanRunStatusSchema = z.enum([
+  "queued",
+  "running",
+  "completed",
+  "failed",
+]);
+export type ScanRunStatus = z.infer<typeof ScanRunStatusSchema>;
+
+export const CreateScanRequestSchema = z
+  .object({
+    sessionDate: z.string().date().optional(),
+    universeId: z.literal("platform_default").default("platform_default"),
+    maxFinalists: z.number().int().min(1).max(25).default(10),
+    filterOverrides: z
+      .object({
+        minClose: z.number().min(10).max(100_000).finite().optional(),
+        minAvgDollarVolume20: z.number().min(0).max(1e13).finite().optional(),
+        minAtrPct: z.number().min(1).max(8).finite().optional(),
+        maxAtrPct: z.number().min(1).max(8).finite().optional(),
+      })
+      .strict()
+      .refine(
+        ({ minAtrPct, maxAtrPct }) => (minAtrPct ?? 1) <= (maxAtrPct ?? 8),
+        { message: "minAtrPct must not exceed maxAtrPct" },
+      )
+      .optional(),
+  })
+  .strict();
+export type CreateScanRequest = z.infer<typeof CreateScanRequestSchema>;
+
+/** Ranking columns in sort order; no composite score. */
+export const ScanCandidateSchema = z
+  .object({
+    rank: z.number().int().positive(),
+    symbol: z.string().min(1),
+    setupPresent: z.boolean(),
+    setupType: TradeSetupTypeSchema,
+    rsSpy60: z.number().nullable(),
+    rsSpy60Percentile: z.number().min(0).max(100).nullable(),
+    rewardRiskToT1: z.number().nullable(),
+    atrPct: z.number(),
+    avgDollarVolume20: z.number(),
+    eventFlag: z.enum(["NONE", "NOT_CONFIGURED", "EARNINGS_IN_WINDOW"]),
+    close: z.number(),
+    entryLow: z.number(),
+    entryHigh: z.number(),
+    invalidationPrice: z.number(),
+    feed: z.string().min(1),
+    liquidityBasis: z.string().min(1),
+  })
+  .strict();
+export type ScanCandidate = z.infer<typeof ScanCandidateSchema>;
+
+export const ScanExclusionSchema = z
+  .object({
+    symbol: z.string().min(1),
+    reasonCode: ScanExclusionCodeSchema,
+    detail: z.string().nullable().optional(),
+    value: z.union([z.number(), z.string(), z.null()]).optional(),
+  })
+  .strict();
+export type ScanExclusion = z.infer<typeof ScanExclusionSchema>;
+
+export const ScanFanOutSchema = z
+  .object({
+    symbol: z.string().min(1),
+    status: z.enum(["enqueued", "duplicate", "skipped"]),
+    reasonCode: z.string().min(1).nullable().optional(),
+    runId: z.string().min(1).nullable().optional(),
+    jobId: z.string().min(1).nullable().optional(),
+    requestKey: z.string().min(1).nullable().optional(),
+  })
+  .strict();
+export type ScanFanOut = z.infer<typeof ScanFanOutSchema>;
+
+export const ScanRunSchema = z
+  .object({
+    scanRunId: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    sessionDate: z.string().date(),
+    universeId: z.string().min(1),
+    universeSize: z.number().int().nonnegative().nullable(),
+    universeSources: z.record(z.unknown()),
+    feed: z.string().min(1).nullable(),
+    regime: MarketRegimeSchema.nullable(),
+    regimeInputsHash: z.string().min(1).nullable(),
+    maxFinalists: z.number().int().min(1).max(25),
+    filterOverrides: z.record(z.number()),
+    filters: z.record(z.unknown()),
+    matchCount: z.number().int().nonnegative().nullable(),
+    exclusions: z.array(ScanExclusionSchema),
+    candidates: z.array(ScanCandidateSchema),
+    finalists: z.array(z.string().min(1)),
+    fanOut: z.array(ScanFanOutSchema),
+    status: ScanRunStatusSchema,
+    errorCode: z.string().min(1).nullable(),
+    startedAt: z.string().datetime().nullable(),
+    completedAt: z.string().datetime().nullable(),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+export type ScanRun = z.infer<typeof ScanRunSchema>;
+
+export const ScanRunQueuedSchema = z
+  .object({
+    scanRunId: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    sessionDate: z.string().date(),
+    universeId: z.string().min(1),
+    maxFinalists: z.number().int().min(1).max(25),
+    filterOverrides: z.record(z.number()),
+    status: ScanRunStatusSchema,
+    jobId: z.string().min(1),
+    queueName: z.string().min(1),
+    requestKey: z.string().min(1),
+    traceId: z.string().min(1),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+export type ScanRunQueued = z.infer<typeof ScanRunQueuedSchema>;
+
 export const JobStatusSchema = z.enum([
   "queued",
   "running",
@@ -3569,6 +3710,8 @@ export const AuditEventActionSchema = z.enum([
   "pilot.enrollment_renewed",
   "trade_plan.created",
   "trade_plan.state_changed",
+  "market_scan.requested",
+  "market_scan.completed",
 ]);
 export type AuditEventAction = z.infer<typeof AuditEventActionSchema>;
 
@@ -3597,6 +3740,7 @@ export const AuditEventObjectTypeSchema = z.enum([
   "release_gate",
   "pilot_enrollment",
   "trade_plan",
+  "scan_run",
 ]);
 export type AuditEventObjectType = z.infer<
   typeof AuditEventObjectTypeSchema
@@ -3943,6 +4087,7 @@ export const WorkerJobNameSchema = z.enum([
   "connector_sandbox",
   "data_ingestion",
   "holdings_review",
+  "market_scan",
   "notification",
   "notification_fanout",
   "optimization",
@@ -4021,11 +4166,41 @@ export const VerifiedTradeCallJobPayloadSchema = z
     retryable_verifier_fields: z.array(z.string().min(1)).default([]),
     account_inputs: VerifiedTradeCallAccountInputsSchema.optional(),
     demo: z.boolean().optional(),
+    scan_run_id: z
+      .string()
+      .regex(/^scan-[a-f0-9]{8,59}$/)
+      .optional(),
   })
   .strict();
 export type VerifiedTradeCallJobPayload = z.infer<
   typeof VerifiedTradeCallJobPayloadSchema
 >;
+
+/** Overrides may only tighten the default scan filters. */
+export const ScanFilterOverridesSchema = z
+  .object({
+    min_close: z.number().min(10).max(100_000).finite().optional(),
+    min_avg_dollar_volume_20: z.number().min(0).max(1e13).finite().optional(),
+    min_atr_pct: z.number().min(1).max(8).finite().optional(),
+    max_atr_pct: z.number().min(1).max(8).finite().optional(),
+  })
+  .strict()
+  .refine(
+    ({ min_atr_pct, max_atr_pct }) =>
+      (min_atr_pct ?? 1) <= (max_atr_pct ?? 8),
+    { message: "min_atr_pct must not exceed max_atr_pct" },
+  );
+export type ScanFilterOverrides = z.infer<typeof ScanFilterOverridesSchema>;
+
+export const MarketScanJobPayloadSchema = z
+  .object({
+    session_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    universe_id: z.string().min(1),
+    max_finalists: z.number().int().min(1).max(25).default(10),
+    filter_overrides: ScanFilterOverridesSchema.optional(),
+  })
+  .strict();
+export type MarketScanJobPayload = z.infer<typeof MarketScanJobPayloadSchema>;
 
 const WorkerJobPayloadSchemas = {
   account_sync: z
@@ -4094,6 +4269,7 @@ const WorkerJobPayloadSchemas = {
         .optional(),
     })
     .strict(),
+  market_scan: MarketScanJobPayloadSchema,
   notification: z
     .object({
       delivery_id: z.string().min(1),

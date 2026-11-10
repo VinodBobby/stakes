@@ -27,6 +27,9 @@ import {
   TradeCallTriggerSchema,
   VerifiedTradeCallJobPayloadSchema,
   WorkerJobEnvelopeSchema,
+  CreateScanRequestSchema,
+  MarketScanJobPayloadSchema,
+  ScanRunSchema,
 } from "./src/index.ts";
 
 test("API worker enqueue and web account responses share safe context contracts", () => {
@@ -991,4 +994,94 @@ test("trade-call role records carry status, labels, as-of times, and missing inp
     TradeCallRankingColumnsSchema.safeParse({ ...columns, score: 70 }).success,
     false,
   );
+});
+
+test("market scan job, fan-out trade calls, and scan runs share contracts", () => {
+  const scanEnvelope = {
+    schema_version: 1,
+    attempts: 0,
+    job_id: "job-0123456789abcdef",
+    job_name: "market_scan",
+    queue_name: "stakes:market_scan",
+    platform_account_id: "platform-account-1",
+    requested_by_user_id: "system",
+    trace_id: "market-scan-2026-11-10-0123456789abcdef",
+    request_key: "platform-account-1:market-scan:2026-11-10",
+    payload: {
+      session_date: "2026-11-10",
+      universe_id: "platform_default",
+      max_finalists: 10,
+    },
+  };
+  assert.equal(WorkerJobEnvelopeSchema.safeParse(scanEnvelope).success, true);
+  assert.equal(
+    MarketScanJobPayloadSchema.safeParse({
+      ...scanEnvelope.payload,
+      filter_overrides: { min_close: 5 },
+    }).success,
+    false,
+  );
+  assert.equal(
+    MarketScanJobPayloadSchema.safeParse({
+      ...scanEnvelope.payload,
+      filter_overrides: { min_atr_pct: 6, max_atr_pct: 3 },
+    }).success,
+    false,
+  );
+
+  const scanRunId = "scan-0123456789abcdef0123456789abcdef";
+  assert.equal(
+    VerifiedTradeCallJobPayloadSchema.safeParse({
+      kind: "verified_trade_call",
+      run_id: "tc-platform-account-1-msft-20261110-1a2b3c4d",
+      ticker: "MSFT",
+      timeframe: "swing",
+      strategy_type: "long_only",
+      minimum_rr: 2,
+      risk_per_trade_pct: 0.5,
+      max_spread_pct: 0.5,
+      require_human_approval: true,
+      avoid_earnings_window: true,
+      scan_run_id: scanRunId,
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    CreateScanRequestSchema.safeParse({ filterOverrides: { minClose: 9 } })
+      .success,
+    false,
+  );
+  const run = ScanRunSchema.parse({
+    scanRunId,
+    platformAccountId: "platform-account-1",
+    sessionDate: "2026-11-10",
+    universeId: "platform_default",
+    universeSize: 72,
+    universeSources: { watchlist: ["PLTR"], held: [] },
+    feed: "iex",
+    regime: "risk_off",
+    regimeInputsHash: "a".repeat(64),
+    maxFinalists: 10,
+    filterOverrides: {},
+    filters: { minClose: 10 },
+    matchCount: 0,
+    exclusions: [
+      {
+        symbol: "MSFT",
+        reasonCode: "REGIME_RISK_OFF",
+        detail: "NEW_ENTRIES_BLOCKED",
+        value: "pullback_trend",
+      },
+    ],
+    candidates: [],
+    finalists: [],
+    fanOut: [],
+    status: "completed",
+    errorCode: null,
+    startedAt: "2026-11-10T21:45:00Z",
+    completedAt: "2026-11-10T21:45:02Z",
+    createdAt: "2026-11-10T21:45:00Z",
+  });
+  assert.equal(run.exclusions[0].reasonCode, "REGIME_RISK_OFF");
 });

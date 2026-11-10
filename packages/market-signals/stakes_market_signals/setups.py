@@ -16,6 +16,11 @@ from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
 from stakes_market_signals import DailyBar, sma, wilder_atr, wilder_rsi
+from stakes_market_signals.regime import (
+    REGIME_NOT_CONFIGURED,
+    REGIME_RISK_OFF,
+    regime_effects,
+)
 from stakes_market_signals.sessions import MARKET_TIMEZONE, static_session_rows
 
 SetupType = Literal["breakout_base", "pullback_trend", "reclaim"]
@@ -49,7 +54,6 @@ PLAN_TRANSITIONS: Mapping[str, frozenset[str]] = {
     "CONVERTED": frozenset(),
 }
 
-REGIME_NOT_CONFIGURED = "not_configured"
 EARNINGS_CALENDAR_INPUT = "earnings_calendar"
 SIZE_HINT_METHOD = "fixed_fractional_risk"
 
@@ -99,7 +103,6 @@ class SetupParameters:
     breakout_valid_sessions: int = 10
     pullback_valid_sessions: int = 15
     reclaim_valid_sessions: int = 10
-    regime_size_multiplier: float = 1.0
 
     def valid_sessions(self, setup_type: SetupType) -> int:
         return {
@@ -256,8 +259,13 @@ def propose_call(
     earnings_dates: Sequence[str] | None = None,
     upcoming_sessions: Sequence[str] = (),
     parameters: SetupParameters = DEFAULT_SETUP_PARAMETERS,
+    regime: str = REGIME_NOT_CONFIGURED,
 ) -> CallProposal:
-    """Choose BUY_CALL from a named setup, the held-position exit, or NO_TRADE."""
+    """Choose BUY_CALL from a named setup, the held-position exit, or NO_TRADE.
+
+    The regime raises the minimum reward/risk, scales the size hint, and in
+    ``risk_off`` blocks every new entry; exits are unaffected.
+    """
 
     unconfigured = event_check(
         avoid_earnings_window=avoid_earnings_window,
@@ -281,6 +289,12 @@ def propose_call(
             return CallProposal(
                 "NO_TRADE", (EXTENDED_FROM_SMA20,), None, unconfigured, evaluations
             )
+        effects = regime_effects(regime)
+        if effects.blocks_new_entries:
+            return CallProposal(
+                "NO_TRADE", (REGIME_RISK_OFF,), None, unconfigured, evaluations
+            )
+        minimum_rr = minimum_rr + effects.min_rr_increase
         valid_until = session_after(
             setup_inputs.session_date,
             parameters.valid_sessions(match.setup_type),
@@ -300,6 +314,7 @@ def propose_call(
             sizing=sizing,
             valid_until=valid_until,
             parameters=parameters,
+            regime=regime,
         )
         blocks: list[str] = []
         if plan.entry_high - plan.invalidation_price <= 0:
@@ -325,6 +340,7 @@ def build_trade_plan(
     sizing: SizingInputs,
     valid_until: str,
     parameters: SetupParameters = DEFAULT_SETUP_PARAMETERS,
+    regime: str = REGIME_NOT_CONFIGURED,
 ) -> TradePlan:
     entry = round(match.entry_high, 2)
     stop = round(match.invalidation_price, 2)
@@ -351,7 +367,7 @@ def build_trade_plan(
             invalidation=stop,
             risk_per_trade_pct=risk_per_trade_pct,
             sizing=sizing,
-            regime_size_multiplier=parameters.regime_size_multiplier,
+            regime=regime,
         ),
         valid_until=valid_until,
         parameters_version=parameters.version,
@@ -444,11 +460,13 @@ def size_hint(
     invalidation: float,
     risk_per_trade_pct: float,
     sizing: SizingInputs,
-    regime_size_multiplier: float = 1.0,
     regime: str = REGIME_NOT_CONFIGURED,
 ) -> dict[str, Any]:
     """Fixed-fractional shares, then policy caps, then the regime multiplier."""
 
+    effects = regime_effects(regime)
+    regime = effects.regime
+    regime_size_multiplier = effects.size_multiplier
     risk = entry - invalidation
     hint: dict[str, Any] = {
         "method": SIZE_HINT_METHOD,
@@ -596,8 +614,17 @@ def event_check(
     }
 
 
-def missing_inputs(event: Mapping[str, Any]) -> list[str]:
-    return [EARNINGS_CALENDAR_INPUT] if event["status"] == "NOT_CONFIGURED" else []
+def missing_inputs(
+    event: Mapping[str, Any],
+    regime_missing: Sequence[str] = (),
+) -> list[str]:
+    """Unavailable inputs; ``regime_missing`` comes from ``regime_missing_inputs``."""
+
+    inputs = []
+    if event["status"] == "NOT_CONFIGURED":
+        inputs.append(EARNINGS_CALENDAR_INPUT)
+    inputs.extend(regime_missing)
+    return inputs
 
 
 def session_after(

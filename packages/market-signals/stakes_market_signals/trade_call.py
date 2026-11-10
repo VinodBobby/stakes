@@ -30,6 +30,11 @@ from stakes_market_signals import (
     select_feature_inputs,
     snapshot_key,
 )
+from stakes_market_signals.regime import (
+    RegimeSnapshot,
+    regime_for_session,
+    regime_missing_inputs,
+)
 from stakes_market_signals.role_records import (
     RoleRecordInputs,
     attach_role_outputs,
@@ -580,6 +585,8 @@ class TradeCallInputs:
     earnings_dates: tuple[str, ...] | None = None
     setup_parameters: SetupParameters = DEFAULT_SETUP_PARAMETERS
     cohort: tuple[StoredFeatureRow, ...] | None = None
+    # Applied only when it classifies the feature row's session.
+    regime: RegimeSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -649,6 +656,8 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
         else None
     )
     metrics = _metrics(row, bars_snapshot, inputs.quote)
+    regime = regime_for_session(inputs.regime, row.session_date)
+    regime_missing = regime_missing_inputs(inputs.regime, row.session_date)
 
     failures: list[tuple[str, str]] = []
     freshness_codes: list[str] = []
@@ -728,6 +737,7 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
         earnings_dates=inputs.earnings_dates,
         upcoming_sessions=inputs.upcoming_sessions,
         parameters=inputs.setup_parameters,
+        regime=regime,
     )
     proposal = propose(policy_blocks=policy_blocks)
     technical = propose(policy_blocks=[]) if policy_blocks else proposal
@@ -805,9 +815,9 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
         "size_hint": levels["size_hint"],
         "event_check": checked_event,
         "valid_until": levels["valid_until"],
-        "missing_inputs": missing_inputs(checked_event),
+        "missing_inputs": missing_inputs(checked_event, regime_missing),
         "confidence_cap": None,
-        "regime": REGIME_NOT_CONFIGURED,
+        "regime": regime,
         "confidence_score": None,
         "score_breakdown": None,
         "verification": {

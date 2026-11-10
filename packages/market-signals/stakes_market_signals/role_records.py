@@ -430,7 +430,11 @@ def build_role_outputs(
     synthesis_missing = (
         ["market_regime"]
         if payload.get("regime") in (None, REGIME_NOT_CONFIGURED)
-        else []
+        else [
+            name
+            for name in payload.get("missing_inputs") or ()
+            if str(name).startswith("market_regime.")
+        ]
     )
     gaps = _unique(
         name

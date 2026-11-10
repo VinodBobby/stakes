@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import math
 import uuid
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -16,7 +15,11 @@ import redis
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 from stakes_market_signals import DailyBar
-from stakes_market_signals.setup_fixtures import breakout_base_bars
+from stakes_market_signals.regime import RegimeSnapshot
+from stakes_market_signals.setup_fixtures import (
+    breakout_base_bars,
+    regime_snapshot_fixture,
+)
 from stakes_market_signals.setups import static_upcoming_sessions
 from stakes_market_signals.trade_call import (
     AccountInputs,
@@ -33,6 +36,15 @@ from stakes_market_signals.trade_call import (
     trade_call_audit_reason_codes,
     trade_call_run_id,
     trade_call_session_date,
+)
+from stakes_market_signals.trade_call_enqueue import (
+    PortfolioPosition,
+    PortfolioState,
+    trade_call_account_inputs,
+    trade_call_job_envelope,
+)
+from stakes_market_signals.trade_call_enqueue import (
+    trade_call_job_id as trade_call_job_id,
 )
 from stakes_runtime.database import PostgresConnectionPool
 
@@ -69,7 +81,6 @@ from app.order_previews import (
     record_order_preview_policy_audit,
 )
 from app.portfolio import get_current_portfolio
-from app.risk import evaluate_strategy_limits
 from app.schemas import (
     CreateTradeCallRequest,
     PaperOrderPreviewResponse,
@@ -136,6 +147,7 @@ class TradeCallMarketSources:
     upcoming_sessions: Callable[[datetime], tuple[str, ...]] = (
         lambda now: trade_call_upcoming_sessions(now)
     )
+    regime: Callable[[str], RegimeSnapshot | None] = lambda _session_date: None
 
 
 @dataclass(frozen=True)
@@ -697,60 +709,33 @@ def enqueue_trade_call(
         nonce=sources.run_nonce(),
     )
     queue_name = settings.trade_call_queue_name
-    job_id = trade_call_job_id(run_id)
     request_key = f"{platform_account_id}:{run_id}:verified_trade_call"
     trace_id = f"trace-{uuid.uuid4().hex}"
     account_context = account_context or require_current_account_context()
     account_context.require_platform_account(platform_account_id)
-    requested_by_user_id = account_context.actor.user_id
-    correlation_id = account_context.correlation_id
-    environment = account_context.environment
-
-    envelope = {
-        "schema_version": 1,
-        "attempts": 0,
-        "id": job_id,
-        "job_id": job_id,
-        "job_name": "strategy_validation",
-        "queue_name": queue_name,
-        "platform_account_id": platform_account_id,
-        "requested_by_user_id": requested_by_user_id,
-        "trace_id": trace_id,
-        "correlation_id": correlation_id,
-        "environment": environment,
-        "context": {
-            "platform_account_id": platform_account_id,
-            "requested_by_user_id": requested_by_user_id,
-            "trace_id": trace_id,
-            "correlation_id": correlation_id,
-            "environment": environment,
-        },
-        "request_key": request_key,
-        "payload": {
-            "kind": "verified_trade_call",
-            "run_id": run_id,
-            "ticker": symbol,
-            "timeframe": request.timeframe,
-            "strategy_type": request.strategy_type,
-            "minimum_rr": request.minimum_rr,
-            "risk_per_trade_pct": request.risk_per_trade_pct,
-            "max_spread_pct": request.max_spread_pct,
-            **(
-                {"minimum_liquidity": request.minimum_liquidity}
-                if request.minimum_liquidity is not None
-                else {}
-            ),
-            **(
-                {"minimum_dollar_volume": request.minimum_dollar_volume}
-                if request.minimum_dollar_volume is not None
-                else {}
-            ),
-            "require_human_approval": request.require_human_approval,
-            "avoid_earnings_window": request.avoid_earnings_window,
-            "account_inputs": account_inputs.as_payload(),
-            **({"demo": True} if is_demo_mode_enabled() else {}),
-        },
-    }
+    envelope = trade_call_job_envelope(
+        platform_account_id=platform_account_id,
+        run_id=run_id,
+        ticker=symbol,
+        account_inputs=account_inputs,
+        request_key=request_key,
+        queue_name=queue_name,
+        requested_by_user_id=account_context.actor.user_id,
+        trace_id=trace_id,
+        correlation_id=account_context.correlation_id,
+        environment=account_context.environment,
+        timeframe=request.timeframe,
+        strategy_type=request.strategy_type,
+        minimum_rr=request.minimum_rr,
+        risk_per_trade_pct=request.risk_per_trade_pct,
+        max_spread_pct=request.max_spread_pct,
+        minimum_liquidity=request.minimum_liquidity,
+        minimum_dollar_volume=request.minimum_dollar_volume,
+        require_human_approval=request.require_human_approval,
+        avoid_earnings_window=request.avoid_earnings_window,
+        extra_payload={"demo": True} if is_demo_mode_enabled() else None,
+    )
+    job_id = envelope["job_id"]
     _active_queue_producer(queue_producer).enqueue(queue_name, envelope)
 
     return TradeCallQueuedResponse(
@@ -765,12 +750,6 @@ def enqueue_trade_call(
         trace_id=trace_id,
         created_at=now,
     )
-
-
-def trade_call_job_id(run_id: str) -> str:
-    """``worker_jobs.id`` is 64 characters; a full run ID can be 63."""
-
-    return f"job-{_identifier_digest(run_id)}"
 
 
 def trade_call_decision_id(run_id: str) -> str:
@@ -1134,6 +1113,9 @@ def compute_trade_call_for_request(
             )
             cohort = None
     session = sources.session_clock(now)
+    regime = (
+        sources.regime(feature_row.session_date) if feature_row is not None else None
+    )
     return compute_trade_call(
         TradeCallInputs(
             platform_account_id=platform_account_id,
@@ -1154,6 +1136,7 @@ def compute_trade_call_for_request(
             demo_label=sources.demo_label,
             cohort=cohort,
             upcoming_sessions=sources.upcoming_sessions(now),
+            regime=regime,
         )
     )
 
@@ -1190,92 +1173,42 @@ def resolve_trade_call_account_inputs(
 ) -> AccountInputs:
     asset_validation = validate_asset(symbol, platform_account_id=platform_account_id)
     risk_policy = get_risk_policy(platform_account_id)
-    quantity, as_of, sizing = _portfolio_inputs(
-        platform_account_id,
+    return trade_call_account_inputs(
         symbol,
-        connected_financial_account_id,
-        risk_policy,
-    )
-    tolerance = int(risk_policy.data_freshness_tolerance_minutes)
-    return AccountInputs(
-        paper_only=bool(risk_policy.paper_only),
-        no_shorting=bool(risk_policy.no_shorting),
-        no_options=bool(risk_policy.no_options),
-        max_single_position_pct=float(risk_policy.max_single_position_pct),
-        data_freshness_tolerance_minutes=tolerance if tolerance > 0 else None,
-        position_quantity=quantity,
-        position_as_of=as_of,
+        risk_policy.model_dump(),
         asset_validated_at=str(asset_validation.validated_at),
         asset_request_id=str(asset_validation.request_metadata.request_id),
-        **sizing,
+        portfolio=_portfolio_state(platform_account_id, connected_financial_account_id),
     )
 
 
-def _portfolio_inputs(
+def _portfolio_state(
     platform_account_id: str,
-    symbol: str,
     connected_financial_account_id: str | None,
-    risk_policy: RiskPolicyResponse,
-) -> tuple[float | None, str | None, dict[str, float | None]]:
-    """Shares held and sizing inputs; ``None`` where the portfolio is unread."""
+) -> PortfolioState | None:
+    """The current portfolio, or ``None`` when it cannot be read."""
 
-    sizing: dict[str, float | None] = {
-        "cash_buffer_pct": float(risk_policy.cash_buffer_pct),
-    }
     try:
         portfolio = get_current_portfolio(
             platform_account_id,
             connected_financial_account_id,
         )
     except HTTPException:
-        return None, None, sizing
-    holdings = [
-        holding
-        for holding in portfolio.holdings
-        if holding.holding_type == "stock" and holding.symbol.upper() == symbol
-    ]
-    sizing.update(_portfolio_sizing(portfolio, holdings, risk_policy))
-    if any(holding.quantity is None for holding in holdings):
-        return None, portfolio.as_of, sizing
-    return (
-        float(sum(holding.quantity or 0 for holding in holdings)),
-        portfolio.as_of,
-        sizing,
-    )
-
-
-def _portfolio_sizing(
-    portfolio: Any,
-    holdings: list[Any],
-    risk_policy: RiskPolicyResponse,
-) -> dict[str, float | None]:
-    equity = _finite_or_none(getattr(portfolio, "total_equity", None))
-    if equity is None or equity <= 0:
-        return {}
-    position_value = sum(
-        _finite_or_none(getattr(holding, "market_value", None)) or 0.0
-        for holding in holdings
-    )
-    limits = evaluate_strategy_limits(
-        total_equity=equity,
-        current_strategy_value=position_value,
-        proposed_strategy_value=position_value,
-        policy_max_allocation_pct=risk_policy.max_strategy_allocation_pct,
-        policy_max_drawdown_pct=risk_policy.max_strategy_drawdown_pct,
-    )
-    return {
-        "equity": equity,
-        "cash_balance": _finite_or_none(getattr(portfolio, "cash_balance", None)),
-        "position_market_value": position_value,
-        "strategy_allocation_limit_pct": limits.allocation_limit_pct,
-        "strategy_remaining_budget_value": limits.remaining_budget_value,
-    }
-
-
-def _finite_or_none(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value) if math.isfinite(value) else None
+    return PortfolioState(
+        as_of=portfolio.as_of,
+        total_equity=getattr(portfolio, "total_equity", None),
+        cash_balance=getattr(portfolio, "cash_balance", None),
+        holdings=tuple(
+            PortfolioPosition(
+                symbol=holding.symbol,
+                holding_type=holding.holding_type,
+                quantity=holding.quantity,
+                market_value=getattr(holding, "market_value", None),
+            )
+            for holding in portfolio.holdings
+        ),
+    )
 
 
 def _latest_quote(
@@ -1291,11 +1224,14 @@ def _latest_quote(
 
 
 def live_trade_call_market_sources() -> TradeCallMarketSources:
+    from app.market_regime import default_regime_reader
+
     return TradeCallMarketSources(
         now=lambda: datetime.now(UTC),
         features=default_market_feature_reader(),
         quotes=AlpacaTradeCallQuoteGateway(),
         session_clock=trade_call_session_clock,
+        regime=default_regime_reader(),
     )
 
 
@@ -1311,9 +1247,9 @@ DEMO_TRADE_CALL_CLOCK = datetime(2026, 6, 21, 15, 30, tzinfo=UTC)
 class DemoTradeCallAdapter:
     """Local demo only: fixture bars and quotes behind a frozen clock.
 
-    Rows and snapshots are built in memory exactly as ingestion would store
-    them, so the verifier recomputes and traces them like live data. Every
-    source is labeled ``DEMO_FIXTURE``.
+    Rows, snapshots, and a risk_on regime are built in memory exactly as
+    ingestion would store them, so the verifier recomputes and traces them
+    like live data. Every source is labeled ``DEMO_FIXTURE``.
     """
 
     provider = "ALPACA_STATIC_SAMPLE"
@@ -1347,6 +1283,9 @@ class DemoTradeCallAdapter:
                 in_session=True,
             ),
             demo_label=DEMO_DATA_LABEL,
+            regime=lambda day: regime_snapshot_fixture(
+                day, feed=self.feed, computed_at=iso_timestamp(computed_at)
+            ),
         )
 
 

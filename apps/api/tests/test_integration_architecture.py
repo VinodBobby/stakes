@@ -634,3 +634,150 @@ def _run_worker_consumer(
         text=True,
         check=False,
     )
+
+
+@unittest.skipUnless(
+    RUN_INTEGRATION,
+    "set STAKES_RUN_INTEGRATION=1 to run Postgres integration tests",
+)
+class ScanRunStoreIntegrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.database_url = os.environ["STAKES_TEST_DATABASE_URL"]
+        self.account_id = f"integration-scan-{uuid.uuid4().hex[:16]}"
+
+    def tearDown(self) -> None:
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "delete from scan_runs where platform_account_id = %s",
+                    (self.account_id,),
+                )
+                cursor.execute(
+                    "delete from account_settings where platform_account_id = %s",
+                    (self.account_id,),
+                )
+                cursor.execute(
+                    "delete from market_regime_snapshots "
+                    "where feed = 'static' and session_date = '2026-11-06'"
+                )
+
+    def test_queued_scan_is_idempotent_account_scoped_and_readable(self) -> None:
+        from app.market_regime import PostgresRegimeReader
+        from app.scans import PostgresScanRunStore
+        from app.schemas import ScanRunResponse
+
+        store = PostgresScanRunStore(self.database_url)
+        run = ScanRunResponse(
+            scan_run_id=f"scan-{uuid.uuid4().hex}",
+            platform_account_id=self.account_id,
+            session_date="2026-11-06",
+            universe_id="platform_default",
+            universe_size=None,
+            universe_sources={},
+            feed=None,
+            regime=None,
+            regime_inputs_hash=None,
+            max_finalists=10,
+            filter_overrides={"min_close": 20.0},
+            filters={},
+            match_count=None,
+            exclusions=[],
+            candidates=[],
+            finalists=[],
+            fan_out=[],
+            status="queued",
+            error_code=None,
+            started_at=None,
+            completed_at=None,
+            created_at="2026-11-10T14:00:00Z",
+        )
+
+        first = store.create_queued(
+            run, requested_by_user_id="usr-1", job_id="job-1", request_key="key-1"
+        )
+        again = store.create_queued(
+            run, requested_by_user_id="usr-1", job_id="job-1", request_key="key-1"
+        )
+
+        self.assertEqual(first, again)
+        self.assertEqual(first.status, "queued")
+        self.assertEqual(first.filter_overrides, {"min_close": 20.0})
+        self.assertEqual(
+            [item.scan_run_id for item in store.list(self.account_id)],
+            [run.scan_run_id],
+        )
+        self.assertIsNone(store.get("integration-other", run.scan_run_id))
+
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into market_regime_snapshots (
+                      id, session_date, feed, spy_close, breadth_symbols,
+                      breadth_excluded_null_sma50, regime, inputs_hash,
+                      missing_inputs, regime_version, computed_at
+                    )
+                    values (%s, '2026-11-06', 'static', 600, 3, 1, 'neutral',
+                            %s, '["spy_sma_200"]'::jsonb, 1, now())
+                    """,
+                    (uuid.uuid4().hex, "b" * 64),
+                )
+        snapshot = PostgresRegimeReader(self.database_url)("2026-11-06")
+        self.assertEqual(snapshot.regime, "neutral")
+        self.assertEqual(snapshot.missing_inputs, ("spy_sma_200",))
+        self.assertEqual(snapshot.breadth_excluded_null_sma50, 1)
+
+    def test_settings_save_keeps_the_recommendation_keys(self) -> None:
+        from app.operations import PostgresOperationsStore
+        from app.schemas import AccountSettingsResponse
+
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into account_settings (id, platform_account_id, settings)
+                    values (%s, %s, %s)
+                    """,
+                    (
+                        f"settings-{self.account_id}",
+                        self.account_id,
+                        Jsonb(
+                            {
+                                "recommendations_enabled": True,
+                                "recommendation_watchlist": ["AAPL", "MSFT"],
+                                "risk_settings": {"maxSinglePosition": "10%"},
+                            }
+                        ),
+                    ),
+                )
+        store = PostgresOperationsStore(self.database_url)
+
+        store.upsert_account_settings(
+            AccountSettingsResponse(
+                platform_account_id=self.account_id,
+                decision_settings={"paperOnly": "Yes"},
+                risk_settings={"maxSinglePosition": "8%"},
+                alpaca_data_settings={},
+                confidence_thresholds={},
+                cache_ttls={},
+                supported_strategy_symbols=["AAPL"],
+                raw_debug_payloads_enabled=False,
+            )
+        )
+
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "select settings from account_settings "
+                    "where platform_account_id = %s",
+                    (self.account_id,),
+                )
+                stored = cursor.fetchone()[0]
+        self.assertIs(stored["recommendations_enabled"], True)
+        self.assertEqual(stored["recommendation_watchlist"], ["AAPL", "MSFT"])
+        self.assertEqual(stored["risk_settings"], {"maxSinglePosition": "8%"})
+        self.assertEqual(stored["supported_strategy_symbols"], ["AAPL"])
+        self.assertEqual(
+            store.get_account_settings(self.account_id).supported_strategy_symbols,
+            ["AAPL"],
+        )
