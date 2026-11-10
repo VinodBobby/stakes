@@ -1,1 +1,2117 @@
-vulnerabilities: []
+# Trivy ignore file for the LEAN Base Security Audit workflow.
+# Only findings from upstream LEAN image dependencies are listed here. OS
+# package findings are fixed by apt-get upgrade in apps/worker/Dockerfile.compute
+# and must never be ignored. Every entry expires on 2027-02-10; remediation is
+# tracked in Plane STAKES-64.
+vulnerabilities:
+  # Python packages from Miniconda (/opt/miniconda3) in the upstream quantconnect/lean:foundation base layers
+  - id: CVE-2025-69223
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/aiohttp-3.13.2.dist-info/METADATA"
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/_private/runtime_env/agent/thirdparty_files/aiohttp-3.13.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/aiohttp@3.13.2"
+    statement: "Miniconda Python package aiohttp 3.13.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-111064
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/aiohttp-3.13.2.dist-info/METADATA"
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/_private/runtime_env/agent/thirdparty_files/aiohttp-3.13.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/aiohttp@3.13.2"
+    statement: "Miniconda Python package aiohttp 3.13.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-111066
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/aiohttp-3.13.2.dist-info/METADATA"
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/_private/runtime_env/agent/thirdparty_files/aiohttp-3.13.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/aiohttp@3.13.2"
+    statement: "Miniconda Python package aiohttp 3.13.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-123817
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/aiohttp-3.13.2.dist-info/METADATA"
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/_private/runtime_env/agent/thirdparty_files/aiohttp-3.13.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/aiohttp@3.13.2"
+    statement: "Miniconda Python package aiohttp 3.13.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-69244
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/aiohttp-3.13.2.dist-info/METADATA"
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/_private/runtime_env/agent/thirdparty_files/aiohttp-3.13.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/aiohttp@3.13.2"
+    statement: "Miniconda Python package aiohttp 3.13.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-63374
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/anyio-4.12.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/anyio@4.12.0"
+    statement: "Miniconda Python package anyio 4.12.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-114615
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/authlib-1.6.6.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/authlib@1.6.6"
+    statement: "Miniconda Python package Authlib 1.6.6 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-114616
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/authlib-1.6.6.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/authlib@1.6.6"
+    statement: "Miniconda Python package Authlib 1.6.6 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-116672
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/authlib-1.6.6.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/authlib@1.6.6"
+    statement: "Miniconda Python package Authlib 1.6.6 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-27962
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/authlib-1.6.6.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/authlib@1.6.6"
+    statement: "Miniconda Python package Authlib 1.6.6 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-28490
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/authlib-1.6.6.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/authlib@1.6.6"
+    statement: "Miniconda Python package Authlib 1.6.6 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-28498
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/authlib-1.6.6.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/authlib@1.6.6"
+    statement: "Miniconda Python package Authlib 1.6.6 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-28802
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/authlib-1.6.6.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/authlib@1.6.6"
+    statement: "Miniconda Python package Authlib 1.6.6 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-96760
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/authlib-1.6.6.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/authlib@1.6.6"
+    statement: "Miniconda Python package Authlib 1.6.6 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-44209
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/banks-2.2.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/banks@2.2.0"
+    statement: "Miniconda Python package banks 2.2.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-61536
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/banks-2.2.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/banks@2.2.0"
+    statement: "Miniconda Python package banks 2.2.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2025-6176
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/Brotli-1.0.9.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/brotli@1.0.9"
+    statement: "Miniconda Python package Brotli 1.0.9 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-111497
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/Brotli-1.0.9.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/brotli@1.0.9"
+    statement: "Miniconda Python package Brotli 1.0.9 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-6q48-6c7w-9gw2
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/certifi-2025.11.12.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/certifi@2025.11.12"
+    statement: "Miniconda Python package certifi 2025.11.12 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-26007
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/cryptography-43.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/cryptography@43.0.0"
+    statement: "Miniconda Python package cryptography 43.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-69249
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/cryptography-43.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/cryptography@43.0.0"
+    statement: "Miniconda Python package cryptography 43.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-537c-gmf6-5ccf
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/cryptography-43.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/cryptography@43.0.0"
+    statement: "Miniconda Python package cryptography 43.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-33752
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/curl_cffi-0.13.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/curl-cffi@0.13.0"
+    statement: "Miniconda Python package curl_cffi 0.13.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-114605
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/dnspython-2.8.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/dnspython@2.8.0"
+    statement: "Miniconda Python package dnspython 2.8.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2025-69196
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/fastmcp-2.13.3.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/fastmcp@2.13.3"
+    statement: "Miniconda Python package fastmcp 2.13.3 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-27124
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/fastmcp-2.13.3.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/fastmcp@2.13.3"
+    statement: "Miniconda Python package fastmcp 2.13.3 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-32871
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/fastmcp-2.13.3.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/fastmcp@2.13.3"
+    statement: "Miniconda Python package fastmcp 2.13.3 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-rcfx-77hg-w2wv
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/fastmcp-2.13.3.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/fastmcp@2.13.3"
+    statement: "Miniconda Python package fastmcp 2.13.3 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-104851
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/fsspec-2025.3.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/fsspec@2025.3.0"
+    statement: "Miniconda Python package fsspec 2025.3.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-114145
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-42215
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-42284
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-44243
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-44244
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-67322
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-67323
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-67325
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-69097
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-76218
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-76219
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-76220
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-76222
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-78675
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-78676
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-78677
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-87817
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-87819
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-23mf-xhv8-69c2
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-3f7w-8rr8-f37f
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-6p8h-3wgx-97gf
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-94p4-4cq8-9g67
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-f9j4-qggq-h239
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-fjr4-x663-mwxc
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-jm78-9fvv-mhgr
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-m64x-33q8-m5h7
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-mv93-w799-cj2w
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-r9mr-m37c-5fr3
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-w8jc-g24h-crhw
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/gitpython-3.1.45.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/gitpython@3.1.45"
+    statement: "Miniconda Python package GitPython 3.1.45 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-75507
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/graphql_core-3.2.7.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/graphql-core@3.2.7"
+    statement: "Miniconda Python package graphql-core 3.2.7 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-75508
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/graphql_core-3.2.7.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/graphql-core@3.2.7"
+    statement: "Miniconda Python package graphql-core 3.2.7 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-23949
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/setuptools/_vendor/jaraco.context-5.3.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/jaraco.context@5.3.0"
+    statement: "Miniconda Python package jaraco.context 5.3.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-35397
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/jupyter_server-2.17.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/jupyter-server@2.17.0"
+    statement: "Miniconda Python package jupyter_server 2.17.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-40110
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/jupyter_server-2.17.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/jupyter-server@2.17.0"
+    statement: "Miniconda Python package jupyter_server 2.17.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-40934
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/jupyter_server-2.17.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/jupyter-server@2.17.0"
+    statement: "Miniconda Python package jupyter_server 2.17.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-44727
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/jupyter_server-2.17.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/jupyter-server@2.17.0"
+    statement: "Miniconda Python package jupyter_server 2.17.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-86049
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/jupyter_server-2.17.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/jupyter-server@2.17.0"
+    statement: "Miniconda Python package jupyter_server 2.17.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-102831
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/jupyterlab-4.5.1.dist-info/METADATA"
+      - "opt/miniconda3/lib/python3.11/site-packages/notebook-7.5.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/jupyterlab@4.5.1"
+      - "pkg:pypi/notebook@7.5.1"
+    statement: "Miniconda Python package jupyterlab 4.5.1, notebook 7.5.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-40171
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/jupyterlab-4.5.1.dist-info/METADATA"
+      - "opt/miniconda3/lib/python3.11/site-packages/notebook-7.5.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/jupyterlab@4.5.1"
+      - "pkg:pypi/notebook@7.5.1"
+    statement: "Miniconda Python package jupyterlab 4.5.1, notebook 7.5.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-42266
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/jupyterlab-4.5.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/jupyterlab@4.5.1"
+    statement: "Miniconda Python package jupyterlab 4.5.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-42557
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/jupyterlab-4.5.1.dist-info/METADATA"
+      - "opt/miniconda3/lib/python3.11/site-packages/notebook-7.5.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/jupyterlab@4.5.1"
+      - "pkg:pypi/notebook@7.5.1"
+    statement: "Miniconda Python package jupyterlab 4.5.1, notebook 7.5.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-73415
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/jupyterlab-4.5.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/jupyterlab@4.5.1"
+    statement: "Miniconda Python package jupyterlab 4.5.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-73417
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/jupyterlab-4.5.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/jupyterlab@4.5.1"
+    statement: "Miniconda Python package jupyterlab 4.5.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-0897
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/keras-3.13.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/keras@3.13.0"
+    statement: "Miniconda Python package keras 3.13.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-11816
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/keras-3.13.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/keras@3.13.0"
+    statement: "Miniconda Python package keras 3.13.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-12481
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/keras-3.13.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/keras@3.13.0"
+    statement: "Miniconda Python package keras 3.13.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-12484
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/keras-3.13.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/keras@3.13.0"
+    statement: "Miniconda Python package keras 3.13.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-1462
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/keras-3.13.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/keras@3.13.0"
+    statement: "Miniconda Python package keras 3.13.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-1669
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/keras-3.13.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/keras@3.13.0"
+    statement: "Miniconda Python package keras 3.13.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-45134
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/langchain-0.3.27.dist-info/METADATA"
+      - "opt/miniconda3/lib/python3.11/site-packages/langsmith-0.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/langchain@0.3.27"
+      - "pkg:pypi/langsmith@0.5.0"
+    statement: "Miniconda Python package langchain 0.3.27, langsmith 0.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-34070
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/langchain_core-0.3.81.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/langchain-core@0.3.81"
+    statement: "Miniconda Python package langchain-core 0.3.81 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-44843
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/langchain_core-0.3.81.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/langchain-core@0.3.81"
+    statement: "Miniconda Python package langchain-core 0.3.81 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-f4xh-w4cj-qxq8
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/langsmith-0.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/langsmith@0.5.0"
+    statement: "Miniconda Python package langsmith 0.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-58659
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/lightning-2.6.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/lightning@2.6.0"
+    statement: "Miniconda Python package lightning 2.6.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-41066
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/lxml-6.0.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/lxml@6.0.2"
+    statement: "Miniconda Python package lxml 6.0.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-41205
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mako-1.3.10.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mako@1.3.10"
+    statement: "Miniconda Python package Mako 1.3.10 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-44307
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mako-1.3.10.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mako@1.3.10"
+    statement: "Miniconda Python package Mako 1.3.10 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2025-66416
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mcp-1.22.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mcp@1.22.0"
+    statement: "Miniconda Python package mcp 1.22.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-52869
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mcp-1.22.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mcp@1.22.0"
+    statement: "Miniconda Python package mcp 1.22.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59950
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mcp-1.22.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mcp@1.22.0"
+    statement: "Miniconda Python package mcp 1.22.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-115355
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mistune-3.2.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mistune@3.2.0"
+    statement: "Miniconda Python package mistune 3.2.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-33079
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mistune-3.2.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mistune@3.2.0"
+    statement: "Miniconda Python package mistune 3.2.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-49851
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mistune-3.2.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mistune@3.2.0"
+    statement: "Miniconda Python package mistune 3.2.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59922
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mistune-3.2.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mistune@3.2.0"
+    statement: "Miniconda Python package mistune 3.2.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59925
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mistune-3.2.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mistune@3.2.0"
+    statement: "Miniconda Python package mistune 3.2.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59928
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mistune-3.2.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mistune@3.2.0"
+    statement: "Miniconda Python package mistune 3.2.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2025-14279
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2025-14287
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2025-15031
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2025-15036
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2025-15379
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-0596
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-2033
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-2393
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-2614
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-2635
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-2651
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-2652
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-4035
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-4137
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-53995
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-64849
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-8147
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-gqvg-gmmx-x4hm
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/mlflow-3.4.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/mlflow@3.4.0"
+    statement: "Miniconda Python package mlflow 3.4.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-114613
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/msgpack-1.1.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/msgpack@1.1.2"
+    statement: "Miniconda Python package msgpack 1.1.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-6v7p-g79w-8964
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/msgpack-1.1.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/msgpack@1.1.2"
+    statement: "Miniconda Python package msgpack 1.1.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2025-53000
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nbconvert-7.16.6.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nbconvert@7.16.6"
+    statement: "Miniconda Python package nbconvert 7.16.6 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-114140
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nbconvert-7.16.6.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nbconvert@7.16.6"
+    statement: "Miniconda Python package nbconvert 7.16.6 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2025-14009
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2025-71408
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-0846
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-0847
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-12061
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-12072
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-12074
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-12075
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-12252
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-33231
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-33236
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-54293
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-62385
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-62388
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-63312
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-70626
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-72818
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-78680
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-78681
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-78682
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-78683
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-79657
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-79674
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-79675
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-79676
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-80205
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-80206
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-81726
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-j456-xh4h-cpf2
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/nltk-3.9.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/nltk@3.9.2"
+    statement: "Miniconda Python package nltk 3.9.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-118669
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/oauthlib-3.3.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/oauthlib@3.3.1"
+    statement: "Miniconda Python package oauthlib 3.3.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-49272
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/oauthlib-3.3.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/oauthlib@3.3.1"
+    statement: "Miniconda Python package oauthlib 3.3.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-27489
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/onnx-1.20.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/onnx@1.20.0"
+    statement: "Miniconda Python package onnx 1.20.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-28500
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/onnx-1.20.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/onnx@1.20.0"
+    statement: "Miniconda Python package onnx 1.20.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-34445
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/onnx-1.20.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/onnx@1.20.0"
+    statement: "Miniconda Python package onnx 1.20.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-49114
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/onnx-1.20.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/onnx@1.20.0"
+    statement: "Miniconda Python package onnx 1.20.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2025-67221
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/orjson-3.11.5.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/orjson@3.11.5"
+    statement: "Miniconda Python package orjson 3.11.5 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112390
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112392
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112393
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112397
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112398
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112399
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112400
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112402
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112403
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112404
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112405
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112406
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112892
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112893
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112894
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112895
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112896
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112897
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112900
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-112902
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-25990
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-40192
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-42311
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-54058
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-54059
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-54060
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-55379
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-55380
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59197
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59199
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59200
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59204
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59205
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-96637
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-96639
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-96640
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-96642
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-96643
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-96644
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-96778
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-78g4-xqwv-q3g8
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pillow-12.0.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pillow@12.0.0"
+    statement: "Miniconda Python package pillow 12.0.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-0994
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/protobuf-5.29.5.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/protobuf@5.29.5"
+    statement: "Miniconda Python package protobuf 5.29.5 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-25087
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pyarrow-19.0.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyarrow@19.0.1"
+    statement: "Miniconda Python package pyarrow 19.0.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-119194
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pyasn1-0.6.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyasn1@0.6.1"
+    statement: "Miniconda Python package pyasn1 0.6.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-119195
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pyasn1-0.6.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyasn1@0.6.1"
+    statement: "Miniconda Python package pyasn1 0.6.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-119196
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pyasn1-0.6.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyasn1@0.6.1"
+    statement: "Miniconda Python package pyasn1 0.6.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-119197
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pyasn1-0.6.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyasn1@0.6.1"
+    statement: "Miniconda Python package pyasn1 0.6.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-23490
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pyasn1-0.6.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyasn1@0.6.1"
+    statement: "Miniconda Python package pyasn1 0.6.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-30922
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pyasn1-0.6.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyasn1@0.6.1"
+    statement: "Miniconda Python package pyasn1 0.6.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59884
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pyasn1-0.6.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyasn1@0.6.1"
+    statement: "Miniconda Python package pyasn1 0.6.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59885
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pyasn1-0.6.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyasn1@0.6.1"
+    statement: "Miniconda Python package pyasn1 0.6.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59886
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pyasn1-0.6.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyasn1@0.6.1"
+    statement: "Miniconda Python package pyasn1 0.6.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-102267
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/PyJWT-2.10.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyjwt@2.10.1"
+    statement: "Miniconda Python package PyJWT 2.10.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-102268
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/PyJWT-2.10.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyjwt@2.10.1"
+    statement: "Miniconda Python package PyJWT 2.10.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-102271
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/PyJWT-2.10.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyjwt@2.10.1"
+    statement: "Miniconda Python package PyJWT 2.10.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-32597
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/PyJWT-2.10.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyjwt@2.10.1"
+    statement: "Miniconda Python package PyJWT 2.10.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-48526
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/PyJWT-2.10.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyjwt@2.10.1"
+    statement: "Miniconda Python package PyJWT 2.10.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-pxh4-856f-4h89
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/PyJWT-2.10.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pyjwt@2.10.1"
+    statement: "Miniconda Python package PyJWT 2.10.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-102993
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-102994
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-102995
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-102996
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-102997
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-102998
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-102999
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-103000
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-115572
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-115580
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-115585
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-119203
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-119204
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-119205
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-119206
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-119207
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-119208
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-119209
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59935
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59936
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/pypdf-6.5.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/pypdf@6.5.0"
+    statement: "Miniconda Python package pypdf 6.5.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-24486
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/python_multipart-0.0.21.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/python-multipart@0.0.21"
+    statement: "Miniconda Python package python-multipart 0.0.21 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-42561
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/python_multipart-0.0.21.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/python-multipart@0.0.21"
+    statement: "Miniconda Python package python-multipart 0.0.21 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-53539
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/python_multipart-0.0.21.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/python-multipart@0.0.21"
+    statement: "Miniconda Python package python-multipart 0.0.21 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-41486
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/ray-2.53.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/ray@2.53.0"
+    statement: "Miniconda Python package ray 2.53.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-57516
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/ray-2.53.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/ray@2.53.0"
+    statement: "Miniconda Python package ray 2.53.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-68770
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/sentence_transformers-5.2.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/sentence-transformers@5.2.0"
+    statement: "Miniconda Python package sentence-transformers 5.2.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-49476
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/soupsieve-2.8.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/soupsieve@2.8.1"
+    statement: "Miniconda Python package soupsieve 2.8.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-49477
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/soupsieve-2.8.1.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/soupsieve@2.8.1"
+    statement: "Miniconda Python package soupsieve 2.8.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-54284
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/sqlparse-0.5.5.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/sqlparse@0.5.5"
+    statement: "Miniconda Python package sqlparse 0.5.5 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-59893
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/sqlparse-0.5.5.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/sqlparse@0.5.5"
+    statement: "Miniconda Python package sqlparse 0.5.5 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-71491
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/sqlparse-0.5.5.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/sqlparse@0.5.5"
+    statement: "Miniconda Python package sqlparse 0.5.5 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-48818
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/starlette-0.50.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/starlette@0.50.0"
+    statement: "Miniconda Python package starlette 0.50.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-54283
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/starlette-0.50.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/starlette@0.50.0"
+    statement: "Miniconda Python package starlette 0.50.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-24747
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/torch-2.8.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/torch@2.8.0"
+    statement: "Miniconda Python package torch 2.8.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-31958
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/tornado-6.5.4.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/tornado@6.5.4"
+    statement: "Miniconda Python package tornado 6.5.4 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-35536
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/tornado-6.5.4.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/tornado@6.5.4"
+    statement: "Miniconda Python package tornado 6.5.4 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-49853
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/tornado-6.5.4.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/tornado@6.5.4"
+    statement: "Miniconda Python package tornado 6.5.4 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-49855
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/tornado-6.5.4.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/tornado@6.5.4"
+    statement: "Miniconda Python package tornado 6.5.4 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-82397
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/tornado-6.5.4.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/tornado@6.5.4"
+    statement: "Miniconda Python package tornado 6.5.4 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-c2m8-h5v5-343r
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/tornado-6.5.4.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/tornado@6.5.4"
+    statement: "Miniconda Python package tornado 6.5.4 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: GHSA-chx6-46f5-w4vp
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/tornado-6.5.4.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/tornado@6.5.4"
+    statement: "Miniconda Python package tornado 6.5.4 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-4372
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/transformers-4.57.3.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/transformers@4.57.3"
+    statement: "Miniconda Python package transformers 4.57.3 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-5241
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/transformers-4.57.3.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/transformers@4.57.3"
+    statement: "Miniconda Python package transformers 4.57.3 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-9856
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/transformers-4.57.3.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/transformers@4.57.3"
+    statement: "Miniconda Python package transformers 4.57.3 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-21441
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/urllib3-2.6.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/urllib3@2.6.2"
+    statement: "Miniconda Python package urllib3 2.6.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-44431
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/urllib3-2.6.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/urllib3@2.6.2"
+    statement: "Miniconda Python package urllib3 2.6.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-44432
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/urllib3-2.6.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/urllib3@2.6.2"
+    statement: "Miniconda Python package urllib3 2.6.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-97687
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/urllib3-2.6.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/urllib3@2.6.2"
+    statement: "Miniconda Python package urllib3 2.6.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-97689
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/urllib3-2.6.2.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/urllib3@2.6.2"
+    statement: "Miniconda Python package urllib3 2.6.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-24049
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/setuptools/_vendor/wheel-0.45.1.dist-info/METADATA"
+      - "opt/miniconda3/lib/python3.11/site-packages/wheel-0.44.0.dist-info/METADATA"
+    purls:
+      - "pkg:pypi/wheel@0.44.0"
+      - "pkg:pypi/wheel@0.45.1"
+    statement: "Miniconda Python package wheel 0.44.0, wheel 0.45.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  # Java jars (IB Gateway and Miniconda-bundled jars) in the upstream quantconnect/lean:foundation base layers
+  - id: CVE-2025-52999
+    paths:
+      - "root/ibgateway/jars/jackson-core-2.12.3.jar"
+    purls:
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.12.3"
+    statement: "Java dependency com.fasterxml.jackson.core:jackson-core 2.12.3 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-68494
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/jars/ray_dist.jar"
+      - "root/ibgateway/jars/jackson-core-2.12.3.jar"
+    purls:
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.12.3"
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.16.1"
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.17.2"
+    statement: "Java dependency com.fasterxml.jackson.core:jackson-core 2.12.3, com.fasterxml.jackson.core:jackson-core 2.16.1, com.fasterxml.jackson.core:jackson-core 2.17.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-89425
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/jars/ray_dist.jar"
+      - "root/ibgateway/jars/jackson-core-2.12.3.jar"
+    purls:
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.12.3"
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.16.1"
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.17.2"
+    statement: "Java dependency com.fasterxml.jackson.core:jackson-core 2.12.3, com.fasterxml.jackson.core:jackson-core 2.16.1, com.fasterxml.jackson.core:jackson-core 2.17.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-89407
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+    purls:
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-core@2.17.2"
+    statement: "Java dependency com.fasterxml.jackson.core:jackson-core 2.17.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2020-36518
+    paths:
+      - "root/ibgateway/jars/jackson-databind-2.12.3.jar"
+    purls:
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.3"
+    statement: "Java dependency com.fasterxml.jackson.core:jackson-databind 2.12.3 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2021-46877
+    paths:
+      - "root/ibgateway/jars/jackson-databind-2.12.3.jar"
+    purls:
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.3"
+    statement: "Java dependency com.fasterxml.jackson.core:jackson-databind 2.12.3 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2022-42003
+    paths:
+      - "root/ibgateway/jars/jackson-databind-2.12.3.jar"
+    purls:
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.3"
+    statement: "Java dependency com.fasterxml.jackson.core:jackson-databind 2.12.3 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2022-42004
+    paths:
+      - "root/ibgateway/jars/jackson-databind-2.12.3.jar"
+    purls:
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.3"
+    statement: "Java dependency com.fasterxml.jackson.core:jackson-databind 2.12.3 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-54512
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/jars/ray_dist.jar"
+      - "root/ibgateway/jars/jackson-databind-2.12.3.jar"
+    purls:
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.3"
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.16.1"
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.17.2"
+    statement: "Java dependency com.fasterxml.jackson.core:jackson-databind 2.12.3, com.fasterxml.jackson.core:jackson-databind 2.16.1, com.fasterxml.jackson.core:jackson-databind 2.17.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-54513
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/jars/ray_dist.jar"
+      - "root/ibgateway/jars/jackson-databind-2.12.3.jar"
+    purls:
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.3"
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.16.1"
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.17.2"
+    statement: "Java dependency com.fasterxml.jackson.core:jackson-databind 2.12.3, com.fasterxml.jackson.core:jackson-databind 2.16.1, com.fasterxml.jackson.core:jackson-databind 2.17.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-91776
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/jars/ray_dist.jar"
+      - "root/ibgateway/jars/jackson-databind-2.12.3.jar"
+    purls:
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.3"
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.16.1"
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.17.2"
+    statement: "Java dependency com.fasterxml.jackson.core:jackson-databind 2.12.3, com.fasterxml.jackson.core:jackson-databind 2.16.1, com.fasterxml.jackson.core:jackson-databind 2.17.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-91777
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/jars/ray_dist.jar"
+      - "root/ibgateway/jars/jackson-databind-2.12.3.jar"
+    purls:
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.12.3"
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.16.1"
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.17.2"
+    statement: "Java dependency com.fasterxml.jackson.core:jackson-databind 2.12.3, com.fasterxml.jackson.core:jackson-databind 2.16.1, com.fasterxml.jackson.core:jackson-databind 2.17.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-68497
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/jars/ray_dist.jar"
+    purls:
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.16.1"
+      - "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.17.2"
+    statement: "Java dependency com.fasterxml.jackson.core:jackson-databind 2.16.1, com.fasterxml.jackson.core:jackson-databind 2.17.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-102554
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/jars/ray_dist.jar"
+    purls:
+      - "pkg:maven/com.google.guava/guava@32.0.1-jre"
+    statement: "Java dependency com.google.guava:guava 32.0.1-jre ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2024-47554
+    paths:
+      - "root/ibgateway/jars/commons-io-2.11.0.jar"
+    purls:
+      - "pkg:maven/commons-io/commons-io@2.11.0"
+    statement: "Java dependency commons-io:commons-io 2.11.0 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-54399
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/ray/jars/ray_dist.jar"
+    purls:
+      - "pkg:maven/org.apache.httpcomponents.core5/httpcore5@5.0.2"
+    statement: "Java dependency org.apache.httpcomponents.core5:httpcore5 5.0.2 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-57915
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+    purls:
+      - "pkg:maven/org.apache.kerby/kerb-server@1.0.1"
+    statement: "Java dependency org.apache.kerby:kerb-server 1.0.1 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-41409
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+    purls:
+      - "pkg:maven/org.apache.mina/mina-core@2.2.4"
+    statement: "Java dependency org.apache.mina:mina-core 2.2.4 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-41635
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+    purls:
+      - "pkg:maven/org.apache.mina/mina-core@2.2.4"
+    statement: "Java dependency org.apache.mina:mina-core 2.2.4 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-42778
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+    purls:
+      - "pkg:maven/org.apache.mina/mina-core@2.2.4"
+    statement: "Java dependency org.apache.mina:mina-core 2.2.4 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-42779
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+    purls:
+      - "pkg:maven/org.apache.mina/mina-core@2.2.4"
+    statement: "Java dependency org.apache.mina:mina-core 2.2.4 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-47065
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+    purls:
+      - "pkg:maven/org.apache.mina/mina-core@2.2.4"
+    statement: "Java dependency org.apache.mina:mina-core 2.2.4 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-2332
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+    purls:
+      - "pkg:maven/org.eclipse.jetty/jetty-http@9.4.57.v20241219"
+    statement: "Java dependency org.eclipse.jetty:jetty-http 9.4.57.v20241219 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2026-10050
+    paths:
+      - "opt/miniconda3/lib/python3.11/site-packages/h2o/backend/bin/h2o.jar"
+    purls:
+      - "pkg:maven/org.eclipse.jetty/jetty-security@9.4.57.v20241219"
+    statement: "Java dependency org.eclipse.jetty:jetty-security 9.4.57.v20241219 ships in the upstream quantconnect/lean:foundation base, not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  # .NET NuGet dependencies of the LEAN engine build, in the quantconnect/lean:17748 layers above the quantconnect/lean:foundation base
+  - id: CVE-2024-21907
+    paths:
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.CryptoSlamNFTSales.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.deps.json"
+    purls:
+      - "pkg:nuget/Newtonsoft.Json@12.0.3"
+    statement: ".NET dependency Newtonsoft.Json 12.0.3 ships in the upstream LEAN engine build (quantconnect/lean:17748 layers above the quantconnect/lean:foundation base), not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2021-32840
+    paths:
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.deps.json"
+    purls:
+      - "pkg:nuget/SharpZipLib@1.2.0"
+    statement: ".NET dependency SharpZipLib 1.2.0 ships in the upstream LEAN engine build (quantconnect/lean:17748 layers above the quantconnect/lean:foundation base), not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2021-24112
+    paths:
+      - "Lean/DownloaderDataProvider/bin/Debug/QuantConnect.DownloaderDataProvider.Launcher.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.Common.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.Compression.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.BenzingaNews.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.BitcoinMetadata.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.BrainSentiment.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.CBOE.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.CoinGecko.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.CryptoCoarseFundamental.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.CryptoSlamNFTSales.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.EODHD.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.ExtractAlpha.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.FRED.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.FearGreedIndex.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.KavoutCompositeFactorBundle.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.NasdaqDataLink.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.QuiverQuant.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.RegalyticsArticles.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.SEC.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.SmartInsiderIntentionsTransactions.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.TiingoNews.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.USDAFruitAndVegetables.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.USEnergy.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.USTreasury.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.VIXCentralContango.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DataSource.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.DownloaderDataProvider.Launcher.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.Lean.Launcher.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.Optimizer.Launcher.deps.json"
+      - "Lean/Launcher/bin/Debug/QuantConnect.ToolBox.deps.json"
+      - "Lean/Optimizer.Launcher/bin/Debug/QuantConnect.Optimizer.Launcher.deps.json"
+      - "Lean/Report/bin/Debug/QuantConnect.Report.deps.json"
+      - "Lean/Report/bin/Debug/QuantConnect.ToolBox.deps.json"
+    purls:
+      - "pkg:nuget/System.Drawing.Common@4.7.0"
+    statement: ".NET dependency System.Drawing.Common 4.7.0 ships in the upstream LEAN engine build (quantconnect/lean:17748 layers above the quantconnect/lean:foundation base), not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2017-0247
+    paths:
+      - "Lean/Launcher/bin/Debug/QuantConnect.Lean.Launcher.deps.json"
+      - "Lean/Report/bin/Debug/QuantConnect.Report.deps.json"
+    purls:
+      - "pkg:nuget/System.Net.Http.WinHttpHandler@4.4.0"
+    statement: ".NET dependency System.Net.Http.WinHttpHandler 4.4.0 ships in the upstream LEAN engine build (quantconnect/lean:17748 layers above the quantconnect/lean:foundation base), not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10
+  - id: CVE-2018-0786
+    paths:
+      - "Lean/Launcher/bin/Debug/QuantConnect.Lean.Launcher.deps.json"
+      - "Lean/Report/bin/Debug/QuantConnect.Report.deps.json"
+    purls:
+      - "pkg:nuget/System.Private.ServiceModel@4.4.0"
+      - "pkg:nuget/System.ServiceModel.Primitives@4.4.0"
+    statement: ".NET dependency System.Private.ServiceModel 4.4.0, System.ServiceModel.Primitives 4.4.0 ships in the upstream LEAN engine build (quantconnect/lean:17748 layers above the quantconnect/lean:foundation base), not in Stakes code. Remediation is tracked in Plane STAKES-64."
+    expired_at: 2027-02-10

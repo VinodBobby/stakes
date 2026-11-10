@@ -66,13 +66,24 @@ class TrivyIgnoreFileTests(unittest.TestCase):
     def test_every_entry_is_scoped_expiring_and_tracked(self) -> None:
         entries = _ignore_entries(IGNORE_FILE.read_text())
 
+        self.assertTrue(entries)
         for entry in entries:
             with self.subTest(entry=entry.splitlines()[0]):
                 self.assertRegex(entry, r"^- id: (CVE|GHSA)-[0-9A-Za-z-]+\n")
                 self.assertIn("    expired_at: 2027-02-10\n", entry)
-                self.assertIn("STAKES-64", entry)
-                self.assertIn("quantconnect/lean:foundation", entry)
-                self.assertTrue("    purls:\n" in entry or "    paths:\n" in entry)
+                self.assertIn("Plane STAKES-64", entry)
+                self.assertTrue(_list_field(entry, "purls"))
+                self.assertTrue(_list_field(entry, "paths"))
+                if any(
+                    purl.startswith("pkg:nuget/")
+                    for purl in _list_field(entry, "purls")
+                ):
+                    self.assertIn("ships in the upstream LEAN engine build", entry)
+                else:
+                    self.assertIn(
+                        "ships in the upstream quantconnect/lean:foundation base",
+                        entry,
+                    )
 
     def test_entries_never_ignore_os_packages(self) -> None:
         text = IGNORE_FILE.read_text()
