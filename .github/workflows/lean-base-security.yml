@@ -4,14 +4,26 @@ on:
   schedule:
     - cron: "0 3 1 * *"
   workflow_dispatch:
+  pull_request:
+    paths:
+      - apps/worker/Dockerfile.compute
+      - .github/workflows/lean-base-security.yml
+      - .trivyignore.yaml
 
 permissions:
   contents: read
 
+concurrency:
+  group: lean-base-security-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  LEAN_COMPUTE_IMAGE: stakes-lean-compute:audit
+
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
 
@@ -26,14 +38,130 @@ jobs:
           fi
           echo "image_ref=${image_ref}" >> "${GITHUB_OUTPUT}"
 
-      - name: Scan pinned LEAN base image
+      # The LEAN image is tens of GB unpacked, and Trivy exports a local image to
+      # a temporary tarball before scanning it, so the image needs room twice.
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/share/swift \
+            /usr/share/swift \
+            /usr/local/julia* \
+            /opt/microsoft/msedge \
+            /opt/google/chrome
+          sudo docker system prune --all --force --volumes
+          docker_root=/var/lib/docker
+          if [[ -d /mnt ]] && sudo test -w /mnt; then
+            docker_root=/mnt/docker
+          fi
+          sudo mkdir -p "${docker_root}"
+          sudo systemctl stop docker docker.socket
+          config=/etc/docker/daemon.json
+          [[ -s "${config}" ]] || echo '{}' | sudo tee "${config}" > /dev/null
+          sudo jq --arg root "${docker_root}" \
+            '. + {"data-root": $root, "features": ((.features // {}) + {"containerd-snapshotter": false})}' \
+            "${config}" | sudo tee "${config}.new" > /dev/null
+          sudo mv "${config}.new" "${config}"
+          sudo systemctl start docker
+          docker info --format 'Docker root: {{.DockerRootDir}}, storage driver: {{.Driver}}'
+          trivy_tmp="${RUNNER_TEMP}/trivy-tmp"
+          mkdir -p "${trivy_tmp}"
+          echo "TRIVY_TMPDIR=${trivy_tmp}" >> "${GITHUB_ENV}"
+          df -h
+
+      - name: Build LEAN compute image
+        shell: bash
+        run: |
+          docker build \
+            --file apps/worker/Dockerfile.compute \
+            --tag "${LEAN_COMPUTE_IMAGE}" \
+            .
+          docker image ls
+          df -h
+
+      - name: Report built image vulnerabilities
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ${{ steps.lean-image.outputs.image_ref }}
+          image-ref: ${{ env.LEAN_COMPUTE_IMAGE }}
+          scanners: vuln
+          version: v0.70.0
+          format: json
+          output: trivy-lean-compute.json
+          exit-code: 0
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          trivyignores: .trivyignore.yaml
+          timeout: 45m
+        env:
+          TMPDIR: ${{ env.TRIVY_TMPDIR }}
+
+      - name: Scan built LEAN compute image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.LEAN_COMPUTE_IMAGE }}
           scanners: vuln
           version: v0.70.0
           format: table
           exit-code: 1
           ignore-unfixed: true
           severity: CRITICAL,HIGH
-          timeout: 15m
+          trivyignores: .trivyignore.yaml
+          timeout: 45m
+        env:
+          TMPDIR: ${{ env.TRIVY_TMPDIR }}
+
+      - name: Report pinned base image vulnerabilities without ignores
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ steps.lean-image.outputs.image_ref }}
+          scanners: vuln
+          version: v0.70.0
+          format: json
+          output: trivy-lean-base.json
+          exit-code: 0
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          timeout: 45m
+        env:
+          TMPDIR: ${{ env.TRIVY_TMPDIR }}
+
+      - name: Summarize findings
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          summarize() {
+            local label="$1" report="$2"
+            [[ -s "${report}" ]] || { echo "${label}: no report"; return; }
+            echo "${label}"
+            jq -r '
+              [.Results[]? | {class: .Class, type: .Type, vulns: (.Vulnerabilities // [])}]
+              | group_by(.class + "/" + .type)[]
+              | "  \(.[0].class)/\(.[0].type): \([.[].vulns[]] | length) (CRITICAL \([.[].vulns[] | select(.Severity == "CRITICAL")] | length))"
+            ' "${report}"
+          }
+          {
+            summarize "Pinned base image, no ignores" trivy-lean-base.json
+            summarize "Built compute image, ignore file applied" trivy-lean-compute.json
+            echo "OS findings remaining in the built image:"
+            jq -r '.Results[]? | select(.Class == "os-pkgs") | .Vulnerabilities[]? | "  \(.PkgName) \(.InstalledVersion) \(.VulnerabilityID) \(.Severity) fixed=\(.FixedVersion)"' trivy-lean-compute.json 2>/dev/null || true
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
+          df -h
+
+      - name: Upload Trivy reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: lean-base-security-reports
+          path: |
+            trivy-lean-compute.json
+            trivy-lean-base.json
+          if-no-files-found: warn
+          retention-days: 14

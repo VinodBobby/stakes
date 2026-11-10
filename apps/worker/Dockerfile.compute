@@ -5,6 +5,16 @@ ARG LEAN_ENGINE_VERSION=17748
 
 FROM ${LEAN_ENGINE_IMAGE} AS runtime
 
+# Patch Ubuntu packages from the upstream LEAN foundation. The .NET packages from
+# ppa:dotnet/backports stay held so the LEAN engine keeps its upstream runtime.
+RUN dpkg-query -W -f='${Package}\n' \
+        | grep -E '^(dotnet|aspnetcore|netstandard)-' \
+        | xargs --no-run-if-empty apt-mark hold \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+    && rm -rf /var/lib/apt/lists/*
+
 ARG LEAN_ENGINE_IMAGE
 ARG LEAN_ENGINE_VERSION
 
