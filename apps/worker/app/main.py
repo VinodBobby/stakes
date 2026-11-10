@@ -164,6 +164,8 @@ def main() -> None:
             settings.database_url,
             pool=database_pool,
         ),
+        calendar=market_calendar,
+        post_close_delay=market_data_delay,
     )
     handlers = default_job_handlers(
         logger,

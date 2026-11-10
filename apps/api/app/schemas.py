@@ -3679,7 +3679,7 @@ class RepositionProposalResponse(BaseModel):
     reason_codes: list[str]
     missing_inputs: list[str]
     status: Literal["open", "superseded", "converted"]
-    converted_preview_id: str | None = None
+    last_preview_id: str | None = None
     created_at: str
     updated_at: str
 

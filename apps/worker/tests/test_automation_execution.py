@@ -208,8 +208,47 @@ class AutomationExecutionTests(unittest.TestCase):
         )
         self.assertEqual(result["action"]["status"], "eligible")
         self.assertEqual(result["action"]["side"], "buy")
-        self.assertEqual(result["action"]["notional"], 5_000)
-        self.assertEqual(result["decision"]["band"]["low_pct"], 5.0)
+        self.assertEqual(result["action"]["notional"], 10_000)
+        self.assertIn("OPEN_TO_TARGET", result["decision"]["reason_codes"])
+        self.assertEqual(result["decision"]["band_position"], "unopened")
+
+    def test_small_targets_open_from_zero_to_the_full_target(self) -> None:
+        for target, expected in ((5, 5_000), (3, 3_000)):
+            with self.subTest(target=target):
+                result = evaluate_paper_cycle(
+                    _envelope(),
+                    policy={"position_size_by_symbol": {"AAPL": target}},
+                    snapshot=_fresh_snapshot(holdings=[], cash_balance=50_000),
+                )
+
+                self.assertEqual(result["action"]["side"], "buy")
+                self.assertEqual(result["action"]["notional"], expected)
+
+    def test_existing_position_below_band_buys_to_the_lower_edge(self) -> None:
+        result = evaluate_paper_cycle(
+            _envelope(),
+            policy={"position_size_by_symbol": {"AAPL": 10}},
+            snapshot=_fresh_snapshot(
+                holdings=[{"symbol": "AAPL", "market_value": 1_000}],
+                cash_balance=50_000,
+            ),
+        )
+
+        self.assertEqual(result["action"]["notional"], 4_000)
+        self.assertIn("TRADE_TO_BAND_EDGE", result["decision"]["reason_codes"])
+
+    def test_existing_small_position_inside_band_holds(self) -> None:
+        result = evaluate_paper_cycle(
+            _envelope(),
+            policy={"position_size_by_symbol": {"AAPL": 5}},
+            snapshot=_fresh_snapshot(
+                holdings=[{"symbol": "AAPL", "market_value": 500}],
+                cash_balance=50_000,
+            ),
+        )
+
+        self.assertEqual(result["decision"]["action"], "HOLD")
+        self.assertEqual(result["action"]["reason"], "WITHIN_TOLERANCE_BAND")
 
     def test_holds_when_target_allocation_is_reached(self) -> None:
         result = evaluate_paper_cycle(
@@ -324,7 +363,7 @@ class AutomationExecutionTests(unittest.TestCase):
             result["action"]["orders"],
             [
                 {"symbol": "AAPL", "side": "buy", "notional": 21_500.0},
-                {"symbol": "MSFT", "side": "buy", "notional": 22_500.0},
+                {"symbol": "MSFT", "side": "buy", "notional": 30_000.0},
             ],
         )
 
@@ -340,7 +379,7 @@ class AutomationExecutionTests(unittest.TestCase):
 
         self.assertEqual(result["action"]["status"], "eligible")
         self.assertEqual(result["action"]["orders"], [
-            {"symbol": "MSFT", "side": "buy", "notional": 22_500.0},
+            {"symbol": "MSFT", "side": "buy", "notional": 30_000.0},
         ])
         self.assertEqual(
             result["result"]["order_outcomes"],
@@ -348,7 +387,7 @@ class AutomationExecutionTests(unittest.TestCase):
                 {
                     "symbol": "MSFT",
                     "side": "buy",
-                    "notional": 22_500.0,
+                    "notional": 30_000.0,
                     "status": "pending",
                 },
             ],
@@ -373,6 +412,37 @@ class AutomationExecutionTests(unittest.TestCase):
         )
         self.assertEqual(result["decision"]["cash_applied"], 10_000.0)
         self.assertEqual(result["decision"]["sale_proceeds_applied"], 12_500.0)
+
+    def test_multi_symbol_hold_without_cash_reports_the_cash_shortfall(
+        self,
+    ) -> None:
+        result = evaluate_paper_cycle(
+            _envelope(),
+            policy={"position_size_by_symbol": {"AAPL": 30, "MSFT": 30}},
+            snapshot=_fresh_snapshot(
+                holdings=[
+                    {"symbol": "AAPL", "market_value": 30_000},
+                    {"symbol": "MSFT", "market_value": 10_000},
+                ],
+                cash_balance=0,
+            ),
+        )
+
+        self.assertEqual(result["decision"]["action"], "HOLD")
+        self.assertEqual(result["action"]["reason"], "INSUFFICIENT_CASH_FOR_BAND_BUY")
+        self.assertEqual(
+            result["decision"]["reason_codes"][0], "INSUFFICIENT_CASH_FOR_BAND_BUY"
+        )
+        self.assertEqual(
+            {
+                outcome["symbol"]: outcome["reason"]
+                for outcome in result["result"]["order_outcomes"]
+            },
+            {
+                "AAPL": "WITHIN_TOLERANCE_BAND",
+                "MSFT": "INSUFFICIENT_CASH_FOR_BAND_BUY",
+            },
+        )
 
     def test_multi_symbol_inside_bands_holds(self) -> None:
         result = evaluate_paper_cycle(

@@ -11,10 +11,12 @@ from app.holdings_review import (
     HoldingsReviewInputs,
     MemoryHoldingsReviewRepository,
     PolicyTarget,
+    StoredTrailingStop,
     build_holdings_review_job,
     policy_targets,
 )
 from app.jobs import WorkerJobEnvelope, parse_worker_job
+from app.market_calendar import MarketCalendar
 from stakes_portfolio_rules import HoldingMarketData
 
 ACCOUNT_ID = "account-1"
@@ -133,11 +135,29 @@ def _inputs(
     )
 
 
-def _handler(repository: MemoryHoldingsReviewRepository) -> HoldingsReviewHandler:
-    return HoldingsReviewHandler(
-        repository=repository,
-        now=lambda: datetime(2026, 11, 10, 22, tzinfo=UTC),
-    )
+def _handler(
+    repository: MemoryHoldingsReviewRepository,
+    *,
+    now: datetime = datetime(2026, 11, 10, 22, tzinfo=UTC),
+) -> HoldingsReviewHandler:
+    return HoldingsReviewHandler(repository=repository, now=lambda: now)
+
+
+def _closes(
+    start: str,
+    end: str,
+    value: float = 100.0,
+    overrides: dict[str, float] | None = None,
+) -> dict[str, dict[date, float]]:
+    rows = {
+        session.session_date: value
+        for session in MarketCalendar().sessions_between(
+            date.fromisoformat(start), date.fromisoformat(end)
+        )
+    }
+    for day, close in (overrides or {}).items():
+        rows[date.fromisoformat(day)] = close
+    return {"AAPL": rows}
 
 
 def _only_proposal(repository: MemoryHoldingsReviewRepository) -> dict:
@@ -169,12 +189,24 @@ class HoldingsReviewHandlerTests(unittest.TestCase):
         self.assertEqual((proposal["band_low"], proposal["band_high"]), (5.0, 15.0))
         self.assertIn("WITHIN_TOLERANCE_BAND", proposal["reason_codes"])
         self.assertEqual(proposal["trailing_stop"], 94.0)
-        self.assertEqual(proposal["proposed_action"]["id"], "holdings_review-1")
+        self.assertEqual(proposal["proposed_action"]["id"], "holdings_review-AAPL")
+        self.assertIn("price_history_since_entry", proposal["missing_inputs"])
 
     def test_trailing_stop_raises_and_never_decreases_across_runs(self) -> None:
-        snapshot = _snapshot(market_value=10_000, quantity=100, evidence=LOTS)
-        repository = MemoryHoldingsReviewRepository(_inputs(snapshot))
-        handler = _handler(repository)
+        recent_lots = [
+            _fill("f1", "buy", 50, 60, "2026-10-01"),
+            _fill("f2", "buy", 50, 80, "2026-10-15"),
+        ]
+        snapshot = _snapshot(market_value=10_000, quantity=100, evidence=recent_lots)
+        repository = MemoryHoldingsReviewRepository(
+            _inputs(snapshot),
+            closes=_closes(
+                "2026-10-01",
+                "2026-11-12",
+                overrides={"2026-11-11": 110.0, "2026-11-12": 101.0},
+            ),
+        )
+        handler = _handler(repository, now=datetime(2026, 11, 13, 22, tzinfo=UTC))
         stops: list[float] = []
         states: list[str] = []
         for session, close, atr in (
@@ -197,11 +229,186 @@ class HoldingsReviewHandlerTests(unittest.TestCase):
         self.assertEqual(states, ["HOLD", "RAISE_STOP", "HOLD"])
         stored = repository.trailing_stops[(ACCOUNT_ID, BROKER_A, "AAPL")]
         self.assertEqual(stored.trailing_stop, 104.0)
-        self.assertEqual(stored.entry_date, date(2024, 1, 5))
+        self.assertEqual(stored.entry_date, date(2026, 10, 1))
         statuses = sorted(
             proposal["status"] for proposal in repository.proposals.values()
         )
         self.assertEqual(statuses, ["open", "superseded", "superseded"])
+
+    def test_stop_does_not_drop_after_a_partial_sale(self) -> None:
+        first_lots = [
+            _fill("f1", "buy", 100, 60, "2026-10-01"),
+            _fill("f2", "buy", 100, 80, "2026-10-15"),
+        ]
+        closes = _closes("2026-10-01", "2026-11-12", overrides={"2026-10-08": 120.0})
+        repository = MemoryHoldingsReviewRepository(
+            _inputs(
+                _snapshot(market_value=20_000, quantity=200, evidence=first_lots),
+                target_pct=20,
+            ),
+            closes=closes,
+        )
+        _handler(repository)(_envelope())
+        self.assertEqual(_only_proposal(repository)["trailing_stop"], 114.0)
+
+        after_sale = [*first_lots, _fill("f3", "sell", 100, 100, "2026-11-11")]
+        repository.inputs = _inputs(
+            _snapshot(market_value=10_500, quantity=100, evidence=after_sale),
+            market=_market(session_date="2026-11-12", close=105.0, sma_20=105.0),
+            target_pct=20,
+        )
+        _handler(repository, now=datetime(2026, 11, 12, 22, tzinfo=UTC))(
+            _envelope(session_date="2026-11-12")
+        )
+
+        proposal = _only_proposal(repository)
+        self.assertEqual(proposal["trailing_stop"], 114.0)
+        stored = repository.trailing_stops[(ACCOUNT_ID, BROKER_A, "AAPL")]
+        self.assertEqual(stored.trailing_stop, 114.0)
+        self.assertEqual(stored.entry_date, date(2026, 10, 1))
+
+    def test_reopened_position_restarts_the_stop(self) -> None:
+        lots = [_fill("f1", "buy", 100, 60, "2026-10-01")]
+        repository = MemoryHoldingsReviewRepository(
+            _inputs(_snapshot(market_value=10_000, quantity=100, evidence=lots)),
+            closes=_closes("2026-10-01", "2026-11-12", overrides={"2026-10-20": 150.0}),
+        )
+        _handler(repository)(_envelope())
+        self.assertEqual(_only_proposal(repository)["trailing_stop"], 144.0)
+
+        reopened = [
+            *lots,
+            _fill("f2", "sell", 100, 140, "2026-10-28"),
+            _fill("f3", "buy", 100, 100, "2026-11-02"),
+        ]
+        repository.inputs = _inputs(
+            _snapshot(market_value=10_000, quantity=100, evidence=reopened),
+            market=_market(session_date="2026-11-12"),
+        )
+        _handler(repository, now=datetime(2026, 11, 12, 22, tzinfo=UTC))(
+            _envelope(session_date="2026-11-12")
+        )
+
+        stored = repository.trailing_stops[(ACCOUNT_ID, BROKER_A, "AAPL")]
+        self.assertEqual(stored.entry_date, date(2026, 11, 2))
+        self.assertEqual(stored.trailing_stop, 94.0)
+
+    def test_incomplete_price_history_reports_missing_and_no_raise(self) -> None:
+        lots = [_fill("f1", "buy", 100, 60, "2026-10-01")]
+        closes = _closes("2026-10-01", "2026-11-12")
+        del closes["AAPL"][date(2026, 10, 15)]
+        repository = MemoryHoldingsReviewRepository(
+            _inputs(_snapshot(market_value=10_000, quantity=100, evidence=lots)),
+            closes=closes,
+        )
+        repository.trailing_stops[(ACCOUNT_ID, BROKER_A, "AAPL")] = StoredTrailingStop(
+            entry_date=date(2026, 10, 1), highest_close=90, trailing_stop=84
+        )
+
+        _handler(repository)(_envelope())
+
+        proposal = _only_proposal(repository)
+        self.assertEqual(proposal["state"], "HOLD")
+        self.assertEqual(proposal["trailing_stop"], 94.0)
+        self.assertNotIn("TRAILING_STOP_RAISED", proposal["reason_codes"])
+        self.assertIn("price_history_since_entry", proposal["missing_inputs"])
+
+    def test_stale_feature_rows_are_not_used_and_do_not_date_the_review(
+        self,
+    ) -> None:
+        repository = MemoryHoldingsReviewRepository(
+            _inputs(
+                _snapshot(market_value=9_000, quantity=100, evidence=LOTS),
+                market=_market(
+                    session_date="2026-11-03",
+                    close=90.0,
+                    relative_strength_percentile=10.0,
+                ),
+            )
+        )
+
+        _handler(repository)(_envelope(session_date=None))
+
+        record = repository.records[-1]
+        proposal = _only_proposal(repository)
+        self.assertEqual(record.session_date, date(2026, 11, 10))
+        self.assertEqual(proposal["session_date"], "2026-11-10")
+        self.assertEqual(proposal["state"], "HOLD")
+        self.assertIn("MARKET_DATA_NOT_FRESH", proposal["reason_codes"])
+        self.assertIn("market_daily_features", proposal["missing_inputs"])
+        self.assertIsNone(proposal["trailing_stop"])
+        self.assertEqual(record.trailing_stops, ())
+
+    def test_previous_session_feature_row_is_stale(self) -> None:
+        repository = MemoryHoldingsReviewRepository(
+            _inputs(
+                _snapshot(market_value=10_000, quantity=100, evidence=LOTS),
+                market=_market(session_date="2026-11-09"),
+            )
+        )
+
+        _handler(repository)(_envelope())
+
+        self.assertIn(
+            "market_daily_features", _only_proposal(repository)["missing_inputs"]
+        )
+
+    def test_future_session_is_skipped(self) -> None:
+        repository = MemoryHoldingsReviewRepository(
+            _inputs(_snapshot(market_value=10_000, quantity=100))
+        )
+
+        result = _handler(repository)(_envelope(session_date="2026-11-11"))
+
+        self.assertEqual(result["reason_code"], "SESSION_NOT_COMPLETED")
+        self.assertEqual(repository.records, [])
+
+    def test_older_session_review_does_not_supersede_newer_proposals(self) -> None:
+        snapshot = _snapshot(market_value=10_000, quantity=100, evidence=LOTS)
+        repository = MemoryHoldingsReviewRepository(
+            _inputs(snapshot, market=_market(session_date="2026-11-12"))
+        )
+        handler = _handler(repository, now=datetime(2026, 11, 12, 22, tzinfo=UTC))
+        handler(_envelope(session_date="2026-11-12"))
+        repository.inputs = _inputs(snapshot, market=_market(session_date="2026-11-10"))
+        handler(_envelope(session_date="2026-11-10"))
+
+        statuses = {
+            proposal["session_date"]: proposal["status"]
+            for proposal in repository.proposals.values()
+        }
+        self.assertEqual(statuses, {"2026-11-12": "open", "2026-11-10": "open"})
+        handler(_envelope(session_date="2026-11-12"))
+        statuses = {
+            proposal["session_date"]: proposal["status"]
+            for proposal in repository.proposals.values()
+        }
+        self.assertEqual(statuses["2026-11-10"], "superseded")
+
+    def test_action_ids_are_stable_per_symbol(self) -> None:
+        snapshot = _snapshot(market_value=10_000, quantity=100, evidence=LOTS)
+        snapshot["holdings"] = [
+            *snapshot["holdings"],  # type: ignore[misc]
+            {
+                "holding_type": "stock",
+                "symbol": "AAA",
+                "quantity": 10,
+                "market_value": 1_000,
+                "allocation_pct": 1,
+                "data_status": "fresh",
+            },
+        ]
+        repository = MemoryHoldingsReviewRepository(_inputs(snapshot))
+
+        _handler(repository)(_envelope())
+
+        ids = {
+            proposal["symbol"]: proposal["proposed_action"]["id"]
+            for proposal in repository.records[-1].proposals
+        }
+        self.assertEqual(
+            ids, {"AAA": "holdings_review-AAA", "AAPL": "holdings_review-AAPL"}
+        )
 
     def test_overweight_holding_trims_to_band_edge_with_complete_tax_gate(
         self,

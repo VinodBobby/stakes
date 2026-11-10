@@ -4158,7 +4158,7 @@ export const RepositionProposalSchema = z
     reasonCodes: z.array(z.string()),
     missingInputs: z.array(z.string()),
     status: z.enum(["open", "superseded", "converted"]),
-    convertedPreviewId: z.string().min(1).nullable().optional(),
+    lastPreviewId: z.string().min(1).nullable().optional(),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
   })

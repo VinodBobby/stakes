@@ -59,7 +59,7 @@ def upgrade() -> None:
         ),
         sa.Column("input_snapshot", jsonb(), nullable=False),
         sa.Column("status", sa.String(length=16), nullable=False),
-        sa.Column("converted_preview_id", sa.String(length=200), nullable=True),
+        sa.Column("last_preview_id", sa.String(length=200), nullable=True),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -143,8 +143,14 @@ def upgrade() -> None:
             language plpgsql
             as $$
             begin
-              if new.entry_date is not distinct from old.entry_date
-                 and new.trailing_stop < old.trailing_stop then
+              -- entry_date is the day the position last went from zero to a
+              -- positive quantity; only a later reopening may restart the stop.
+              if new.trailing_stop < old.trailing_stop
+                 and not (
+                   old.entry_date is not null
+                   and new.entry_date is not null
+                   and new.entry_date > old.entry_date
+                 ) then
                 raise exception 'holding_trailing_stops trailing_stop cannot decrease';
               end if;
               return new;

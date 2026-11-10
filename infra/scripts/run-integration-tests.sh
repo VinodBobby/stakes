@@ -38,7 +38,7 @@ trap cleanup EXIT
   STAKES_RUN_INTEGRATION=1 \
   STAKES_TEST_DATABASE_URL="${database_url}" \
   STAKES_TEST_REDIS_URL="${redis_url}" \
-  PYTHONPATH="${repo_root}/apps/api:${repo_root}/packages/execution-policy:${repo_root}/packages/notifications:${repo_root}/packages/runtime-config" \
+  PYTHONPATH="${repo_root}/apps/api:${repo_root}/packages/execution-policy:${repo_root}/packages/notifications:${repo_root}/packages/portfolio-rules:${repo_root}/packages/runtime-config" \
   "${python_bin}" -m unittest apps.api.tests.test_integration_architecture
 )
 
@@ -47,8 +47,27 @@ trap cleanup EXIT
   STAKES_RUN_INTEGRATION=1 \
   STAKES_TEST_DATABASE_URL="${database_url}" \
   STAKES_TEST_REDIS_URL="${redis_url}" \
-  PYTHONPATH="${repo_root}/apps/worker:${repo_root}/packages/execution-policy:${repo_root}/packages/notifications:${repo_root}/packages/runtime-config" \
+  PYTHONPATH="${repo_root}/apps/worker:${repo_root}/packages/execution-policy:${repo_root}/packages/notifications:${repo_root}/packages/portfolio-rules:${repo_root}/packages/runtime-config" \
   "${python_bin}" -m unittest apps.worker.tests.test_integration_architecture
+)
+
+(
+  cd "${repo_root}"
+  STAKES_RUN_INTEGRATION=1 \
+  STAKES_TEST_DATABASE_URL="${database_url}" \
+  STAKES_AUTH_MODE=local \
+  STAKES_ENVIRONMENT=local \
+  STAKES_LOCAL_AUTH_TOKEN=integration-test-token \
+  PYTHONPATH="${repo_root}/apps/api:${repo_root}/packages/execution-policy:${repo_root}/packages/market-signals:${repo_root}/packages/notifications:${repo_root}/packages/portfolio-rules:${repo_root}/packages/runtime-config" \
+  "${python_bin}" -m unittest apps.api.tests.test_reposition_proposals_integration
+)
+
+(
+  cd "${repo_root}"
+  STAKES_RUN_INTEGRATION=1 \
+  STAKES_TEST_DATABASE_URL="${database_url}" \
+  PYTHONPATH="${repo_root}/apps/worker:${repo_root}/packages/execution-policy:${repo_root}/packages/market-signals:${repo_root}/packages/notifications:${repo_root}/packages/portfolio-rules:${repo_root}/packages/runtime-config" \
+  "${python_bin}" -m unittest apps.worker.tests.test_holdings_review_integration
 )
 
 (

@@ -8,6 +8,7 @@ from typing import Literal, Protocol
 
 import psycopg
 from fastapi import HTTPException
+from stakes_portfolio_rules import MAX_FEATURE_AGE_DAYS
 from stakes_runtime.database import PostgresConnectionPool
 
 from app.config import settings
@@ -24,7 +25,7 @@ from app.schemas import (
     TwoStockStrategyVersionResponse,
 )
 
-MAX_DECISION_FEATURE_AGE_DAYS = 5
+MAX_DECISION_FEATURE_AGE_DAYS = MAX_FEATURE_AGE_DAYS
 
 
 @dataclass(frozen=True)

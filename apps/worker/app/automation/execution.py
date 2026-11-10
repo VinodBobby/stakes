@@ -623,12 +623,17 @@ def _evaluate_coordinated_cycle(
     ]
 
     if not order_actions:
+        hold_reason = (
+            "WITHIN_TOLERANCE_BAND"
+            if all(evaluation.position == "within" for evaluation in plan.evaluations)
+            else "INSUFFICIENT_CASH_FOR_BAND_BUY"
+        )
         return {
             "decision": {
                 "status": "evaluated",
                 "action": "HOLD",
                 "reason_codes": [
-                    "WITHIN_TOLERANCE_BAND",
+                    hold_reason,
                     *plan.reason_codes,
                     *cash_reason_codes,
                 ],
@@ -639,7 +644,7 @@ def _evaluate_coordinated_cycle(
             "action": {
                 "status": "skipped",
                 "type": "paper_order_set",
-                "reason": "WITHIN_TOLERANCE_BAND",
+                "reason": hold_reason,
                 "orders": [],
             },
             "result": {

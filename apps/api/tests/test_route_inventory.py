@@ -1236,6 +1236,7 @@ class RouteInventoryTests(unittest.TestCase):
         api_root = repo_root / "apps" / "api"
         execution_policy_root = repo_root / "packages" / "execution-policy"
         notifications_root = repo_root / "packages" / "notifications"
+        portfolio_rules_root = repo_root / "packages" / "portfolio-rules"
         runtime_config_root = repo_root / "packages" / "runtime-config"
         env = os.environ.copy()
         env["PYTHONPATH"] = os.pathsep.join(
@@ -1243,6 +1244,7 @@ class RouteInventoryTests(unittest.TestCase):
                 str(api_root),
                 str(execution_policy_root),
                 str(notifications_root),
+                str(portfolio_rules_root),
                 str(runtime_config_root),
             )
         )

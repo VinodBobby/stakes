@@ -1,5 +1,5 @@
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -138,6 +138,14 @@ class RepositionProposalRouteTests(unittest.TestCase):
         self.client = TestClient(
             app, headers={"Authorization": "Bearer local-test-token"}
         )
+        self.latest_session = date(2026, 11, 10)
+        for name, value in (
+            ("market_today", lambda: date(2026, 11, 10)),
+            ("latest_ingested_session", lambda: self.latest_session),
+        ):
+            patcher = patch(f"app.reposition_proposals.{name}", side_effect=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def tearDown(self) -> None:
         _memory_reposition_proposal_store.clear()
@@ -248,6 +256,9 @@ class RepositionProposalRouteTests(unittest.TestCase):
             response = self.client.post(
                 f"/accounts/{ACCOUNT_ID}/reposition-proposals/rp-trim/paper-preview"
             )
+            again = self.client.post(
+                f"/accounts/{ACCOUNT_ID}/reposition-proposals/rp-trim/paper-preview"
+            )
 
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
@@ -257,19 +268,48 @@ class RepositionProposalRouteTests(unittest.TestCase):
         self.assertEqual(preview["projected_allocation"]["target_allocation_pct"], 8)
         self.assertFalse(preview["submitted"])
         self.assertEqual(preview["status"], "approved", preview["rejection_reasons"])
-        self.assertEqual(body["proposal"]["status"], "converted")
-        self.assertEqual(
-            body["proposal"]["converted_preview_id"], preview["preview_id"]
-        )
+        self.assertEqual(body["proposal"]["status"], "open")
+        self.assertEqual(body["proposal"]["last_preview_id"], preview["preview_id"])
         self.assertEqual(body["tax_gate_status"], "complete")
         audits = list_audit_events(ACCOUNT_ID, action="order_preview.created")
         self.assertIn("REPOSITION_PROPOSAL_PREVIEW", audits[-1].reason_codes)
 
-        again = self.client.post(
-            f"/accounts/{ACCOUNT_ID}/reposition-proposals/rp-trim/paper-preview"
+        self.assertEqual(again.status_code, 200, again.text)
+        self.assertEqual(again.json()["proposal"]["status"], "open")
+
+    def test_superseded_proposal_cannot_be_previewed(self) -> None:
+        _memory_reposition_proposal_store.upsert(
+            _proposal("rp-old", status="superseded")
         )
-        self.assertEqual(again.status_code, 409)
-        self.assertEqual(again.json()["detail"], "REPOSITION_PROPOSAL_NOT_OPEN")
+
+        response = self.client.post(
+            f"/accounts/{ACCOUNT_ID}/reposition-proposals/rp-old/paper-preview"
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"], "REPOSITION_PROPOSAL_NOT_OPEN")
+
+    def test_proposal_from_an_older_session_is_stale(self) -> None:
+        _memory_reposition_proposal_store.upsert(_proposal("rp-trim"))
+        for latest_session, reason in (
+            (date(2026, 11, 11), "newer session ingested"),
+            (None, "within age but no session source"),
+        ):
+            with self.subTest(reason=reason):
+                self.latest_session = latest_session
+                with patch(
+                    "app.reposition_proposals.market_today",
+                    return_value=date(2026, 11, 11)
+                    if latest_session
+                    else date(2026, 11, 20),
+                ):
+                    response = self.client.post(
+                        f"/accounts/{ACCOUNT_ID}/reposition-proposals/rp-trim"
+                        "/paper-preview"
+                    )
+
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()["detail"], "REPOSITION_PROPOSAL_STALE")
 
     def test_paper_preview_exit_sells_whole_position_and_reports_tax_warnings(
         self,

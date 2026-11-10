@@ -12,9 +12,11 @@ from stakes_portfolio_rules import (  # noqa: E402
     LotActivity,
     classify_holding,
     evaluate_tax_gate,
+    feature_is_stale,
     long_term_date,
     lot_activities_from_transaction_evidence,
     plan_band_rebalance,
+    position_opened_on,
     reconstruct_fifo_lots,
     relative_strength_percentile,
     reposition_trade,
@@ -133,12 +135,42 @@ class BandRebalanceTests(unittest.TestCase):
         )
         trades = {trade.symbol: trade for trade in plan.trades}
         self.assertEqual(trades["AAPL"].notional, 5_000.0)
-        self.assertEqual(trades["MSFT"].notional, 5_000.0)
+        self.assertEqual(trades["MSFT"].notional, 8_000.0)
         self.assertEqual(trades["MSFT"].funded_by_cash, 3_000.0)
-        self.assertEqual(trades["MSFT"].funded_by_sales, 2_000.0)
+        self.assertEqual(trades["MSFT"].funded_by_sales, 5_000.0)
         self.assertIn("FUNDED_BY_SALE_PROCEEDS", trades["MSFT"].reason_codes)
+        self.assertIn("BUY_LIMITED_BY_AVAILABLE_CASH", trades["MSFT"].reason_codes)
         self.assertEqual(plan.cash_applied, 3_000.0)
-        self.assertEqual(plan.sale_proceeds_applied, 2_000.0)
+        self.assertEqual(plan.sale_proceeds_applied, 5_000.0)
+
+    def test_unopened_position_opens_to_the_full_target(self) -> None:
+        for target, expected in ((10, 10_000.0), (5, 5_000.0), (3, 3_000.0)):
+            with self.subTest(target=target):
+                plan = plan_band_rebalance(
+                    [BandPosition("AAPL", 0, target)],
+                    total_equity=100_000,
+                    available_cash=50_000,
+                )
+                self.assertEqual(plan.evaluations[0].position, "unopened")
+                self.assertEqual(plan.trades[0].notional, expected)
+                self.assertIn("OPEN_TO_TARGET", plan.trades[0].reason_codes)
+
+    def test_existing_small_position_inside_band_does_not_trade(self) -> None:
+        plan = plan_band_rebalance(
+            [BandPosition("AAPL", 500, 5)],
+            total_equity=100_000,
+            available_cash=50_000,
+        )
+        self.assertEqual(plan.trades, ())
+
+    def test_zero_target_with_no_position_does_nothing(self) -> None:
+        plan = plan_band_rebalance(
+            [BandPosition("AAPL", 0, 0)],
+            total_equity=100_000,
+            available_cash=50_000,
+        )
+        self.assertEqual(plan.trades, ())
+        self.assertEqual(plan.evaluations[0].position, "within")
 
     def test_buys_are_limited_by_cash_and_never_sell_in_band_holdings(self) -> None:
         plan = plan_band_rebalance(
@@ -197,6 +229,28 @@ class TrailingStopTests(unittest.TestCase):
             previous_high, previous_stop = stop.highest_close, stop.stop
         self.assertEqual(stops, sorted(stops))
         self.assertEqual(stops[-1], 107.0)
+
+    def test_incomplete_price_history_never_reports_a_raise(self) -> None:
+        stop, missing = update_trailing_stop(
+            close=120,
+            atr_14=2,
+            previous_highest_close=100,
+            previous_stop=94,
+            price_history_complete=False,
+        )
+        assert stop is not None
+        self.assertEqual(stop.stop, 114.0)
+        self.assertFalse(stop.raised)
+        self.assertIn("price_history_since_entry", missing)
+        lower, _ = update_trailing_stop(
+            close=80,
+            atr_14=2,
+            previous_highest_close=None,
+            previous_stop=94,
+            price_history_complete=False,
+        )
+        assert lower is not None
+        self.assertEqual(lower.stop, 94)
 
     def test_missing_atr_keeps_previous_stop(self) -> None:
         stop, missing = update_trailing_stop(
@@ -430,6 +484,72 @@ class TaxLotTests(unittest.TestCase):
             connected_financial_account_id="acct-a",
         )
         self.assertEqual(issues, ["SELL_EXCEEDS_RECONSTRUCTED_LOTS"])
+
+    def test_position_opened_on_ignores_partial_sales(self) -> None:
+        activities = [
+            fill("f1", "buy", 10, 100, "2025-01-02"),
+            fill("f2", "buy", 10, 120, "2025-06-02"),
+            fill("f3", "sell", 10, 130, "2025-09-02"),
+        ]
+        self.assertEqual(
+            position_opened_on(
+                activities, symbol="AAPL", connected_financial_account_id="acct-a"
+            ),
+            date(2025, 1, 2),
+        )
+        reopened = [
+            *activities,
+            fill("f4", "sell", 10, 130, "2025-10-02"),
+            fill("f5", "buy", 5, 140, "2025-11-03"),
+        ]
+        self.assertEqual(
+            position_opened_on(
+                reopened, symbol="AAPL", connected_financial_account_id="acct-a"
+            ),
+            date(2025, 11, 3),
+        )
+        closed = activities + [fill("f4", "sell", 10, 130, "2025-10-02")]
+        self.assertIsNone(
+            position_opened_on(
+                closed, symbol="AAPL", connected_financial_account_id="acct-a"
+            )
+        )
+
+    def test_trade_dates_use_the_new_york_calendar(self) -> None:
+        late = LotActivity(
+            source_id="x",
+            connected_financial_account_id="acct-a",
+            symbol="AAPL",
+            side="buy",
+            quantity=1,
+            unit_price=1,
+            occurred_at="2025-11-26T01:30:00Z",
+        )
+        self.assertEqual(late.occurred_on, date(2025, 11, 25))
+        self.assertEqual(long_term_date(late.occurred_on), date(2026, 11, 26))
+
+    def test_feature_staleness(self) -> None:
+        self.assertTrue(
+            feature_is_stale(
+                date(2026, 11, 9),
+                reference_session=date(2026, 11, 10),
+                review_date=date(2026, 11, 10),
+            )
+        )
+        self.assertTrue(
+            feature_is_stale(
+                date(2026, 11, 2),
+                reference_session=None,
+                review_date=date(2026, 11, 10),
+            )
+        )
+        self.assertFalse(
+            feature_is_stale(
+                date(2026, 11, 10),
+                reference_session=date(2026, 11, 10),
+                review_date=date(2026, 11, 10),
+            )
+        )
 
     def test_long_term_date_handles_leap_day(self) -> None:
         self.assertEqual(long_term_date(date(2024, 2, 29)), date(2025, 3, 1))

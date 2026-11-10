@@ -10,8 +10,8 @@ from __future__ import annotations
 import hashlib
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
 
 import psycopg
@@ -22,8 +22,9 @@ from stakes_portfolio_rules import (
     TrailingStop,
     classify_holding,
     evaluate_tax_gate,
+    feature_is_stale,
     lot_activities_from_transaction_evidence,
-    reconstruct_fifo_lots,
+    position_opened_on,
     relative_strength_percentile,
     reposition_trade,
     tolerance_band,
@@ -31,11 +32,15 @@ from stakes_portfolio_rules import (
 )
 from stakes_runtime.database import PostgresConnectionPool
 
+from app.automation.execution import _strategy_id_from_version_id
 from app.jobs import WorkerJobEnvelope
+from app.market_calendar import MARKET_TIMEZONE, MarketCalendar
 
 HOLDINGS_REVIEW_QUEUE = "stakes:holdings_review"
 HOLDINGS_REVIEW_ROLE = "holdings_review"
 REVIEWABLE_LIFECYCLES = frozenset({"approved", "pilot", "active"})
+DEPLOYMENT_STATUSES_WITH_TARGETS = ("active", "paused")
+DEFAULT_POST_CLOSE_DELAY = timedelta(minutes=30)
 SALE_STATES = frozenset({"EXIT", "TRIM"})
 
 
@@ -98,14 +103,29 @@ class HoldingsReviewRepository(Protocol):
         session_date: date | None,
     ) -> HoldingsReviewInputs: ...
 
+    def close_history(
+        self,
+        symbol: str,
+        start: date,
+        end: date,
+    ) -> dict[date, float]: ...
+
     def save_review(self, record: HoldingsReviewRecord) -> None: ...
 
 
 class MemoryHoldingsReviewRepository:
     """In-process repository for tests; mirrors the never-lowered stop rule."""
 
-    def __init__(self, inputs: HoldingsReviewInputs | None = None) -> None:
+    def __init__(
+        self,
+        inputs: HoldingsReviewInputs | None = None,
+        *,
+        closes: Mapping[str, Mapping[date, float]] | None = None,
+    ) -> None:
         self.inputs = inputs
+        self.closes: dict[str, dict[date, float]] = {
+            symbol: dict(rows) for symbol, rows in (closes or {}).items()
+        }
         self.proposals: dict[str, dict[str, Any]] = {}
         self.trailing_stops: dict[tuple[str, str, str], StoredTrailingStop] = {}
         self.records: list[HoldingsReviewRecord] = []
@@ -132,6 +152,18 @@ class MemoryHoldingsReviewRepository:
             trailing_stops=stops or self.inputs.trailing_stops,
         )
 
+    def close_history(
+        self,
+        symbol: str,
+        start: date,
+        end: date,
+    ) -> dict[date, float]:
+        return {
+            session: close
+            for session, close in self.closes.get(symbol, {}).items()
+            if start <= session <= end
+        }
+
     def save_review(self, record: HoldingsReviewRecord) -> None:
         self.records.append(record)
         current_ids = {proposal["id"] for proposal in record.proposals}
@@ -142,6 +174,7 @@ class MemoryHoldingsReviewRepository:
                 == record.connected_financial_account_id
                 and proposal["status"] == "open"
                 and proposal["id"] not in current_ids
+                and date.fromisoformat(proposal["session_date"]) <= record.session_date
             ):
                 proposal["status"] = "superseded"
         for proposal in record.proposals:
@@ -159,21 +192,17 @@ class MemoryHoldingsReviewRepository:
                 stop.symbol,
             )
             previous = self.trailing_stops.get(key)
-            reset = (
-                previous is None
-                or stop.entry_date is not None
-                and stop.entry_date != previous.entry_date
-            )
+            if previous is None or _reopened(previous.entry_date, stop.entry_date):
+                self.trailing_stops[key] = StoredTrailingStop(
+                    entry_date=stop.entry_date,
+                    highest_close=stop.highest_close,
+                    trailing_stop=stop.trailing_stop,
+                )
+                continue
             self.trailing_stops[key] = StoredTrailingStop(
-                entry_date=stop.entry_date
-                if stop.entry_date is not None or previous is None
-                else previous.entry_date,
-                highest_close=stop.highest_close
-                if reset or previous is None
-                else max(previous.highest_close, stop.highest_close),
-                trailing_stop=stop.trailing_stop
-                if reset or previous is None
-                else max(previous.trailing_stop, stop.trailing_stop),
+                entry_date=previous.entry_date or stop.entry_date,
+                highest_close=max(previous.highest_close, stop.highest_close),
+                trailing_stop=max(previous.trailing_stop, stop.trailing_stop),
             )
 
 
@@ -215,15 +244,35 @@ class PostgresHoldingsReviewRepository:
                         }
                 cursor.execute(
                     """
-                    select distinct on (strategy_id)
-                      strategy_id, lifecycle_status, policy
-                    from strategy_policy_versions
+                    select distinct strategy_version_id
+                    from automation_deployments
                     where platform_account_id = %s
-                    order by strategy_id, policy_version desc
+                      and connected_broker_account_id = %s
+                      and status = any(%s)
                     """,
-                    (platform_account_id,),
+                    (
+                        platform_account_id,
+                        connected_financial_account_id,
+                        list(DEPLOYMENT_STATUSES_WITH_TARGETS),
+                    ),
                 )
-                targets = policy_targets(cursor.fetchall())
+                strategy_ids = sorted(
+                    {_strategy_id_from_version_id(row[0]) for row in cursor.fetchall()}
+                )
+                targets: dict[str, PolicyTarget] = {}
+                if strategy_ids:
+                    cursor.execute(
+                        """
+                        select distinct on (strategy_id)
+                          strategy_id, lifecycle_status, policy
+                        from strategy_policy_versions
+                        where platform_account_id = %s
+                          and strategy_id = any(%s)
+                        order by strategy_id, policy_version desc
+                        """,
+                        (platform_account_id, strategy_ids),
+                    )
+                    targets = policy_targets(cursor.fetchall())
                 snapshot = household.get(connected_financial_account_id)
                 symbols = sorted(_stock_symbols(snapshot))
                 features: dict[str, HoldingMarketData] = {}
@@ -296,6 +345,27 @@ class PostgresHoldingsReviewRepository:
             trailing_stops=stops,
         )
 
+    def close_history(
+        self,
+        symbol: str,
+        start: date,
+        end: date,
+    ) -> dict[date, float]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select distinct on (session_date) session_date, close
+                    from market_daily_features
+                    where platform_account_id is null
+                      and symbol = %s
+                      and session_date between %s and %s
+                    order by session_date, computed_at desc
+                    """,
+                    (symbol, start, end),
+                )
+                return {row[0]: float(row[1]) for row in cursor.fetchall()}
+
     def save_review(self, record: HoldingsReviewRecord) -> None:
         with self._connect() as connection:
             with connection.transaction():
@@ -315,11 +385,13 @@ class PostgresHoldingsReviewRepository:
                         where platform_account_id = %s
                           and connected_financial_account_id = %s
                           and status = 'open'
+                          and session_date <= %s
                           and not (id = any(%s))
                         """,
                         (
                             record.platform_account_id,
                             record.connected_financial_account_id,
+                            record.session_date,
                             [proposal["id"] for proposal in record.proposals],
                         ),
                     )
@@ -394,20 +466,20 @@ class PostgresHoldingsReviewRepository:
                         )
                         do update set
                           trailing_stop = case
-                            when excluded.entry_date is not null
-                              and excluded.entry_date
-                                is distinct from stops.entry_date
+                            when excluded.entry_date > stops.entry_date
                               then excluded.trailing_stop
                             else greatest(stops.trailing_stop, excluded.trailing_stop)
                           end,
                           highest_close = case
-                            when excluded.entry_date is not null
-                              and excluded.entry_date
-                                is distinct from stops.entry_date
+                            when excluded.entry_date > stops.entry_date
                               then excluded.highest_close
                             else greatest(stops.highest_close, excluded.highest_close)
                           end,
-                          entry_date = coalesce(excluded.entry_date, stops.entry_date),
+                          entry_date = case
+                            when excluded.entry_date > stops.entry_date
+                              then excluded.entry_date
+                            else coalesce(stops.entry_date, excluded.entry_date)
+                          end,
                           last_session_date = greatest(
                             stops.last_session_date, excluded.last_session_date
                           ),
@@ -464,18 +536,39 @@ class HoldingsReviewHandler:
         self,
         *,
         repository: HoldingsReviewRepository,
+        calendar: MarketCalendar | None = None,
         now: Callable[[], datetime] | None = None,
+        post_close_delay: timedelta = DEFAULT_POST_CLOSE_DELAY,
     ) -> None:
         self.repository = repository
+        self.calendar = calendar or MarketCalendar()
         self.now = now or (lambda: datetime.now(UTC))
+        self.post_close_delay = post_close_delay
 
     def __call__(self, envelope: WorkerJobEnvelope) -> dict[str, Any]:
         connected_account_id = _connected_account_id(envelope)
         requested_session = _session_date(envelope.payload.get("session_date"))
+        now = self.now()
+        latest = self.calendar.latest_completed_session(
+            now, delay=self.post_close_delay
+        )
+        if latest is None:
+            return _skipped("NO_COMPLETED_SESSION", connected_account_id)
+        if requested_session is not None and requested_session > latest.session_date:
+            return _skipped("SESSION_NOT_COMPLETED", connected_account_id)
+        session_date = latest.session_date
+        if requested_session is not None:
+            sessions = self.calendar.sessions_between(
+                requested_session - timedelta(days=14), requested_session
+            )
+            if not sessions:
+                return _skipped("MARKET_CLOSED", connected_account_id)
+            session_date = sessions[-1].session_date
+        review_date = requested_session or now.astimezone(MARKET_TIMEZONE).date()
         inputs = self.repository.load_inputs(
             envelope.platform_account_id,
             connected_account_id,
-            requested_session,
+            session_date,
         )
         snapshot = inputs.snapshot
         if snapshot is None:
@@ -491,9 +584,6 @@ class HoldingsReviewHandler:
             return _skipped("PORTFOLIO_EQUITY_UNAVAILABLE", connected_account_id)
 
         holdings = _stock_holdings(snapshot)
-        session_date = requested_session or _review_session(
-            inputs.features.values(), snapshot, self.now()
-        )
         review_id = _review_id(
             envelope.platform_account_id, connected_account_id, session_date
         )
@@ -507,13 +597,14 @@ class HoldingsReviewHandler:
 
         proposals: list[dict[str, Any]] = []
         stops: list[TrailingStopWrite] = []
-        for index, holding in enumerate(holdings, start=1):
+        for holding in holdings:
             proposal, stop_write = self._review_holding(
                 envelope=envelope,
                 connected_account_id=connected_account_id,
                 review_id=review_id,
                 session_date=session_date,
-                action_id=f"{HOLDINGS_REVIEW_ROLE}-{index}",
+                review_date=review_date,
+                action_id=f"{HOLDINGS_REVIEW_ROLE}-{str(holding['symbol']).upper()}",
                 holding=holding,
                 total_equity=total_equity,
                 available_cash=available_cash,
@@ -552,6 +643,7 @@ class HoldingsReviewHandler:
         connected_account_id: str,
         review_id: str,
         session_date: date,
+        review_date: date,
         action_id: str,
         holding: Mapping[str, Any],
         total_equity: float,
@@ -573,32 +665,46 @@ class HoldingsReviewHandler:
             else None
         )
         market = inputs.features.get(symbol)
+        if (
+            market is not None
+            and market.session_date
+            and feature_is_stale(
+                date.fromisoformat(market.session_date),
+                reference_session=session_date,
+                review_date=review_date,
+            )
+        ):
+            market = replace(market, data_status="stale")
         fresh_market = market if market and market.data_status == "fresh" else None
 
-        open_lots, _ = reconstruct_fifo_lots(
+        entry_date = position_opened_on(
             activities,
             symbol=symbol,
             connected_financial_account_id=connected_account_id,
         )
-        entry_date = (
-            min(lot.acquisition_date for lot in open_lots) if open_lots else None
-        )
         stored = inputs.trailing_stops.get(symbol)
-        if (
-            stored is not None
-            and entry_date is not None
-            and stored.entry_date is not None
-            and entry_date > stored.entry_date
-        ):
+        if stored is not None and _reopened(stored.entry_date, entry_date):
             stored = None
         stop: TrailingStop | None = None
         stop_missing: tuple[str, ...] = ()
         if fresh_market is not None:
+            history_high, history_complete = self._highest_close_since_entry(
+                symbol, entry_date, session_date
+            )
+            known_highs = [
+                value
+                for value in (
+                    stored.highest_close if stored else None,
+                    history_high,
+                )
+                if value is not None
+            ]
             stop, stop_missing = update_trailing_stop(
                 close=fresh_market.close,
                 atr_14=fresh_market.atr_14,
-                previous_highest_close=stored.highest_close if stored else None,
+                previous_highest_close=max(known_highs) if known_highs else None,
                 previous_stop=stored.trailing_stop if stored else None,
+                price_history_complete=history_complete,
             )
         elif stored is not None:
             stop = TrailingStop(
@@ -733,6 +839,38 @@ class HoldingsReviewHandler:
         )
         return proposal, stop_write
 
+    def _highest_close_since_entry(
+        self,
+        symbol: str,
+        entry_date: date | None,
+        session_date: date,
+    ) -> tuple[float | None, bool]:
+        """Highest stored close from entry through the review session.
+
+        The history is complete only when every trading session in that range
+        has a stored row.
+        """
+
+        if entry_date is None or entry_date > session_date:
+            return None, False
+        closes = self.repository.close_history(symbol, entry_date, session_date)
+        expected = {
+            session.session_date
+            for session in self.calendar.sessions_between(entry_date, session_date)
+        }
+        complete = bool(expected) and expected <= set(closes)
+        return (max(closes.values()) if closes else None), complete
+
+
+def _reopened(stored_entry: date | None, current_entry: date | None) -> bool:
+    """The position was closed and bought again after the stored entry."""
+
+    return (
+        stored_entry is not None
+        and current_entry is not None
+        and current_entry > stored_entry
+    )
+
 
 def policy_targets(rows: Iterable[Sequence[Any]]) -> dict[str, PolicyTarget]:
     """Sum executable policy targets per symbol; keep the widest threshold."""
@@ -837,27 +975,6 @@ def _session_date(value: object) -> date | None:
         return date.fromisoformat(str(value))
     except ValueError as error:
         raise HoldingsReviewError("HOLDINGS_REVIEW_SESSION_DATE_INVALID") from error
-
-
-def _review_session(
-    features: Iterable[HoldingMarketData],
-    snapshot: Mapping[str, Any],
-    now: datetime,
-) -> date:
-    sessions = [
-        date.fromisoformat(feature.session_date)
-        for feature in features
-        if feature.session_date
-    ]
-    if sessions:
-        return max(sessions)
-    as_of = snapshot.get("as_of")
-    if isinstance(as_of, str) and len(as_of) >= 10:
-        try:
-            return date.fromisoformat(as_of[:10])
-        except ValueError:
-            pass
-    return now.date()
 
 
 def _stock_symbols(snapshot: Mapping[str, Any] | None) -> set[str]:

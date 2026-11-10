@@ -16,6 +16,7 @@ from typing import Any, Protocol
 import psycopg
 import redis
 from fastapi import HTTPException
+from stakes_portfolio_rules import MARKET_TIMEZONE, feature_is_stale
 from stakes_runtime.database import PostgresConnectionPool
 
 from app.account_context import AccountContext, require_current_account_context
@@ -54,7 +55,7 @@ _PROPOSAL_COLUMNS = (
     "reason_codes",
     "missing_inputs",
     "status",
-    "converted_preview_id",
+    "last_preview_id",
     "created_at",
     "updated_at",
 )
@@ -75,7 +76,7 @@ class RepositionProposalRepository(Protocol):
         proposal_id: str,
     ) -> RepositionProposalResponse | None: ...
 
-    def mark_converted(
+    def record_preview(
         self,
         platform_account_id: str,
         proposal_id: str,
@@ -127,7 +128,7 @@ class MemoryRepositionProposalStore:
             return None
         return proposal
 
-    def mark_converted(
+    def record_preview(
         self,
         platform_account_id: str,
         proposal_id: str,
@@ -136,11 +137,9 @@ class MemoryRepositionProposalStore:
         proposal = self.get(platform_account_id, proposal_id)
         if proposal is None or proposal.status != "open":
             return None
-        converted = proposal.model_copy(
-            update={"status": "converted", "converted_preview_id": preview_id}
-        )
-        self.proposals[proposal_id] = converted
-        return converted
+        previewed = proposal.model_copy(update={"last_preview_id": preview_id})
+        self.proposals[proposal_id] = previewed
+        return previewed
 
     def clear(self) -> None:
         self.proposals.clear()
@@ -201,7 +200,7 @@ class PostgresRepositionProposalStore:
                 row = cursor.fetchone()
         return _proposal_from_row(row) if row is not None else None
 
-    def mark_converted(
+    def record_preview(
         self,
         platform_account_id: str,
         proposal_id: str,
@@ -212,8 +211,7 @@ class PostgresRepositionProposalStore:
                 cursor.execute(
                     f"""
                     update reposition_proposals
-                    set status = 'converted',
-                        converted_preview_id = %s,
+                    set last_preview_id = %s,
                         updated_at = now()
                     where platform_account_id = %s
                       and id = %s
@@ -270,6 +268,33 @@ def default_reposition_proposal_store() -> RepositionProposalRepository:
             settings.database_url, pool=database_pool
         )
     return _postgres_reposition_proposal_store
+
+
+def latest_ingested_session() -> date | None:
+    """Latest completed session with shared market feature rows, if known."""
+
+    if settings.portfolio_store == "memory":
+        return None
+    from app.database import database_pool
+
+    try:
+        with database_pool.connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select max(session_date)
+                    from market_daily_features
+                    where platform_account_id is null
+                    """
+                )
+                row = cursor.fetchone()
+    except (psycopg.Error, RuntimeError, TimeoutError):
+        return None
+    return row[0] if row else None
+
+
+def market_today() -> date:
+    return datetime.now(UTC).astimezone(MARKET_TIMEZONE).date()
 
 
 def default_holdings_review_queue_producer() -> HoldingsReviewQueueProducer:
@@ -394,6 +419,12 @@ def create_reposition_paper_preview(
     )
     if proposal.status != "open":
         raise HTTPException(status_code=409, detail="REPOSITION_PROPOSAL_NOT_OPEN")
+    if feature_is_stale(
+        date.fromisoformat(proposal.session_date),
+        reference_session=latest_ingested_session(),
+        review_date=market_today(),
+    ):
+        raise HTTPException(status_code=409, detail="REPOSITION_PROPOSAL_STALE")
     action = proposal.proposed_action
     if action.side is None or action.target_weight_pct is None:
         raise HTTPException(
@@ -482,7 +513,7 @@ def create_reposition_paper_preview(
     )
     if preview.status == "approved":
         proposal = (
-            active_store.mark_converted(
+            active_store.record_preview(
                 platform_account_id, proposal.proposal_id, preview.preview_id
             )
             or proposal
@@ -515,7 +546,7 @@ def _proposal_from_row(row: tuple[Any, ...]) -> RepositionProposalResponse:
         reason_codes=list(values["reason_codes"] or []),
         missing_inputs=list(values["missing_inputs"] or []),
         status=values["status"],
-        converted_preview_id=values["converted_preview_id"],
+        last_preview_id=values["last_preview_id"],
         created_at=_timestamp(values["created_at"]),
         updated_at=_timestamp(values["updated_at"]),
     )

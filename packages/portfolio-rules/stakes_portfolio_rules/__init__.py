@@ -11,9 +11,12 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
+MARKET_TIMEZONE = ZoneInfo("America/New_York")
+MAX_FEATURE_AGE_DAYS = 5
 MIN_BAND_HALF_WIDTH_PCT = 5.0
 RELATIVE_BAND_HALF_WIDTH = 0.25
 EXTENSION_ATR_MULTIPLE = 3.0
@@ -145,10 +148,12 @@ def plan_band_rebalance(
 ) -> BandRebalancePlan:
     """Propose trades back to the band edge, funding buys with cash first.
 
-    Holdings inside their band produce no trade. Holdings above the band are
-    sold down to the upper edge. Holdings below the band are bought up to the
-    lower edge using available cash before any sale proceeds; a buy is never
-    funded by selling a holding that is inside its band.
+    Bands govern existing positions: holdings inside their band produce no
+    trade, holdings above it are sold down to the upper edge, and holdings
+    below it are bought up to the lower edge. A position that does not exist
+    yet (zero value, positive target) is opened to the full target. Buys use
+    available cash before any sale proceeds; a buy is never funded by selling
+    a holding that is inside its band.
     """
 
     if not _finite(total_equity) or total_equity <= 0:
@@ -162,7 +167,11 @@ def plan_band_rebalance(
         band = tolerance_band(item.target_pct, drift_threshold_pct=drift_threshold_pct)
         position = band.position(weight)
         edge_value: float | None = None
-        if position == "above":
+        if item.current_value <= 0 < item.target_pct:
+            position = "unopened"
+            edge_value = total_equity * item.target_pct / 100
+            buys.append((item.symbol, edge_value, item.target_pct))
+        elif position == "above":
             edge_value = total_equity * band.high_pct / 100
             sells.append((item.symbol, item.current_value - edge_value))
         elif position == "below":
@@ -197,6 +206,11 @@ def plan_band_rebalance(
             reason_codes=("WEIGHT_ABOVE_BAND", "TRADE_TO_BAND_EDGE"),
         )
 
+    unopened = {
+        evaluation.symbol
+        for evaluation in evaluations
+        if evaluation.position == "unopened"
+    }
     plan_reasons: list[str] = []
     remaining_cash = cash
     remaining_proceeds = proceeds
@@ -209,7 +223,11 @@ def plan_band_rebalance(
         if notional < MIN_TRADE_NOTIONAL:
             plan_reasons.append(f"INSUFFICIENT_CASH_FOR_BAND_BUY:{symbol}")
             continue
-        reasons = ["WEIGHT_BELOW_BAND", "TRADE_TO_BAND_EDGE"]
+        reasons = (
+            ["POSITION_NOT_OPEN", "OPEN_TO_TARGET"]
+            if symbol in unopened
+            else ["WEIGHT_BELOW_BAND", "TRADE_TO_BAND_EDGE"]
+        )
         if from_cash > 0:
             reasons.append("FUNDED_BY_AVAILABLE_CASH")
         if from_sales > 0:
@@ -283,10 +301,19 @@ def update_trailing_stop(
     atr_14: float | None,
     previous_highest_close: float | None,
     previous_stop: float | None,
+    price_history_complete: bool = True,
 ) -> tuple[TrailingStop | None, tuple[str, ...]]:
-    """Highest close since entry minus 3 ATR 14; the stop never decreases."""
+    """Highest close since entry minus 3 ATR 14; the stop never decreases.
+
+    ``previous_highest_close`` is the highest close since entry known so far.
+    When the closes since entry are not fully covered, the stop is still never
+    lowered, but a rise is not reported and ``price_history_since_entry`` is
+    listed as missing.
+    """
 
     missing: list[str] = []
+    if not price_history_complete:
+        missing.append("price_history_since_entry")
     if not _finite(close):
         if previous_stop is None or previous_highest_close is None:
             return None, ("close",)
@@ -317,7 +344,8 @@ def update_trailing_stop(
             stop=stop,
             previous_stop=previous_stop,
             raised=(
-                previous_stop is not None
+                price_history_complete
+                and previous_stop is not None
                 and stop is not None
                 and stop > previous_stop + 1e-9
             ),
@@ -543,7 +571,12 @@ class LotActivity:
 
     @property
     def occurred_on(self) -> date:
-        return date.fromisoformat(self.occurred_at[:10])
+        """Trade date in the US equity market timezone."""
+
+        timestamp = datetime.fromisoformat(self.occurred_at.replace("Z", "+00:00"))
+        if timestamp.tzinfo is None:
+            return timestamp.date()
+        return timestamp.astimezone(MARKET_TIMEZONE).date()
 
 
 @dataclass(frozen=True)
@@ -610,6 +643,54 @@ def reconstruct_fifo_lots(
         if remaining > QUANTITY_TOLERANCE:
             issues.append("SELL_EXCEEDS_RECONSTRUCTED_LOTS")
     return open_lots, list(dict.fromkeys(issues))
+
+
+def position_opened_on(
+    activities: Iterable[LotActivity],
+    *,
+    symbol: str,
+    connected_financial_account_id: str,
+) -> date | None:
+    """Date the position last went from zero to a positive quantity.
+
+    Partial sales do not move this date; only closing the position and
+    buying again does. Returns ``None`` when no open position is replayed.
+    """
+
+    quantity = 0.0
+    opened_on: date | None = None
+    for activity in sorted(
+        (
+            activity
+            for activity in activities
+            if activity.symbol == symbol
+            and activity.connected_financial_account_id
+            == connected_financial_account_id
+        ),
+        key=lambda activity: (activity.occurred_at, activity.source_id),
+    ):
+        if activity.side == "buy":
+            if quantity <= QUANTITY_TOLERANCE:
+                opened_on = activity.occurred_on
+            quantity += activity.quantity
+        else:
+            quantity = max(0.0, quantity - activity.quantity)
+            if quantity <= QUANTITY_TOLERANCE:
+                opened_on = None
+    return opened_on if quantity > QUANTITY_TOLERANCE else None
+
+
+def feature_is_stale(
+    session_date: date,
+    *,
+    reference_session: date | None,
+    review_date: date,
+) -> bool:
+    """Older than the latest completed session or the maximum feature age."""
+
+    if reference_session is not None and session_date < reference_session:
+        return True
+    return session_date < review_date - timedelta(days=MAX_FEATURE_AGE_DAYS)
 
 
 def long_term_date(acquisition_date: date) -> date:
