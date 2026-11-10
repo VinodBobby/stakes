@@ -704,10 +704,11 @@ class PlanOutcomeIntegrationTests(unittest.TestCase):
                     cursor.execute(
                         "insert into setup_calibration (id, platform_account_id,"
                         " source, setup_type, regime_at_entry, parameters_version,"
-                        " n, t1_before_stop_rate, stop_rate, expiry_rate,"
+                        " n, entered_n, fill_rate, t1_before_stop_rate, stop_rate,"
+                        " expired_unfilled_rate, horizon_expiry_rate,"
                         " abandoned_rate, computed_at) values"
                         " ('cal-bad', null, 'live', 'reclaim', 'not_configured',"
-                        " 1, 1, 0, 0, 0, 0, now())"
+                        " 1, 1, 1, 1, 0, 0, 0, 0, 0, now())"
                     )
 
     def _sessions(self, count: int) -> list[str]:
@@ -824,9 +825,12 @@ class PlanOutcomeIntegrationTests(unittest.TestCase):
             regime_at_entry="not_configured",
             parameters_version=999,
             n=120,
+            entered_n=120,
+            fill_rate=1.0,
             t1_before_stop_rate=0.5,
             stop_rate=0.4,
-            expiry_rate=0.1,
+            expired_unfilled_rate=0.0,
+            horizon_expiry_rate=0.1,
             abandoned_rate=0.0,
             median_mfe_pct=2.0,
             median_mae_pct=1.0,

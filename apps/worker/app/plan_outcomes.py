@@ -893,6 +893,7 @@ def _tracked_plan(
         symbol=str(row["symbol"]),
         setup_type=str(row["setup_type"]),
         trigger_session=str(row.get("trigger_session") or event_session(created_at)),
+        trigger_close=float(row.get("trigger_close") or 0.0),
         entry_low=float(row["entry_low"]),
         entry_high=float(row["entry_high"]),
         invalidation_price=float(row["invalidation_price"]),

@@ -1040,10 +1040,13 @@ test("plan outcome jobs and setup calibration keep sources and the sample gate",
     regimeAtEntry: "risk_on",
     parametersVersion: 1,
     n: 212,
+    enteredN: 212,
+    fillRate: 1.0,
     t1BeforeStopRate: 0.54,
     stopRate: 0.3,
-    expiryRate: 0.1,
-    abandonedRate: 0.06,
+    expiredUnfilledRate: 0.0,
+    horizonExpiryRate: 0.1,
+    abandonedRate: 0.0,
     medianMfePct: 3.2,
     medianMaePct: 1.1,
     medianMfeR: 1.4,
@@ -1059,13 +1062,13 @@ test("plan outcome jobs and setup calibration keep sources and the sample gate",
   };
   assert.equal(SetupCalibrationSchema.safeParse(live).success, true);
   assert.equal(
-    SetupCalibrationSchema.safeParse({ ...live, n: 49 }).success,
+    SetupCalibrationSchema.safeParse({ ...live, enteredN: 49 }).success,
     false,
   );
   assert.equal(
     SetupCalibrationSchema.safeParse({
       ...live,
-      n: 49,
+      enteredN: 49,
       meetsMinimumSample: false,
     }).success,
     false,
@@ -1073,7 +1076,7 @@ test("plan outcome jobs and setup calibration keep sources and the sample gate",
   assert.equal(
     SetupCalibrationSchema.safeParse({
       ...live,
-      n: 49,
+      enteredN: 49,
       meetsMinimumSample: false,
       display: null,
     }).success,
@@ -1087,6 +1090,7 @@ test("plan outcome jobs and setup calibration keep sources and the sample gate",
     SetupCalibrationListSchema.safeParse({
       platformAccountId: "platform-account-1",
       minimumSample: 50,
+      backtestPrior: "AVAILABLE",
       rows: [live],
     }).success,
     true,
