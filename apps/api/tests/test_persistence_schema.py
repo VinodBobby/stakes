@@ -120,9 +120,7 @@ MIGRATION_VERSIONS = REPO_ROOT / "apps/api/migrations/versions"
 class MigrationGraphTests(unittest.TestCase):
     def test_alembic_history_has_a_single_head(self) -> None:
         revision_pattern = re.compile(r'^revision: str = "([^"]+)"', re.MULTILINE)
-        down_pattern = re.compile(
-            r"^down_revision: str \| Sequence\[str\] \| None = (.+)$", re.MULTILINE
-        )
+        down_pattern = re.compile(r"^down_revision: [^=]+= (.+)$", re.MULTILINE)
         revisions: set[str] = set()
         parents: set[str] = set()
         for path in MIGRATION_VERSIONS.glob("*.py"):
