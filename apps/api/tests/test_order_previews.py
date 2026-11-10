@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from unittest.mock import patch
 
 from app.audit_events import list_audit_events
-from app.decisions import build_single_stock_decision
+from app.decisions import build_single_stock_decision, demo_single_stock_signal
 from app.main import app
 from app.order_previews import build_paper_order_preview
 from app.portfolio import PortfolioPosition, build_portfolio_snapshot
@@ -46,6 +46,7 @@ class OrderPreviewTests(unittest.TestCase):
             platform_account_id=platform_account_id,
             strategy=strategy,
             portfolio=selected_portfolio,
+            signal=demo_single_stock_signal(),
         )
 
         with patch(
@@ -91,6 +92,7 @@ class OrderPreviewTests(unittest.TestCase):
             platform_account_id=platform_account_id,
             strategy=strategy,
             portfolio=portfolio,
+            signal=demo_single_stock_signal(),
         )
         override = RiskOverrideResponse(
             id="risk-override-preview",
@@ -146,6 +148,7 @@ class OrderPreviewTests(unittest.TestCase):
             platform_account_id=platform_account_id,
             strategy=strategy,
             portfolio=portfolio,
+            signal=demo_single_stock_signal(),
         )
 
         preview = build_paper_order_preview(
@@ -225,6 +228,7 @@ class OrderPreviewTests(unittest.TestCase):
             platform_account_id=platform_account_id,
             strategy=strategy,
             portfolio=portfolio,
+            signal=demo_single_stock_signal(),
         )
 
         preview = build_paper_order_preview(

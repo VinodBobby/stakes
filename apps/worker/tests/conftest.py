@@ -14,3 +14,7 @@ sys.path.insert(
     0,
     str(Path(__file__).resolve().parents[2] / "packages" / "market-signals"),
 )
+sys.path.insert(
+    0,
+    str(Path(__file__).resolve().parents[2] / "packages" / "portfolio-rules"),
+)

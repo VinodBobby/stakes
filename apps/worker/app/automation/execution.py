@@ -15,6 +15,7 @@ from stakes_execution_policy import (
     ExecutionPolicyDecision,
     evaluate_execution_policy,
 )
+from stakes_portfolio_rules import BandPosition, plan_band_rebalance
 from stakes_runtime.database import PostgresConnectionPool
 
 from app.jobs import WorkerJobEnvelope
@@ -473,6 +474,8 @@ def evaluate_paper_cycle(
         raise RuntimeError("STRATEGY_POLICY_CONTEXT_INVALID")
     if not isinstance(holdings, list):
         raise RuntimeError("PORTFOLIO_RISK_CONTEXT_INVALID")
+    drift_threshold_pct = _policy_drift_threshold_pct(policy)
+    available_cash, cash_reason_codes = _available_cash(snapshot)
     if len(allocations) != 1:
         return _evaluate_coordinated_cycle(
             envelope,
@@ -480,26 +483,50 @@ def evaluate_paper_cycle(
             holdings=holdings,
             total_equity=total_equity,
             as_of=snapshot.get("as_of"),
+            available_cash=available_cash,
+            drift_threshold_pct=drift_threshold_pct,
+            cash_reason_codes=cash_reason_codes,
         )
 
     symbol, allocation = next(iter(allocations.items()))
     if not isinstance(symbol, str) or not symbol:
         raise RuntimeError("STRATEGY_POLICY_CONTEXT_INVALID")
-    target_value = total_equity * _positive_number(allocation, allow_zero=True) / 100
+    allocation_pct = _positive_number(allocation, allow_zero=True)
+    if allocation_pct > 100:
+        raise RuntimeError("STRATEGY_POLICY_CONTEXT_INVALID")
     current_value = _holding_value(holdings, symbol)
-    notional_delta = round(target_value - current_value, 2)
-    if abs(notional_delta) < 0.01:
+    plan = plan_band_rebalance(
+        [BandPosition(symbol, current_value, allocation_pct)],
+        total_equity=total_equity,
+        available_cash=available_cash,
+        drift_threshold_pct=drift_threshold_pct,
+    )
+    evaluation = plan.evaluations[0]
+    band_details = {
+        "band": evaluation.band.as_dict(),
+        "current_weight_pct": evaluation.current_weight_pct,
+        "band_position": evaluation.position,
+        "band_edge_value": evaluation.edge_value,
+        "cash_available": plan.cash_available,
+    }
+    if not plan.trades:
+        reason = (
+            "WITHIN_TOLERANCE_BAND"
+            if evaluation.position == "within"
+            else "INSUFFICIENT_CASH_FOR_BAND_BUY"
+        )
         return {
             "decision": {
                 "status": "evaluated",
                 "action": "HOLD",
-                "reason_codes": ["TARGET_ALLOCATION_REACHED"],
+                "reason_codes": [reason, *cash_reason_codes],
                 "symbol": symbol,
+                **band_details,
             },
             "action": {
                 "status": "skipped",
                 "type": "paper_order",
-                "reason": "NO_REBALANCE_REQUIRED",
+                "reason": reason,
             },
             "result": {
                 "status": "completed",
@@ -508,22 +535,28 @@ def evaluate_paper_cycle(
             },
         }
 
-    side = "buy" if notional_delta > 0 else "sell"
+    trade = plan.trades[0]
     return {
         "decision": {
             "status": "evaluated",
             "action": "REBALANCE",
-            "reason_codes": ["TARGET_ALLOCATION_DRIFT"],
+            "reason_codes": [
+                "ALLOCATION_OUTSIDE_TOLERANCE_BAND",
+                *trade.reason_codes,
+                *cash_reason_codes,
+            ],
             "symbol": symbol,
             "target_allocation_pct": float(allocation),
             "current_value": current_value,
+            **band_details,
+            "cash_applied": plan.cash_applied,
         },
         "action": {
             "status": "eligible",
             "type": "paper_order",
-            "side": side,
+            "side": trade.side,
             "symbol": symbol,
-            "notional": abs(notional_delta),
+            "notional": trade.notional,
         },
         "result": {
             "status": "pending",
@@ -540,6 +573,9 @@ def _evaluate_coordinated_cycle(
     holdings: list[Any],
     total_equity: float,
     as_of: object,
+    available_cash: float = 0.0,
+    drift_threshold_pct: float | None = None,
+    cash_reason_codes: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     normalized_allocations: dict[str, float] = {}
     for raw_symbol, raw_allocation in allocations.items():
@@ -556,45 +592,59 @@ def _evaluate_coordinated_cycle(
         raise RuntimeError("STRATEGY_POLICY_CONTEXT_INVALID")
 
     holding_values = _holding_values(holdings)
-    allocation_drift: list[dict[str, float | str]] = []
-    order_actions: list[dict[str, float | str]] = []
-    for symbol in sorted(normalized_allocations):
-        allocation = normalized_allocations[symbol]
-        target_value = total_equity * allocation / 100
-        current_value = holding_values.get(symbol, 0.0)
-        notional_delta = round(target_value - current_value, 2)
+    plan = plan_band_rebalance(
+        [
+            BandPosition(symbol, holding_values.get(symbol, 0.0), allocation)
+            for symbol, allocation in normalized_allocations.items()
+        ],
+        total_equity=total_equity,
+        available_cash=available_cash,
+        drift_threshold_pct=drift_threshold_pct,
+    )
+    allocation_drift: list[dict[str, Any]] = []
+    for evaluation in plan.evaluations:
+        target_value = total_equity * normalized_allocations[evaluation.symbol] / 100
         allocation_drift.append(
             {
-                "symbol": symbol,
-                "target_allocation_pct": allocation,
+                "symbol": evaluation.symbol,
+                "target_allocation_pct": normalized_allocations[evaluation.symbol],
                 "target_value": target_value,
-                "current_value": current_value,
-                "notional_delta": notional_delta,
+                "current_value": evaluation.current_value,
+                "notional_delta": round(target_value - evaluation.current_value, 2),
+                "current_weight_pct": evaluation.current_weight_pct,
+                "band": evaluation.band.as_dict(),
+                "band_position": evaluation.position,
+                "band_edge_value": evaluation.edge_value,
             }
         )
-        if abs(notional_delta) < 0.01:
-            continue
-        order_actions.append(
-            {
-                "symbol": symbol,
-                "side": "buy" if notional_delta > 0 else "sell",
-                "notional": abs(notional_delta),
-            }
-        )
+    order_actions: list[dict[str, float | str]] = [
+        {"symbol": trade.symbol, "side": trade.side, "notional": trade.notional}
+        for trade in plan.trades
+    ]
 
     if not order_actions:
+        hold_reason = (
+            "WITHIN_TOLERANCE_BAND"
+            if all(evaluation.position == "within" for evaluation in plan.evaluations)
+            else "INSUFFICIENT_CASH_FOR_BAND_BUY"
+        )
         return {
             "decision": {
                 "status": "evaluated",
                 "action": "HOLD",
-                "reason_codes": ["TARGET_ALLOCATION_REACHED"],
+                "reason_codes": [
+                    hold_reason,
+                    *plan.reason_codes,
+                    *cash_reason_codes,
+                ],
                 "symbols": sorted(normalized_allocations),
                 "allocation_drift": allocation_drift,
+                "cash_available": plan.cash_available,
             },
             "action": {
                 "status": "skipped",
                 "type": "paper_order_set",
-                "reason": "NO_REBALANCE_REQUIRED",
+                "reason": hold_reason,
                 "orders": [],
             },
             "result": {
@@ -604,7 +654,11 @@ def _evaluate_coordinated_cycle(
                     {
                         "symbol": drift["symbol"],
                         "status": "skipped",
-                        "reason": "NO_REBALANCE_REQUIRED",
+                        "reason": (
+                            "WITHIN_TOLERANCE_BAND"
+                            if drift["band_position"] == "within"
+                            else "INSUFFICIENT_CASH_FOR_BAND_BUY"
+                        ),
                     }
                     for drift in allocation_drift
                 ],
@@ -616,9 +670,16 @@ def _evaluate_coordinated_cycle(
         "decision": {
             "status": "evaluated",
             "action": "REBALANCE",
-            "reason_codes": ["TARGET_ALLOCATION_DRIFT"],
+            "reason_codes": [
+                "ALLOCATION_OUTSIDE_TOLERANCE_BAND",
+                *plan.reason_codes,
+                *cash_reason_codes,
+            ],
             "symbols": sorted(normalized_allocations),
             "allocation_drift": allocation_drift,
+            "cash_available": plan.cash_available,
+            "cash_applied": plan.cash_applied,
+            "sale_proceeds_applied": plan.sale_proceeds_applied,
         },
         "action": {
             "status": "eligible",
@@ -640,6 +701,28 @@ def _evaluate_coordinated_cycle(
             "account_data_as_of": as_of,
         },
     }
+
+
+def _policy_drift_threshold_pct(policy: Mapping[str, Any]) -> float | None:
+    rules = policy.get("execution_rules")
+    rebalance = rules.get("rebalance") if isinstance(rules, Mapping) else None
+    value = (
+        rebalance.get("drift_threshold_pct")
+        if isinstance(rebalance, Mapping)
+        else None
+    )
+    return _optional_positive_number(value)
+
+
+def _available_cash(snapshot: Mapping[str, Any]) -> tuple[float, tuple[str, ...]]:
+    value = snapshot.get("cash_balance")
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+    ):
+        return 0.0, ("CASH_BALANCE_UNAVAILABLE",)
+    return max(0.0, float(value)), ()
 
 
 def _holding_values(holdings: list[Any]) -> dict[str, float]:

@@ -9,7 +9,7 @@ from app.alpaca import (
     StaticAlpacaPaperOrdersGateway,
 )
 from app.audit_events import list_audit_events, reset_audit_event_store
-from app.decisions import build_single_stock_decision
+from app.decisions import build_single_stock_decision, demo_single_stock_signal
 from app.identity import get_platform_account
 from app.main import app
 from app.operations import _paper_order_rows
@@ -65,6 +65,7 @@ def _approved_preview(
         platform_account_id=platform_account_id,
         strategy=strategy,
         portfolio=portfolio,
+        signal=demo_single_stock_signal(),
     )
     return build_paper_order_preview(
         platform_account_id=platform_account_id,

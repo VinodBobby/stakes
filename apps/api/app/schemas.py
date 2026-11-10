@@ -3583,3 +3583,128 @@ class PilotEnrollmentRenewRequest(BaseModel):
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("expires_at must include a timezone")
         return value.astimezone(UTC)
+
+
+RepositionState = Literal["EXIT", "TRIM", "RAISE_STOP", "ADD", "HOLD"]
+
+
+class RepositionProposedActionResponse(BaseModel):
+    id: str
+    role: Literal["holdings_review"]
+    security: str
+    action: Literal["buy", "sell", "none"]
+    side: Literal["buy", "sell"] | None
+    notional: float | None
+    target_weight_pct: float | None
+    basis: str
+    reason_codes: list[str]
+    requires_user_preview: Literal[True]
+    quantity_estimate: float | None = None
+
+
+class TaxGateLotResponse(BaseModel):
+    source_id: str
+    connected_financial_account_id: str
+    quantity: float
+    unit_cost: float | None
+    cost_basis: float | None
+    acquisition_date: str
+    holding_period: Literal["short_term", "long_term"]
+    long_term_date: str
+    days_until_long_term: int
+    estimated_gain_loss: float | None
+    flags: list[str]
+
+
+class TaxGateRealizedResponse(BaseModel):
+    short_term: float
+    long_term: float
+    total: float
+
+
+class TaxGateEstimateResponse(BaseModel):
+    status: Literal["NOT_CONFIGURED"]
+    amount: float | None
+    reason_code: str
+
+
+class WashSalePurchaseResponse(BaseModel):
+    source_id: str
+    connected_financial_account_id: str
+    date: str
+    quantity: float
+    activity_type: Literal["fill", "dividend_reinvestment"]
+
+
+class WashSaleWindowResponse(BaseModel):
+    window_start: str
+    window_end: str
+    loss_possible: bool
+    purchases: list[WashSalePurchaseResponse]
+
+
+class TaxGateResponse(BaseModel):
+    action_id: str
+    status: Literal["complete", "conditional"]
+    method: Literal["FIFO"]
+    symbol: str
+    connected_financial_account_id: str
+    sale_date: str
+    sale_quantity: float | None
+    sale_price: float | None
+    lots: list[TaxGateLotResponse]
+    realized_gain_loss: TaxGateRealizedResponse | None
+    tax_estimate: TaxGateEstimateResponse
+    wash_sale: WashSaleWindowResponse
+    reason_codes: list[str]
+    missing_inputs: list[str]
+    open_questions: list[str]
+
+
+class RepositionProposalResponse(BaseModel):
+    proposal_id: str
+    platform_account_id: str
+    connected_financial_account_id: str
+    review_id: str
+    session_date: str
+    symbol: str
+    state: RepositionState
+    current_weight: float
+    target_weight: float | None
+    band_low: float | None
+    band_high: float | None
+    proposed_action: RepositionProposedActionResponse
+    trailing_stop: float | None
+    tax_gate: TaxGateResponse | None
+    reason_codes: list[str]
+    missing_inputs: list[str]
+    status: Literal["open", "superseded", "converted"]
+    last_preview_id: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class CreateHoldingsReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connected_financial_account_id: str = Field(min_length=1, max_length=160)
+    session_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+class HoldingsReviewQueuedResponse(BaseModel):
+    platform_account_id: str
+    connected_financial_account_id: str
+    session_date: str | None
+    status: Literal["queued"]
+    job_id: str
+    queue_name: str
+    request_key: str
+    trace_id: str
+    created_at: str
+
+
+class RepositionPaperPreviewResponse(BaseModel):
+    proposal: RepositionProposalResponse
+    preview: PaperOrderPreviewResponse
+    tax_gate_status: Literal["complete", "conditional", "not_applicable"]
+    warnings: list[str]

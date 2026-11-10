@@ -1,11 +1,41 @@
+import ast
 import unittest
+from datetime import date
+from pathlib import Path
 
-from app.decisions import SingleStockDecisionSignal, build_single_stock_decision
+from app.decisions import (
+    DecisionFeatureRow,
+    SingleStockDecisionSignal,
+    TwoStockDecisionSignal,
+    build_reposition_decision,
+    build_single_stock_decision,
+    single_stock_decision_signal,
+    two_stock_decision_signal,
+)
 from app.main import app
 from app.portfolio import sample_current_portfolio
-from app.schemas import CreateSingleStockStrategyRequest
-from app.strategies import build_single_stock_strategy_version
+from app.schemas import (
+    CreateSingleStockStrategyRequest,
+    CreateTwoStockStrategyRequest,
+)
+from app.strategies import (
+    build_single_stock_strategy_version,
+    build_two_stock_strategy_version,
+)
 from fastapi.testclient import TestClient
+
+
+def signal(
+    *,
+    entry: bool = True,
+    exit: bool = False,
+    risk: bool = True,
+) -> SingleStockDecisionSignal:
+    return SingleStockDecisionSignal(
+        price_above_entry_moving_average=entry,
+        price_below_exit_moving_average=exit,
+        risk_checks_passed=risk,
+    )
 
 
 class DecisionTests(unittest.TestCase):
@@ -82,7 +112,7 @@ class DecisionTests(unittest.TestCase):
             platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             strategy=self.build_strategy(symbol="AAPL", max_stock_allocation_pct=95),
             portfolio=sample_current_portfolio("6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"),
-            signal=SingleStockDecisionSignal(price_above_entry_moving_average=False),
+            signal=signal(entry=False),
         )
 
         self.assertEqual(decision.action, "HOLD_CASH")
@@ -94,7 +124,7 @@ class DecisionTests(unittest.TestCase):
             platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             strategy=self.build_strategy(symbol="SPY", max_stock_allocation_pct=90),
             portfolio=sample_current_portfolio("6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"),
-            signal=SingleStockDecisionSignal(price_below_exit_moving_average=True),
+            signal=signal(exit=True),
         )
 
         self.assertEqual(decision.action, "SELL")
@@ -106,6 +136,7 @@ class DecisionTests(unittest.TestCase):
             platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             strategy=self.build_strategy(symbol="SPY", max_stock_allocation_pct=90),
             portfolio=sample_current_portfolio("6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"),
+            signal=signal(),
         )
 
         self.assertEqual(decision.action, "REBALANCE")
@@ -117,6 +148,7 @@ class DecisionTests(unittest.TestCase):
             platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             strategy=self.build_strategy(symbol="SPY", max_stock_allocation_pct=42),
             portfolio=sample_current_portfolio("6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"),
+            signal=signal(),
         )
 
         self.assertEqual(decision.action, "HOLD_STOCK")
@@ -132,6 +164,7 @@ class DecisionTests(unittest.TestCase):
             platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             strategy=self.build_strategy(symbol="AAPL", max_stock_allocation_pct=95),
             portfolio=stale_portfolio,
+            signal=signal(),
         )
 
         self.assertEqual(decision.action, "PAUSE")
@@ -148,6 +181,7 @@ class DecisionTests(unittest.TestCase):
             platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             strategy=self.build_strategy(symbol="AAPL", max_stock_allocation_pct=95),
             portfolio=incomplete_portfolio,
+            signal=signal(),
         )
 
         self.assertEqual(decision.action, "PAUSE")
@@ -159,10 +193,235 @@ class DecisionTests(unittest.TestCase):
             platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
             strategy=self.build_strategy(symbol="AAPL", max_stock_allocation_pct=95),
             portfolio=sample_current_portfolio("6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"),
-            signal=SingleStockDecisionSignal(risk_checks_passed=False),
+            signal=signal(risk=False),
         )
 
         self.assertEqual(decision.action, "PAUSE")
         self.assertEqual(decision.risk_check_status, "blocked")
         self.assertFalse(decision.order_intent_allowed)
         self.assertIn("RISK_CHECK_FAILED", decision.risk_reason_codes)
+
+
+class FakeFeatureReader:
+    def __init__(self, rows: dict[str, DecisionFeatureRow]) -> None:
+        self.rows = rows
+
+    def latest(self, symbols):
+        return {
+            symbol: self.rows[symbol] for symbol in symbols if symbol in self.rows
+        }
+
+
+def feature_row(symbol: str, **overrides: object) -> DecisionFeatureRow:
+    values: dict[str, object] = {
+        "symbol": symbol,
+        "session_date": date(2026, 11, 9),
+        "close": 100.0,
+        "sma_20": 98.0,
+        "sma_50": 95.0,
+        "sma_200": 90.0,
+        "rs_spy_20": 1.0,
+        "rs_spy_60": 2.0,
+        "data_status": "fresh",
+    }
+    values.update(overrides)
+    return DecisionFeatureRow(**values)  # type: ignore[arg-type]
+
+
+class MarketSignalTests(unittest.TestCase):
+    account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+    today = date(2026, 11, 10)
+
+    def single_strategy(self, **overrides: object):
+        return build_single_stock_strategy_version(
+            self.account_id,
+            CreateSingleStockStrategyRequest(
+                name="AAPL vs Cash",
+                symbol="AAPL",
+                cash_buffer_pct=5,
+                max_stock_allocation_pct=50,
+                **overrides,  # type: ignore[arg-type]
+            ),
+        )
+
+    def two_strategy(self, **overrides: object):
+        return build_two_stock_strategy_version(
+            self.account_id,
+            CreateTwoStockStrategyRequest(
+                name="AAPL MSFT",
+                symbols=["AAPL", "MSFT"],
+                cash_buffer_pct=5,
+                target_stock_allocations_pct=[45, 45],
+                target_cash_allocation_pct=10,
+                **overrides,  # type: ignore[arg-type]
+            ),
+        )
+
+    def test_signal_is_a_required_argument(self) -> None:
+        with self.assertRaises(TypeError):
+            build_single_stock_decision(  # type: ignore[call-arg]
+                platform_account_id=self.account_id,
+                strategy=self.single_strategy(),
+                portfolio=sample_current_portfolio(self.account_id),
+            )
+        with self.assertRaises(TypeError):
+            SingleStockDecisionSignal()  # type: ignore[call-arg]
+        with self.assertRaises(TypeError):
+            TwoStockDecisionSignal()  # type: ignore[call-arg]
+
+    def test_single_stock_signal_comes_from_stored_features(self) -> None:
+        strategy = self.single_strategy()
+        above = single_stock_decision_signal(
+            strategy,
+            reader=FakeFeatureReader({"AAPL": feature_row("AAPL")}),
+            today=self.today,
+        )
+        self.assertTrue(above.price_above_entry_moving_average)
+        self.assertFalse(above.price_below_exit_moving_average)
+        self.assertTrue(above.risk_checks_passed)
+        below = single_stock_decision_signal(
+            strategy,
+            reader=FakeFeatureReader({"AAPL": feature_row("AAPL", close=90.0)}),
+            today=self.today,
+        )
+        self.assertFalse(below.price_above_entry_moving_average)
+        self.assertTrue(below.price_below_exit_moving_average)
+
+    def test_missing_features_block_the_decision(self) -> None:
+        strategy = self.single_strategy()
+        for reader, reason in (
+            (FakeFeatureReader({}), "MARKET_SIGNAL_UNAVAILABLE"),
+            (
+                FakeFeatureReader(
+                    {"AAPL": feature_row("AAPL", data_status="incomplete")}
+                ),
+                "MARKET_SIGNAL_NOT_FRESH",
+            ),
+            (
+                FakeFeatureReader(
+                    {"AAPL": feature_row("AAPL", session_date=date(2026, 10, 1))}
+                ),
+                "MARKET_SIGNAL_NOT_FRESH",
+            ),
+        ):
+            with self.subTest(reason=reason):
+                decision = build_single_stock_decision(
+                    platform_account_id=self.account_id,
+                    strategy=strategy,
+                    portfolio=sample_current_portfolio(self.account_id),
+                    signal=single_stock_decision_signal(
+                        strategy, reader=reader, today=self.today
+                    ),
+                )
+                self.assertEqual(decision.action, "PAUSE")
+                self.assertFalse(decision.order_intent_allowed)
+                self.assertIn(reason, decision.risk_reason_codes)
+
+    def test_unsupported_moving_average_window_blocks_the_decision(self) -> None:
+        signal_value = single_stock_decision_signal(
+            self.single_strategy(entry_moving_average_days=30),
+            reader=FakeFeatureReader({"AAPL": feature_row("AAPL")}),
+            today=self.today,
+        )
+        self.assertFalse(signal_value.risk_checks_passed)
+        self.assertEqual(
+            signal_value.risk_reason_codes, ("MARKET_SIGNAL_WINDOW_UNAVAILABLE",)
+        )
+
+    def test_two_stock_signal_uses_relative_strength_and_cash_defense(self) -> None:
+        strategy = self.two_strategy(
+            relative_strength_lookback_days=60,
+            cash_defense_moving_average_days=50,
+        )
+        reader = FakeFeatureReader(
+            {
+                "AAPL": feature_row("AAPL", rs_spy_60=1.0),
+                "MSFT": feature_row("MSFT", rs_spy_60=3.0, close=90.0),
+            }
+        )
+        signal_value = two_stock_decision_signal(
+            strategy, reader=reader, today=self.today
+        )
+        self.assertFalse(signal_value.primary_relative_strength_above_secondary)
+        self.assertTrue(signal_value.cash_defense_active)
+        self.assertTrue(signal_value.risk_checks_passed)
+
+    def test_two_stock_default_windows_are_not_approximated(self) -> None:
+        signal_value = two_stock_decision_signal(
+            self.two_strategy(),
+            reader=FakeFeatureReader(
+                {"AAPL": feature_row("AAPL"), "MSFT": feature_row("MSFT")}
+            ),
+            today=self.today,
+        )
+        self.assertFalse(signal_value.risk_checks_passed)
+        self.assertTrue(signal_value.cash_defense_active)
+        self.assertIn(
+            "MARKET_SIGNAL_WINDOW_UNAVAILABLE", signal_value.risk_reason_codes
+        )
+
+    def test_no_production_caller_omits_the_signal(self) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+        offenders: list[str] = []
+        for path in [
+            *(repo_root / "apps/api/app").rglob("*.py"),
+            *(repo_root / "apps/worker/app").rglob("*.py"),
+        ]:
+            tree = ast.parse(path.read_text())
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "id", getattr(node.func, "attr", None))
+                if name not in {
+                    "build_single_stock_decision",
+                    "build_two_stock_decision",
+                }:
+                    continue
+                if not any(keyword.arg == "signal" for keyword in node.keywords):
+                    offenders.append(f"{path.name}:{node.lineno}")
+        self.assertEqual(offenders, [])
+
+
+class RepositionDecisionTests(unittest.TestCase):
+    account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
+    def test_reposition_decision_blocks_on_stale_portfolio(self) -> None:
+        strategy = DecisionTests().build_strategy(
+            symbol="AAPL", max_stock_allocation_pct=95
+        )
+        portfolio = sample_current_portfolio(self.account_id).model_copy(
+            update={"freshness_status": "stale"}
+        )
+        decision = build_reposition_decision(
+            platform_account_id=self.account_id,
+            proposal_id="rp-1",
+            strategy=strategy,
+            portfolio=portfolio,
+            proposed_action="sell",
+            full_exit=True,
+            confidence=strategy.latest_confidence,
+        )
+        self.assertEqual(decision.action, "PAUSE")
+        self.assertFalse(decision.order_intent_allowed)
+
+    def test_reposition_exit_decision_allows_preview(self) -> None:
+        strategy = DecisionTests().build_strategy(
+            symbol="AAPL", max_stock_allocation_pct=95
+        )
+        decision = build_reposition_decision(
+            platform_account_id=self.account_id,
+            proposal_id="rp-1",
+            strategy=strategy.model_copy(
+                update={
+                    "target_stock_allocation_pct": 0,
+                    "target_cash_allocation_pct": 100,
+                }
+            ),
+            portfolio=sample_current_portfolio(self.account_id),
+            proposed_action="sell",
+            full_exit=True,
+            confidence=strategy.latest_confidence,
+        )
+        self.assertEqual(decision.action, "SELL")
+        self.assertTrue(decision.order_intent_allowed)
+        self.assertEqual(decision.decision_id, "dec-rp-1")

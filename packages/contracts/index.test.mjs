@@ -13,6 +13,7 @@ import {
   PaperOrderFillSchema,
   PaperOrderPreviewSchema,
   PilotEnrollmentSchema,
+  RepositionProposalSchema,
   ReleaseGateReadinessResponseSchema,
   TradeCallEntryZoneSchema,
   VerifiedTradeCallJobPayloadSchema,
@@ -656,4 +657,71 @@ test("audit contracts accept persisted account-context events", () => {
   });
 
   assert.equal(result.success, true);
+});
+
+test("holdings review jobs and reposition proposals keep sales behind a tax gate", () => {
+  const envelope = WorkerJobEnvelopeSchema.safeParse({
+    schema_version: 1,
+    job_id: "job-holdings-review-1",
+    job_name: "holdings_review",
+    queue_name: "stakes:holdings_review",
+    platform_account_id: "platform-account-1",
+    requested_by_user_id: "user-1",
+    trace_id: "trace-1",
+    connected_financial_account_id: "cfa-1",
+    payload: {
+      connected_financial_account_id: "cfa-1",
+      session_date: "2026-11-10",
+    },
+  });
+  assert.equal(envelope.success, true);
+
+  const proposal = {
+    proposalId: "rp-1",
+    platformAccountId: "platform-account-1",
+    connectedFinancialAccountId: "cfa-1",
+    reviewId: "hr-1",
+    sessionDate: "2026-11-10",
+    symbol: "AAPL",
+    state: "TRIM",
+    currentWeight: 20,
+    targetWeight: 10,
+    bandLow: 5,
+    bandHigh: 15,
+    proposedAction: {
+      id: "holdings_review-1",
+      role: "holdings_review",
+      security: "AAPL",
+      action: "sell",
+      side: "sell",
+      notional: 5000,
+      targetWeightPct: 15,
+      basis: "band_edge",
+      reasonCodes: [],
+      requiresUserPreview: true,
+    },
+    trailingStop: 94,
+    taxGate: null,
+    reasonCodes: ["WEIGHT_ABOVE_BAND"],
+    missingInputs: [],
+    status: "open",
+    createdAt: "2026-11-10T22:00:00.000Z",
+    updatedAt: "2026-11-10T22:00:00.000Z",
+  };
+  assert.equal(RepositionProposalSchema.safeParse(proposal).success, false);
+  assert.equal(
+    RepositionProposalSchema.safeParse({
+      ...proposal,
+      state: "HOLD",
+      proposedAction: {
+        ...proposal.proposedAction,
+        action: "none",
+        side: null,
+        notional: null,
+        targetWeightPct: null,
+        basis: "no_trade",
+      },
+    }).success,
+    true,
+  );
 });
