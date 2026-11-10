@@ -309,6 +309,8 @@ New job names are added to `JobName` in `apps/worker/app/jobs.py`, the API produ
 
 Slices are delivered in order. Slices 1, 2, and 5 are correctness work: without them, scanning ranks fixture data and the paper cycle keeps churning positions.
 
+Plane tracking: parent work item STAKES-53, slices STAKES-54 through STAKES-62 in slice order, grouped in the "Recommendation Engine (Feature)" module of the Stakes project. Each work item holds the detailed implementation plan for its slice.
+
 | # | Slice | Scope | Acceptance |
 | --- | --- | --- | --- |
 | 1 | `REC-MARKET-DATA-FOUNDATION` | Session calendar, `data_ingestion` handler, `market_daily_features` migration and writer, feed labeling | A daily ingestion run for a universe writes reproducible feature rows with input hashes; SMA 200 is null with insufficient history; holidays skip; unit tests cover indicators and calendar. |
