@@ -4,11 +4,15 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import redis
 from stakes_runtime.config import NotificationEmailProvider, WorkerProfile
 
+from app.alpaca import (
+    default_alpaca_calendar_gateway,
+    default_alpaca_historical_bars_gateway,
+)
 from app.automation.cycles import PostgresAutomationCycleStore
 from app.automation.execution import PostgresPaperExecutionEngine
 from app.automation.scheduler import (
@@ -28,6 +32,12 @@ from app.jobs import (
     supported_queue_names,
 )
 from app.kill_switch import SupabaseKillSwitchGuard, UnavailableKillSwitchGuard
+from app.market_calendar import MarketCalendar
+from app.market_data_ingestion import (
+    DataIngestionHandler,
+    MarketDataIngestionScheduler,
+    PostgresMarketFeatureRepository,
+)
 from app.notifications.audience import SupabaseAudienceSource
 from app.notifications.delivery import (
     NotificationDeliveryHandler,
@@ -132,6 +142,18 @@ def main() -> None:
             confirmation_daily_cap=settings.notifications.confirmation_daily_cap,
         )
     )
+    market_calendar = MarketCalendar(default_alpaca_calendar_gateway())
+    market_data_delay = timedelta(minutes=settings.market_data_ingestion_delay_minutes)
+    data_ingestion_handler = DataIngestionHandler(
+        repository=PostgresMarketFeatureRepository(
+            settings.database_url,
+            pool=database_pool,
+        ),
+        gateway=default_alpaca_historical_bars_gateway(),
+        calendar=market_calendar,
+        feed=settings.alpaca.market_data_feed,
+        post_close_delay=market_data_delay,
+    )
     handlers = default_job_handlers(
         logger,
         paper_execution_engine=paper_execution_engine,
@@ -139,6 +161,7 @@ def main() -> None:
         notification_delivery_handler=notification_delivery_handler,
         notification_fanout_handler=notification_fanout_handler,
         contact_import_handler=contact_import_handler,
+        data_ingestion_handler=data_ingestion_handler,
     )
     queue_classes = queue_classes_for_profile(settings.execution.worker_profile)
     concurrency_by_class = {
@@ -221,6 +244,26 @@ def main() -> None:
         }
         else None
     )
+    market_data_scheduler = (
+        MarketDataIngestionScheduler(
+            queue_client=client,
+            calendar=market_calendar,
+            platform_account_id=settings.market_data_platform_account_id,
+            universe_id=settings.market_data_universe_id,
+            post_close_delay=market_data_delay,
+            stream_maxlen=settings.worker_stream_maxlen,
+            queue_backpressure_limit=(
+                settings.execution.worker_queue_backpressure_limit
+            ),
+        )
+        if scheduler is not None and settings.market_data_platform_account_id
+        else None
+    )
+    if market_data_scheduler is None:
+        logger.info(
+            "market data ingestion scheduler disabled; "
+            "set STAKES_MARKET_DATA_PLATFORM_ACCOUNT_ID to enable"
+        )
     notification_relay = NotificationOutboxRelay(
         repository=NotificationRelayRepository(
             settings.database_url,
@@ -287,6 +330,11 @@ def main() -> None:
                                 )
                         except Exception:
                             logger.exception("automation scheduler scan failed")
+                        if market_data_scheduler is not None:
+                            try:
+                                market_data_scheduler.enqueue_if_due()
+                            except Exception:
+                                logger.exception("market data scheduler scan failed")
 
                     if (
                         now - last_notification_relay_scan

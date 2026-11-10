@@ -3822,13 +3822,24 @@ const WorkerJobPayloadSchemas = {
     .strict(),
   data_ingestion: z
     .object({
-      symbol: z.string().min(1),
+      symbol: z.string().min(1).optional(),
       symbols: z.array(z.string().min(1)).optional(),
+      universe_id: z.string().min(1).optional(),
+      session_date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional(),
       start_date: z.string().min(1).optional(),
       end_date: z.string().min(1).optional(),
       timeframe: z.string().min(1).optional(),
     })
-    .strict(),
+    .strict()
+    .refine(
+      ({ symbol, symbols, universe_id }) =>
+        [symbol, symbols, universe_id].filter((value) => value !== undefined)
+          .length === 1,
+      { message: "Name exactly one of symbol, symbols, or universe_id" },
+    ),
   notification: z
     .object({
       delivery_id: z.string().min(1),

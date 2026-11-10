@@ -92,7 +92,15 @@ JOB_PAYLOAD_FIELDS: dict[str, frozenset[str]] = {
     "connector_sandbox": frozenset({"connector", "operation", "input"}),
     "contact_import": frozenset({"import_id"}),
     "data_ingestion": frozenset(
-        {"symbol", "symbols", "start_date", "end_date", "timeframe"}
+        {
+            "symbol",
+            "symbols",
+            "universe_id",
+            "session_date",
+            "start_date",
+            "end_date",
+            "timeframe",
+        }
     ),
     "notification": frozenset({"delivery_id", "notification_id", "channel"}),
     "notification_fanout": frozenset({"broadcast_id"}),
@@ -127,7 +135,7 @@ JOB_PAYLOAD_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     "backtest": frozenset({"strategy_version_id"}),
     "connector_sandbox": frozenset({"connector", "operation"}),
     "contact_import": frozenset({"import_id"}),
-    "data_ingestion": frozenset({"symbol"}),
+    "data_ingestion": frozenset(),
     "notification": frozenset({"delivery_id", "notification_id", "channel"}),
     "notification_fanout": frozenset({"broadcast_id"}),
     "optimization": frozenset({"optimization_run_id"}),
@@ -146,6 +154,8 @@ JOB_PAYLOAD_STRING_FIELDS = frozenset(
         "strategy_version_id",
         "automation_cycle_id",
         "symbol",
+        "universe_id",
+        "session_date",
         "start_date",
         "end_date",
         "timeframe",
@@ -168,6 +178,7 @@ JOB_PAYLOAD_STRING_FIELDS = frozenset(
     }
 )
 JOB_PAYLOAD_STRING_LIST_FIELDS = frozenset({"symbols", "retryable_verifier_fields"})
+DATA_INGESTION_SELECTOR_FIELDS = ("symbol", "symbols", "universe_id")
 JOB_PAYLOAD_NUMBER_FIELDS = frozenset(
     {
         "pilot_capital_limit_usd",
@@ -864,6 +875,15 @@ def _validate_typed_job_payload(job_name: str, payload: dict[str, Any]) -> None:
         ):
             raise WorkerJobPayloadError(
                 f"Worker job payload has invalid {job_name} cap values"
+            )
+    if job_name == "data_ingestion":
+        selectors = [
+            field for field in DATA_INGESTION_SELECTOR_FIELDS if field in payload
+        ]
+        if len(selectors) != 1:
+            raise WorkerJobPayloadError(
+                "Worker job payload must name exactly one of data_ingestion "
+                + ", ".join(DATA_INGESTION_SELECTOR_FIELDS)
             )
     if job_name != "strategy_validation":
         return

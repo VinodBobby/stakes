@@ -57,6 +57,11 @@ class NotificationEmailProvider(StrEnum):
     SMTP = "smtp"
 
 
+class MarketDataFeed(StrEnum):
+    IEX = "iex"
+    SIP = "sip"
+
+
 WORKER_QUEUE_CLASSES = (
     WorkerQueueClass.EXECUTION,
     WorkerQueueClass.SYNCHRONIZATION,
@@ -86,6 +91,7 @@ class BrokerRuntimeSettings:
     schwab_api_timeout_seconds: float
     polymarket_gamma_api_url: str
     polymarket_request_timeout_seconds: float
+    alpaca_market_data_feed: MarketDataFeed = MarketDataFeed.IEX
 
 
 @dataclass(frozen=True)
@@ -203,6 +209,9 @@ def read_broker_settings(env: EnvReader) -> BrokerRuntimeSettings:
         ),
         polymarket_request_timeout_seconds=env.positive_number(
             "POLYMARKET_REQUEST_TIMEOUT_SECONDS", 10
+        ),
+        alpaca_market_data_feed=env.enum(
+            "ALPACA_MARKET_DATA_FEED", MarketDataFeed.IEX, MarketDataFeed
         ),
     )
 
