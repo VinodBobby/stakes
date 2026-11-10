@@ -122,8 +122,8 @@ class LeanMaterializerTests(unittest.TestCase):
     def test_materializes_project_files_to_runtime_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             runtime = LeanRuntime(
-                engine_image="quantconnect/lean:17748",
-                engine_version="17748",
+                engine_image="quantconnect/lean:18245",
+                engine_version="18245",
                 workspace_root=Path(tmpdir),
             )
 

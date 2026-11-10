@@ -13,8 +13,8 @@ class LeanHistoricalDataMaterializerTests(unittest.TestCase):
     def test_materializes_static_daily_bars_to_lean_zip(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             runtime = LeanRuntime(
-                engine_image="quantconnect/lean:17748",
-                engine_version="17748",
+                engine_image="quantconnect/lean:18245",
+                engine_version="18245",
                 workspace_root=Path(tmpdir),
             )
 
@@ -46,8 +46,8 @@ class LeanHistoricalDataMaterializerTests(unittest.TestCase):
     def test_materializes_multiple_symbols_with_deterministic_hash(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             runtime = LeanRuntime(
-                engine_image="quantconnect/lean:17748",
-                engine_version="17748",
+                engine_image="quantconnect/lean:18245",
+                engine_version="18245",
                 workspace_root=Path(tmpdir),
             )
 
@@ -91,8 +91,8 @@ class LeanHistoricalDataMaterializerTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as tmpdir:
             runtime = LeanRuntime(
-                engine_image="quantconnect/lean:17748",
-                engine_version="17748",
+                engine_image="quantconnect/lean:18245",
+                engine_version="18245",
                 workspace_root=Path(tmpdir),
             )
 
@@ -117,8 +117,8 @@ class LeanHistoricalDataMaterializerTests(unittest.TestCase):
     def test_rejects_unsupported_timeframe(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             runtime = LeanRuntime(
-                engine_image="quantconnect/lean:17748",
-                engine_version="17748",
+                engine_image="quantconnect/lean:18245",
+                engine_version="18245",
                 workspace_root=Path(tmpdir),
             )
 
@@ -134,8 +134,8 @@ class LeanHistoricalDataMaterializerTests(unittest.TestCase):
     def test_rejects_empty_bar_set(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             runtime = LeanRuntime(
-                engine_image="quantconnect/lean:17748",
-                engine_version="17748",
+                engine_image="quantconnect/lean:18245",
+                engine_version="18245",
                 workspace_root=Path(tmpdir),
             )
 

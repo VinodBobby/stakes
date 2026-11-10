@@ -19,8 +19,8 @@ class LeanBacktestReproducibilityTests(unittest.TestCase):
     def test_builds_run_metadata_from_project_data_runtime_and_parameters(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             runtime = LeanRuntime(
-                engine_image="quantconnect/lean:17748",
-                engine_version="17748",
+                engine_image="quantconnect/lean:18245",
+                engine_version="18245",
                 workspace_root=Path(tmpdir),
             )
             project = render_lean_project(single_stock_strategy(), runtime=runtime)
@@ -46,7 +46,7 @@ class LeanBacktestReproducibilityTests(unittest.TestCase):
         metadata = record.run_metadata()
         self.assertEqual(metadata["strategy_hash"], project.spec_hash)
         self.assertEqual(metadata["data_hash"], data_set.data_hash)
-        self.assertEqual(metadata["lean_engine_version"], "17748")
+        self.assertEqual(metadata["lean_engine_version"], "18245")
         self.assertEqual(metadata["parameters"]["symbol"], "AAPL")
         self.assertIn("manifest_hash", metadata["reproducibility_manifest"])
         self.assertGreaterEqual(len(record.artifacts), 5)
@@ -66,8 +66,8 @@ class LeanBacktestReproducibilityTests(unittest.TestCase):
     def test_reproducibility_manifest_is_deterministic(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             runtime = LeanRuntime(
-                engine_image="quantconnect/lean:17748",
-                engine_version="17748",
+                engine_image="quantconnect/lean:18245",
+                engine_version="18245",
                 workspace_root=Path(tmpdir),
             )
             project = render_lean_project(single_stock_strategy(), runtime=runtime)
@@ -98,8 +98,8 @@ class LeanBacktestReproducibilityTests(unittest.TestCase):
     def test_includes_result_artifacts_in_manifest_and_artifact_rows(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             runtime = LeanRuntime(
-                engine_image="quantconnect/lean:17748",
-                engine_version="17748",
+                engine_image="quantconnect/lean:18245",
+                engine_version="18245",
                 workspace_root=Path(tmpdir),
             )
             project = render_lean_project(single_stock_strategy(), runtime=runtime)

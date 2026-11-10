@@ -9,8 +9,8 @@ from app.lean import lean_runtime_from_settings
 
 @dataclass(frozen=True)
 class FakeSettings:
-    lean_engine_image: str = "quantconnect/lean:17748"
-    lean_engine_version: str = "17748"
+    lean_engine_image: str = "quantconnect/lean:18245"
+    lean_engine_version: str = "18245"
     lean_workspace_root: str = "/var/lib/stakes/lean"
 
 
@@ -21,8 +21,8 @@ class LeanRuntimeTests(unittest.TestCase):
         self.assertEqual(
             runtime.metadata(),
             {
-                "lean_engine_image": "quantconnect/lean:17748",
-                "lean_engine_version": "17748",
+                "lean_engine_image": "quantconnect/lean:18245",
+                "lean_engine_version": "18245",
                 "lean_workspace_root": "/var/lib/stakes/lean",
             },
         )
@@ -40,8 +40,8 @@ class LeanRuntimeTests(unittest.TestCase):
         dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
         dockerfile_text = dockerfile.read_text()
 
-        self.assertIn("ARG LEAN_ENGINE_IMAGE=quantconnect/lean:17748", dockerfile_text)
-        self.assertIn("ARG LEAN_ENGINE_VERSION=17748", dockerfile_text)
+        self.assertIn("ARG LEAN_ENGINE_IMAGE=quantconnect/lean:18245", dockerfile_text)
+        self.assertIn("ARG LEAN_ENGINE_VERSION=18245", dockerfile_text)
         self.assertIn("FROM python:3.12-slim AS runtime", dockerfile_text)
         self.assertNotIn("FROM ${LEAN_ENGINE_IMAGE}", dockerfile_text)
         self.assertIn("LEAN_WORKSPACE_ROOT=/var/lib/stakes/lean", dockerfile_text)
@@ -55,7 +55,7 @@ class LeanRuntimeTests(unittest.TestCase):
         dockerfile_text = dockerfile.read_text()
 
         self.assertIn(
-            "ARG LEAN_ENGINE_IMAGE=quantconnect/lean:17748@sha256:",
+            "ARG LEAN_ENGINE_IMAGE=quantconnect/lean:18245@sha256:",
             dockerfile_text,
         )
         self.assertIn("FROM ${LEAN_ENGINE_IMAGE} AS runtime", dockerfile_text)
