@@ -784,7 +784,9 @@ class PlanOutcomeIntegrationTests(unittest.TestCase):
                         self.account_id,
                         run_id,
                         self.symbol,
-                        Jsonb({"session_date": created_session, "observed_close": 100.0}),
+                        Jsonb(
+                            {"session_date": created_session, "observed_close": 100.0}
+                        ),
                         Jsonb(
                             [
                                 {"label": "T1", "price": 105.0},
