@@ -2372,9 +2372,14 @@ class TradeCallStopLossResponse(BaseModel):
 class TradeCallRiskRewardResponse(BaseModel):
     risk_per_share: float
     reward_to_t1: float
-    reward_to_t2: float
+    reward_to_t2: float | None
     rr_to_t1: float
-    rr_to_t2: float
+    rr_to_t2: float | None
+    entry_price: float | None = None
+    invalidation_price: float | None = None
+    downside_pct: float | None = None
+    upside_pct_to_t1: float | None = None
+    upside_pct_to_t2: float | None = None
 
 
 class TradeCallScoreBreakdownResponse(BaseModel):
@@ -2432,6 +2437,106 @@ class TradeCallPromptActionResponse(BaseModel):
     reason_codes: list[str]
 
 
+TradeSetupType = Literal["breakout_base", "pullback_trend", "reclaim"]
+TradePlanState = Literal[
+    "WAITING", "ARMED", "GAPPED_ABANDON", "EXPIRED", "INVALIDATED", "CONVERTED"
+]
+
+
+class TradeCallTriggerResponse(BaseModel):
+    condition: str
+    level: float
+    observed_close: float
+    session_date: str
+    met: bool
+    parameters_version: int
+    evidence: dict[str, float | int | str | None] = Field(default_factory=dict)
+
+
+class TradeCallInvalidationResponse(BaseModel):
+    price: float
+    basis: str
+
+
+class TradeCallSizeCapResponse(BaseModel):
+    name: Literal[
+        "max_single_position_pct",
+        "cash_buffer_pct",
+        "strategy_allocation_limit_pct",
+    ]
+    status: Literal["EVALUATED", "UNAVAILABLE"]
+    limit_pct: float | None
+    max_shares: int | None
+    applied: bool
+
+
+class TradeCallSizeHintResponse(BaseModel):
+    method: Literal["fixed_fractional_risk"]
+    entry_price: float
+    invalidation_price: float
+    risk_per_share: float
+    risk_pct_per_share: float | None
+    risk_per_trade_pct: float
+    account_equity: float | None
+    risk_budget: float | None
+    risk_based_shares: int | None
+    caps: list[TradeCallSizeCapResponse]
+    applied_caps: list[str]
+    regime: str
+    regime_size_multiplier: float
+    shares: int | None
+    position_value: float | None
+    position_pct_of_equity: float | None
+    reason_codes: list[str]
+
+
+class TradeCallEventCheckResponse(BaseModel):
+    status: Literal["PASS", "BLOCKED", "NOT_CONFIGURED"]
+    avoid_earnings_window: bool
+    source: str | None
+    earnings_dates_in_window: list[str] = Field(default_factory=list)
+    reason_codes: list[str]
+
+
+class TradeCallConfidenceCapResponse(BaseModel):
+    label: Literal["lower", "medium"]
+    max_score: int = Field(ge=0, le=100)
+    reason_codes: list[str]
+
+
+class TradePlanResponse(BaseModel):
+    id: str
+    platform_account_id: str
+    decision_run_id: str
+    scan_run_id: str | None
+    symbol: str
+    setup_type: TradeSetupType
+    trigger: dict[str, Any]
+    entry_low: float
+    entry_high: float
+    invalidation_price: float
+    invalidation_basis: str
+    targets: list[dict[str, Any]]
+    size_hint: dict[str, Any]
+    event_check: Literal["PASS", "BLOCKED", "NOT_CONFIGURED"]
+    state: TradePlanState
+    valid_until: str
+    parameters_version: int
+    created_at: str
+    updated_at: str
+
+
+class TradePlanEventResponse(BaseModel):
+    id: str
+    plan_id: str
+    platform_account_id: str
+    from_state: TradePlanState | None
+    to_state: TradePlanState
+    reason_code: str
+    observed_price: float | None
+    observed_at: str
+
+
 class TradeCallResponse(BaseModel):
     run_id: str
     platform_account_id: str
@@ -2455,6 +2560,16 @@ class TradeCallResponse(BaseModel):
     agent_outputs: list[TradeCallAgentOutputResponse]
     as_of: str
     created_at: str
+    setup_type: TradeSetupType | None = None
+    plan_id: str | None = None
+    trigger: TradeCallTriggerResponse | None = None
+    invalidation: TradeCallInvalidationResponse | None = None
+    size_hint: TradeCallSizeHintResponse | None = None
+    event_check: TradeCallEventCheckResponse | None = None
+    valid_until: str | None = None
+    missing_inputs: list[str] = Field(default_factory=list)
+    confidence_cap: TradeCallConfidenceCapResponse | None = None
+    regime: str | None = None
 
 
 class TradeCallQueuedResponse(BaseModel):
@@ -2804,6 +2919,8 @@ class AuditEventResponse(BaseModel):
         "service_principal.rotated",
         "service_principal.paused",
         "service_principal.revoked",
+        "trade_plan.created",
+        "trade_plan.state_changed",
     ]
     object_type: Literal[
         "platform_account",
@@ -2835,6 +2952,7 @@ class AuditEventResponse(BaseModel):
         "contact",
         "contact_import",
         "service_principal",
+        "trade_plan",
     ]
     object_id: str
     outcome: Literal["succeeded", "blocked", "failed"]

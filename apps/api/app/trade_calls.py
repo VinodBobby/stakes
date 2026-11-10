@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import uuid
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
 import psycopg
@@ -14,6 +15,8 @@ import redis
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 from stakes_market_signals import DailyBar
+from stakes_market_signals.setup_fixtures import breakout_base_bars
+from stakes_market_signals.setups import static_upcoming_sessions
 from stakes_market_signals.trade_call import (
     AccountInputs,
     LatestQuote,
@@ -63,6 +66,7 @@ from app.order_previews import (
     record_order_preview_policy_audit,
 )
 from app.portfolio import get_current_portfolio
+from app.risk import evaluate_strategy_limits
 from app.schemas import (
     CreateTradeCallRequest,
     PaperOrderPreviewResponse,
@@ -74,6 +78,13 @@ from app.strategies import normalize_strategy_symbol, validate_asset
 from app.strategy_lifecycle import (
     ensure_current_strategy_can_execute,
     strategy_for_execution,
+)
+from app.trade_plans import (
+    PostgresTradePlanStore,
+    TradePlanRepository,
+    convert_trade_plan_for_call,
+    default_trade_plan_store,
+    record_trade_plan,
 )
 
 TradeCallFinal = Literal["BUY_CALL", "SELL_CALL", "NO_TRADE", "DATA_REJECTED"]
@@ -117,6 +128,9 @@ class TradeCallMarketSources:
     session_clock: Callable[[datetime], SessionClock]
     demo_label: str | None = None
     run_nonce: Callable[[], str] = lambda: uuid.uuid4().hex[:8]
+    upcoming_sessions: Callable[[datetime], tuple[str, ...]] = (
+        lambda now: trade_call_upcoming_sessions(now)
+    )
 
 
 @dataclass(frozen=True)
@@ -137,35 +151,36 @@ class MarketSnapshot:
     candles: list[MarketCandle]
 
 
-TRADE_CALL_MARKET_FIXTURES: dict[str, MarketSnapshot] = {
-    "NVDA": MarketSnapshot(
-        symbol="NVDA",
-        bid=143.78,
-        ask=143.92,
+def _demo_breakout_snapshot(symbol: str) -> MarketSnapshot:
+    """A tight base and a volume breakout ending on the demo session."""
+
+    last = datetime(2026, 6, 21, tzinfo=UTC)
+    dates = [
+        (last - timedelta(days=offset)).date().isoformat()
+        for offset in range(59, -1, -1)
+    ]
+    bars = breakout_base_bars(dates, base_level=148.0, volume=2_500_000)
+    close = bars[-1].close
+    return MarketSnapshot(
+        symbol=symbol,
+        bid=round(close - 0.07, 2),
+        ask=round(close + 0.07, 2),
         candles=[
-            MarketCandle("2026-05-26T20:00:00Z", 131.5, 132.4, 130.6, 131.0, 2_500_000),
-            MarketCandle("2026-05-27T20:00:00Z", 132.0, 134.1, 131.2, 133.4, 2_600_000),
-            MarketCandle("2026-05-28T20:00:00Z", 133.4, 136.4, 132.7, 135.6, 2_780_000),
-            MarketCandle("2026-05-29T20:00:00Z", 135.7, 137.3, 134.5, 136.9, 2_840_000),
-            MarketCandle("2026-06-01T20:00:00Z", 137.0, 138.9, 135.8, 138.2, 3_050_000),
-            MarketCandle("2026-06-02T20:00:00Z", 138.1, 140.6, 137.4, 139.8, 3_220_000),
-            MarketCandle("2026-06-03T20:00:00Z", 140.0, 141.2, 138.9, 140.6, 2_940_000),
-            MarketCandle("2026-06-04T20:00:00Z", 140.8, 142.2, 139.6, 141.8, 3_100_000),
-            MarketCandle("2026-06-05T20:00:00Z", 141.6, 143.0, 140.8, 142.4, 3_280_000),
-            MarketCandle("2026-06-08T20:00:00Z", 142.1, 143.5, 140.9, 142.9, 3_000_000),
-            MarketCandle("2026-06-09T20:00:00Z", 142.8, 144.4, 141.6, 143.8, 3_340_000),
-            MarketCandle("2026-06-10T20:00:00Z", 144.0, 145.3, 142.7, 144.6, 3_520_000),
-            MarketCandle("2026-06-11T20:00:00Z", 144.4, 145.1, 142.6, 143.5, 2_980_000),
-            MarketCandle("2026-06-12T20:00:00Z", 143.7, 145.6, 142.9, 144.9, 3_260_000),
-            MarketCandle("2026-06-15T20:00:00Z", 145.0, 146.7, 143.8, 145.9, 3_480_000),
-            MarketCandle("2026-06-16T20:00:00Z", 146.0, 147.1, 144.7, 146.5, 3_620_000),
-            MarketCandle("2026-06-17T20:00:00Z", 146.6, 148.4, 145.8, 147.8, 3_810_000),
-            MarketCandle("2026-06-18T20:00:00Z", 147.9, 149.2, 146.5, 148.6, 3_940_000),
-            MarketCandle("2026-06-19T20:00:00Z", 148.4, 150.1, 147.3, 149.4, 4_030_000),
-            MarketCandle("2026-06-20T20:00:00Z", 149.2, 151.0, 148.1, 150.4, 4_220_000),
-            MarketCandle("2026-06-21T20:00:00Z", 150.1, 152.2, 149.4, 151.8, 5_260_000),
+            MarketCandle(
+                f"{bar.session_date}T20:00:00Z",
+                bar.open,
+                bar.high,
+                bar.low,
+                bar.close,
+                bar.volume,
+            )
+            for bar in bars
         ],
-    ),
+    )
+
+
+TRADE_CALL_MARKET_FIXTURES: dict[str, MarketSnapshot] = {
+    "NVDA": _demo_breakout_snapshot("NVDA"),
     "AAPL": MarketSnapshot(
         symbol="AAPL",
         bid=191.8,
@@ -555,9 +570,11 @@ def create_trade_call(
     account_context: AccountContext | None = None,
     notification_producer: SystemNotificationProducer | None = None,
     market: TradeCallMarketSources | None = None,
+    plan_store: TradePlanRepository | None = None,
 ) -> TradeCallResponse:
     active_store = _active_store(store)
     active_audit_store = audit_store or default_audit_event_store()
+    active_plan_store = plan_store or default_trade_plan_store()
     computation = compute_trade_call_for_request(
         platform_account_id,
         request,
@@ -575,7 +592,14 @@ def create_trade_call(
     if transaction_pool is None:
         active_store.upsert(response, request, input_references=references)
         _record_trade_call_audit_event(response, audit_store=active_audit_store)
+        record_trade_plan(
+            response, store=active_plan_store, audit_store=active_audit_store
+        )
     else:
+        shares_pool = (
+            isinstance(active_plan_store, PostgresTradePlanStore)
+            and active_plan_store.pool is transaction_pool
+        )
         with transaction_pool.unit_of_work() as unit_of_work:
             active_store.upsert(
                 response,
@@ -587,6 +611,18 @@ def create_trade_call(
                 response,
                 audit_store=active_audit_store,
                 connection=unit_of_work.connection,
+            )
+            if shares_pool:
+                record_trade_plan(
+                    response,
+                    store=active_plan_store,
+                    audit_store=active_audit_store,
+                    connection=unit_of_work.connection,
+                )
+        if not shares_pool:
+            # The plan references the decision run, so it is written after commit.
+            record_trade_plan(
+                response, store=active_plan_store, audit_store=active_audit_store
             )
     _emit_trade_call_ready_notification(
         response,
@@ -705,6 +741,7 @@ def enqueue_trade_call(
                 else {}
             ),
             "require_human_approval": request.require_human_approval,
+            "avoid_earnings_window": request.avoid_earnings_window,
             "account_inputs": account_inputs.as_payload(),
             **({"demo": True} if is_demo_mode_enabled() else {}),
         },
@@ -798,6 +835,7 @@ def create_trade_call_paper_preview(
     connected_financial_account_id: str | None = None,
     store: TradeCallRepository | None = None,
     audit_store: AuditEventRepository | None = None,
+    plan_store: TradePlanRepository | None = None,
 ) -> PaperOrderPreviewResponse:
     try:
         trade_call = get_trade_call(platform_account_id, run_id, store=store)
@@ -884,6 +922,13 @@ def create_trade_call_paper_preview(
         preview=preview,
         audit_store=audit_store,
     )
+    if preview.status == "approved" and preview.side == "buy":
+        convert_trade_plan_for_call(
+            trade_call,
+            observed_at=preview.created_at,
+            store=plan_store,
+            audit_store=audit_store,
+        )
     return preview
 
 
@@ -1090,8 +1135,15 @@ def compute_trade_call_for_request(
             quote=quote,
             quote_error=quote_error,
             demo_label=sources.demo_label,
+            upcoming_sessions=sources.upcoming_sessions(now),
         )
     )
+
+
+def trade_call_upcoming_sessions(now: datetime) -> tuple[str, ...]:
+    """Static NYSE sessions covering every plan review horizon."""
+
+    return static_upcoming_sessions(now)
 
 
 def trade_call_parameters(
@@ -1108,6 +1160,7 @@ def trade_call_parameters(
         minimum_dollar_volume=request.minimum_dollar_volume,
         minimum_liquidity=request.minimum_liquidity,
         require_human_approval=request.require_human_approval,
+        avoid_earnings_window=request.avoid_earnings_window,
     )
 
 
@@ -1119,10 +1172,11 @@ def resolve_trade_call_account_inputs(
 ) -> AccountInputs:
     asset_validation = validate_asset(symbol, platform_account_id=platform_account_id)
     risk_policy = get_risk_policy(platform_account_id)
-    quantity, as_of = _held_quantity(
+    quantity, as_of, sizing = _portfolio_inputs(
         platform_account_id,
         symbol,
         connected_financial_account_id,
+        risk_policy,
     )
     tolerance = int(risk_policy.data_freshness_tolerance_minutes)
     return AccountInputs(
@@ -1135,31 +1189,75 @@ def resolve_trade_call_account_inputs(
         position_as_of=as_of,
         asset_validated_at=str(asset_validation.validated_at),
         asset_request_id=str(asset_validation.request_metadata.request_id),
+        **sizing,
     )
 
 
-def _held_quantity(
+def _portfolio_inputs(
     platform_account_id: str,
     symbol: str,
     connected_financial_account_id: str | None,
-) -> tuple[float | None, str | None]:
-    """Shares held, or ``None`` when the portfolio cannot be read."""
+    risk_policy: RiskPolicyResponse,
+) -> tuple[float | None, str | None, dict[str, float | None]]:
+    """Shares held and sizing inputs; ``None`` where the portfolio is unread."""
 
+    sizing: dict[str, float | None] = {
+        "cash_buffer_pct": float(risk_policy.cash_buffer_pct),
+    }
     try:
         portfolio = get_current_portfolio(
             platform_account_id,
             connected_financial_account_id,
         )
     except HTTPException:
-        return None, None
+        return None, None, sizing
     holdings = [
         holding
         for holding in portfolio.holdings
         if holding.holding_type == "stock" and holding.symbol.upper() == symbol
     ]
+    sizing.update(_portfolio_sizing(portfolio, holdings, risk_policy))
     if any(holding.quantity is None for holding in holdings):
-        return None, portfolio.as_of
-    return float(sum(holding.quantity or 0 for holding in holdings)), portfolio.as_of
+        return None, portfolio.as_of, sizing
+    return (
+        float(sum(holding.quantity or 0 for holding in holdings)),
+        portfolio.as_of,
+        sizing,
+    )
+
+
+def _portfolio_sizing(
+    portfolio: Any,
+    holdings: list[Any],
+    risk_policy: RiskPolicyResponse,
+) -> dict[str, float | None]:
+    equity = _finite_or_none(getattr(portfolio, "total_equity", None))
+    if equity is None or equity <= 0:
+        return {}
+    position_value = sum(
+        _finite_or_none(getattr(holding, "market_value", None)) or 0.0
+        for holding in holdings
+    )
+    limits = evaluate_strategy_limits(
+        total_equity=equity,
+        current_strategy_value=position_value,
+        proposed_strategy_value=position_value,
+        policy_max_allocation_pct=risk_policy.max_strategy_allocation_pct,
+        policy_max_drawdown_pct=risk_policy.max_strategy_drawdown_pct,
+    )
+    return {
+        "equity": equity,
+        "cash_balance": _finite_or_none(getattr(portfolio, "cash_balance", None)),
+        "position_market_value": position_value,
+        "strategy_allocation_limit_pct": limits.allocation_limit_pct,
+        "strategy_remaining_budget_value": limits.remaining_budget_value,
+    }
+
+
+def _finite_or_none(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) else None
 
 
 def _latest_quote(

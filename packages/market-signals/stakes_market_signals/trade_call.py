@@ -30,6 +30,19 @@ from stakes_market_signals import (
     snapshot_key,
 )
 from stakes_market_signals.sessions import MARKET_TIMEZONE
+from stakes_market_signals.setups import (
+    DEFAULT_SETUP_PARAMETERS,
+    REGIME_NOT_CONFIGURED,
+    ExitInputs,
+    SetupInputs,
+    SetupParameters,
+    SizingInputs,
+    call_levels,
+    confidence_cap,
+    empty_call_levels,
+    missing_inputs,
+    propose_call,
+)
 
 TradeCallFinal = Literal["BUY_CALL", "SELL_CALL", "NO_TRADE", "DATA_REJECTED"]
 CheckStatus = Literal["PASS", "FAIL"]
@@ -424,6 +437,12 @@ class AccountInputs:
     position_as_of: str | None
     asset_validated_at: str
     asset_request_id: str
+    equity: float | None = None
+    cash_balance: float | None = None
+    position_market_value: float | None = None
+    cash_buffer_pct: float | None = None
+    strategy_allocation_limit_pct: float | None = None
+    strategy_remaining_budget_value: float | None = None
 
     def as_payload(self) -> dict[str, Any]:
         return {
@@ -444,6 +463,7 @@ class AccountInputs:
                 "validated_at": self.asset_validated_at,
                 "request_id": self.asset_request_id,
             },
+            "sizing": {name: getattr(self, name) for name in ACCOUNT_SIZING_FIELDS},
         }
 
     @classmethod
@@ -451,6 +471,9 @@ class AccountInputs:
         policy = _mapping(payload, "risk_policy")
         position = _mapping(payload, "position")
         asset = _mapping(payload, "asset_validation")
+        sizing = payload.get("sizing") or {}
+        if not isinstance(sizing, Mapping):
+            raise ValueError("TRADE_CALL_ACCOUNT_INPUTS_SIZING_INVALID")
         tolerance = policy.get("data_freshness_tolerance_minutes")
         quantity = position.get("quantity")
         as_of = position.get("as_of")
@@ -466,7 +489,34 @@ class AccountInputs:
             position_as_of=None if as_of is None else str(as_of),
             asset_validated_at=_text(asset, "validated_at"),
             asset_request_id=_text(asset, "request_id"),
+            **{
+                name: None
+                if sizing.get(name) is None
+                else _finite_value(sizing.get(name))
+                for name in ACCOUNT_SIZING_FIELDS
+            },
         )
+
+    def sizing_inputs(self) -> SizingInputs:
+        return SizingInputs(
+            equity=self.equity,
+            cash_balance=self.cash_balance,
+            position_market_value=self.position_market_value,
+            max_single_position_pct=self.max_single_position_pct,
+            cash_buffer_pct=self.cash_buffer_pct,
+            strategy_allocation_limit_pct=self.strategy_allocation_limit_pct,
+            strategy_remaining_budget_value=self.strategy_remaining_budget_value,
+        )
+
+
+ACCOUNT_SIZING_FIELDS = (
+    "equity",
+    "cash_balance",
+    "position_market_value",
+    "cash_buffer_pct",
+    "strategy_allocation_limit_pct",
+    "strategy_remaining_budget_value",
+)
 
 
 @dataclass(frozen=True)
@@ -480,6 +530,7 @@ class TradeCallParameters:
     minimum_dollar_volume: float | None = None
     minimum_liquidity: int | None = None
     require_human_approval: bool = True
+    avoid_earnings_window: bool = True
 
 
 @dataclass(frozen=True)
@@ -496,6 +547,11 @@ class TradeCallInputs:
     quote_error: str | None = None
     demo_label: str | None = None
     forced_failures: tuple[str, ...] = ()
+    # Trading sessions from the market calendar, used for plan review horizons.
+    upcoming_sessions: tuple[str, ...] = ()
+    # ``None`` means no earnings source is configured.
+    earnings_dates: tuple[str, ...] | None = None
+    setup_parameters: SetupParameters = DEFAULT_SETUP_PARAMETERS
 
 
 @dataclass(frozen=True)
@@ -543,7 +599,17 @@ class _Metrics:
 def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
     row = inputs.feature_row
     if row is None:
-        return _features_unavailable(inputs)
+        unavailable = _features_unavailable(inputs)
+        unavailable.payload.update(
+            {
+                **empty_call_levels(),
+                "event_check": None,
+                "missing_inputs": [],
+                "confidence_cap": None,
+                "regime": REGIME_NOT_CONFIGURED,
+            }
+        )
+        return unavailable
 
     now_iso = iso_timestamp(inputs.now)
     parameters = inputs.parameters
@@ -601,19 +667,57 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
     if trace_issues:
         reason_codes.append("SOURCE_TRACE_MISSING")
 
-    proposed, setup_reasons = _propose_call(parameters, account, metrics, policy_blocks)
+    proposal = propose_call(
+        setup_inputs=SetupInputs(
+            session_date=row.session_date,
+            close=row.close,
+            sma_20=row.value("sma_20"),
+            sma_50=row.value("sma_50"),
+            sma_200=row.value("sma_200"),
+            atr_14=row.value("atr_14"),
+            avg_volume_20=row.value("avg_volume_20"),
+            high_52w=row.value("high_52w"),
+            bars=bars_snapshot.bars if bars_snapshot is not None else (),
+        ),
+        exit_inputs=ExitInputs(
+            current_price=metrics.current_price,
+            sma_20=metrics.sma_20,
+            support=metrics.support,
+            relative_volume=metrics.relative_volume,
+            trend_strength=metrics.trend_strength,
+            missing=tuple(metrics.missing()),
+            position_quantity=account.position_quantity,
+        ),
+        policy_blocks=policy_blocks,
+        minimum_rr=parameters.minimum_rr,
+        risk_per_trade_pct=parameters.risk_per_trade_pct,
+        avoid_earnings_window=parameters.avoid_earnings_window,
+        sizing=account.sizing_inputs(),
+        earnings_dates=inputs.earnings_dates,
+        upcoming_sessions=inputs.upcoming_sessions,
+        parameters=inputs.setup_parameters,
+    )
+    proposed: TradeCallFinal = proposal.final_call
+    setup_reasons = list(proposal.reason_codes)
     failed_fields = tuple(name for name, _ in failures)
     verification_status: CheckStatus = "FAIL" if failures else "PASS"
     final_call: TradeCallFinal = (
         proposed if verification_status == "PASS" else "DATA_REJECTED"
     )
     actionable = final_call in {"BUY_CALL", "SELL_CALL"}
-    entry_zone = _entry_zone(final_call, metrics.current_price)
-    stop_loss = _stop_loss(final_call, metrics, entry_zone)
-    targets = _targets(
-        final_call, metrics, entry_zone, stop_loss, parameters.minimum_rr
+    levels = call_levels(
+        final_call,
+        proposal,
+        current_price=metrics.current_price,
+        support=metrics.support,
+        run_id=inputs.run_id,
+        session_date=row.session_date,
     )
-    risk_reward = _risk_reward(final_call, entry_zone, stop_loss, targets)
+    entry_zone = levels["entry_zone"]
+    stop_loss = levels["stop_loss"]
+    targets = levels["targets"]
+    risk_reward = levels["risk_reward"]
+    plan = proposal.plan if final_call == "BUY_CALL" else None
     sources.extend(
         _derived_sources(
             inputs,
@@ -626,6 +730,9 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
                     ("stop_loss", stop_loss),
                     ("targets", targets or None),
                     ("risk_reward", risk_reward),
+                    ("trigger", levels["trigger"]),
+                    ("invalidation", levels["invalidation"]),
+                    ("size_hint", levels["size_hint"]),
                 )
                 if value is not None
             ],
@@ -640,6 +747,14 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
     confidence, confidence_notes = _confidence(
         score_breakdown, verification_status, row.feed, inputs.demo_label
     )
+    checked_event = proposal.event_check
+    cap = confidence_cap(checked_event, plan)
+    if cap is not None and confidence > cap["max_score"]:
+        confidence = cap["max_score"]
+        confidence_notes = [
+            *confidence_notes,
+            "Confidence is capped at lower: " + ", ".join(cap["reason_codes"]) + ".",
+        ]
     direction = (
         "LONG"
         if final_call == "BUY_CALL"
@@ -661,6 +776,16 @@ def compute_trade_call(inputs: TradeCallInputs) -> TradeCallComputation:
         "targets": targets if actionable else [],
         "stop_loss": stop_loss if actionable else None,
         "risk_reward": risk_reward if actionable else None,
+        "setup_type": levels["setup_type"],
+        "plan_id": levels["plan_id"],
+        "trigger": levels["trigger"],
+        "invalidation": levels["invalidation"],
+        "size_hint": levels["size_hint"],
+        "event_check": checked_event,
+        "valid_until": levels["valid_until"],
+        "missing_inputs": missing_inputs(checked_event),
+        "confidence_cap": cap,
+        "regime": REGIME_NOT_CONFIGURED,
         "confidence_score": confidence,
         "score_breakdown": score_breakdown,
         "verification": {
@@ -1062,171 +1187,6 @@ def _policy_blocks(
     if not account.no_options:
         blocked.append("NO_OPTIONS_POLICY_REQUIRED_FOR_POC")
     return blocked
-
-
-def _propose_call(
-    parameters: TradeCallParameters,
-    account: AccountInputs,
-    metrics: _Metrics,
-    policy_blocks: list[str],
-) -> tuple[TradeCallFinal, list[str]]:
-    if policy_blocks:
-        return "NO_TRADE", []
-    missing = metrics.missing()
-    if missing:
-        return "NO_TRADE", ["INDICATOR_HISTORY_INSUFFICIENT"]
-
-    current = metrics.current_price
-    support = float(metrics.support)  # type: ignore[arg-type]
-    resistance = float(metrics.resistance)  # type: ignore[arg-type]
-    atr = max(float(metrics.atr), 0.01)  # type: ignore[arg-type]
-    relative_volume = float(metrics.relative_volume)  # type: ignore[arg-type]
-    trend_strength = float(metrics.trend_strength)  # type: ignore[arg-type]
-    sma_20 = float(metrics.sma_20)  # type: ignore[arg-type]
-
-    long_risk = current - min(support, current - (1.2 * atr))
-    long_reward = max(
-        resistance + (2 * atr),
-        current + (parameters.minimum_rr * long_risk),
-    )
-    long_rr = (long_reward - current) / long_risk if long_risk > 0 else 0
-
-    if (
-        current > sma_20
-        and current > resistance
-        and relative_volume >= 1.2
-        and trend_strength > 5
-        and long_rr >= parameters.minimum_rr
-    ):
-        return "BUY_CALL", []
-    if (
-        current < sma_20
-        and current < support
-        and relative_volume >= 1.1
-        and trend_strength < -5
-    ):
-        # Long-only: an exit is only meaningful for a held position.
-        if account.position_quantity is None:
-            return "NO_TRADE", ["POSITION_DATA_UNAVAILABLE", "NO_POSITION_TO_EXIT"]
-        if account.position_quantity <= 0:
-            return "NO_TRADE", ["NO_POSITION_TO_EXIT"]
-        return "SELL_CALL", []
-    return "NO_TRADE", []
-
-
-def _entry_zone(
-    final_call: TradeCallFinal, current_price: float
-) -> dict[str, Any] | None:
-    if final_call == "BUY_CALL":
-        return {
-            "low": round(current_price * 0.9975, 2),
-            "high": round(current_price * 1.005, 2),
-            "trigger_condition": (
-                "Buy only while price holds the breakout zone with volume "
-                "above the 20-day average."
-            ),
-        }
-    if final_call == "SELL_CALL":
-        return {
-            "low": round(current_price * 0.995, 2),
-            "high": round(current_price * 1.0025, 2),
-            "trigger_condition": (
-                "Reduce or exit only while price remains below broken support "
-                "with elevated volume."
-            ),
-        }
-    return None
-
-
-def _stop_loss(
-    final_call: TradeCallFinal,
-    metrics: _Metrics,
-    entry_zone: dict[str, Any] | None,
-) -> dict[str, Any] | None:
-    if entry_zone is None or metrics.support is None or metrics.atr is None:
-        return None
-    if final_call == "BUY_CALL":
-        entry = entry_zone["high"]
-        price = round(min(metrics.support * 0.995, entry - (1.2 * metrics.atr)), 2)
-        return {
-            "price": price,
-            "basis": "below support and 1.2x ATR invalidation",
-            "max_loss_pct_from_entry": round(((entry - price) / entry) * 100, 2),
-        }
-    if final_call == "SELL_CALL":
-        exit_price = entry_zone["low"]
-        price = round(metrics.support, 2)
-        return {
-            "price": price,
-            "basis": "exit invalidation: a close back above broken support",
-            "max_loss_pct_from_entry": round(
-                ((price - exit_price) / exit_price) * 100, 2
-            ),
-        }
-    return None
-
-
-def _targets(
-    final_call: TradeCallFinal,
-    metrics: _Metrics,
-    entry_zone: dict[str, Any] | None,
-    stop_loss: dict[str, Any] | None,
-    minimum_rr: float,
-) -> list[dict[str, Any]]:
-    # Long-only: exits have no short target; only entries carry targets.
-    if (
-        final_call != "BUY_CALL"
-        or entry_zone is None
-        or stop_loss is None
-        or metrics.resistance is None
-        or metrics.atr is None
-    ):
-        return []
-    atr = metrics.atr
-    entry = entry_zone["high"]
-    risk = entry - stop_loss["price"]
-    target_1 = max(metrics.resistance + atr, entry + risk)
-    target_2 = max(metrics.resistance + (2 * atr), entry + (minimum_rr * risk))
-    return [
-        {
-            "label": "T1",
-            "price": round(target_1, 2),
-            "basis": "nearest resistance plus ATR / 1R",
-            "expected_gain_pct": round(((target_1 - entry) / entry) * 100, 2),
-        },
-        {
-            "label": "T2",
-            "price": round(target_2, 2),
-            "basis": "next resistance extension / configured R multiple",
-            "expected_gain_pct": round(((target_2 - entry) / entry) * 100, 2),
-        },
-    ]
-
-
-def _risk_reward(
-    final_call: TradeCallFinal,
-    entry_zone: dict[str, Any] | None,
-    stop_loss: dict[str, Any] | None,
-    targets: list[dict[str, Any]],
-) -> dict[str, Any] | None:
-    if (
-        final_call != "BUY_CALL"
-        or entry_zone is None
-        or stop_loss is None
-        or len(targets) < 2
-    ):
-        return None
-    entry = entry_zone["high"]
-    risk = entry - stop_loss["price"]
-    reward_1 = targets[0]["price"] - entry
-    reward_2 = targets[1]["price"] - entry
-    return {
-        "risk_per_share": round(risk, 2),
-        "reward_to_t1": round(reward_1, 2),
-        "reward_to_t2": round(reward_2, 2),
-        "rr_to_t1": round(reward_1 / risk, 2) if risk > 0 else 0,
-        "rr_to_t2": round(reward_2 / risk, 2) if risk > 0 else 0,
-    }
 
 
 def _score_breakdown(

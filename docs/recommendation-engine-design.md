@@ -198,7 +198,7 @@ Rules for every setup:
 - **Event check:** `avoid_earnings_window` is enforced when an earnings source is configured. Without one, the event check is `NOT_CONFIGURED` and confidence is capped at lower.
 - **Review horizon:** each plan carries `valid_until`; an unfilled plan expires at that date.
 
-Plan states: `WAITING` (trigger not met), `ARMED` (trigger met, inside entry zone), `GAPPED_ABANDON`, `EXPIRED`, `INVALIDATED`, `CONVERTED` (turned into an order preview by the user).
+Plans are created only after the setup trigger is met, so the two open states describe where price is relative to the entry zone. Plan states: `WAITING` (trigger met, close outside the entry zone; above it at creation, above or below it after a later session, reported as `PRICE_ABOVE_ENTRY_ZONE` or `PRICE_BELOW_ENTRY_ZONE`), `ARMED` (trigger met, close inside the entry zone), `GAPPED_ABANDON`, `EXPIRED`, `INVALIDATED`, `CONVERTED` (turned into a buy order preview by the user).
 
 ### Holdings Review And Repositioning
 

@@ -19,6 +19,7 @@ from app.trade_calls import (
     AlpacaLatestQuoteGateway,
     MemoryTradeCallMarketInputs,
     MemoryTradeCallResultStore,
+    PostgresTradeCallResultStore,
     RetryableTradeCallVerificationError,
     UnavailableLatestQuoteGateway,
     VerifiedTradeCallHandler,
@@ -27,8 +28,10 @@ from app.trade_calls import (
     default_latest_quote_gateway,
     is_verified_trade_call_job,
     trade_call_audit_event,
+    trade_call_parameters_from_payload,
 )
 from stakes_market_signals import DailyBar
+from stakes_market_signals.setup_fixtures import breakout_base_bars
 from stakes_market_signals.trade_call import (
     AccountInputs,
     LatestQuote,
@@ -164,7 +167,8 @@ class VerifiedTradeCallHandlerTests(unittest.TestCase):
             "risk_rules",
         ):
             self.assertEqual(verification[flag], "PASS")
-        self.assertEqual(trade_call["confidence_score"], 69)
+        self.assertEqual(trade_call["confidence_score"], 39)
+        self.assertEqual(trade_call["setup_type"], "breakout_base")
         self.assertTrue(
             all(source["provider_request_ids"] for source in trade_call["sources"])
         )
@@ -581,6 +585,135 @@ class TradeCallSessionTests(unittest.TestCase):
         )
 
 
+class TradePlanPersistenceTests(unittest.TestCase):
+    def test_buy_call_persists_plan_event_and_audit_once(self) -> None:
+        inputs = _market_inputs("NVDA", breakout_bars())
+        store = MemoryTradeCallResultStore()
+        handler = _handler(inputs, store)
+
+        handler(_trade_call_envelope("NVDA"))
+        handler(_trade_call_envelope("NVDA", attempts=1))
+
+        trade_call = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
+        plan = store.plans[trade_call["plan_id"]]
+        self.assertEqual(plan["decision_run_id"], trade_call["run_id"])
+        self.assertEqual(plan["setup_type"], "breakout_base")
+        self.assertIn(plan["state"], {"WAITING", "ARMED"})
+        self.assertEqual(plan["valid_until"], trade_call["valid_until"])
+        self.assertEqual(len(store.plan_events), 1)
+        event = next(iter(store.plan_events.values()))
+        self.assertEqual(event["reason_code"], "PLAN_CREATED")
+        self.assertIsNone(event["from_state"])
+        actions = sorted(audit["action"] for audit in store.audit_events.values())
+        self.assertEqual(actions, ["decision.evaluated", "trade_plan.created"])
+
+    def test_valid_until_uses_static_sessions_even_when_the_provider_differs(
+        self,
+    ) -> None:
+        # The provider reports an unscheduled closure inside the plan horizon.
+        closed = date(2026, 11, 13)
+        provider_sessions = [
+            session
+            for session in static_sessions_between(
+                date(2026, 10, 20), date(2026, 12, 31)
+            )
+            if session.session_date != closed
+        ]
+        store = MemoryTradeCallResultStore()
+        handler = VerifiedTradeCallHandler(
+            inputs=_market_inputs("NVDA", breakout_bars()),
+            quotes=_StaticQuoteGateway(209.15, 209.25),
+            calendar=MarketCalendar(_FixedCalendarGateway(provider_sessions)),
+            store=store,
+            max_attempts=1,
+            now=lambda: NOW,
+        )
+
+        handler(_trade_call_envelope("NVDA"))
+
+        trade_call = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
+        upcoming = sorted(
+            day.isoformat()
+            for day in us_equity_trading_dates(SESSION, SESSION + timedelta(days=30))
+            if day > SESSION
+        )
+        self.assertIn(closed.isoformat(), upcoming[:10])
+        self.assertEqual(trade_call["final_call"], "BUY_CALL")
+        self.assertEqual(trade_call["valid_until"], upcoming[9])
+
+    def test_postgres_store_writes_plan_rows_in_the_run_transaction(self) -> None:
+        inputs = _market_inputs("NVDA", breakout_bars())
+        envelope = _trade_call_envelope("NVDA")
+        computation = _handler(inputs, MemoryTradeCallResultStore()).compute(
+            envelope,
+            trade_call_parameters_from_payload(envelope.payload),
+            AccountInputs.from_payload(envelope.payload["account_inputs"]),
+        )
+        cursor = _RecordingCursor()
+        store = PostgresTradeCallResultStore("postgresql://db/stakes")
+
+        with patch(
+            "app.trade_calls.psycopg.connect",
+            return_value=_RecordingConnection(cursor),
+        ):
+            store.persist(envelope, computation)
+
+        tables = [query.split()[2] for query, _ in cursor.executed]
+        self.assertEqual(
+            tables,
+            [
+                "decision_runs",
+                "audit_events",
+                "trade_plans",
+                "trade_plan_events",
+                "audit_events",
+            ],
+        )
+        plan_params = cursor.executed[2][1]
+        self.assertEqual(plan_params["id"], computation.payload["plan_id"])
+        self.assertEqual(plan_params["trigger"].obj, computation.payload["trigger"])
+
+    def test_avoid_earnings_window_must_be_boolean(self) -> None:
+        envelope = _trade_call_envelope("NVDA")
+        envelope.payload["avoid_earnings_window"] = "yes"
+
+        with self.assertRaises(VerifiedTradeCallPayloadError):
+            _handler(
+                _market_inputs("NVDA", breakout_bars()), MemoryTradeCallResultStore()
+            )(envelope)
+
+
+class _RecordingCursor:
+    def __init__(self) -> None:
+        self.executed: list[tuple[str, object]] = []
+
+    def __enter__(self) -> "_RecordingCursor":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def execute(self, query: str, params: object = None) -> None:
+        self.executed.append((query, params))
+
+    def fetchone(self) -> object:
+        return ("row",)
+
+
+class _RecordingConnection:
+    def __init__(self, cursor: _RecordingCursor) -> None:
+        self._cursor = cursor
+
+    def __enter__(self) -> "_RecordingConnection":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def cursor(self, **_kwargs: object) -> _RecordingCursor:
+        return self._cursor
+
+
 class _StaticQuoteGateway:
     def __init__(self, bid: float, ask: float) -> None:
         self.bid = bid
@@ -608,19 +741,7 @@ def sessions(count: int, end: date = SESSION) -> list[str]:
 
 
 def breakout_bars(end: date = SESSION, count: int = 260) -> list[DailyBar]:
-    days = sessions(count, end)
-    bars = []
-    for index, day in enumerate(days[:-1]):
-        close = 100 + 0.4 * index
-        high = close + (3 if index == count - 8 else 0.5)
-        low = close - (3 if index == count - 12 else 0.5)
-        bars.append(DailyBar(day, close, high, low, close, 1_000_000))
-    previous = bars[-1].close
-    close = previous + 6
-    bars.append(
-        DailyBar(days[-1], previous, close + 0.5, previous - 0.5, close, 3_000_000)
-    )
-    return bars
+    return breakout_base_bars(sessions(count, end))
 
 
 def breakdown_bars(end: date = SESSION, count: int = 260) -> list[DailyBar]:
