@@ -1,7 +1,7 @@
 # This image is reserved for LEAN engine execution. Keep it separate from the
 # queue and paper-execution worker so the production worker stays lightweight.
-ARG LEAN_ENGINE_IMAGE=quantconnect/lean:18245@sha256:33f5973701193ceb8fae20c6ed2b8defc07b749e92677cf6711434ce5c4f4718
-ARG LEAN_ENGINE_VERSION=18245
+ARG LEAN_ENGINE_IMAGE=quantconnect/lean:17748@sha256:4934c22c2b080a688f25b571746603e01533c5e581499d8457e5624a132ba77b
+ARG LEAN_ENGINE_VERSION=17748
 
 FROM ${LEAN_ENGINE_IMAGE} AS runtime
 

@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-DEFAULT_LEAN_ENGINE_IMAGE = "quantconnect/lean:18245"
-DEFAULT_LEAN_ENGINE_VERSION = "18245"
+DEFAULT_LEAN_ENGINE_IMAGE = "quantconnect/lean:17748"
+DEFAULT_LEAN_ENGINE_VERSION = "17748"
 DEFAULT_LEAN_WORKSPACE_ROOT = "/var/lib/stakes/lean"
 
 
