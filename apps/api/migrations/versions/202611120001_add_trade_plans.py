@@ -1,7 +1,7 @@
 """Store setup-based trade plans and their append-only state events.
 
 Revision ID: 202611120001
-Revises: 202611100001
+Revises: 202611110001
 Create Date: 2026-11-12 00:01:00.000000
 """
 
@@ -14,7 +14,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "202611120001"
-down_revision: str | Sequence[str] | None = "202611100001"
+down_revision: str | Sequence[str] | None = "202611110001"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

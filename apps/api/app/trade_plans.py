@@ -7,7 +7,8 @@ audited. No function here places, stages, or modifies orders.
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
 from typing import Any, Protocol
 
@@ -16,6 +17,7 @@ from fastapi import HTTPException
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from stakes_market_signals.setups import (
+    OPEN_PLAN_STATES,
     PAPER_PREVIEW_CREATED,
     TRADE_PLAN_TRANSITION_INVALID,
     plan_creation_event,
@@ -25,7 +27,12 @@ from stakes_market_signals.setups import (
 )
 from stakes_runtime.database import PostgresConnectionPool
 
-from app.audit_events import AuditEventRepository, record_audit_event
+from app.audit_events import (
+    AuditEventRepository,
+    PostgresAuditEventStore,
+    default_audit_event_store,
+    record_audit_event,
+)
 from app.config import settings
 from app.schemas import (
     TradeCallResponse,
@@ -290,25 +297,28 @@ def record_trade_plan(
     event = TradePlanEventResponse.model_validate(
         plan_creation_event(record, response.current_price)
     )
-    created = (store or default_trade_plan_store()).create(
-        plan, event, connection=connection
-    )
-    if created:
-        record_audit_event(
-            platform_account_id=plan.platform_account_id,
-            action="trade_plan.created",
-            object_type="trade_plan",
-            object_id=plan.id,
-            reason_codes=[
-                event.reason_code,
-                f"TRADE_PLAN_{plan.state}",
-                f"SETUP_{plan.setup_type.upper()}",
-                f"EVENT_CHECK_{plan.event_check}",
-            ],
-            occurred_at=plan.created_at,
-            store=audit_store,
-            connection=connection,
-        )
+    active_store = store or default_trade_plan_store()
+    active_audit_store = audit_store or default_audit_event_store()
+    with _plan_unit_of_work(
+        active_store, active_audit_store, connection
+    ) as active_connection:
+        created = active_store.create(plan, event, connection=active_connection)
+        if created:
+            record_audit_event(
+                platform_account_id=plan.platform_account_id,
+                action="trade_plan.created",
+                object_type="trade_plan",
+                object_id=plan.id,
+                reason_codes=[
+                    event.reason_code,
+                    f"TRADE_PLAN_{plan.state}",
+                    f"SETUP_{plan.setup_type.upper()}",
+                    f"EVENT_CHECK_{plan.event_check}",
+                ],
+                occurred_at=plan.created_at,
+                store=active_audit_store,
+                connection=active_connection,
+            )
     return plan
 
 
@@ -322,8 +332,10 @@ def transition_trade_plan(
     observed_at: str,
     store: TradePlanRepository | None = None,
     audit_store: AuditEventRepository | None = None,
+    connection: Any | None = None,
 ) -> TradePlanResponse:
     active_store = store or default_trade_plan_store()
+    active_audit_store = audit_store or default_audit_event_store()
     plan = active_store.get(platform_account_id, plan_id)
     if plan is None:
         raise HTTPException(status_code=404, detail="TRADE_PLAN_NOT_FOUND")
@@ -345,20 +357,24 @@ def transition_trade_plan(
         )
     )
     updated = plan.model_copy(update={"state": to_state, "updated_at": observed_at})
-    if not active_store.transition(updated, event):
-        raise HTTPException(status_code=409, detail=TRADE_PLAN_TRANSITION_INVALID)
-    record_audit_event(
-        platform_account_id=platform_account_id,
-        action="trade_plan.state_changed",
-        object_type="trade_plan",
-        object_id=plan.id,
-        reason_codes=[
-            reason_code,
-            f"TRADE_PLAN_{plan.state}_TO_{to_state}",
-        ],
-        occurred_at=observed_at,
-        store=audit_store,
-    )
+    with _plan_unit_of_work(
+        active_store, active_audit_store, connection
+    ) as active_connection:
+        if not active_store.transition(updated, event, connection=active_connection):
+            raise HTTPException(status_code=409, detail=TRADE_PLAN_TRANSITION_INVALID)
+        record_audit_event(
+            platform_account_id=platform_account_id,
+            action="trade_plan.state_changed",
+            object_type="trade_plan",
+            object_id=plan.id,
+            reason_codes=[
+                reason_code,
+                f"TRADE_PLAN_{plan.state}_TO_{to_state}",
+            ],
+            occurred_at=observed_at,
+            store=active_audit_store,
+            connection=active_connection,
+        )
     return updated
 
 
@@ -368,25 +384,63 @@ def convert_trade_plan_for_call(
     observed_at: str,
     store: TradePlanRepository | None = None,
     audit_store: AuditEventRepository | None = None,
+    connection: Any | None = None,
 ) -> TradePlanResponse | None:
-    """Mark the call's open plan CONVERTED after its paper preview succeeds."""
+    """Mark the call's open plan CONVERTED after its buy preview succeeds.
+
+    A plan that another request already closed is left as it is, so a
+    concurrent preview never fails after its preview was built.
+    """
 
     if trade_call.plan_id is None:
         return None
     active_store = store or default_trade_plan_store()
     plan = active_store.get(trade_call.platform_account_id, trade_call.plan_id)
-    if plan is None or plan.state not in {"WAITING", "ARMED"}:
+    if plan is None or plan.state not in OPEN_PLAN_STATES:
         return None
-    return transition_trade_plan(
-        trade_call.platform_account_id,
-        plan.id,
-        to_state="CONVERTED",
-        reason_code=PAPER_PREVIEW_CREATED,
-        observed_price=trade_call.current_price,
-        observed_at=observed_at,
-        store=active_store,
-        audit_store=audit_store,
-    )
+    try:
+        return transition_trade_plan(
+            trade_call.platform_account_id,
+            plan.id,
+            to_state="CONVERTED",
+            reason_code=PAPER_PREVIEW_CREATED,
+            observed_price=trade_call.current_price,
+            observed_at=observed_at,
+            store=active_store,
+            audit_store=audit_store,
+            connection=connection,
+        )
+    except HTTPException as error:
+        if error.status_code != 409:
+            raise
+        current = active_store.get(trade_call.platform_account_id, plan.id)
+        if current is None or current.state not in OPEN_PLAN_STATES:
+            return None
+        raise
+
+
+@contextmanager
+def _plan_unit_of_work(
+    store: TradePlanRepository,
+    audit_store: AuditEventRepository,
+    connection: Any | None,
+) -> Iterator[Any | None]:
+    """The caller's connection, else one transaction when both stores share a
+    pool, else ``None`` so each store writes on its own."""
+
+    if connection is not None:
+        yield connection
+        return
+    if (
+        isinstance(store, PostgresTradePlanStore)
+        and isinstance(audit_store, PostgresAuditEventStore)
+        and store.pool is not None
+        and store.pool is audit_store.pool
+    ):
+        with store.pool.unit_of_work() as unit_of_work:
+            yield unit_of_work.connection
+        return
+    yield None
 
 
 def _insert_event(cursor: Any, event: TradePlanEventResponse) -> None:

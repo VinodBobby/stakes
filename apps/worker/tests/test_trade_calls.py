@@ -607,11 +607,29 @@ class TradePlanPersistenceTests(unittest.TestCase):
         actions = sorted(audit["action"] for audit in store.audit_events.values())
         self.assertEqual(actions, ["decision.evaluated", "trade_plan.created"])
 
-    def test_valid_until_uses_the_market_calendar(self) -> None:
-        inputs = _market_inputs("NVDA", breakout_bars())
+    def test_valid_until_uses_static_sessions_even_when_the_provider_differs(
+        self,
+    ) -> None:
+        # The provider reports an unscheduled closure inside the plan horizon.
+        closed = date(2026, 11, 13)
+        provider_sessions = [
+            session
+            for session in static_sessions_between(
+                date(2026, 10, 20), date(2026, 12, 31)
+            )
+            if session.session_date != closed
+        ]
         store = MemoryTradeCallResultStore()
+        handler = VerifiedTradeCallHandler(
+            inputs=_market_inputs("NVDA", breakout_bars()),
+            quotes=_StaticQuoteGateway(209.15, 209.25),
+            calendar=MarketCalendar(_FixedCalendarGateway(provider_sessions)),
+            store=store,
+            max_attempts=1,
+            now=lambda: NOW,
+        )
 
-        _handler(inputs, store)(_trade_call_envelope("NVDA"))
+        handler(_trade_call_envelope("NVDA"))
 
         trade_call = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
         upcoming = sorted(
@@ -619,6 +637,8 @@ class TradePlanPersistenceTests(unittest.TestCase):
             for day in us_equity_trading_dates(SESSION, SESSION + timedelta(days=30))
             if day > SESSION
         )
+        self.assertIn(closed.isoformat(), upcoming[:10])
+        self.assertEqual(trade_call["final_call"], "BUY_CALL")
         self.assertEqual(trade_call["valid_until"], upcoming[9])
 
     def test_postgres_store_writes_plan_rows_in_the_run_transaction(self) -> None:

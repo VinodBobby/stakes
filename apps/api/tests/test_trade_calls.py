@@ -50,6 +50,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from stakes_market_signals import DailyBar
 from stakes_market_signals.setup_fixtures import breakout_base_bars
+from stakes_market_signals.setups import session_after, static_upcoming_sessions
 from stakes_market_signals.trade_call import (
     AccountInputs,
     LatestQuote,
@@ -784,7 +785,7 @@ class LiveTradeCallTests(unittest.TestCase):
         market = replace(
             _live_market({"NVDA": breakout_bars()}), run_nonce=lambda: "0parity0"
         )
-        request = CreateTradeCallRequest(ticker="NVDA", minimum_rr=2.5)
+        request = CreateTradeCallRequest(ticker="NVDA", minimum_rr=2.0)
         account_context = SimpleNamespace(
             actor=SimpleNamespace(user_id="usr-admin"),
             correlation_id="correlation-parity",
@@ -827,6 +828,12 @@ class LiveTradeCallTests(unittest.TestCase):
         worker_payload = _run_worker_handler(worker_input)
 
         self.assertEqual(worker_payload, sync.model_dump(mode="json"))
+        self.assertEqual(sync.final_call, "BUY_CALL")
+        self.assertIsNotNone(sync.plan_id)
+        self.assertEqual(
+            sync.valid_until,
+            session_after(SESSION.isoformat(), 10, static_upcoming_sessions(NOW)),
+        )
 
 
 class TradeCallQuoteGatewayTests(unittest.TestCase):

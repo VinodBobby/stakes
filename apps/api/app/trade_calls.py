@@ -15,8 +15,8 @@ import redis
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 from stakes_market_signals import DailyBar
-from stakes_market_signals.sessions import MARKET_TIMEZONE
 from stakes_market_signals.setup_fixtures import breakout_base_bars
+from stakes_market_signals.setups import static_upcoming_sessions
 from stakes_market_signals.trade_call import (
     AccountInputs,
     LatestQuote,
@@ -54,7 +54,6 @@ from app.market_features import (
     default_market_feature_reader,
     load_feature_inputs,
     trade_call_session_clock,
-    us_equity_sessions,
 )
 from app.notification_producers import (
     SystemNotificationProducer,
@@ -923,7 +922,7 @@ def create_trade_call_paper_preview(
         preview=preview,
         audit_store=audit_store,
     )
-    if preview.status == "approved":
+    if preview.status == "approved" and preview.side == "buy":
         convert_trade_plan_for_call(
             trade_call,
             observed_at=preview.created_at,
@@ -1144,13 +1143,7 @@ def compute_trade_call_for_request(
 def trade_call_upcoming_sessions(now: datetime) -> tuple[str, ...]:
     """Static NYSE sessions covering every plan review horizon."""
 
-    local_today = now.astimezone(MARKET_TIMEZONE).date()
-    return tuple(
-        day.isoformat()
-        for day, _open, _close in us_equity_sessions(
-            local_today, local_today + timedelta(days=45)
-        )
-    )
+    return static_upcoming_sessions(now)
 
 
 def trade_call_parameters(

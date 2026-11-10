@@ -18,6 +18,7 @@ from psycopg.types.json import Jsonb
 from stakes_market_signals.sessions import static_session_rows
 from stakes_market_signals.setups import (
     plan_creation_event,
+    static_upcoming_sessions,
     trade_plan_record,
 )
 from stakes_market_signals.trade_call import (
@@ -641,9 +642,6 @@ class VerifiedTradeCallHandler:
                 start.isoformat(),
                 local_today.isoformat(),
             )
-        upcoming = self.calendar.sessions_between(
-            local_today, local_today + timedelta(days=45)
-        )
         return compute_trade_call(
             TradeCallInputs(
                 platform_account_id=envelope.platform_account_id,
@@ -657,9 +655,7 @@ class VerifiedTradeCallHandler:
                 quote=quote,
                 quote_error=quote_error,
                 forced_failures=forced_failures,
-                upcoming_sessions=tuple(
-                    session.session_date.isoformat() for session in upcoming
-                ),
+                upcoming_sessions=static_upcoming_sessions(now),
             )
         )
 

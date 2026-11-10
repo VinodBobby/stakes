@@ -36,6 +36,7 @@ from stakes_market_signals.setups import (  # noqa: E402
     reward_risk,
     session_after,
     size_hint,
+    static_upcoming_sessions,
     structural_targets,
     trade_plan_record,
 )
@@ -463,6 +464,22 @@ class EventCheckTests(unittest.TestCase):
         self.assertEqual(outside.event_check["status"], "PASS")
         self.assertIsNone(confidence_cap(outside.event_check, outside.plan))
 
+    def test_calls_without_a_plan_check_only_the_session_date(self) -> None:
+        bars = breakout_base_bars(sessions(60), breakout_volume_multiple=1.1)
+
+        future = propose(bars, earnings_dates=("2026-11-12",))
+        same_day = propose(bars, earnings_dates=(SESSION.isoformat(),))
+        unconfigured = propose(bars)
+
+        self.assertEqual(future.final_call, "NO_TRADE")
+        self.assertEqual(future.event_check["status"], "PASS")
+        self.assertEqual(future.event_check["earnings_dates_in_window"], [])
+        self.assertNotIn("EARNINGS_WITHIN_PLAN_WINDOW", future.reason_codes)
+        self.assertEqual(same_day.event_check["status"], "BLOCKED")
+        self.assertEqual(same_day.final_call, "NO_TRADE")
+        self.assertNotIn("EARNINGS_WITHIN_PLAN_WINDOW", same_day.reason_codes)
+        self.assertEqual(unconfigured.event_check["status"], "NOT_CONFIGURED")
+
 
 class PlanLifecycleTests(unittest.TestCase):
     def test_gap_rule_abandons_opens_more_than_one_atr_above_zone(self) -> None:
@@ -487,7 +504,9 @@ class PlanLifecycleTests(unittest.TestCase):
             ("WAITING", 104.0, 101.0, ("GAPPED_ABANDON", GAPPED_ABOVE_ENTRY_ZONE)),
             ("ARMED", 99.0, 97.5, ("INVALIDATED", "CLOSE_BELOW_INVALIDATION")),
             ("WAITING", 103.0, 101.0, ("ARMED", "PRICE_ENTERED_ENTRY_ZONE")),
-            ("ARMED", 102.0, 102.5, ("WAITING", "PRICE_LEFT_ENTRY_ZONE")),
+            ("ARMED", 102.0, 102.5, ("WAITING", "PRICE_ABOVE_ENTRY_ZONE")),
+            ("ARMED", 99.5, 99.0, ("WAITING", "PRICE_BELOW_ENTRY_ZONE")),
+            ("WAITING", 99.5, 99.0, None),
             ("CONVERTED", 110.0, 90.0, None),
         ]
         for state, session_open, close, expected in cases:
@@ -525,6 +544,17 @@ class PlanLifecycleTests(unittest.TestCase):
     def test_initial_state_is_armed_inside_the_entry_zone(self) -> None:
         self.assertEqual(initial_plan_state(101.0, 100.0, 102.0), "ARMED")
         self.assertEqual(initial_plan_state(103.0, 100.0, 102.0), "WAITING")
+
+    def test_static_upcoming_sessions_skip_holidays_from_the_market_date(
+        self,
+    ) -> None:
+        # 2026-11-26 is Thanksgiving; 01:00 UTC on the 10th is still the 9th in
+        # New York.
+        upcoming = static_upcoming_sessions(datetime(2026, 11, 10, 1, 0, tzinfo=UTC))
+
+        self.assertEqual(upcoming[0], "2026-11-09")
+        self.assertNotIn("2026-11-26", upcoming)
+        self.assertEqual(session_after("2026-11-20", 4, upcoming), "2026-11-27")
 
     def test_review_horizon_uses_calendar_then_weekdays(self) -> None:
         calendar = ("2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13")

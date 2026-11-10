@@ -4,7 +4,11 @@ from datetime import date
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from app.audit_events import MemoryAuditEventStore, list_audit_events
+from app.audit_events import (
+    MemoryAuditEventStore,
+    PostgresAuditEventStore,
+    list_audit_events,
+)
 from app.schemas import CreateTradeCallRequest, RiskPolicyResponse
 from app.trade_calls import (
     MemoryTradeCallStore,
@@ -16,11 +20,13 @@ from app.trade_calls import (
 from app.trade_plans import (
     MemoryTradePlanStore,
     PostgresTradePlanStore,
+    convert_trade_plan_for_call,
     record_trade_plan,
     transition_trade_plan,
 )
 from fastapi import HTTPException
 from stakes_market_signals.setup_fixtures import breakout_base_bars, reclaim_bars
+from stakes_runtime.database import DatabasePoolSettings, PostgresConnectionPool
 from tests.test_trade_calls import (
     PLATFORM_ACCOUNT_ID,
     _live_account_patches,
@@ -224,11 +230,20 @@ class TradePlanTransitionTests(unittest.TestCase):
             )
         self.assertEqual(context.exception.status_code, 404)
 
-    def test_successful_paper_preview_converts_the_plan_once(self) -> None:
+    def preview(
+        self,
+        *,
+        status: str = "approved",
+        side: str | None = "buy",
+        attempts: int = 1,
+        plan_store: object | None = None,
+        portfolio: object | None = None,
+    ) -> None:
         preview = SimpleNamespace(
-            preview_id="prev-1",
-            status="approved",
-            rejection_reasons=[],
+            preview_id=f"prev-{status}-{side}",
+            status=status,
+            side=side,
+            rejection_reasons=[] if status == "approved" else ["CASH_BUFFER_BREACH"],
             policy_evidence_fingerprint=None,
             policy_version=None,
             policy_evaluated_inputs=None,
@@ -243,19 +258,23 @@ class TradePlanTransitionTests(unittest.TestCase):
             ),
             patch(
                 "app.trade_calls.get_current_portfolio",
-                return_value=SimpleNamespace(connected_financial_account_id="cfa"),
+                return_value=portfolio
+                or SimpleNamespace(connected_financial_account_id="cfa"),
             ),
             patch("app.trade_calls.build_single_stock_decision", MagicMock()),
             patch("app.trade_calls.build_paper_order_preview", return_value=preview),
         ):
-            for _attempt in range(2):
+            for _attempt in range(attempts):
                 create_trade_call_paper_preview(
                     PLATFORM_ACCOUNT_ID,
                     self.response.run_id,
                     store=self.calls,
                     audit_store=self.audit,
-                    plan_store=self.plans,
+                    plan_store=plan_store or self.plans,
                 )
+
+    def test_successful_buy_preview_converts_the_plan_once(self) -> None:
+        self.preview(attempts=2)
 
         plan = self.plans.get(PLATFORM_ACCOUNT_ID, self.response.plan_id)
         self.assertEqual(plan.state, "CONVERTED")
@@ -266,40 +285,153 @@ class TradePlanTransitionTests(unittest.TestCase):
         )
         self.assertEqual(len(events), 2)
 
-    def test_rejected_paper_preview_leaves_the_plan_open(self) -> None:
-        preview = SimpleNamespace(
-            preview_id="prev-2",
-            status="rejected",
-            rejection_reasons=["CASH_BUFFER_BREACH"],
-            policy_evidence_fingerprint=None,
-            policy_version=None,
-            policy_evaluated_inputs=None,
-            policy_audit_evidence=None,
-            created_at="2026-11-10T14:05:00Z",
+    def test_approved_sell_preview_for_an_overweight_holding_leaves_plan_open(
+        self,
+    ) -> None:
+        # Already above target, the decision rebalances and the approved
+        # preview sells instead of entering.
+        overweight = SimpleNamespace(
+            connected_financial_account_id="cfa",
+            holdings=[
+                SimpleNamespace(
+                    holding_type="stock", symbol="NVDA", allocation_pct=40.0
+                )
+            ],
         )
-        with (
-            patch("app.trade_calls.ensure_current_strategy_can_execute"),
-            patch(
-                "app.trade_calls.strategy_for_execution",
-                return_value=SimpleNamespace(strategy_type="single_stock_vs_cash"),
-            ),
-            patch(
-                "app.trade_calls.get_current_portfolio",
-                return_value=SimpleNamespace(connected_financial_account_id="cfa"),
-            ),
-            patch("app.trade_calls.build_single_stock_decision", MagicMock()),
-            patch("app.trade_calls.build_paper_order_preview", return_value=preview),
-        ):
-            create_trade_call_paper_preview(
-                PLATFORM_ACCOUNT_ID,
-                self.response.run_id,
-                store=self.calls,
-                audit_store=self.audit,
-                plan_store=self.plans,
-            )
+
+        self.preview(side="sell", portfolio=overweight)
 
         plan = self.plans.get(PLATFORM_ACCOUNT_ID, self.response.plan_id)
         self.assertIn(plan.state, {"WAITING", "ARMED"})
+        self.assertEqual(len(self.plans.events(PLATFORM_ACCOUNT_ID, plan.id)), 1)
+        self.assertEqual(
+            list_audit_events(
+                PLATFORM_ACCOUNT_ID,
+                action="trade_plan.state_changed",
+                store=self.audit,
+            ),
+            [],
+        )
+
+    def test_rejected_paper_preview_leaves_the_plan_open(self) -> None:
+        self.preview(status="rejected")
+
+        plan = self.plans.get(PLATFORM_ACCOUNT_ID, self.response.plan_id)
+        self.assertIn(plan.state, {"WAITING", "ARMED"})
+
+    def test_concurrent_conversion_is_a_no_op_for_the_losing_preview(self) -> None:
+        racing = _RacingPlanStore(self.plans)
+
+        self.preview(plan_store=racing)
+
+        plan = self.plans.get(PLATFORM_ACCOUNT_ID, self.response.plan_id)
+        self.assertEqual(plan.state, "CONVERTED")
+        self.assertEqual(racing.lost_races, 1)
+        self.assertEqual(len(self.plans.events(PLATFORM_ACCOUNT_ID, plan.id)), 2)
+
+    def test_conversion_still_raises_when_the_plan_stays_open(self) -> None:
+        stuck = _RacingPlanStore(self.plans, convert_first=False)
+
+        with self.assertRaises(HTTPException) as context:
+            convert_trade_plan_for_call(
+                self.response,
+                observed_at="2026-11-10T14:05:00Z",
+                store=stuck,
+                audit_store=self.audit,
+            )
+
+        self.assertEqual(context.exception.status_code, 409)
+
+
+class _RacingPlanStore:
+    """Another request converts the plan between this request's read and write."""
+
+    def __init__(self, inner: MemoryTradePlanStore, *, convert_first: bool = True):
+        self.inner = inner
+        self.convert_first = convert_first
+        self.lost_races = 0
+
+    def create(self, plan, event, *, connection=None):
+        return self.inner.create(plan, event, connection=connection)
+
+    def get(self, platform_account_id, plan_id):
+        return self.inner.get(platform_account_id, plan_id)
+
+    def events(self, platform_account_id, plan_id):
+        return self.inner.events(platform_account_id, plan_id)
+
+    def transition(self, plan, event, *, connection=None):
+        self.lost_races += 1
+        if self.convert_first:
+            self.inner.transition(plan, event.model_copy(update={"id": "tpe-other"}))
+        return False
+
+
+class PlanUnitOfWorkTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.call = _plan_response()
+        self.plan = record_trade_plan(
+            self.call,
+            store=MemoryTradePlanStore(),
+            audit_store=MemoryAuditEventStore(),
+        )
+
+    def pool(self, connection: "_TransactionConnection") -> PostgresConnectionPool:
+        pool = PostgresConnectionPool(
+            "postgresql://db/stakes",
+            DatabasePoolSettings(
+                min_size=1, max_size=1, connection_retry_backoff_seconds=0
+            ),
+            connect_factory=lambda _database_url, **_: connection,
+        )
+        pool.open()
+        self.addCleanup(pool.close)
+        return pool
+
+    def test_plan_creation_and_audit_roll_back_together(self) -> None:
+        connection = _TransactionConnection(fail_audit=True)
+        pool = self.pool(connection)
+
+        with self.assertRaisesRegex(RuntimeError, "audit write failed"):
+            record_trade_plan(
+                self.call,
+                store=PostgresTradePlanStore("postgresql://db/stakes", pool=pool),
+                audit_store=PostgresAuditEventStore(
+                    "postgresql://db/stakes", pool=pool
+                ),
+            )
+
+        self.assertEqual(connection.commits, 0)
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertEqual(
+            connection.tables(), ["trade_plans", "trade_plan_events", "audit_events"]
+        )
+
+    def test_transition_and_audit_roll_back_together(self) -> None:
+        connection = _TransactionConnection(fail_audit=True, plan=self.plan)
+        pool = self.pool(connection)
+
+        with self.assertRaisesRegex(RuntimeError, "audit write failed"):
+            transition_trade_plan(
+                PLATFORM_ACCOUNT_ID,
+                self.plan.id,
+                to_state="EXPIRED",
+                reason_code="PLAN_EXPIRED",
+                observed_price=None,
+                observed_at="2026-11-24T21:00:00Z",
+                store=PostgresTradePlanStore("postgresql://db/stakes", pool=pool),
+                audit_store=PostgresAuditEventStore(
+                    "postgresql://db/stakes", pool=pool
+                ),
+            )
+
+        self.assertEqual(connection.rollbacks, 1)
+        self.assertEqual(
+            connection.tables()[-3:],
+            ["trade_plans", "trade_plan_events", "audit_events"],
+        )
+        # Only the read before the transaction committed.
+        self.assertEqual(connection.commits, 1)
 
 
 class AccountSizingInputTests(unittest.TestCase):
@@ -463,3 +595,58 @@ class _RecordingConnection:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _TransactionConnection:
+    def __init__(self, *, fail_audit: bool = False, plan=None) -> None:
+        self.fail_audit = fail_audit
+        self.plan = plan
+        self.commits = 0
+        self.rollbacks = 0
+        self.executed: list[str] = []
+
+    def commit(self) -> None:
+        self.commits += 1
+
+    def rollback(self) -> None:
+        self.rollbacks += 1
+
+    def close(self) -> None:
+        return None
+
+    def cursor(self, **_kwargs: object) -> "_TransactionCursor":
+        return _TransactionCursor(self)
+
+    def tables(self) -> list[str]:
+        return [
+            query.split()[2 if query.startswith("insert") else 1]
+            for query in self.executed
+            if not query.startswith("select")
+        ]
+
+
+class _TransactionCursor:
+    def __init__(self, connection: _TransactionConnection) -> None:
+        self.connection = connection
+        self._row: object = None
+
+    def __enter__(self) -> "_TransactionCursor":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def execute(self, query: str, _params: object = None) -> None:
+        normalized = " ".join(query.split()).lower()
+        self.connection.executed.append(normalized)
+        if self.connection.fail_audit and normalized.startswith(
+            "insert into audit_events"
+        ):
+            raise RuntimeError("audit write failed")
+        if normalized.startswith("select") and self.connection.plan is not None:
+            self._row = self.connection.plan.model_dump()
+        elif "returning id" in normalized:
+            self._row = ("row",)
+
+    def fetchone(self) -> object:
+        return self._row

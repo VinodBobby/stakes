@@ -548,7 +548,7 @@ class PersistenceSchemaTests(unittest.TestCase):
 
         for expected in (
             'revision: str = "202611120001"',
-            'down_revision: str | Sequence[str] | None = "202611100001"',
+            'down_revision: str | Sequence[str] | None = "202611110001"',
             '"trade_plans"',
             '"trade_plan_events"',
             '"platform_account_id", sa.String(length=64), nullable=False',

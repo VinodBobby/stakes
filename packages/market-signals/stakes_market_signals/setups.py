@@ -12,10 +12,11 @@ import hashlib
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
 from stakes_market_signals import DailyBar, sma, wilder_atr, wilder_rsi
+from stakes_market_signals.sessions import MARKET_TIMEZONE, static_session_rows
 
 SetupType = Literal["breakout_base", "pullback_trend", "reclaim"]
 ProposedCall = Literal["BUY_CALL", "SELL_CALL", "NO_TRADE"]
@@ -66,7 +67,8 @@ INDICATOR_HISTORY_INSUFFICIENT = "INDICATOR_HISTORY_INSUFFICIENT"
 PLAN_CREATED = "PLAN_CREATED"
 PAPER_PREVIEW_CREATED = "PAPER_PREVIEW_CREATED"
 PRICE_ENTERED_ENTRY_ZONE = "PRICE_ENTERED_ENTRY_ZONE"
-PRICE_LEFT_ENTRY_ZONE = "PRICE_LEFT_ENTRY_ZONE"
+PRICE_ABOVE_ENTRY_ZONE = "PRICE_ABOVE_ENTRY_ZONE"
+PRICE_BELOW_ENTRY_ZONE = "PRICE_BELOW_ENTRY_ZONE"
 CLOSE_BELOW_INVALIDATION = "CLOSE_BELOW_INVALIDATION"
 PLAN_EXPIRED = "PLAN_EXPIRED"
 TRADE_PLAN_TRANSITION_INVALID = "TRADE_PLAN_TRANSITION_INVALID"
@@ -263,7 +265,7 @@ def propose_call(
         avoid_earnings_window=avoid_earnings_window,
         earnings_dates=earnings_dates,
         start=setup_inputs.session_date,
-        end=None,
+        end=setup_inputs.session_date,
     )
     if policy_blocks:
         return CallProposal("NO_TRADE", (), None, unconfigured)
@@ -643,6 +645,20 @@ def session_after(
     return current.isoformat()
 
 
+def static_upcoming_sessions(now: datetime, days: int = 45) -> tuple[str, ...]:
+    """Static NYSE sessions from the market-local date of ``now``.
+
+    Both services use these rows for plan review horizons, so sync and queued
+    calls agree on ``valid_until`` even when a provider calendar differs.
+    """
+
+    local_today = now.astimezone(MARKET_TIMEZONE).date()
+    return tuple(
+        row[0].isoformat()
+        for row in static_session_rows(local_today, local_today + timedelta(days=days))
+    )
+
+
 def trade_plan_id(run_id: str, session_date: str) -> str:
     return f"tp-{run_id}-{session_date.replace('-', '')}"
 
@@ -652,6 +668,13 @@ def initial_plan_state(
     entry_low: float,
     entry_high: float,
 ) -> PlanState:
+    """Every plan is created with its trigger met.
+
+    ``ARMED`` means the close is inside the entry zone. ``WAITING`` means the
+    close is outside it: above the zone at creation, and above or below it
+    after a later session.
+    """
+
     return "ARMED" if entry_low <= current_price <= entry_high else "WAITING"
 
 
@@ -692,8 +715,10 @@ def evaluate_plan_session(
     inside = entry_low <= session_close <= entry_high
     if state == "WAITING" and inside:
         return "ARMED", PRICE_ENTERED_ENTRY_ZONE
-    if state == "ARMED" and not inside:
-        return "WAITING", PRICE_LEFT_ENTRY_ZONE
+    if state == "ARMED" and session_close > entry_high:
+        return "WAITING", PRICE_ABOVE_ENTRY_ZONE
+    if state == "ARMED" and session_close < entry_low:
+        return "WAITING", PRICE_BELOW_ENTRY_ZONE
     return None
 
 
