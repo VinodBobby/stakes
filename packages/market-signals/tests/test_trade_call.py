@@ -18,8 +18,12 @@ from stakes_market_signals.trade_call import (  # noqa: E402
     compute_trade_call,
     feature_row_from_mapping,
     feature_row_mapping,
+    parse_latest_quote,
     parse_timestamp,
+    reject_trade_call,
     session_clock,
+    trade_call_run_id,
+    trade_call_session_date,
 )
 
 NOW = datetime(2026, 11, 10, 14, 0, tzinfo=UTC)
@@ -210,6 +214,143 @@ class VerifierTests(unittest.TestCase):
         self.assertEqual(AccountInputs.from_payload(original.as_payload()), original)
         with self.assertRaises(ValueError):
             AccountInputs.from_payload({"risk_policy": {}})
+
+
+class QuoteParserTests(unittest.TestCase):
+    def payload(self, **quote: object) -> dict[str, object]:
+        return {"quotes": {"AAA": {"bp": 10.0, "ap": 10.1, **quote}}}
+
+    def test_parses_quote_with_request_id(self) -> None:
+        quote = parse_latest_quote(
+            self.payload(t="2026-11-09T20:59:59.123456789Z"),
+            symbol="AAA",
+            feed="sip",
+            request_id="req-1",
+        )
+
+        self.assertEqual((quote.bid, quote.ask, quote.feed), (10.0, 10.1, "sip"))
+        self.assertEqual(quote.request_id, "req-1")
+
+    def test_rejects_missing_timestamp_and_invalid_shapes(self) -> None:
+        cases = [
+            (self.payload(), "ALPACA_QUOTE_TIMESTAMP_MISSING"),
+            (self.payload(t="yesterday"), "ALPACA_QUOTE_TIMESTAMP_INVALID"),
+            ({"quotes": {}}, "ALPACA_QUOTE_NOT_FOUND"),
+            ([], "ALPACA_QUOTE_RESPONSE_INVALID"),
+            (
+                {"quotes": {"AAA": {"bp": True, "ap": 1, "t": "2026-11-09T20:00:00Z"}}},
+                "ALPACA_QUOTE_BID_ASK_MISSING",
+            ),
+        ]
+        for payload, code in cases:
+            with self.subTest(code=code), self.assertRaisesRegex(ValueError, code):
+                parse_latest_quote(payload, symbol="AAA", feed="iex", request_id="r")
+
+    def test_missing_request_id_fails_traceability_with_endpoint_fallback(
+        self,
+    ) -> None:
+        row, snapshots = stored()
+        quote = parse_latest_quote(
+            {
+                "quotes": {
+                    "AAA": {
+                        "bp": row.close - 0.05,
+                        "ap": row.close + 0.05,
+                        "t": NOW.isoformat(),
+                    }
+                }
+            },
+            symbol="AAA",
+            feed="iex",
+            request_id=None,
+        )
+
+        result = compute_trade_call(inputs(row, snapshots, quote=quote))
+
+        bid_ask = next(
+            source
+            for source in result.payload["sources"]
+            if source["field"] == "bid_ask"
+        )
+        self.assertEqual(bid_ask["url_or_feed_id"], "alpaca:/v2/stocks/quotes/latest")
+        self.assertEqual(bid_ask["provider_request_ids"], [])
+        self.assertEqual(result.payload["verification"]["source_traceability"], "FAIL")
+
+
+class RunIdTests(unittest.TestCase):
+    def test_run_id_uses_session_date_and_nonce_within_column_limit(self) -> None:
+        account = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
+        run_id = trade_call_run_id(
+            account, "GOOGL", session_date="2026-11-09", nonce="a1b2c3d4"
+        )
+        long_id = trade_call_run_id(
+            "x" * 64, "GOOGL", session_date="2026-11-09", nonce="a1b2c3d4"
+        )
+
+        self.assertEqual(run_id, f"tc-{account}-googl-20261109-a1b2c3d4")
+        self.assertLessEqual(len(run_id), 64)
+        self.assertLessEqual(len(long_id), 64)
+        self.assertTrue(long_id.endswith("-googl-20261109-a1b2c3d4"))
+
+    def test_session_date_falls_back_to_eastern_date(self) -> None:
+        late_evening = datetime(2026, 11, 11, 2, 0, tzinfo=UTC)
+
+        self.assertEqual(
+            trade_call_session_date(SessionClock(None, None, False), late_evening),
+            "2026-11-10",
+        )
+        self.assertEqual(
+            trade_call_session_date(SessionClock("2026-11-09", None, False), NOW),
+            "2026-11-09",
+        )
+
+
+class LiquidityDataTests(unittest.TestCase):
+    def test_missing_dollar_volume_fails_risk_rules(self) -> None:
+        row, snapshots = build_stored_inputs(
+            symbol="AAA",
+            bars=bars(15),
+            provider="ALPACA",
+            feed="iex",
+            provider_request_ids=["bars-req"],
+            request_fingerprint="fp",
+            computed_at=NOW,
+        )
+
+        result = compute_trade_call(inputs(row, snapshots))
+
+        verification = result.payload["verification"]
+        self.assertIsNone(row.value("avg_dollar_volume_20"))
+        self.assertIn(
+            "LIQUIDITY_DATA_UNAVAILABLE", verification["blocked_reason_codes"]
+        )
+        self.assertEqual(verification["risk_rules"], "FAIL")
+        risk = next(
+            output
+            for output in result.payload["agent_outputs"]
+            if output["role"] == "risk"
+        )
+        self.assertIn("LIQUIDITY_DATA_UNAVAILABLE", risk["reason_codes"])
+        self.assertEqual(result.payload["final_call"], "NO_TRADE")
+
+
+class RejectionTests(unittest.TestCase):
+    def test_reject_trade_call_names_the_reason(self) -> None:
+        row, snapshots = stored()
+
+        result = reject_trade_call(
+            inputs(row, snapshots), reason="DEMO_QUEUED_UNSUPPORTED", issue="demo"
+        )
+
+        self.assertEqual(result.payload["final_call"], "DATA_REJECTED")
+        self.assertEqual(
+            result.payload["verification"]["blocked_reason_codes"],
+            ["DEMO_QUEUED_UNSUPPORTED"],
+        )
+        self.assertEqual(
+            result.payload["verification"]["failed_items"][0]["issue"], "demo"
+        )
 
 
 if __name__ == "__main__":

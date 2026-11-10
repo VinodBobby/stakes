@@ -3814,6 +3814,7 @@ export const VerifiedTradeCallJobPayloadSchema = z
     require_human_approval: z.boolean().default(true),
     retryable_verifier_fields: z.array(z.string().min(1)).default([]),
     account_inputs: VerifiedTradeCallAccountInputsSchema.optional(),
+    demo: z.boolean().optional(),
   })
   .strict();
 export type VerifiedTradeCallJobPayload = z.infer<

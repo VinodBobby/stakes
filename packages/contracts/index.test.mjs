@@ -784,6 +784,10 @@ test("trade-call contracts carry dollar-volume liquidity and source provenance",
   };
   assert.equal(VerifiedTradeCallJobPayloadSchema.safeParse(payload).success, true);
   assert.equal(
+    VerifiedTradeCallJobPayloadSchema.safeParse({ ...payload, demo: true }).success,
+    true,
+  );
+  assert.equal(
     VerifiedTradeCallJobPayloadSchema.safeParse({
       ...payload,
       account_inputs: { ...payload.account_inputs, extra: true },

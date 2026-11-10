@@ -1,17 +1,17 @@
+import io
 import json
 import os
 import subprocess
 import sys
 import unittest
 from contextlib import ExitStack, contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.account_context import clear_current_account_context
-from app.alpaca import AlpacaQuoteRecord, AlpacaRequestMetadataResponse
 from app.audit_events import (
     MemoryAuditEventStore,
     PostgresAuditEventStore,
@@ -23,6 +23,7 @@ from app.config import settings
 from app.identity import resolve_account_context
 from app.main import app
 from app.market_features import (
+    AlpacaTradeCallQuoteGateway,
     MemoryMarketFeatureReader,
     trade_call_session_clock,
     us_equity_sessions,
@@ -48,6 +49,7 @@ from fastapi.testclient import TestClient
 from stakes_market_signals import DailyBar
 from stakes_market_signals.trade_call import (
     AccountInputs,
+    LatestQuote,
     StoredSnapshot,
     build_stored_inputs,
     feature_row_mapping,
@@ -265,6 +267,7 @@ class TradeCallTests(unittest.TestCase):
 
         with (
             patch.object(settings, "trade_call_create_mode", "queued"),
+            patch("app.trade_calls.is_demo_mode_enabled", return_value=False),
             patch.object(
                 settings,
                 "trade_call_queue_name",
@@ -353,6 +356,41 @@ class TradeCallTests(unittest.TestCase):
         )
         self.assertEqual(worker_check.returncode, 0, worker_check.stderr)
 
+    def test_queued_mode_in_demo_runs_the_labeled_fixture_path(self) -> None:
+        producer = MemoryTradeCallQueueProducer()
+        notifications = _RecordingNotifications()
+
+        with patch.object(settings, "trade_call_create_mode", "queued"):
+            result = create_trade_call_submission(
+                PLATFORM_ACCOUNT_ID,
+                CreateTradeCallRequest(ticker="NVDA"),
+                account_context=self.account_context,
+                queue_producer=producer,
+                store=MemoryTradeCallStore(),
+                audit_store=MemoryAuditEventStore(),
+                notification_producer=notifications,
+            )
+
+        self.assertEqual(producer.items, [])
+        self.assertEqual(len(notifications.items), 1)
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.final_call, "BUY_CALL")
+        self.assertTrue(
+            any("Local demo data" in note for note in result.contrary_thesis)
+        )
+
+    def test_enqueue_in_demo_marks_the_payload(self) -> None:
+        producer = MemoryTradeCallQueueProducer()
+
+        enqueue_trade_call(
+            PLATFORM_ACCOUNT_ID,
+            CreateTradeCallRequest(ticker="NVDA"),
+            queue_producer=producer,
+            account_context=self.account_context,
+        )
+
+        self.assertIs(producer.items[0][1]["payload"]["demo"], True)
+
     def test_trade_call_submission_requires_account_context(self) -> None:
         clear_current_account_context()
         with (
@@ -370,6 +408,7 @@ class TradeCallTests(unittest.TestCase):
 
         with (
             patch.object(settings, "trade_call_create_mode", "queued"),
+            patch("app.trade_calls.is_demo_mode_enabled", return_value=False),
             patch.object(
                 settings,
                 "trade_call_queue_name",
@@ -532,7 +571,10 @@ class LiveTradeCallTests(unittest.TestCase):
 
         self.assertEqual(result.final_call, "BUY_CALL")
         self.assertEqual(result.as_of, "2026-11-10T14:00:00Z")
-        self.assertEqual(result.run_id, f"tc-{PLATFORM_ACCOUNT_ID}-nvda-20261110")
+        self.assertRegex(
+            result.run_id, rf"^tc-{PLATFORM_ACCOUNT_ID}-nvda-20261109-[0-9a-f]{{8}}$"
+        )
+        self.assertLessEqual(len(result.run_id), 64)
         verification = result.verification
         self.assertEqual(verification.status, "PASS")
         self.assertEqual(verification.data_freshness, "PASS")
@@ -729,7 +771,9 @@ class LiveTradeCallTests(unittest.TestCase):
                     self.assertEqual(result.final_call, "DATA_REJECTED")
 
     def test_sync_and_queued_modes_return_identical_payloads(self) -> None:
-        market = _live_market({"NVDA": breakout_bars()})
+        market = replace(
+            _live_market({"NVDA": breakout_bars()}), run_nonce=lambda: "0parity0"
+        )
         request = CreateTradeCallRequest(ticker="NVDA", minimum_rr=2.5)
         account_context = SimpleNamespace(
             actor=SimpleNamespace(user_id="usr-admin"),
@@ -773,6 +817,128 @@ class LiveTradeCallTests(unittest.TestCase):
         worker_payload = _run_worker_handler(worker_input)
 
         self.assertEqual(worker_payload, sync.model_dump(mode="json"))
+
+
+class TradeCallQuoteGatewayTests(unittest.TestCase):
+    """The API's real quote adapter, against faked Alpaca HTTP responses."""
+
+    def test_requests_configured_feed_and_keeps_alpaca_request_id(self) -> None:
+        opener = _FakeUrlopen(QUOTE_RESPONSE, request_id="alpaca-req-123")
+
+        with (
+            patch.dict("os.environ", QUOTE_ENV),
+            patch("app.market_features.urlopen", opener),
+        ):
+            quote = AlpacaTradeCallQuoteGateway().fetch_latest_quote("NVDA")
+
+        self.assertIn("feed=sip", opener.urls[0])
+        self.assertIn("/v2/stocks/quotes/latest", opener.urls[0])
+        self.assertEqual(quote.feed, "sip")
+        self.assertEqual(quote.request_id, "alpaca-req-123")
+        self.assertEqual(quote.timestamp, QUOTE_RESPONSE["quotes"]["NVDA"]["t"])
+
+    def test_missing_request_id_fails_traceability_honestly(self) -> None:
+        opener = _FakeUrlopen(QUOTE_RESPONSE, request_id=None)
+        market = _live_market({"NVDA": breakout_bars()})
+
+        with (
+            patch.dict("os.environ", QUOTE_ENV),
+            patch("app.market_features.urlopen", opener),
+            _live_account_patches(),
+        ):
+            result = build_trade_call(
+                PLATFORM_ACCOUNT_ID,
+                CreateTradeCallRequest(ticker="NVDA"),
+                market=replace(market, quotes=AlpacaTradeCallQuoteGateway()),
+            )
+
+        bid_ask = next(source for source in result.sources if source.field == "bid_ask")
+        self.assertEqual(bid_ask.provider_request_ids, [])
+        self.assertEqual(bid_ask.url_or_feed_id, "alpaca:/v2/stocks/quotes/latest")
+        self.assertEqual(result.verification.source_traceability, "FAIL")
+        self.assertEqual(result.final_call, "DATA_REJECTED")
+
+    def test_missing_quote_timestamp_is_rejected(self) -> None:
+        response = {"quotes": {"NVDA": {"bp": QUOTE_BID, "ap": QUOTE_ASK}}}
+
+        with (
+            patch.dict("os.environ", QUOTE_ENV),
+            patch("app.market_features.urlopen", _FakeUrlopen(response, "req")),
+            self.assertRaisesRegex(ValueError, "ALPACA_QUOTE_TIMESTAMP_MISSING"),
+        ):
+            AlpacaTradeCallQuoteGateway().fetch_latest_quote("NVDA")
+
+    def test_api_and_worker_adapters_parse_the_same_response_identically(
+        self,
+    ) -> None:
+        opener = _FakeUrlopen(QUOTE_RESPONSE, request_id="alpaca-req-123")
+        with (
+            patch.dict("os.environ", QUOTE_ENV),
+            patch("app.market_features.urlopen", opener),
+        ):
+            api_quote = AlpacaTradeCallQuoteGateway().fetch_latest_quote("NVDA")
+
+        worker = _run_worker_script(
+            WORKER_QUOTE_SCRIPT,
+            {"response": QUOTE_RESPONSE, "request_id": "alpaca-req-123"},
+            extra_env=QUOTE_ENV,
+        )
+
+        self.assertEqual(worker["quote"], asdict(api_quote))
+        self.assertEqual(worker["url"], opener.urls[0])
+
+
+class TradeCallRunIdentityTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.stack = ExitStack()
+        self.stack.enter_context(
+            patch("app.trade_calls.is_demo_mode_enabled", return_value=False)
+        )
+        self.stack.enter_context(_live_account_patches())
+        self.addCleanup(self.stack.close)
+
+    def test_same_day_requests_create_separate_runs_in_both_modes(self) -> None:
+        market = _live_market({"NVDA": breakout_bars()})
+        store = MemoryTradeCallStore()
+        producer = MemoryTradeCallQueueProducer()
+        account_context = SimpleNamespace(
+            actor=SimpleNamespace(user_id="usr-admin"),
+            correlation_id="correlation-repeat",
+            environment="test",
+            connected_financial_account_id=None,
+            require_platform_account=lambda _requested: None,
+        )
+
+        first, second = (
+            create_trade_call(
+                PLATFORM_ACCOUNT_ID,
+                CreateTradeCallRequest(ticker="NVDA"),
+                store=store,
+                audit_store=MemoryAuditEventStore(),
+                market=market,
+            )
+            for _ in range(2)
+        )
+        queued = [
+            enqueue_trade_call(
+                PLATFORM_ACCOUNT_ID,
+                CreateTradeCallRequest(ticker="NVDA"),
+                queue_producer=producer,
+                account_context=account_context,  # type: ignore[arg-type]
+                market=market,
+            )
+            for _ in range(2)
+        ]
+
+        self.assertNotEqual(first.run_id, second.run_id)
+        self.assertEqual(
+            {run.run_id for run in list_trade_calls(PLATFORM_ACCOUNT_ID, store=store)},
+            {first.run_id, second.run_id},
+        )
+        self.assertNotEqual(queued[0].request_key, queued[1].request_key)
+        self.assertNotEqual(queued[0].job_id, queued[1].job_id)
+        for run_id in (first.run_id, queued[0].run_id):
+            self.assertIn("-20261109-", run_id)
 
 
 class PostgresTradeCallStoreTests(unittest.TestCase):
@@ -1003,34 +1169,29 @@ class _StaticQuotes:
     def __init__(self, timestamp: str = QUOTE_TIME) -> None:
         self.timestamp = timestamp
 
-    def fetch_latest_quote(
-        self, symbol: str, mode: str = "paper"
-    ) -> tuple[AlpacaQuoteRecord, AlpacaRequestMetadataResponse]:
-        return (
-            AlpacaQuoteRecord(
-                symbol=symbol,
-                bid_price=QUOTE_BID,
-                ask_price=QUOTE_ASK,
-                timestamp=self.timestamp,
-            ),
-            AlpacaRequestMetadataResponse(
-                provider="ALPACA",
-                provider_environment="paper",
-                request_id=f"alpaca-quote-{symbol.lower()}",
-                endpoint="/v2/stocks/quotes/latest",
-                requested_at="2026-11-10T14:00:00Z",
-                raw_payload_stored=False,
-                feed="iex",
-            ),
+    def fetch_latest_quote(self, symbol: str) -> LatestQuote:
+        return LatestQuote(
+            bid=QUOTE_BID,
+            ask=QUOTE_ASK,
+            timestamp=self.timestamp,
+            request_id=f"alpaca-quote-{symbol.lower()}",
+            provider="ALPACA",
+            feed="iex",
         )
+
+
+class _RecordingNotifications:
+    def __init__(self) -> None:
+        self.items: list[object] = []
+
+    def enqueue(self, notification: object) -> bool:
+        self.items.append(notification)
+        return True
 
 
 class _NoQuotes:
-    def fetch_latest_quote(self, symbol: str, mode: str = "paper") -> None:
-        raise HTTPException(
-            status_code=503,
-            detail={"code": "ALPACA_MARKET_DATA_CREDENTIALS_REQUIRED"},
-        )
+    def fetch_latest_quote(self, symbol: str) -> LatestQuote:
+        raise ValueError("ALPACA_MARKET_DATA_CREDENTIALS_REQUIRED")
 
 
 def _live_market(
@@ -1153,8 +1314,17 @@ print(json.dumps(run["decision_payload"]["trade_call"]))
 
 
 def _run_worker_handler(worker_input: dict[str, object]) -> dict[str, object]:
+    return _run_worker_script(WORKER_PARITY_SCRIPT, worker_input)
+
+
+def _run_worker_script(
+    script: str,
+    worker_input: dict[str, object],
+    *,
+    extra_env: dict[str, str] | None = None,
+) -> dict[str, object]:
     repo_root = Path(__file__).resolve().parents[3]
-    environment = os.environ.copy()
+    environment = {**os.environ, **(extra_env or {})}
     environment["PYTHONPATH"] = ":".join(
         str(repo_root / path)
         for path in (
@@ -1166,7 +1336,7 @@ def _run_worker_handler(worker_input: dict[str, object]) -> dict[str, object]:
         )
     )
     completed = subprocess.run(
-        [sys.executable, "-c", WORKER_PARITY_SCRIPT],
+        [sys.executable, "-c", script],
         input=json.dumps(worker_input),
         text=True,
         capture_output=True,
@@ -1177,3 +1347,55 @@ def _run_worker_handler(worker_input: dict[str, object]) -> dict[str, object]:
     if completed.returncode != 0:
         raise AssertionError(completed.stderr)
     return json.loads(completed.stdout)
+
+
+QUOTE_ENV = {
+    "ALPACA_MARKET_DATA_API_KEY": "test-key",
+    "ALPACA_MARKET_DATA_API_SECRET": "test-secret",
+    "ALPACA_MARKET_DATA_FEED": "sip",
+}
+QUOTE_RESPONSE = {
+    "quotes": {
+        "NVDA": {"bp": QUOTE_BID, "ap": QUOTE_ASK, "t": QUOTE_TIME},
+    }
+}
+
+
+class _FakeReply(io.BytesIO):
+    def __init__(self, body: bytes, headers: dict[str, str]) -> None:
+        super().__init__(body)
+        self.headers = headers
+
+
+class _FakeUrlopen:
+    def __init__(self, payload: object, request_id: str | None) -> None:
+        self.payload = payload
+        self.request_id = request_id
+        self.urls: list[str] = []
+
+    def __call__(self, request: object, timeout: float | None = None) -> _FakeReply:
+        self.urls.append(request.full_url)  # type: ignore[attr-defined]
+        headers = {"X-Request-ID": self.request_id} if self.request_id else {}
+        return _FakeReply(json.dumps(self.payload).encode(), headers)
+
+
+WORKER_QUOTE_SCRIPT = """
+import io, json, sys
+from dataclasses import asdict
+from unittest.mock import patch
+from app.trade_calls import AlpacaLatestQuoteGateway
+
+data = json.load(sys.stdin)
+urls = []
+
+class Reply(io.BytesIO):
+    headers = {"X-Request-ID": data["request_id"]}
+
+def fake_urlopen(request, timeout=None):
+    urls.append(request.full_url)
+    return Reply(json.dumps(data["response"]).encode())
+
+with patch("app.trade_calls.urlopen", fake_urlopen):
+    quote = AlpacaLatestQuoteGateway().fetch_latest_quote("NVDA")
+print(json.dumps({"quote": asdict(quote), "url": urls[0]}))
+"""

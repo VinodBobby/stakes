@@ -26,17 +26,13 @@ from stakes_market_signals.trade_call import (
     trade_call_audit_outcome,
     trade_call_audit_reason_codes,
     trade_call_run_id,
+    trade_call_session_date,
 )
 from stakes_runtime.database import PostgresConnectionPool
 
 from app.account_context import (
     AccountContext,
     require_current_account_context,
-)
-from app.alpaca import (
-    AlpacaPaperTradingGateway,
-    AlpacaQuoteRecord,
-    AlpacaRequestMetadataResponse,
 )
 from app.audit_events import (
     AuditEventRepository,
@@ -48,6 +44,7 @@ from app.config import settings
 from app.decisions import SingleStockDecisionSignal, build_single_stock_decision
 from app.demo import DEMO_DATA_LABEL, is_demo_mode_enabled
 from app.market_features import (
+    AlpacaTradeCallQuoteGateway,
     MarketFeatureReader,
     MemoryMarketFeatureReader,
     default_market_feature_reader,
@@ -106,11 +103,7 @@ class TradeCallQueueProducer(Protocol):
 
 
 class TradeCallQuoteGateway(Protocol):
-    def fetch_latest_quote(
-        self,
-        symbol: str,
-        mode: Literal["paper", "real"] = "paper",
-    ) -> tuple[AlpacaQuoteRecord, AlpacaRequestMetadataResponse]: ...
+    def fetch_latest_quote(self, symbol: str) -> LatestQuote: ...
 
 
 @dataclass(frozen=True)
@@ -122,6 +115,7 @@ class TradeCallMarketSources:
     quotes: TradeCallQuoteGateway
     session_clock: Callable[[datetime], SessionClock]
     demo_label: str | None = None
+    run_nonce: Callable[[], str] = lambda: uuid.uuid4().hex[:8]
 
 
 @dataclass(frozen=True)
@@ -529,7 +523,8 @@ def create_trade_call_submission(
     resolved_context = account_context or require_current_account_context()
     resolved_context.require_platform_account(platform_account_id)
     platform_account_id = resolved_context.platform_account_id
-    if settings.trade_call_create_mode == "sync":
+    # The worker has no demo fixtures, so demo calls always run synchronously.
+    if settings.trade_call_create_mode == "sync" or is_demo_mode_enabled():
         return create_trade_call(
             platform_account_id,
             request,
@@ -650,9 +645,15 @@ def enqueue_trade_call(
         ),
     )
 
-    clock = (market or default_trade_call_market_sources()).now()
+    sources = market or default_trade_call_market_sources()
+    clock = sources.now()
     now = iso_timestamp(clock)
-    run_id = trade_call_run_id(platform_account_id, symbol, clock)
+    run_id = trade_call_run_id(
+        platform_account_id,
+        symbol,
+        session_date=trade_call_session_date(sources.session_clock(clock), clock),
+        nonce=sources.run_nonce(),
+    )
     queue_name = settings.trade_call_queue_name
     job_id = f"job-{run_id}"
     request_key = f"{platform_account_id}:{run_id}:verified_trade_call"
@@ -704,6 +705,7 @@ def enqueue_trade_call(
             ),
             "require_human_approval": request.require_human_approval,
             "account_inputs": account_inputs.as_payload(),
+            **({"demo": True} if is_demo_mode_enabled() else {}),
         },
     }
     _active_queue_producer(queue_producer).enqueue(queue_name, envelope)
@@ -1052,14 +1054,20 @@ def compute_trade_call_for_request(
     quote_error: str | None = None
     if feature_row is not None:
         quote, quote_error = _latest_quote(sources.quotes, symbol)
+    session = sources.session_clock(now)
     return compute_trade_call(
         TradeCallInputs(
             platform_account_id=platform_account_id,
-            run_id=trade_call_run_id(platform_account_id, symbol, now),
+            run_id=trade_call_run_id(
+                platform_account_id,
+                symbol,
+                session_date=trade_call_session_date(session, now),
+                nonce=sources.run_nonce(),
+            ),
             now=now,
             parameters=trade_call_parameters(symbol, request),
             account=account,
-            session=sources.session_clock(now),
+            session=session,
             feature_row=feature_row,
             snapshots=snapshots,
             quote=quote,
@@ -1142,32 +1150,18 @@ def _latest_quote(
     symbol: str,
 ) -> tuple[LatestQuote | None, str | None]:
     try:
-        record, metadata = gateway.fetch_latest_quote(symbol, "paper")
+        return gateway.fetch_latest_quote(symbol), None
     except HTTPException as error:
         return None, _trade_call_preview_reason_code(error)
-    return (
-        LatestQuote(
-            bid=record.bid_price,
-            ask=record.ask_price,
-            timestamp=record.timestamp,
-            request_id=metadata.request_id,
-            provider=metadata.provider,
-            feed=metadata.feed or "iex",
-            source=(
-                "ALPACA_STATIC_SAMPLE"
-                if metadata.source == "static_fixture"
-                else "ALPACA_LATEST_QUOTE"
-            ),
-        ),
-        None,
-    )
+    except ValueError as error:
+        return None, str(error) or error.__class__.__name__
 
 
 def live_trade_call_market_sources() -> TradeCallMarketSources:
     return TradeCallMarketSources(
         now=lambda: datetime.now(UTC),
         features=default_market_feature_reader(),
-        quotes=AlpacaPaperTradingGateway(),
+        quotes=AlpacaTradeCallQuoteGateway(),
         session_clock=trade_call_session_clock,
     )
 
@@ -1224,32 +1218,18 @@ class DemoTradeCallAdapter:
 
 
 class _DemoQuoteGateway:
-    def fetch_latest_quote(
-        self,
-        symbol: str,
-        mode: Literal["paper", "real"] = "paper",
-    ) -> tuple[AlpacaQuoteRecord, AlpacaRequestMetadataResponse]:
+    def fetch_latest_quote(self, symbol: str) -> LatestQuote:
         snapshot = TRADE_CALL_MARKET_FIXTURES.get(symbol)
         if snapshot is None:
-            raise HTTPException(status_code=404, detail="DEMO_QUOTE_NOT_CONFIGURED")
-        timestamp = iso_timestamp(DEMO_TRADE_CALL_CLOCK)
-        return (
-            AlpacaQuoteRecord(
-                symbol=symbol,
-                bid_price=snapshot.bid,
-                ask_price=snapshot.ask,
-                timestamp=timestamp,
-            ),
-            AlpacaRequestMetadataResponse(
-                provider="ALPACA",
-                provider_environment=mode,
-                request_id=f"demo-alpaca-quote-{symbol.lower()}",
-                endpoint="/v2/stocks/quotes/latest",
-                requested_at=timestamp,
-                raw_payload_stored=False,
-                source="static_fixture",
-                feed="static",
-            ),
+            raise ValueError("DEMO_QUOTE_NOT_CONFIGURED")
+        return LatestQuote(
+            bid=snapshot.bid,
+            ask=snapshot.ask,
+            timestamp=iso_timestamp(DEMO_TRADE_CALL_CLOCK),
+            request_id=f"demo-alpaca-quote-{symbol.lower()}",
+            provider="ALPACA",
+            feed="static",
+            source="ALPACA_STATIC_SAMPLE",
         )
 
 

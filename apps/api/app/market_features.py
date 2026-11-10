@@ -2,32 +2,36 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping, Sequence
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import Protocol
-from zoneinfo import ZoneInfo
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 import psycopg
 from psycopg.rows import dict_row
+from stakes_market_signals.sessions import MARKET_TIMEZONE, static_session_rows
 from stakes_market_signals.trade_call import (
     INPUT_SNAPSHOTS_SQL,
     LATEST_FEATURE_ROW_SQL,
+    LatestQuote,
     SessionClock,
     StoredFeatureRow,
     StoredSnapshot,
     feature_row_from_mapping,
+    latest_quote_url,
+    parse_latest_quote,
     session_clock,
     snapshot_from_mapping,
 )
+from stakes_runtime.config import EnvReader, read_broker_settings
 from stakes_runtime.database import PostgresConnectionPool
 
+from app.alpaca import is_allowed_alpaca_market_data_url, load_alpaca_settings
 from app.config import settings
 
-MARKET_TIMEZONE = ZoneInfo("America/New_York")
-REGULAR_OPEN = time(9, 30)
-REGULAR_CLOSE = time(16, 0)
-EARLY_CLOSE = time(13, 0)
 INGESTION_DELAY_ENV = "STAKES_MARKET_DATA_INGESTION_DELAY_MINUTES"
 
 
@@ -123,6 +127,38 @@ def load_feature_inputs(
     return row, reader.snapshots(hashes)
 
 
+class AlpacaTradeCallQuoteGateway:
+    """Latest quote on the configured feed, keeping Alpaca's request ID."""
+
+    def fetch_latest_quote(self, symbol: str) -> LatestQuote:
+        broker = read_broker_settings(EnvReader())
+        credentials = load_alpaca_settings(broker).market_data
+        if not is_allowed_alpaca_market_data_url(credentials.api_url):
+            raise ValueError("ALPACA_MARKET_DATA_ENDPOINT_INVALID")
+        if not credentials.is_configured():
+            raise ValueError("ALPACA_MARKET_DATA_CREDENTIALS_REQUIRED")
+        feed = broker.alpaca_market_data_feed.value
+        request = Request(
+            latest_quote_url(credentials.api_url, symbol, feed),
+            headers=credentials.auth_headers(),
+            method="GET",
+        )
+        try:
+            with urlopen(request, timeout=credentials.request_timeout_seconds) as reply:
+                request_id = reply.headers.get("X-Request-ID")
+                payload = json.load(reply)
+        except json.JSONDecodeError as error:
+            raise ValueError("ALPACA_QUOTE_RESPONSE_INVALID") from error
+        except (HTTPError, URLError, TimeoutError, OSError) as error:
+            raise ValueError("ALPACA_QUOTE_PROVIDER_ERROR") from error
+        return parse_latest_quote(
+            payload,
+            symbol=symbol,
+            feed=feed,
+            request_id=str(request_id) if request_id else None,
+        )
+
+
 def trade_call_session_clock(now: datetime) -> SessionClock:
     """Static NYSE rules; the worker prefers the provider calendar."""
 
@@ -135,22 +171,7 @@ def trade_call_session_clock(now: datetime) -> SessionClock:
 
 
 def us_equity_sessions(start: date, end: date) -> list[tuple[date, datetime, datetime]]:
-    holidays = _holidays(start.year - 1, end.year + 1)
-    early_closes = _early_closes(start.year, end.year, holidays)
-    sessions: list[tuple[date, datetime, datetime]] = []
-    for offset in range((end - start).days + 1):
-        day = start + timedelta(days=offset)
-        if day.weekday() >= 5 or day in holidays:
-            continue
-        close = EARLY_CLOSE if day in early_closes else REGULAR_CLOSE
-        sessions.append(
-            (
-                day,
-                datetime.combine(day, REGULAR_OPEN, MARKET_TIMEZONE).astimezone(UTC),
-                datetime.combine(day, close, MARKET_TIMEZONE).astimezone(UTC),
-            )
-        )
-    return sessions
+    return static_session_rows(start, end)
 
 
 def _ingestion_delay_minutes() -> int:
@@ -159,73 +180,3 @@ def _ingestion_delay_minutes() -> int:
     except ValueError:
         return 30
     return value if value > 0 else 30
-
-
-def _holidays(first_year: int, last_year: int) -> set[date]:
-    holidays: set[date] = set()
-    for year in range(first_year, last_year + 1):
-        new_years_day = date(year, 1, 1)
-        # NYSE does not move a Saturday New Year's Day to the prior Friday.
-        if new_years_day.weekday() != 5:
-            holidays.add(_observed(new_years_day))
-        holidays.add(_observed(date(year, 7, 4)))
-        holidays.add(_observed(date(year, 12, 25)))
-        if year >= 2022:
-            holidays.add(_observed(date(year, 6, 19)))
-        holidays.update(
-            {
-                _nth_weekday(year, 1, 0, 3),
-                _nth_weekday(year, 2, 0, 3),
-                _last_weekday(year, 5, 0),
-                _nth_weekday(year, 9, 0, 1),
-                _nth_weekday(year, 11, 3, 4),
-                _easter_sunday(year) - timedelta(days=2),
-            }
-        )
-    return holidays
-
-
-def _early_closes(first_year: int, last_year: int, holidays: set[date]) -> set[date]:
-    candidates: set[date] = set()
-    for year in range(first_year, last_year + 1):
-        candidates.add(_nth_weekday(year, 11, 3, 4) + timedelta(days=1))
-        candidates.add(date(year, 7, 3))
-        candidates.add(date(year, 12, 24))
-    return {day for day in candidates if day.weekday() < 5 and day not in holidays}
-
-
-def _observed(holiday: date) -> date:
-    if holiday.weekday() == 5:
-        return holiday - timedelta(days=1)
-    if holiday.weekday() == 6:
-        return holiday + timedelta(days=1)
-    return holiday
-
-
-def _nth_weekday(year: int, month: int, weekday: int, ordinal: int) -> date:
-    first = date(year, month, 1)
-    return first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (ordinal - 1))
-
-
-def _last_weekday(year: int, month: int, weekday: int) -> date:
-    first_of_next_month = date(year + (month == 12), month % 12 + 1, 1)
-    last = first_of_next_month - timedelta(days=1)
-    return last - timedelta(days=(last.weekday() - weekday) % 7)
-
-
-def _easter_sunday(year: int) -> date:
-    a = year % 19
-    b = year // 100
-    c = year % 100
-    d = b // 4
-    e = b % 4
-    f = (b + 8) // 25
-    g = (b - f + 1) // 3
-    h = (19 * a + b - d - g + 15) % 30
-    i = c // 4
-    k = c % 4
-    weekday_offset = (32 + 2 * e + 2 * i - h - k) % 7
-    m = (a + 11 * h + 22 * weekday_offset) // 451
-    month = (h + weekday_offset - 7 * m + 114) // 31
-    day = (h + weekday_offset - 7 * m + 114) % 31 + 1
-    return date(year, month, day)

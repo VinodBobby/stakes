@@ -10,17 +10,18 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from stakes_market_signals.sessions import static_session_rows
 from stakes_market_signals.trade_call import (
     INPUT_SNAPSHOTS_SQL,
     LATEST_FEATURE_ROW_SQL,
     AccountInputs,
     LatestQuote,
+    SessionClock,
     StoredFeatureRow,
     StoredSnapshot,
     TradeCallComputation,
@@ -28,6 +29,9 @@ from stakes_market_signals.trade_call import (
     TradeCallParameters,
     compute_trade_call,
     feature_row_from_mapping,
+    latest_quote_url,
+    parse_latest_quote,
+    reject_trade_call,
     session_clock,
     snapshot_from_mapping,
     trade_call_audit_outcome,
@@ -59,6 +63,7 @@ VERIFIED_TRADE_CALL_PAYLOAD_FIELDS = frozenset(
         "require_human_approval",
         "retryable_verifier_fields",
         "account_inputs",
+        "demo",
     }
 )
 TRADE_CALL_READY_LIST_KEY = "system.strategy_alerts"
@@ -111,6 +116,10 @@ def validate_verified_trade_call_payload(payload: dict[str, Any]) -> None:
     _retryable_verifier_fields(payload)
     if payload.get("account_inputs") is not None:
         _account_inputs(payload)
+    if not isinstance(payload.get("demo", False), bool):
+        raise VerifiedTradeCallPayloadError(
+            "Verified trade call demo marker must be a boolean"
+        )
 
 
 def is_verified_trade_call_job(envelope: WorkerJobEnvelope) -> bool:
@@ -262,36 +271,24 @@ class AlpacaLatestQuoteGateway:
 
         settings = _validated_market_data_settings()
         credentials = settings.market_data
-        query = urlencode({"symbols": symbol, "feed": settings.market_data_feed})
         request = Request(
-            f"{credentials.api_url.rstrip('/')}/v2/stocks/quotes/latest?{query}",
+            latest_quote_url(credentials.api_url, symbol, settings.market_data_feed),
             headers=credentials.auth_headers(),
             method="GET",
         )
         try:
             with urlopen(request, timeout=credentials.request_timeout_seconds) as reply:
-                request_id = str(reply.headers.get("X-Request-ID") or "")
+                request_id = reply.headers.get("X-Request-ID")
                 payload = json.load(reply)
         except json.JSONDecodeError as error:
             raise _provider_error_code("ALPACA_QUOTE_RESPONSE_INVALID") from error
         except (HTTPError, URLError, TimeoutError, OSError) as error:
             raise _provider_error_code("ALPACA_QUOTE_PROVIDER_ERROR") from error
-        quotes = payload.get("quotes") if isinstance(payload, dict) else None
-        quote = quotes.get(symbol) if isinstance(quotes, dict) else None
-        if not isinstance(quote, dict):
-            raise _provider_error_code("ALPACA_QUOTE_NOT_FOUND")
-        bid, ask, timestamp = quote.get("bp"), quote.get("ap"), quote.get("t")
-        if not isinstance(bid, int | float) or not isinstance(ask, int | float):
-            raise _provider_error_code("ALPACA_QUOTE_BID_ASK_MISSING")
-        if not isinstance(timestamp, str) or not timestamp:
-            raise _provider_error_code("ALPACA_QUOTE_TIMESTAMP_MISSING")
-        return LatestQuote(
-            bid=float(bid),
-            ask=float(ask),
-            timestamp=timestamp,
-            request_id=request_id,
-            provider="ALPACA",
+        return parse_latest_quote(
+            payload,
+            symbol=symbol,
             feed=settings.market_data_feed,
+            request_id=str(request_id) if request_id else None,
         )
 
 
@@ -525,6 +522,12 @@ class VerifiedTradeCallHandler:
             )
         parameters = trade_call_parameters_from_payload(payload)
         account = _account_inputs(payload)
+        if payload.get("demo") is True:
+            computation = self.reject_demo(envelope, parameters, account)
+            self._persist_and_notify(envelope, computation)
+            return _job_result(
+                computation, parameters, attempts=envelope.attempts + 1
+            )
         forced = _retryable_verifier_fields(payload)
         final_attempt = envelope.attempts + 1 >= self.max_attempts
         if forced and not final_attempt:
@@ -540,6 +543,38 @@ class VerifiedTradeCallHandler:
         if retryable and not final_attempt:
             raise RetryableTradeCallVerificationError(retryable)
 
+        self._persist_and_notify(envelope, computation)
+        return _job_result(computation, parameters, attempts=envelope.attempts + 1)
+
+    def reject_demo(
+        self,
+        envelope: WorkerJobEnvelope,
+        parameters: TradeCallParameters,
+        account: AccountInputs,
+    ) -> TradeCallComputation:
+        """Demo calls are fixture-only; the worker never computes them."""
+
+        now = self.now()
+        return reject_trade_call(
+            TradeCallInputs(
+                platform_account_id=envelope.platform_account_id,
+                run_id=_required_str(envelope.payload, "run_id"),
+                now=now,
+                parameters=parameters,
+                account=account,
+                session=SessionClock(None, None, False),
+                feature_row=None,
+            ),
+            reason="DEMO_QUEUED_UNSUPPORTED",
+            issue="Demo trade calls use fixtures in the API and are not computed "
+            "by the worker.",
+        )
+
+    def _persist_and_notify(
+        self,
+        envelope: WorkerJobEnvelope,
+        computation: TradeCallComputation,
+    ) -> None:
         self.store.persist(envelope, computation)
         try:
             self.store.notify_ready(envelope, computation.payload)
@@ -548,7 +583,6 @@ class VerifiedTradeCallHandler:
                 "trade call ready notification failed run_id=%s",
                 computation.payload["run_id"],
             )
-        return _job_result(computation, parameters, attempts=envelope.attempts + 1)
 
     def compute(
         self,
@@ -573,9 +607,19 @@ class VerifiedTradeCallHandler:
             except Exception as error:
                 quote_error = _error_code(error)
         local_today = now.astimezone(MARKET_TIMEZONE).date()
-        sessions = self.calendar.sessions_between(
-            local_today - timedelta(days=14), local_today
-        )
+        start = local_today - timedelta(days=14)
+        sessions = self.calendar.sessions_between(start, local_today)
+        rows = [
+            (session.session_date, session.open_at, session.close_at)
+            for session in sessions
+        ]
+        if rows != static_session_rows(start, local_today):
+            logger.warning(
+                "market calendar provider and static rules disagree "
+                "start=%s end=%s; using provider sessions",
+                start.isoformat(),
+                local_today.isoformat(),
+            )
         return compute_trade_call(
             TradeCallInputs(
                 platform_account_id=envelope.platform_account_id,
@@ -583,14 +627,7 @@ class VerifiedTradeCallHandler:
                 now=now,
                 parameters=parameters,
                 account=account,
-                session=session_clock(
-                    now,
-                    [
-                        (session.session_date, session.open_at, session.close_at)
-                        for session in sessions
-                    ],
-                    delay=self.post_close_delay,
-                ),
+                session=session_clock(now, rows, delay=self.post_close_delay),
                 feature_row=row,
                 snapshots=snapshots,
                 quote=quote,

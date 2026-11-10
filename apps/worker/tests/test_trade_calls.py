@@ -1,20 +1,30 @@
+import io
 import json
 import math
 import unittest
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from unittest.mock import patch
+from urllib.error import HTTPError
 
 from app.consumer import RedisQueueConsumer, default_job_handlers
 from app.job_store import MemoryWorkerJobStore
 from app.jobs import WorkerJobEnvelope
-from app.market_calendar import MarketCalendar, us_equity_trading_dates
+from app.market_calendar import (
+    MarketCalendar,
+    static_sessions_between,
+    us_equity_trading_dates,
+)
 from app.trade_calls import (
+    AlpacaLatestQuoteGateway,
     MemoryTradeCallMarketInputs,
     MemoryTradeCallResultStore,
     RetryableTradeCallVerificationError,
+    UnavailableLatestQuoteGateway,
     VerifiedTradeCallHandler,
     VerifiedTradeCallPayloadError,
     build_verified_trade_call_job_result,
+    default_latest_quote_gateway,
     is_verified_trade_call_job,
     trade_call_audit_event,
 )
@@ -367,6 +377,183 @@ class VerifiedTradeCallHandlerTests(unittest.TestCase):
         self.assertIsNone(event["request_metadata"])
 
 
+class TradeCallRetryAuthorityTests(unittest.TestCase):
+    def test_reclaimed_job_on_final_persisted_attempt_persists_data_rejected(
+        self,
+    ) -> None:
+        inputs = _market_inputs("NVDA", breakout_bars())
+        store = MemoryTradeCallResultStore()
+        handler = _handler(inputs, store, quotes=_FailingQuoteGateway(), max_attempts=2)
+        envelope = _trade_call_envelope("NVDA")
+        job_store = MemoryWorkerJobStore()
+        # A worker crashed after start: the job store counted attempt 1, but the
+        # reclaimed message still carries attempts=0.
+        self.assertEqual(job_store.start(envelope, "crashed-worker"), 1)
+        client = FakeRedisClient([_stream_entry(envelope)])
+        consumer = RedisQueueConsumer(
+            client=client,
+            queues=["stakes:strategy_validation"],
+            handlers=default_job_handlers(
+                consumer_logger(), verified_trade_call_handler=handler
+            ),
+            poll_timeout_seconds=1,
+            max_attempts=2,
+            job_store=job_store,
+            logger=consumer_logger(),
+        )
+
+        self.assertTrue(consumer.poll_once())
+
+        record = job_store.records[envelope.request_key]
+        self.assertEqual(record.attempts, 2)
+        self.assertEqual(record.status, "succeeded")
+        self.assertEqual(record.result["final_call"], "DATA_REJECTED")
+        self.assertEqual(client.dead_letters, [])
+        self.assertEqual(
+            store.runs[_run_id("nvda")]["decision_payload"]["trade_call"][
+                "final_call"
+            ],
+            "DATA_REJECTED",
+        )
+
+
+class TradeCallDemoIsolationTests(unittest.TestCase):
+    def test_demo_marked_payload_is_rejected_without_reading_market_data(
+        self,
+    ) -> None:
+        inputs = _CountingInputs(_market_inputs("NVDA", breakout_bars()))
+        store = MemoryTradeCallResultStore()
+        envelope = _trade_call_envelope("NVDA")
+        envelope.payload["demo"] = True
+
+        result = _handler(
+            inputs,  # type: ignore[arg-type]
+            store,
+            quotes=_StaticQuoteGateway(209.15, 209.25),
+        )(envelope)
+
+        self.assertEqual(result["final_call"], "DATA_REJECTED")
+        self.assertEqual(inputs.reads, 0)
+        trade_call = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
+        self.assertEqual(
+            trade_call["verification"]["blocked_reason_codes"],
+            ["DEMO_QUEUED_UNSUPPORTED"],
+        )
+        self.assertFalse(trade_call["prompt_actions"][0]["enabled"])
+        self.assertFalse(
+            any(source["source"] == "DEMO_FIXTURE" for source in trade_call["sources"])
+        )
+        self.assertEqual(len(store.audit_events), 1)
+
+    def test_static_mode_never_returns_a_live_quote_gateway(self) -> None:
+        with patch.dict(
+            "os.environ",
+            {
+                "STAKES_DEMO_MODE": "true",
+                "STAKES_ENVIRONMENT": "local",
+                "STAKES_AUTH_MODE": "local",
+            },
+        ):
+            gateway = default_latest_quote_gateway()
+
+        self.assertIsInstance(gateway, UnavailableLatestQuoteGateway)
+        with self.assertRaisesRegex(ValueError, "STATIC_QUOTE_NOT_AVAILABLE"):
+            gateway.fetch_latest_quote("NVDA")
+
+    def test_demo_marker_must_be_boolean(self) -> None:
+        envelope = _trade_call_envelope("NVDA")
+        envelope.payload["demo"] = "yes"
+
+        with self.assertRaises(VerifiedTradeCallPayloadError):
+            _handler(MemoryTradeCallMarketInputs(), MemoryTradeCallResultStore())(
+                envelope
+            )
+
+
+class AlpacaLatestQuoteGatewayTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = patch.dict("os.environ", QUOTE_ENV)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_success_records_feed_and_alpaca_request_id(self) -> None:
+        opener = _FakeUrlopen(QUOTE_RESPONSE, request_id="alpaca-req-1")
+        with patch("app.trade_calls.urlopen", opener):
+            quote = AlpacaLatestQuoteGateway().fetch_latest_quote("NVDA")
+
+        self.assertIn("feed=sip", opener.urls[0])
+        self.assertEqual(quote.request_id, "alpaca-req-1")
+        self.assertEqual(quote.feed, "sip")
+        self.assertEqual(quote.bid, 209.15)
+
+    def test_missing_request_id_header_keeps_ids_empty(self) -> None:
+        inputs = _market_inputs("NVDA", breakout_bars())
+        store = MemoryTradeCallResultStore()
+        with patch("app.trade_calls.urlopen", _FakeUrlopen(QUOTE_RESPONSE, None)):
+            quote = AlpacaLatestQuoteGateway().fetch_latest_quote("NVDA")
+            handler = _handler(inputs, store, quotes=AlpacaLatestQuoteGateway())
+            handler(_trade_call_envelope("NVDA", attempts=2))
+
+        self.assertEqual(quote.request_id, "")
+        trade_call = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
+        bid_ask = next(
+            source for source in trade_call["sources"] if source["field"] == "bid_ask"
+        )
+        self.assertEqual(bid_ask["url_or_feed_id"], "alpaca:/v2/stocks/quotes/latest")
+        self.assertEqual(bid_ask["provider_request_ids"], [])
+        self.assertEqual(trade_call["verification"]["source_traceability"], "FAIL")
+
+    def test_missing_quote_timestamp_is_rejected(self) -> None:
+        response = {"quotes": {"NVDA": {"bp": 209.15, "ap": 209.25}}}
+        with (
+            patch("app.trade_calls.urlopen", _FakeUrlopen(response, "req")),
+            self.assertRaisesRegex(ValueError, "ALPACA_QUOTE_TIMESTAMP_MISSING"),
+        ):
+            AlpacaLatestQuoteGateway().fetch_latest_quote("NVDA")
+
+    def test_http_error_is_a_provider_error(self) -> None:
+        def failing(request: object, timeout: float | None = None) -> None:
+            raise HTTPError("https://data.alpaca.markets", 503, "down", {}, None)
+
+        with (
+            patch("app.trade_calls.urlopen", failing),
+            self.assertRaisesRegex(ValueError, "ALPACA_QUOTE_PROVIDER_ERROR"),
+        ):
+            AlpacaLatestQuoteGateway().fetch_latest_quote("NVDA")
+
+
+class TradeCallSessionTests(unittest.TestCase):
+    def test_provider_and_static_calendar_disagreement_is_logged(self) -> None:
+        # The provider reports an unscheduled closure on the latest session.
+        provider_sessions = [
+            session
+            for session in static_sessions_between(
+                date(2026, 10, 20), date(2026, 11, 10)
+            )
+            if session.session_date != SESSION
+        ]
+        calendar = MarketCalendar(_FixedCalendarGateway(provider_sessions))
+        inputs = _market_inputs("NVDA", breakout_bars())
+        store = MemoryTradeCallResultStore()
+        handler = VerifiedTradeCallHandler(
+            inputs=inputs,
+            quotes=_StaticQuoteGateway(209.15, 209.25),
+            calendar=calendar,
+            store=store,
+            max_attempts=1,
+            now=lambda: NOW,
+        )
+
+        with self.assertLogs("app.trade_calls", level="WARNING") as logs:
+            handler(_trade_call_envelope("NVDA"))
+
+        self.assertIn("provider and static rules disagree", logs.output[0])
+        trade_call = store.runs[_run_id("nvda")]["decision_payload"]["trade_call"]
+        self.assertIn(
+            "MARKET_FEATURES_STALE", trade_call["verification"]["blocked_reason_codes"]
+        )
+
+
 class _StaticQuoteGateway:
     def __init__(self, bid: float, ask: float) -> None:
         self.bid = bid
@@ -518,4 +705,76 @@ def _envelope(payload: dict[str, object]) -> WorkerJobEnvelope:
         trace_id="trace-id",
         request_key="request-key",
         payload=payload,
+    )
+
+
+QUOTE_ENV = {
+    "ALPACA_MARKET_DATA_API_KEY": "test-key",
+    "ALPACA_MARKET_DATA_API_SECRET": "test-secret",
+    "ALPACA_MARKET_DATA_FEED": "sip",
+}
+QUOTE_RESPONSE = {
+    "quotes": {"NVDA": {"bp": 209.15, "ap": 209.25, "t": QUOTE_TIME}},
+}
+
+
+class _FakeReply(io.BytesIO):
+    def __init__(self, body: bytes, headers: dict[str, str]) -> None:
+        super().__init__(body)
+        self.headers = headers
+
+
+class _FakeUrlopen:
+    def __init__(self, payload: object, request_id: str | None) -> None:
+        self.payload = payload
+        self.request_id = request_id
+        self.urls: list[str] = []
+
+    def __call__(self, request: object, timeout: float | None = None) -> _FakeReply:
+        self.urls.append(request.full_url)  # type: ignore[attr-defined]
+        headers = {"X-Request-ID": self.request_id} if self.request_id else {}
+        return _FakeReply(json.dumps(self.payload).encode(), headers)
+
+
+class _FixedCalendarGateway:
+    def __init__(self, sessions: list[object]) -> None:
+        self.sessions = sessions
+
+    def fetch_sessions(self, start: date, end: date) -> list[object]:
+        return [
+            session
+            for session in self.sessions
+            if start <= session.session_date <= end  # type: ignore[attr-defined]
+        ]
+
+
+class _CountingInputs:
+    def __init__(self, inner: MemoryTradeCallMarketInputs) -> None:
+        self.inner = inner
+        self.reads = 0
+
+    def latest_feature_row(self, symbol: str) -> object:
+        self.reads += 1
+        return self.inner.latest_feature_row(symbol)
+
+    def snapshots(self, snapshot_hashes: list[str]) -> dict[str, object]:
+        self.reads += 1
+        return self.inner.snapshots(snapshot_hashes)
+
+
+def _stream_entry(envelope: WorkerJobEnvelope) -> tuple[str, str]:
+    return (
+        "stakes:strategy_validation",
+        json.dumps(
+            {
+                "id": envelope.job_id,
+                "job_name": "strategy_validation",
+                "request_key": envelope.request_key,
+                "platform_account_id": envelope.platform_account_id,
+                "requested_by_user_id": envelope.requested_by_user_id,
+                "trace_id": envelope.trace_id,
+                "attempts": envelope.attempts,
+                "payload": envelope.payload,
+            }
+        ),
     )

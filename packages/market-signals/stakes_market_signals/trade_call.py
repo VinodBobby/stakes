@@ -11,6 +11,7 @@ and dividends.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections.abc import Mapping, Sequence
@@ -18,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
+from urllib.parse import urlencode
 
 from stakes_market_signals import (
     FEATURE_VERSION,
@@ -27,6 +29,7 @@ from stakes_market_signals import (
     select_feature_inputs,
     snapshot_key,
 )
+from stakes_market_signals.sessions import MARKET_TIMEZONE
 
 TradeCallFinal = Literal["BUY_CALL", "SELL_CALL", "NO_TRADE", "DATA_REJECTED"]
 CheckStatus = Literal["PASS", "FAIL"]
@@ -43,6 +46,8 @@ DEFAULT_MINIMUM_DOLLAR_VOLUME: Mapping[str, float] = {
 # Confidence labels over the numeric score: lower < 40 <= medium < 70 <= higher.
 MEDIUM_CONFIDENCE_MAX = 69
 PRIOR_RANGE_SESSIONS = 10
+RUN_ID_MAX_LENGTH = 64
+LATEST_QUOTE_ENDPOINT = "/v2/stocks/quotes/latest"
 
 RETRYABLE_VERIFIER_FIELDS = frozenset(
     {"data_freshness", "market_data", "provider_request", "source_traceability"}
@@ -128,8 +133,74 @@ def parse_timestamp(value: str) -> datetime:
     return parsed.astimezone(UTC)
 
 
-def trade_call_run_id(platform_account_id: str, symbol: str, now: datetime) -> str:
-    return f"tc-{platform_account_id}-{symbol.lower()}-{now.astimezone(UTC):%Y%m%d}"
+def trade_call_run_id(
+    platform_account_id: str,
+    symbol: str,
+    *,
+    session_date: str,
+    nonce: str,
+) -> str:
+    """One run per submission, keyed by the market session it evaluates."""
+
+    session_key = session_date.replace("-", "")
+    run_id = f"tc-{platform_account_id}-{symbol.lower()}-{session_key}-{nonce}"
+    if len(run_id) <= RUN_ID_MAX_LENGTH:
+        return run_id
+    account_key = hashlib.sha256(platform_account_id.encode()).hexdigest()[:16]
+    return f"tc-{account_key}-{symbol.lower()}-{session_key}-{nonce}"
+
+
+def trade_call_session_date(session: SessionClock, now: datetime) -> str:
+    """The evaluated session, or the US/Eastern date when none has completed."""
+
+    if session.expected_session_date is not None:
+        return session.expected_session_date
+    return now.astimezone(MARKET_TIMEZONE).date().isoformat()
+
+
+def latest_quote_url(api_url: str, symbol: str, feed: str) -> str:
+    query = urlencode({"symbols": symbol, "feed": feed})
+    return f"{api_url.rstrip('/')}{LATEST_QUOTE_ENDPOINT}?{query}"
+
+
+def parse_latest_quote(
+    payload: object,
+    *,
+    symbol: str,
+    feed: str,
+    request_id: str | None,
+    provider: str = "ALPACA",
+    source: str = "ALPACA_LATEST_QUOTE",
+) -> LatestQuote:
+    """Parse Alpaca's latest-quote response; a missing timestamp is rejected."""
+
+    quotes = payload.get("quotes") if isinstance(payload, Mapping) else None
+    if not isinstance(quotes, Mapping):
+        raise ValueError("ALPACA_QUOTE_RESPONSE_INVALID")
+    quote = quotes.get(symbol)
+    if not isinstance(quote, Mapping):
+        raise ValueError("ALPACA_QUOTE_NOT_FOUND")
+    bid, ask, timestamp = quote.get("bp"), quote.get("ap"), quote.get("t")
+    if any(
+        isinstance(value, bool) or not isinstance(value, int | float)
+        for value in (bid, ask)
+    ):
+        raise ValueError("ALPACA_QUOTE_BID_ASK_MISSING")
+    if not isinstance(timestamp, str) or not timestamp.strip():
+        raise ValueError("ALPACA_QUOTE_TIMESTAMP_MISSING")
+    try:
+        parse_timestamp(timestamp)
+    except ValueError as error:
+        raise ValueError("ALPACA_QUOTE_TIMESTAMP_INVALID") from error
+    return LatestQuote(
+        bid=float(bid),  # type: ignore[arg-type]
+        ask=float(ask),  # type: ignore[arg-type]
+        timestamp=timestamp,
+        request_id=request_id or "",
+        provider=provider,
+        feed=feed,
+        source=source,
+    )
 
 
 @dataclass(frozen=True)
@@ -661,12 +732,33 @@ def trade_call_audit_reason_codes(payload: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _features_unavailable(inputs: TradeCallInputs) -> TradeCallComputation:
+def reject_trade_call(
+    inputs: TradeCallInputs,
+    *,
+    reason: str,
+    issue: str,
+) -> TradeCallComputation:
+    """``DATA_REJECTED`` without reading any market input."""
+
+    return _features_unavailable(
+        inputs, reason=reason, issue=issue, missing_source=reason
+    )
+
+
+def _features_unavailable(
+    inputs: TradeCallInputs,
+    *,
+    reason: str = "MARKET_FEATURES_UNAVAILABLE",
+    issue: str | None = None,
+    missing_source: str = "MARKET_DAILY_FEATURES_MISSING",
+) -> TradeCallComputation:
     now_iso = iso_timestamp(inputs.now)
-    reason = "MARKET_FEATURES_UNAVAILABLE"
     ticker = inputs.parameters.ticker
     failures = [
-        ("market_data", f"No stored market_daily_features row exists for {ticker}.")
+        (
+            "market_data",
+            issue or f"No stored market_daily_features row exists for {ticker}.",
+        )
     ]
     payload = {
         "run_id": inputs.run_id,
@@ -706,7 +798,7 @@ def _features_unavailable(inputs: TradeCallInputs) -> TradeCallComputation:
                 field_name="market_data",
                 source="unavailable",
                 timestamp=now_iso,
-                url_or_feed_id="MARKET_DAILY_FEATURES_MISSING",
+                url_or_feed_id=missing_source,
                 provider=None,
                 feed=None,
                 provider_request_ids=(),
@@ -957,10 +1049,9 @@ def _policy_blocks(
         and metrics.spread_pct > parameters.max_spread_pct
     ):
         blocked.append("SPREAD_EXCEEDS_LIMIT")
-    if (
-        metrics.avg_dollar_volume_20 is not None
-        and metrics.avg_dollar_volume_20 < threshold
-    ):
+    if metrics.avg_dollar_volume_20 is None:
+        blocked.append("LIQUIDITY_DATA_UNAVAILABLE")
+    elif metrics.avg_dollar_volume_20 < threshold:
         blocked.append("LIQUIDITY_BELOW_MINIMUM")
     if parameters.risk_per_trade_pct > account.max_single_position_pct:
         blocked.append("RISK_PER_TRADE_EXCEEDS_POLICY")
@@ -1259,7 +1350,7 @@ def _sources(
                 field_name="bid_ask",
                 source="DEMO_FIXTURE" if inputs.demo_label else quote.source,
                 timestamp=_normalized_timestamp(quote.timestamp),
-                url_or_feed_id=quote.request_id,
+                url_or_feed_id=quote.request_id or f"alpaca:{LATEST_QUOTE_ENDPOINT}",
                 provider=quote.provider,
                 feed=quote.feed,
                 provider_request_ids=(quote.request_id,) if quote.request_id else (),
