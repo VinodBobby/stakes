@@ -149,7 +149,9 @@ class PlanOutcomeHandlerTests(unittest.TestCase):
         self.assertEqual(row["source"], "live")
         self.assertEqual(row["platform_account_id"], ACCOUNT)
         self.assertEqual(row["n"], 2)
-        self.assertEqual(row["stop_rate"], 0.5)
+        self.assertEqual(row["entered_n"], 1)
+        self.assertEqual(row["stop_rate"], 1.0)  # 1 of 1 entered
+        self.assertEqual(row["expired_unfilled_rate"], 0.5)  # 1 of 2 total
         self.assertEqual(row["regime_at_entry"], "not_configured")
         self.assertEqual(row["window_days"], 365)
         self.assertEqual(row["window_end"], "2026-11-10")

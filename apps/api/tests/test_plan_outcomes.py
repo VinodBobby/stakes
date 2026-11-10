@@ -160,7 +160,9 @@ class SetupCalibrationReadTests(unittest.TestCase):
             [
                 calibration_row("live", 60, entered_n=49),
                 calibration_row("backtest", 250, entered_n=212),
-                calibration_row("live", 100, entered_n=80, platform_account_id=OTHER_ACCOUNT_ID),
+                calibration_row(
+                    "live", 100, entered_n=80, platform_account_id=OTHER_ACCOUNT_ID
+                ),
             ]
         )
         return store
