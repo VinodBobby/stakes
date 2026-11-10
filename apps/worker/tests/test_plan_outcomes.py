@@ -327,6 +327,29 @@ class PlanOutcomeHandlerTests(unittest.TestCase):
             result["plans_skipped"], {"tp-1": "PRICE_ADJUSTMENT_CHANGED"}
         )
 
+    def test_run_summary_counts_skipped_plans_by_reason(self) -> None:
+        days = weekdays(HISTORY + 3)
+        history = [(100.0, 101.0, 99.0, 100.0)] * (HISTORY - 1)
+        trigger_bar = (50.0, 51.0, 48.0, 50.0)
+        post_trigger = [QUIET, QUIET, QUIET]
+        all_ohlc = history + [trigger_bar] + post_trigger
+        all_bars = tuple(
+            DailyBar(day, *row, 1_000_000)
+            for day, row in zip(days, all_ohlc, strict=True)
+        )
+        repo = repository(
+            plan(plan_id="tp-split", trigger_close=100.0),
+            plan(plan_id="tp-basis", trigger_close=0.0),
+            AAA=SymbolBars(snapshot_hash="snap-1", data_status="fresh", bars=all_bars),
+        )
+
+        result = self.handler(repo)(envelope())
+
+        self.assertEqual(
+            result["plans_skipped_by_reason"],
+            {"PRICE_ADJUSTMENT_CHANGED": 1, "PRICE_BASIS_MISSING": 1},
+        )
+
     def test_missing_price_basis_skips_plan(self) -> None:
         repo = repository(
             plan(trigger_close=0.0), AAA=stored((100.0, 102.0, 96.0, 97.0))

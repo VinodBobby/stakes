@@ -14,6 +14,7 @@ No function here places, stages, or modifies orders.
 from __future__ import annotations
 
 import hashlib
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -56,6 +57,12 @@ from stakes_runtime.database import PostgresConnectionPool
 from app.jobs import WorkerJobEnvelope
 
 PLAN_OUTCOMES_JOB_NAME = "plan_outcomes"
+
+
+def skipped_by_reason(skipped: Mapping[str, str]) -> dict[str, int]:
+    """Count plan skips keyed by reason code for the run summary."""
+
+    return dict(sorted(Counter(skipped.values()).items()))
 INCOMPLETE_DATA_STATUSES = frozenset({"incomplete", "missing"})
 
 # Reasons a plan is left without an outcome on this run.
@@ -618,6 +625,7 @@ class PlanOutcomeHandler:
             "ambiguous_bars": sum(record.outcome.ambiguous_bar for record in records),
             "plans_open": len(still_open),
             "plans_skipped": dict(sorted(skipped.items())),
+            "plans_skipped_by_reason": skipped_by_reason(skipped),
             "calibration_window": {
                 "start": window_start,
                 "end": window_end,

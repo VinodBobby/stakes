@@ -7,6 +7,7 @@ from app.config import settings
 from app.main import app
 from app.plan_outcomes import (
     PLAN_OUTCOMES_QUEUE_NAME,
+    MemoryPlanOutcomeRunSummaryStore,
     MemorySetupCalibrationStore,
     enqueue_plan_outcome_run,
     list_setup_calibration,
@@ -172,6 +173,7 @@ class SetupCalibrationReadTests(unittest.TestCase):
 
         self.assertEqual(result.minimum_sample, 50)
         self.assertEqual(result.backtest_prior, "AVAILABLE")
+        self.assertIsNone(result.backtest_prior_reason)
         self.assertEqual([row.source for row in result.rows], ["live", "backtest"])
         live, backtest = result.rows
         self.assertEqual(live.n, 60)
@@ -186,6 +188,43 @@ class SetupCalibrationReadTests(unittest.TestCase):
         )
         self.assertEqual(backtest.backtest_reference, {"optimization_run_id": "opt-1"})
         self.assertEqual(live.computed_at, "2026-11-10T22:00:00Z")
+
+    def test_backtest_prior_below_minimum_reports_reason(self) -> None:
+        store = MemorySetupCalibrationStore()
+        store.rows.append(calibration_row("backtest", 80, entered_n=30))
+        result = list_setup_calibration(PLATFORM_ACCOUNT_ID, store=store)
+
+        self.assertEqual(result.backtest_prior, "NOT_CONFIGURED")
+        self.assertEqual(
+            result.backtest_prior_reason, "BACKTEST_SAMPLE_BELOW_MINIMUM"
+        )
+
+    def test_backtest_prior_without_rows_reports_executor_not_configured(self) -> None:
+        store = MemorySetupCalibrationStore()
+        store.rows.append(calibration_row("live", 60))
+        result = list_setup_calibration(PLATFORM_ACCOUNT_ID, store=store)
+
+        self.assertEqual(result.backtest_prior, "NOT_CONFIGURED")
+        self.assertEqual(
+            result.backtest_prior_reason, "BACKTEST_EXECUTOR_NOT_CONFIGURED"
+        )
+
+    def test_calibration_exposes_latest_skip_counts_by_reason(self) -> None:
+        summary = MemoryPlanOutcomeRunSummaryStore()
+        summary.by_account[PLATFORM_ACCOUNT_ID] = {
+            "PRICE_ADJUSTMENT_CHANGED": 2,
+            "PRICE_BASIS_MISSING": 1,
+        }
+        result = list_setup_calibration(
+            PLATFORM_ACCOUNT_ID,
+            store=MemorySetupCalibrationStore(),
+            run_summary_store=summary,
+        )
+
+        self.assertEqual(
+            result.plans_skipped_by_reason,
+            {"PRICE_ADJUSTMENT_CHANGED": 2, "PRICE_BASIS_MISSING": 1},
+        )
 
 
 class PlanOutcomeRouteTests(unittest.TestCase):

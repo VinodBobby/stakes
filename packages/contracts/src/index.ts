@@ -2825,14 +2825,32 @@ export const SetupCalibrationSchema = z
   );
 export type SetupCalibration = z.infer<typeof SetupCalibrationSchema>;
 
+export const SetupCalibrationBacktestPriorReasonSchema = z.enum([
+  "BACKTEST_EXECUTOR_NOT_CONFIGURED",
+  "BACKTEST_SAMPLE_BELOW_MINIMUM",
+]);
+export type SetupCalibrationBacktestPriorReason = z.infer<
+  typeof SetupCalibrationBacktestPriorReasonSchema
+>;
+
 export const SetupCalibrationListSchema = z
   .object({
     platformAccountId: z.string().min(1),
     minimumSample: z.literal(PLAN_OUTCOME_MINIMUM_SAMPLE),
     backtestPrior: z.enum(["AVAILABLE", "NOT_CONFIGURED"]),
+    backtestPriorReason: SetupCalibrationBacktestPriorReasonSchema.nullable(),
+    plansSkippedByReason: z.record(z.string().min(1), z.number().int().nonnegative()),
     rows: z.array(SetupCalibrationSchema),
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ backtestPrior, backtestPriorReason }) =>
+      (backtestPrior === "AVAILABLE") === (backtestPriorReason === null),
+    {
+      message:
+        "backtestPriorReason must be set only when backtestPrior is NOT_CONFIGURED",
+    },
+  );
 export type SetupCalibrationList = z.infer<typeof SetupCalibrationListSchema>;
 
 export const TradeCallHitRateSchema = z

@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import psycopg
 from fastapi import HTTPException
@@ -92,6 +92,75 @@ class PostgresSetupCalibrationStore:
 
 _memory_setup_calibration_store = MemorySetupCalibrationStore()
 _postgres_setup_calibration_store: PostgresSetupCalibrationStore | None = None
+
+
+class PlanOutcomeRunSummaryRepository(Protocol):
+    def latest_skip_counts(self, platform_account_id: str) -> dict[str, int]: ...
+
+
+class MemoryPlanOutcomeRunSummaryStore:
+    def __init__(self) -> None:
+        self.by_account: dict[str, dict[str, int]] = {}
+
+    def latest_skip_counts(self, platform_account_id: str) -> dict[str, int]:
+        return dict(self.by_account.get(platform_account_id, {}))
+
+
+class PostgresPlanOutcomeRunSummaryStore:
+    def __init__(
+        self, database_url: str, *, pool: PostgresConnectionPool | None = None
+    ) -> None:
+        self.database_url = database_url
+        self.pool = pool
+
+    def latest_skip_counts(self, platform_account_id: str) -> dict[str, int]:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    """
+                    select result
+                    from worker_jobs
+                    where platform_account_id = %s
+                      and job_type = %s
+                      and status = 'succeeded'
+                    order by completed_at desc nulls last
+                    limit 1
+                    """,
+                    (platform_account_id, PLAN_OUTCOMES_JOB_NAME),
+                )
+                row = cursor.fetchone()
+        return _skip_counts_from_job_result(row["result"] if row else None)
+
+    def _connect(self):
+        if self.pool is not None:
+            return self.pool.connection()
+        return psycopg.connect(self.database_url, connect_timeout=2)
+
+
+_memory_plan_outcome_run_summary_store = MemoryPlanOutcomeRunSummaryStore()
+_postgres_plan_outcome_run_summary_store: PostgresPlanOutcomeRunSummaryStore | None = (
+    None
+)
+
+
+def default_plan_outcome_run_summary_store() -> PlanOutcomeRunSummaryRepository:
+    if settings.trade_call_store == "memory":
+        return _memory_plan_outcome_run_summary_store
+    if settings.trade_call_store != "postgres":
+        raise RuntimeError("STAKES_TRADE_CALL_STORE must be memory or postgres")
+
+    global _postgres_plan_outcome_run_summary_store
+    if _postgres_plan_outcome_run_summary_store is None:
+        from app.database import database_pool
+
+        _postgres_plan_outcome_run_summary_store = PostgresPlanOutcomeRunSummaryStore(
+            settings.database_url, pool=database_pool
+        )
+    return _postgres_plan_outcome_run_summary_store
+
+
+def reset_plan_outcome_run_summary_store() -> None:
+    _memory_plan_outcome_run_summary_store.by_account.clear()
 
 
 def default_setup_calibration_store() -> SetupCalibrationRepository:
@@ -180,9 +249,10 @@ def list_setup_calibration(
     platform_account_id: str,
     *,
     store: SetupCalibrationRepository | None = None,
+    run_summary_store: PlanOutcomeRunSummaryRepository | None = None,
 ) -> SetupCalibrationListResponse:
     rows = (store or default_setup_calibration_store()).list(platform_account_id)
-    has_backtest = any(row["source"] == "backtest" for row in rows)
+    backtest_prior, backtest_prior_reason = _backtest_prior(rows)
     responses = sorted(
         (_calibration_response(row) for row in rows),
         key=lambda row: (
@@ -195,9 +265,40 @@ def list_setup_calibration(
     return SetupCalibrationListResponse(
         platform_account_id=platform_account_id,
         minimum_sample=MINIMUM_CALIBRATION_SAMPLE,
-        backtest_prior="AVAILABLE" if has_backtest else "NOT_CONFIGURED",
+        backtest_prior=backtest_prior,
+        backtest_prior_reason=backtest_prior_reason,
+        plans_skipped_by_reason=(
+            run_summary_store or default_plan_outcome_run_summary_store()
+        ).latest_skip_counts(platform_account_id),
         rows=responses,
     )
+
+
+def _backtest_prior(
+    rows: list[dict[str, Any]],
+) -> tuple[Literal["AVAILABLE", "NOT_CONFIGURED"], str | None]:
+    backtest_rows = [row for row in rows if row["source"] == "backtest"]
+    if not backtest_rows:
+        return "NOT_CONFIGURED", "BACKTEST_EXECUTOR_NOT_CONFIGURED"
+    if any(
+        int(row["entered_n"]) >= MINIMUM_CALIBRATION_SAMPLE for row in backtest_rows
+    ):
+        return "AVAILABLE", None
+    return "NOT_CONFIGURED", "BACKTEST_SAMPLE_BELOW_MINIMUM"
+
+
+def _skip_counts_from_job_result(result: object) -> dict[str, int]:
+    if not isinstance(result, dict):
+        return {}
+    raw = result.get("plans_skipped_by_reason")
+    if not isinstance(raw, dict):
+        return {}
+    counts: dict[str, int] = {}
+    for reason, count in raw.items():
+        if isinstance(count, bool) or not isinstance(count, int):
+            continue
+        counts[str(reason)] = count
+    return dict(sorted(counts.items()))
 
 
 def _calibration_response(row: dict[str, Any]) -> SetupCalibrationResponse:

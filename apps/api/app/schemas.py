@@ -2859,6 +2859,11 @@ class SetupCalibrationListResponse(BaseModel):
     platform_account_id: str
     minimum_sample: int
     backtest_prior: Literal["AVAILABLE", "NOT_CONFIGURED"]
+    backtest_prior_reason: (
+        Literal["BACKTEST_EXECUTOR_NOT_CONFIGURED", "BACKTEST_SAMPLE_BELOW_MINIMUM"]
+        | None
+    ) = None
+    plans_skipped_by_reason: dict[str, int] = Field(default_factory=dict)
     rows: list[SetupCalibrationResponse]
 
 
