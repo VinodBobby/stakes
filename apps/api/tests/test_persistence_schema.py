@@ -1,3 +1,4 @@
+import re
 import unittest
 from pathlib import Path
 
@@ -111,6 +112,36 @@ PAPER_ORDER_RECOVERY_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608210002_add_paper_order_recovery_events.py"
 )
+
+
+MIGRATION_VERSIONS = REPO_ROOT / "apps/api/migrations/versions"
+
+
+class MigrationGraphTests(unittest.TestCase):
+    def test_alembic_history_has_a_single_head(self) -> None:
+        revision_pattern = re.compile(r'^revision: str = "([^"]+)"', re.MULTILINE)
+        down_pattern = re.compile(
+            r"^down_revision: str \| Sequence\[str\] \| None = (.+)$", re.MULTILINE
+        )
+        revisions: set[str] = set()
+        parents: set[str] = set()
+        for path in MIGRATION_VERSIONS.glob("*.py"):
+            text = path.read_text()
+            revision = revision_pattern.search(text)
+            down = down_pattern.search(text)
+            self.assertIsNotNone(revision, f"{path.name} has no revision")
+            self.assertIsNotNone(down, f"{path.name} has no down_revision")
+            revisions.add(revision.group(1))
+            parents.update(re.findall(r'"([^"]+)"', down.group(1)))
+
+        heads = sorted(revisions - parents)
+        self.assertEqual(
+            len(heads),
+            1,
+            f"Alembic has multiple heads {heads}; rebase and set down_revision "
+            "to the current head",
+        )
+        self.assertFalse(parents - revisions, "down_revision points to a gap")
 
 
 class PersistenceSchemaTests(unittest.TestCase):

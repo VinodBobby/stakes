@@ -18,6 +18,7 @@ __pycache__/
 
 # Local agent tooling
 .agents/
+.agent.env
 skills-lock.json
 
 .docker-data/
