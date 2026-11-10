@@ -258,6 +258,14 @@ The fixed `agent_outputs` strings are replaced by role records modeled on the po
 
 Each plan records its outcome at expiry or exit: `t1_hit`, `t2_hit`, `stopped`, `expired`, or `abandoned`, with maximum favorable and adverse excursion. Calibration aggregates outcomes by setup type and regime. LEAN backtests of the same setup rules, run through the existing optimizer, provide the prior until live outcomes reach the minimum sample.
 
+Implemented in STAKES-60 (`stakes_market_signals.outcomes`, worker job `plan_outcomes`):
+
+- Entry is the top of the entry zone at the close of the activation session; the activation bar is excluded from excursions. Before entry the plan's gap, invalidation, expiry, and zone rules are replayed over the stored bars, and a recorded plan event wins on the same session.
+- A bar that touches both the stop and the next target counts the stop first and sets `ambiguous_bar`. A trade that reached T1 and is later stopped stays `t1_hit`. An entered plan is held for its setup's review horizon in sessions; reaching it without T1 is `expired`. Excursions are positive percentages from entry and R multiples of entry minus stop.
+- `plan_outcomes` rows are immutable. Aggregates are stored in the `setup_calibration` table, not a view, because backtest priors have no outcome rows and both sources must share one shape. Live rows are account-scoped over a 365-day window of closed sessions; backtest rows are shared (`platform_account_id` null) and carry a reference to their optimizer trial. `n` counts every closed plan, entered or not.
+- `calibration_for_trade_call` returns a rate only at 50 closed plans, using live outcomes once they qualify and the backtest prior otherwise, never both pooled.
+- The LEAN template `setup_rule_calibration` vendors `stakes_market_signals` so the backtest proposes and scores plans with the live functions. Only the trial using the versioned `SetupParameters` is stored as `backtest`.
+
 ### AI Jobs
 
 `ai_generation` is implemented for two narrow purposes:

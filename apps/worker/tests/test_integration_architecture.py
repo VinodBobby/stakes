@@ -5,6 +5,7 @@ import os
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime, timedelta
 from threading import Barrier
 from typing import Any
 
@@ -13,6 +14,15 @@ import redis
 from app.consumer import JobHandlerRegistration, RedisQueueConsumer
 from app.job_store import PostgresWorkerJobStore
 from app.jobs import WorkerJobEnvelope, parse_worker_job
+from app.market_data_ingestion import (
+    MarketFeatureRow,
+    MarketInputSnapshot,
+    PostgresMarketFeatureRepository,
+)
+from app.plan_outcomes import PlanOutcomeHandler, PostgresPlanOutcomeRepository
+from psycopg.types.json import Jsonb
+from stakes_market_signals import DailyBar, compute_daily_features, snapshot_key
+from stakes_market_signals.outcomes import CalibrationAggregate
 from stakes_runtime.errors import ErrorCategory, ErrorDescriptor, StakesError
 
 RUN_INTEGRATION = os.getenv("STAKES_RUN_INTEGRATION") == "1"
@@ -329,10 +339,6 @@ class WorkerArchitectureIntegrationTests(unittest.TestCase):
         )
 
 
-@unittest.skipUnless(
-    RUN_INTEGRATION,
-    "set STAKES_RUN_INTEGRATION=1 to run Redis/Postgres integration tests",
-)
 class MarketScanIntegrationTests(unittest.TestCase):
     """Ingestion, regime, scheduled scan, persistence, and fan-out end to end."""
 
@@ -601,3 +607,232 @@ class MarketScanIntegrationTests(unittest.TestCase):
                 self.assertEqual(cursor.fetchone()[0], 1)
         self.assertEqual(kept["finalists"], ["MSFT"])
         self.assertEqual(kept["completed_at"], stored["completed_at"])
+
+@unittest.skipUnless(
+    RUN_INTEGRATION,
+    "set STAKES_RUN_INTEGRATION=1 to run Redis/Postgres integration tests",
+)
+class PlanOutcomeIntegrationTests(unittest.TestCase):
+    """The outcome tracker against the migrated schema."""
+
+    def setUp(self) -> None:
+        self.database_url = os.environ["STAKES_TEST_DATABASE_URL"]
+        suffix = uuid.uuid4().hex[:8]
+        self.account_id = f"acct-po-{suffix}"
+        self.symbol = f"P{suffix[:5].upper()}"
+        self.plan_id = f"tp-po-{suffix}"
+        self.now = datetime(2026, 11, 10, 22, 0, tzinfo=UTC)
+
+    def tearDown(self) -> None:
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "delete from setup_calibration where platform_account_id = %s"
+                    " or (source = 'backtest' and parameters_version = 999)",
+                    (self.account_id,),
+                )
+                cursor.execute(
+                    "delete from plan_outcomes where platform_account_id = %s",
+                    (self.account_id,),
+                )
+
+    def test_tracker_writes_immutable_outcomes_and_separate_calibration(
+        self,
+    ) -> None:
+        sessions = self._sessions(31)
+        bars = [DailyBar(day, 100, 101, 99, 100, 1_000_000) for day in sessions[:30]]
+        bars.append(DailyBar(sessions[30], 100, 106, 96, 97.5, 1_000_000))
+        self._store_bars(bars)
+        self._store_plan(created_session=sessions[29])
+        repository = PostgresPlanOutcomeRepository(self.database_url)
+        handler = PlanOutcomeHandler(repository=repository, now=lambda: self.now)
+
+        first = handler(self._envelope())
+        second = handler(self._envelope())
+
+        self.assertEqual(first["outcomes_written"], 1)
+        self.assertEqual(second["plans_evaluated"], 0)
+        self.assertEqual(second["outcomes_written"], 0)
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "select outcome, ambiguous_bar, mae_r, regime_at_entry,"
+                    " bars_snapshot_hash from plan_outcomes where plan_id = %s",
+                    (self.plan_id,),
+                )
+                outcome, ambiguous, mae_r, regime, snapshot = cursor.fetchone()
+                cursor.execute(
+                    "select source, n, stop_rate from setup_calibration"
+                    " where platform_account_id = %s",
+                    (self.account_id,),
+                )
+                calibration = cursor.fetchall()
+        self.assertEqual(outcome, "stopped")
+        self.assertTrue(ambiguous)
+        self.assertEqual(float(mae_r), 1.0)
+        self.assertEqual(regime, "not_configured")
+        self.assertIsNotNone(snapshot)
+        self.assertEqual(
+            [(source, n, float(rate)) for source, n, rate in calibration],
+            [("live", 1, 1.0)],
+        )
+        self.assertIsNone(repository.regime(sessions[29]))
+
+        with self.assertRaisesRegex(psycopg.Error, "immutable"):
+            with psycopg.connect(self.database_url) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "update plan_outcomes set outcome = 't1_hit'"
+                        " where plan_id = %s",
+                        (self.plan_id,),
+                    )
+
+        written = repository.replace_backtest_calibration(
+            [self._backtest_aggregate()],
+            reference={"optimization_run_id": "opt-integration"},
+            computed_at=self.now,
+        )
+        self.assertEqual(written, 1)
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "select platform_account_id, n from setup_calibration"
+                    " where source = 'backtest' and parameters_version = 999"
+                )
+                self.assertEqual(cursor.fetchall(), [(None, 120)])
+                with self.assertRaises(psycopg.errors.CheckViolation):
+                    cursor.execute(
+                        "insert into setup_calibration (id, platform_account_id,"
+                        " source, setup_type, regime_at_entry, parameters_version,"
+                        " n, t1_before_stop_rate, stop_rate, expiry_rate,"
+                        " abandoned_rate, computed_at) values"
+                        " ('cal-bad', null, 'live', 'reclaim', 'not_configured',"
+                        " 1, 1, 0, 0, 0, 0, now())"
+                    )
+
+    def _sessions(self, count: int) -> list[str]:
+        days: list[str] = []
+        current = date(2026, 9, 14)
+        while len(days) < count:
+            if current.weekday() < 5:
+                days.append(current.isoformat())
+            current += timedelta(days=1)
+        return days
+
+    def _store_bars(self, bars: list[DailyBar]) -> None:
+        snapshot_hash = snapshot_key(
+            provider="ALPACA",
+            feed="iex",
+            adjustment="all",
+            symbol=self.symbol,
+            bars=bars,
+        )
+        PostgresMarketFeatureRepository(self.database_url).write(
+            [
+                MarketFeatureRow(
+                    provider="ALPACA",
+                    feed="iex",
+                    adjustment="all",
+                    features=compute_daily_features(self.symbol, bars),
+                    bars_snapshot_hash=snapshot_hash,
+                    benchmark_snapshot_hash=None,
+                    request_fingerprint="fingerprint-integration",
+                    provider_request_ids=("request-integration",),
+                    data_status="fresh",
+                    computed_at=self.now,
+                )
+            ],
+            [
+                MarketInputSnapshot(
+                    snapshot_hash=snapshot_hash,
+                    provider="ALPACA",
+                    feed="iex",
+                    adjustment="all",
+                    symbol=self.symbol,
+                    bars=tuple(bars),
+                )
+            ],
+        )
+
+    def _store_plan(self, *, created_session: str) -> None:
+        created_at = datetime.fromisoformat(f"{created_session}T21:30:00+00:00")
+        run_id = f"tc-{self.plan_id}"
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "insert into decision_runs (id, platform_account_id)"
+                    " values (%s, %s)",
+                    (run_id, self.account_id),
+                )
+                cursor.execute(
+                    """
+                    insert into trade_plans (
+                      id, platform_account_id, decision_run_id, symbol,
+                      setup_type, trigger, entry_low, entry_high,
+                      invalidation_price, invalidation_basis, targets, size_hint,
+                      event_check, state, valid_until, parameters_version,
+                      created_at, updated_at
+                    ) values (
+                      %s, %s, %s, %s, 'pullback_trend', %s, 100, 101, 97,
+                      'PULLBACK_SWING_LOW_MINUS_ATR', %s, '{}'::jsonb,
+                      'NOT_CONFIGURED', 'ARMED', %s, 1, %s, %s
+                    )
+                    """,
+                    (
+                        self.plan_id,
+                        self.account_id,
+                        run_id,
+                        self.symbol,
+                        Jsonb({"session_date": created_session}),
+                        Jsonb(
+                            [
+                                {"label": "T1", "price": 105.0},
+                                {"label": "T2", "price": 110.0},
+                            ]
+                        ),
+                        date.fromisoformat(created_session) + timedelta(days=14),
+                        created_at,
+                        created_at,
+                    ),
+                )
+                cursor.execute(
+                    """
+                    insert into trade_plan_events (
+                      id, plan_id, platform_account_id, from_state, to_state,
+                      reason_code, observed_at
+                    ) values (%s, %s, %s, null, 'ARMED', 'PLAN_CREATED', %s)
+                    """,
+                    (f"tpe-{self.plan_id}", self.plan_id, self.account_id, created_at),
+                )
+
+    def _envelope(self) -> WorkerJobEnvelope:
+        return WorkerJobEnvelope(
+            job_id=f"job-{self.plan_id}",
+            job_name="plan_outcomes",
+            queue_name="stakes:plan_outcomes",
+            platform_account_id=self.account_id,
+            requested_by_user_id="user-integration",
+            trace_id="trace-integration",
+            request_key=f"{self.account_id}:po:plan_outcomes",
+            payload={},
+        )
+
+    def _backtest_aggregate(self) -> CalibrationAggregate:
+        return CalibrationAggregate(
+            source="backtest",
+            setup_type="reclaim",
+            regime_at_entry="not_configured",
+            parameters_version=999,
+            n=120,
+            t1_before_stop_rate=0.5,
+            stop_rate=0.4,
+            expiry_rate=0.1,
+            abandoned_rate=0.0,
+            median_mfe_pct=2.0,
+            median_mae_pct=1.0,
+            median_mfe_r=1.0,
+            median_mae_r=0.5,
+            window_start="2021-01-04",
+            window_end="2025-12-31",
+            outcome_counts={"t1_hit": 60, "stopped": 48, "expired": 12},
+        )

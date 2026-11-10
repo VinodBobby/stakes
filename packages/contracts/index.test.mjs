@@ -16,13 +16,10 @@ import {
   RepositionProposalSchema,
   ReleaseGateReadinessResponseSchema,
   CreateTradeCallRequestSchema,
-  TradeCallConfidenceCapSchema,
   TradeCallEntryZoneSchema,
   TradeCallEventCheckSchema,
   TradeCallRiskRewardSchema,
   TradeCallSizeHintSchema,
-  TradeCallRankingColumnsSchema,
-  TradeCallRoleRecordSchema,
   TradeCallSourceSchema,
   TradeCallTriggerSchema,
   VerifiedTradeCallJobPayloadSchema,
@@ -30,6 +27,13 @@ import {
   CreateScanRequestSchema,
   MarketScanJobPayloadSchema,
   ScanRunSchema,
+} from "./src/index.ts";
+import {
+  PlanOutcomeRunQueuedSchema,
+  SetupCalibrationListSchema,
+  SetupCalibrationSchema,
+  TradeCallHitRateSchema,
+  WorkerJobNameSchema,
 } from "./src/index.ts";
 
 test("API worker enqueue and web account responses share safe context contracts", () => {
@@ -990,8 +994,120 @@ test("trade-call role records carry status, labels, as-of times, and missing inp
     }).success,
     true,
   );
+});
+
+test("plan outcome jobs and setup calibration keep sources and the sample gate", () => {
+  assert.equal(WorkerJobNameSchema.safeParse("plan_outcomes").success, true);
+  const envelope = (payload) => ({
+    schema_version: 1,
+    job_id: "job-po-1",
+    job_name: "plan_outcomes",
+    queue_name: "stakes:plan_outcomes",
+    platform_account_id: "platform-account-1",
+    requested_by_user_id: "user-1",
+    trace_id: "trace-1",
+    request_key: "platform-account-1:po-1:plan_outcomes",
+    payload,
+  });
+  assert.equal(WorkerJobEnvelopeSchema.safeParse(envelope({})).success, true);
   assert.equal(
-    TradeCallRankingColumnsSchema.safeParse({ ...columns, score: 70 }).success,
+    WorkerJobEnvelopeSchema.safeParse(envelope({ session_date: "2026-11-10" }))
+      .success,
+    true,
+  );
+  assert.equal(
+    WorkerJobEnvelopeSchema.safeParse(envelope({ symbol: "NVDA" })).success,
+    false,
+  );
+  assert.equal(
+    PlanOutcomeRunQueuedSchema.safeParse({
+      runId: "po-1",
+      platformAccountId: "platform-account-1",
+      status: "queued",
+      sessionDate: null,
+      jobId: "job-po-1",
+      queueName: "stakes:plan_outcomes",
+      requestKey: "platform-account-1:po-1:plan_outcomes",
+      traceId: "trace-1",
+      createdAt: "2026-11-10T22:00:00Z",
+    }).success,
+    true,
+  );
+
+  const live = {
+    source: "live",
+    setupType: "pullback_trend",
+    regimeAtEntry: "risk_on",
+    parametersVersion: 1,
+    n: 212,
+    t1BeforeStopRate: 0.54,
+    stopRate: 0.3,
+    expiryRate: 0.1,
+    abandonedRate: 0.06,
+    medianMfePct: 3.2,
+    medianMaePct: 1.1,
+    medianMfeR: 1.4,
+    medianMaeR: 0.5,
+    outcomeCounts: { t1_hit: 100, t2_hit: 14, stopped: 64, expired: 21, abandoned: 13 },
+    windowDays: 365,
+    windowStart: "2025-11-11",
+    windowEnd: "2026-11-10",
+    backtestReference: null,
+    computedAt: "2026-11-10T22:00:00Z",
+    meetsMinimumSample: true,
+    display: "T1 before stop: 54%, n = 212, pullback_trend in risk_on, live outcomes",
+  };
+  assert.equal(SetupCalibrationSchema.safeParse(live).success, true);
+  assert.equal(
+    SetupCalibrationSchema.safeParse({ ...live, n: 49 }).success,
+    false,
+  );
+  assert.equal(
+    SetupCalibrationSchema.safeParse({
+      ...live,
+      n: 49,
+      meetsMinimumSample: false,
+    }).success,
+    false,
+  );
+  assert.equal(
+    SetupCalibrationSchema.safeParse({
+      ...live,
+      n: 49,
+      meetsMinimumSample: false,
+      display: null,
+    }).success,
+    true,
+  );
+  assert.equal(
+    SetupCalibrationSchema.safeParse({ ...live, source: "backtest" }).success,
+    false,
+  );
+  assert.equal(
+    SetupCalibrationListSchema.safeParse({
+      platformAccountId: "platform-account-1",
+      minimumSample: 50,
+      rows: [live],
+    }).success,
+    true,
+  );
+
+  const hitRate = {
+    label: "T1 before stop",
+    rate: 0.54,
+    ratePct: 54,
+    n: 212,
+    source: "live",
+    setupType: "pullback_trend",
+    regime: "risk_on",
+    parametersVersion: 1,
+    windowStart: "2025-11-11",
+    windowEnd: "2026-11-10",
+    display: live.display,
+  };
+  assert.equal(TradeCallHitRateSchema.safeParse(hitRate).success, true);
+  assert.equal(
+    TradeCallHitRateSchema.safeParse({ ...hitRate, n: 49 }).success,
     false,
   );
 });

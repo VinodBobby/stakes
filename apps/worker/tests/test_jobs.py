@@ -92,6 +92,7 @@ class JobContextTests(unittest.TestCase):
                 "stakes:stream:notification_fanout",
                 "stakes:stream:optimization",
                 "stakes:stream:paper_execution",
+                "stakes:stream:plan_outcomes",
                 "stakes:stream:reconciliation",
                 "stakes:stream:strategy_validation",
             ],
@@ -114,6 +115,7 @@ class JobContextTests(unittest.TestCase):
                 "stakes:stream:holdings_review",
                 "stakes:stream:market_scan",
                 "stakes:stream:optimization",
+                "stakes:stream:plan_outcomes",
                 "stakes:stream:strategy_validation",
             ],
         )
@@ -130,6 +132,7 @@ class JobContextTests(unittest.TestCase):
                 "stakes:stream:notification",
                 "stakes:stream:notification_fanout",
                 "stakes:stream:paper_execution",
+                "stakes:stream:plan_outcomes",
                 "stakes:stream:reconciliation",
                 "stakes:stream:strategy_validation",
             ],

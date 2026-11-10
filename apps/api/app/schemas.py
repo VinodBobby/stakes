@@ -2806,6 +2806,58 @@ class ScanRunQueuedResponse(BaseModel):
     created_at: str
 
 
+PlanOutcomeType = Literal["t1_hit", "t2_hit", "stopped", "expired", "abandoned"]
+CalibrationSource = Literal["live", "backtest"]
+
+
+class PlanOutcomeRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+class PlanOutcomeRunQueuedResponse(BaseModel):
+    run_id: str
+    platform_account_id: str
+    status: Literal["queued"]
+    session_date: str | None
+    job_id: str
+    queue_name: str
+    request_key: str
+    trace_id: str
+    created_at: str
+
+
+class SetupCalibrationResponse(BaseModel):
+    source: CalibrationSource
+    setup_type: TradeSetupType
+    regime_at_entry: str
+    parameters_version: int
+    n: int = Field(ge=1)
+    t1_before_stop_rate: float = Field(ge=0, le=1)
+    stop_rate: float = Field(ge=0, le=1)
+    expiry_rate: float = Field(ge=0, le=1)
+    abandoned_rate: float = Field(ge=0, le=1)
+    median_mfe_pct: float | None
+    median_mae_pct: float | None
+    median_mfe_r: float | None
+    median_mae_r: float | None
+    outcome_counts: dict[PlanOutcomeType, int]
+    window_days: int | None
+    window_start: str | None
+    window_end: str | None
+    backtest_reference: dict[str, Any] | None
+    computed_at: str
+    meets_minimum_sample: bool
+    display: str | None
+
+
+class SetupCalibrationListResponse(BaseModel):
+    platform_account_id: str
+    minimum_sample: int
+    rows: list[SetupCalibrationResponse]
+
+
 class CreateBacktestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
