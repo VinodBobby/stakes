@@ -395,10 +395,13 @@ class CalibrationAggregationTests(unittest.TestCase):
         self.assertEqual(len(aggregates), 3)
         self.assertEqual(main.source, "live")
         self.assertEqual(main.n, 5)
-        self.assertEqual(main.t1_before_stop_rate, 0.4)
-        self.assertEqual(main.stop_rate, 0.2)
-        self.assertEqual(main.expiry_rate, 0.2)
-        self.assertEqual(main.abandoned_rate, 0.2)
+        self.assertEqual(main.entered_n, 4)
+        self.assertEqual(main.fill_rate, 0.8)
+        self.assertEqual(main.t1_before_stop_rate, 0.5)  # 2 of 4 entered
+        self.assertEqual(main.stop_rate, 0.25)  # 1 of 4 entered
+        self.assertEqual(main.expired_unfilled_rate, 0.0)  # 0 of 5 total
+        self.assertEqual(main.horizon_expiry_rate, 0.25)  # 1 of 4 entered
+        self.assertEqual(main.abandoned_rate, 0.2)  # 1 of 5 total
         self.assertEqual(main.median_mfe_pct, 2.0)
         self.assertEqual(main.median_mae_pct, 1.0)
         self.assertEqual(main.median_mfe_r, 1.0)
@@ -444,9 +447,12 @@ def aggregate(
         regime_at_entry=regime,
         parameters_version=1,
         n=n,
+        entered_n=n,
+        fill_rate=1.0,
         t1_before_stop_rate=rate,
         stop_rate=0.3,
-        expiry_rate=0.1,
+        expired_unfilled_rate=0.05,
+        horizon_expiry_rate=0.05,
         abandoned_rate=0.06,
         median_mfe_pct=3.2,
         median_mae_pct=1.1,

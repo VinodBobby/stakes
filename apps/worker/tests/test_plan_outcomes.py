@@ -75,6 +75,7 @@ def plan(
         "symbol": symbol,
         "setup_type": "pullback_trend",
         "trigger_session": CREATED,
+        "trigger_close": 100.0,
         "entry_low": 100.0,
         "entry_high": 101.0,
         "invalidation_price": 97.0,

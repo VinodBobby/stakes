@@ -2834,9 +2834,12 @@ class SetupCalibrationResponse(BaseModel):
     regime_at_entry: str
     parameters_version: int
     n: int = Field(ge=1)
+    entered_n: int = Field(ge=0)
+    fill_rate: float = Field(ge=0, le=1)
     t1_before_stop_rate: float = Field(ge=0, le=1)
     stop_rate: float = Field(ge=0, le=1)
-    expiry_rate: float = Field(ge=0, le=1)
+    expired_unfilled_rate: float = Field(ge=0, le=1)
+    horizon_expiry_rate: float = Field(ge=0, le=1)
     abandoned_rate: float = Field(ge=0, le=1)
     median_mfe_pct: float | None
     median_mae_pct: float | None
@@ -2855,6 +2858,7 @@ class SetupCalibrationResponse(BaseModel):
 class SetupCalibrationListResponse(BaseModel):
     platform_account_id: str
     minimum_sample: int
+    backtest_prior: Literal["AVAILABLE", "NOT_CONFIGURED"]
     rows: list[SetupCalibrationResponse]
 
 

@@ -56,13 +56,16 @@ from stakes_runtime.database import PostgresConnectionPool
 from app.jobs import WorkerJobEnvelope
 
 PLAN_OUTCOMES_JOB_NAME = "plan_outcomes"
-DEFAULT_PLAN_LOOKBACK_DAYS = 120
 INCOMPLETE_DATA_STATUSES = frozenset({"incomplete", "missing"})
 
 # Reasons a plan is left without an outcome on this run.
 MARKET_DATA_UNAVAILABLE = "MARKET_DATA_UNAVAILABLE"
 MARKET_DATA_INCOMPLETE = "MARKET_DATA_INCOMPLETE"
 SNAPSHOT_DOES_NOT_COVER_PLAN = "SNAPSHOT_DOES_NOT_COVER_PLAN"
+PRICE_ADJUSTMENT_CHANGED = "PRICE_ADJUSTMENT_CHANGED"
+
+# Price comparison tolerance for adjustment detection (2 decimal places).
+PRICE_TOLERANCE = 0.005
 
 
 class PlanOutcomePayloadError(ValueError):
@@ -88,6 +91,7 @@ class TrackedPlan:
     symbol: str
     setup_type: str
     trigger_session: str
+    trigger_close: float
     entry_low: float
     entry_high: float
     invalidation_price: float
@@ -117,7 +121,7 @@ class OutcomeRecord:
 
 class PlanOutcomeRepository(Protocol):
     def pending_plans(
-        self, platform_account_id: str, *, created_since: datetime
+        self, platform_account_id: str, *, created_since: datetime | None = None
     ) -> list[TrackedPlan]: ...
 
     def symbol_bars(self, symbol: str) -> SymbolBars | None: ...
@@ -161,13 +165,12 @@ class MemoryPlanOutcomeRepository:
     calibration: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def pending_plans(
-        self, platform_account_id: str, *, created_since: datetime
+        self, platform_account_id: str, *, created_since: datetime | None = None
     ) -> list[TrackedPlan]:
         return [
             plan
             for plan in self.plans
             if plan.platform_account_id == platform_account_id
-            and _parse_timestamp(plan.created_at) >= created_since
             and plan.id not in self.outcomes
         ]
 
@@ -286,9 +289,12 @@ _CALIBRATION_COLUMNS = (
     "window_start",
     "window_end",
     "n",
+    "entered_n",
+    "fill_rate",
     "t1_before_stop_rate",
     "stop_rate",
-    "expiry_rate",
+    "expired_unfilled_rate",
+    "horizon_expiry_rate",
     "abandoned_rate",
     "median_mfe_pct",
     "median_mae_pct",
@@ -322,7 +328,7 @@ class PostgresPlanOutcomeRepository:
         self._regime_table: bool | None = None
 
     def pending_plans(
-        self, platform_account_id: str, *, created_since: datetime
+        self, platform_account_id: str, *, created_since: datetime | None = None
     ) -> list[TrackedPlan]:
         with self._connect() as connection:
             with connection.cursor(row_factory=dict_row) as cursor:
@@ -332,18 +338,18 @@ class PostgresPlanOutcomeRepository:
                       p.id, p.platform_account_id, p.supabase_user_id,
                       p.supabase_profile_id, p.symbol, p.setup_type,
                       p.trigger->>'session_date' as trigger_session,
+                      (p.trigger->>'observed_close')::float as trigger_close,
                       p.entry_low, p.entry_high, p.invalidation_price,
                       p.targets, p.valid_until, p.parameters_version,
                       p.created_at
                     from trade_plans p
                     where p.platform_account_id = %s
-                      and p.created_at >= %s
                       and not exists (
                         select 1 from plan_outcomes o where o.plan_id = p.id
                       )
                     order by p.created_at, p.id
                     """,
-                    (platform_account_id, created_since),
+                    (platform_account_id,),
                 )
                 plan_rows = cursor.fetchall()
                 if not plan_rows:
@@ -396,14 +402,17 @@ class PostgresPlanOutcomeRepository:
 
         with self._connect() as connection:
             with connection.cursor() as cursor:
-                if self._regime_table is None:
+                # Cache only positive results so STAKES-57 migration is visible.
+                if not self._regime_table:
                     cursor.execute(
                         "select to_regclass('public.market_regime_snapshots')"
                         " is not null"
                     )
-                    self._regime_table = bool(cursor.fetchone()[0])
-                if not self._regime_table:
-                    return None
+                    table_exists = bool(cursor.fetchone()[0])
+                    if table_exists:
+                        self._regime_table = True
+                    else:
+                        return None
                 cursor.execute(
                     """
                     select regime from market_regime_snapshots
@@ -475,6 +484,11 @@ class PostgresPlanOutcomeRepository:
         with self._connect() as connection:
             with connection.transaction():
                 with connection.cursor() as cursor:
+                    # Advisory lock to serialize concurrent runs for the same account.
+                    cursor.execute(
+                        "select pg_advisory_xact_lock(hashtext(%s))",
+                        (f"setup_calibration:{platform_account_id}",),
+                    )
                     cursor.execute(
                         """
                         delete from setup_calibration
@@ -530,12 +544,10 @@ class PlanOutcomeHandler:
         *,
         repository: PlanOutcomeRepository,
         now: Callable[[], datetime] | None = None,
-        lookback_days: int = DEFAULT_PLAN_LOOKBACK_DAYS,
         window_days: int = DEFAULT_CALIBRATION_WINDOW_DAYS,
     ) -> None:
         self.repository = repository
         self.now = now or (lambda: datetime.now(UTC))
-        self.lookback_days = lookback_days
         self.window_days = window_days
 
     def __call__(self, envelope: WorkerJobEnvelope) -> dict[str, Any]:
@@ -545,9 +557,7 @@ class PlanOutcomeHandler:
         account_id = envelope.platform_account_id
         now = self.now()
         window_end = as_of or now.astimezone(MARKET_TIMEZONE).date().isoformat()
-        plans = self.repository.pending_plans(
-            account_id, created_since=now - timedelta(days=self.lookback_days)
-        )
+        plans = self.repository.pending_plans(account_id)
         bars_by_symbol: dict[str, SymbolBars | None] = {}
         regimes: dict[str, str | None] = {}
 
@@ -585,12 +595,14 @@ class PlanOutcomeHandler:
             window_end=window_end,
             window_days=self.window_days,
         )
-        self.repository.replace_live_calibration(
-            account_id,
-            aggregates,
-            window_days=self.window_days,
-            computed_at=now,
-        )
+        # Replace live calibration only for current runs, not historical runs.
+        if as_of is None:
+            self.repository.replace_live_calibration(
+                account_id,
+                aggregates,
+                window_days=self.window_days,
+                computed_at=now,
+            )
         return {
             "kind": PLAN_OUTCOMES_JOB_NAME,
             "status": "completed",
@@ -643,6 +655,17 @@ class PlanOutcomeHandler:
                 for bar in symbol_bars.bars
                 if as_of is None or bar.session_date <= as_of
             )
+            # Check price adjustment (split/dividend) between creation and now.
+            trigger_bar = next(
+                (bar for bar in bars if bar.session_date == plan.trigger_session), None
+            )
+            if trigger_bar is not None:
+                adjustment_factor = abs(
+                    trigger_bar.close / plan.trigger_close - 1.0
+                ) if plan.trigger_close != 0 else 0.0
+                if adjustment_factor > PRICE_TOLERANCE:
+                    # Price adjustment detected; skip this plan.
+                    return None, PRICE_ADJUSTMENT_CHANGED
         # Without usable bars only recorded plan events can close the plan.
         try:
             outcome = evaluate_plan_outcome(
@@ -760,9 +783,12 @@ def calibration_row(
         "window_start": aggregate.window_start,
         "window_end": aggregate.window_end,
         "n": aggregate.n,
+        "entered_n": aggregate.entered_n,
+        "fill_rate": aggregate.fill_rate,
         "t1_before_stop_rate": aggregate.t1_before_stop_rate,
         "stop_rate": aggregate.stop_rate,
-        "expiry_rate": aggregate.expiry_rate,
+        "expired_unfilled_rate": aggregate.expired_unfilled_rate,
+        "horizon_expiry_rate": aggregate.horizon_expiry_rate,
         "abandoned_rate": aggregate.abandoned_rate,
         "median_mfe_pct": aggregate.median_mfe_pct,
         "median_mae_pct": aggregate.median_mae_pct,

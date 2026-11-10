@@ -142,9 +142,12 @@ class CalibrationAggregate:
     regime_at_entry: str
     parameters_version: int
     n: int
+    entered_n: int
+    fill_rate: float
     t1_before_stop_rate: float
     stop_rate: float
-    expiry_rate: float
+    expired_unfilled_rate: float
+    horizon_expiry_rate: float
     abandoned_rate: float
     median_mfe_pct: float | None
     median_mae_pct: float | None
@@ -250,10 +253,12 @@ def aggregate_outcomes(
 ) -> tuple[CalibrationAggregate, ...]:
     """Rates and median excursions per (setup, regime, parameters version).
 
-    ``n`` counts every closed plan in the window, entered or not, so a rate is
-    the share of issued plans that reached the outcome. Medians use entered
-    plans only. With ``window_days`` the window is the ``window_days`` calendar
-    days ending at ``window_end`` (inclusive).
+    ``n`` counts every closed plan in the window, entered or not. ``entered_n``
+    counts entered plans only. ``t1_before_stop_rate`` and ``stop_rate`` are
+    computed over entered plans. ``fill_rate``, ``expired_unfilled_rate``, and
+    ``abandoned_rate`` are over all closed plans. Medians use entered plans only.
+    With ``window_days`` the window is the ``window_days`` calendar days ending
+    at ``window_end`` (inclusive).
     """
 
     if source not in CALIBRATION_SOURCES:
@@ -281,6 +286,16 @@ def aggregate_outcomes(
         for member in members:
             counts[member.outcome] += 1
         entered = [member for member in members if member.entered]
+        entered_n = len(entered)
+        # Split expired into unfilled (no entry) and horizon (HORIZON_REACHED).
+        expired_unfilled = sum(
+            1 for member in members
+            if member.outcome == "expired" and member.entry_session is None
+        )
+        horizon_expiry = sum(
+            1 for member in members
+            if member.outcome == "expired" and member.exit_reason == HORIZON_REACHED
+        )
         aggregates.append(
             CalibrationAggregate(
                 source=source,
@@ -288,9 +303,14 @@ def aggregate_outcomes(
                 regime_at_entry=regime,
                 parameters_version=version,
                 n=n,
-                t1_before_stop_rate=_rate(counts["t1_hit"] + counts["t2_hit"], n),
-                stop_rate=_rate(counts["stopped"], n),
-                expiry_rate=_rate(counts["expired"], n),
+                entered_n=entered_n,
+                fill_rate=_rate(entered_n, n),
+                t1_before_stop_rate=_rate(
+                    counts["t1_hit"] + counts["t2_hit"], entered_n
+                ),
+                stop_rate=_rate(counts["stopped"], entered_n),
+                expired_unfilled_rate=_rate(expired_unfilled, n),
+                horizon_expiry_rate=_rate(horizon_expiry, entered_n),
                 abandoned_rate=_rate(counts["abandoned"], n),
                 median_mfe_pct=_median(member.mfe_pct for member in entered),
                 median_mae_pct=_median(member.mae_pct for member in entered),
@@ -310,7 +330,7 @@ def meets_minimum_sample(
     aggregate: CalibrationAggregate,
     minimum_sample: int = MINIMUM_CALIBRATION_SAMPLE,
 ) -> bool:
-    return aggregate.n >= minimum_sample
+    return aggregate.entered_n >= minimum_sample
 
 
 def calibration_display(aggregate: CalibrationAggregate) -> str:
@@ -318,7 +338,7 @@ def calibration_display(aggregate: CalibrationAggregate) -> str:
 
     percent = math.floor(aggregate.t1_before_stop_rate * 100 + 0.5)
     return (
-        f"{T1_BEFORE_STOP_LABEL}: {percent}%, n = {aggregate.n}, "
+        f"{T1_BEFORE_STOP_LABEL}: {percent}%, n = {aggregate.entered_n}, "
         f"{aggregate.setup_type} in {aggregate.regime_at_entry}, "
         f"{aggregate.source} outcomes"
     )
@@ -330,7 +350,7 @@ def calibration_for_trade_call(
     setup_type: str | None,
     regime: str | None,
     parameters_version: int | None,
-    minimum_sample: int = MINIMUM_CALIBRATION_SAMPLE,
+    minimum_sample: int | None = None,
 ) -> dict[str, Any] | None:
     """The hit rate a trade call may show, or ``None`` below the minimum sample.
 
@@ -341,6 +361,7 @@ def calibration_for_trade_call(
     if setup_type is None or parameters_version is None:
         return None
     regime_key = regime or REGIME_NOT_CONFIGURED
+    floor = max(minimum_sample or 0, MINIMUM_CALIBRATION_SAMPLE)
     by_source: dict[str, CalibrationAggregate] = {}
     for aggregate in aggregates:
         if aggregate.key != (setup_type, regime_key, parameters_version):
@@ -350,12 +371,12 @@ def calibration_for_trade_call(
             by_source[aggregate.source] = aggregate
     for source in CALIBRATION_SOURCES:
         aggregate = by_source.get(source)
-        if aggregate is not None and meets_minimum_sample(aggregate, minimum_sample):
+        if aggregate is not None and meets_minimum_sample(aggregate, floor):
             return {
                 "label": T1_BEFORE_STOP_LABEL,
                 "rate": aggregate.t1_before_stop_rate,
                 "rate_pct": math.floor(aggregate.t1_before_stop_rate * 100 + 0.5),
-                "n": aggregate.n,
+                "n": aggregate.entered_n,
                 "source": aggregate.source,
                 "setup_type": aggregate.setup_type,
                 "regime": aggregate.regime_at_entry,

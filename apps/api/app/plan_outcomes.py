@@ -182,6 +182,7 @@ def list_setup_calibration(
     store: SetupCalibrationRepository | None = None,
 ) -> SetupCalibrationListResponse:
     rows = (store or default_setup_calibration_store()).list(platform_account_id)
+    has_backtest = any(row["source"] == "backtest" for row in rows)
     responses = sorted(
         (_calibration_response(row) for row in rows),
         key=lambda row: (
@@ -194,6 +195,7 @@ def list_setup_calibration(
     return SetupCalibrationListResponse(
         platform_account_id=platform_account_id,
         minimum_sample=MINIMUM_CALIBRATION_SAMPLE,
+        backtest_prior="AVAILABLE" if has_backtest else "NOT_CONFIGURED",
         rows=responses,
     )
 
@@ -202,9 +204,11 @@ def _calibration_response(row: dict[str, Any]) -> SetupCalibrationResponse:
     values = {
         name: _number(row.get(name))
         for name in (
+            "fill_rate",
             "t1_before_stop_rate",
             "stop_rate",
-            "expiry_rate",
+            "expired_unfilled_rate",
+            "horizon_expiry_rate",
             "abandoned_rate",
             "median_mfe_pct",
             "median_mae_pct",
@@ -218,12 +222,13 @@ def _calibration_response(row: dict[str, Any]) -> SetupCalibrationResponse:
         regime_at_entry=row["regime_at_entry"],
         parameters_version=int(row["parameters_version"]),
         n=int(row["n"]),
+        entered_n=int(row["entered_n"]),
         window_start=_text(row.get("window_start")),
         window_end=_text(row.get("window_end")),
         outcome_counts=dict(row.get("outcome_counts") or {}),
         **values,  # type: ignore[arg-type]
     )
-    meets = aggregate.n >= MINIMUM_CALIBRATION_SAMPLE
+    meets = aggregate.entered_n >= MINIMUM_CALIBRATION_SAMPLE
     return SetupCalibrationResponse(
         **aggregate.as_dict(),
         window_days=row.get("window_days"),

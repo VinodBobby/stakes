@@ -52,6 +52,7 @@ def account_context(account: str = PLATFORM_ACCOUNT_ID) -> SimpleNamespace:
 
 
 def calibration_row(source: str, n: int, **overrides: object) -> dict[str, object]:
+    entered_n = overrides.get("entered_n", n)
     row: dict[str, object] = {
         "platform_account_id": PLATFORM_ACCOUNT_ID if source == "live" else None,
         "source": source,
@@ -59,9 +60,12 @@ def calibration_row(source: str, n: int, **overrides: object) -> dict[str, objec
         "regime_at_entry": "not_configured",
         "parameters_version": 1,
         "n": n,
+        "entered_n": entered_n,
+        "fill_rate": entered_n / n if n > 0 else 0.0,
         "t1_before_stop_rate": 0.54,
         "stop_rate": 0.3,
-        "expiry_rate": 0.1,
+        "expired_unfilled_rate": 0.05,
+        "horizon_expiry_rate": 0.05,
         "abandoned_rate": 0.06,
         "median_mfe_pct": 3.2,
         "median_mae_pct": 1.1,
@@ -154,9 +158,9 @@ class SetupCalibrationReadTests(unittest.TestCase):
         store = MemorySetupCalibrationStore()
         store.rows.extend(
             [
-                calibration_row("live", 49),
-                calibration_row("backtest", 212),
-                calibration_row("live", 80, platform_account_id=OTHER_ACCOUNT_ID),
+                calibration_row("live", 60, entered_n=49),
+                calibration_row("backtest", 250, entered_n=212),
+                calibration_row("live", 100, entered_n=80, platform_account_id=OTHER_ACCOUNT_ID),
             ]
         )
         return store
@@ -165,9 +169,11 @@ class SetupCalibrationReadTests(unittest.TestCase):
         result = list_setup_calibration(PLATFORM_ACCOUNT_ID, store=self.store())
 
         self.assertEqual(result.minimum_sample, 50)
+        self.assertEqual(result.backtest_prior, "AVAILABLE")
         self.assertEqual([row.source for row in result.rows], ["live", "backtest"])
         live, backtest = result.rows
-        self.assertEqual(live.n, 49)
+        self.assertEqual(live.n, 60)
+        self.assertEqual(live.entered_n, 49)
         self.assertFalse(live.meets_minimum_sample)
         self.assertIsNone(live.display)
         self.assertTrue(backtest.meets_minimum_sample)

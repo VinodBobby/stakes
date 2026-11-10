@@ -2789,9 +2789,12 @@ export const SetupCalibrationSchema = z
     regimeAtEntry: z.string().min(1),
     parametersVersion: z.number().int().positive(),
     n: z.number().int().positive(),
+    enteredN: z.number().int().nonnegative(),
+    fillRate: z.number().min(0).max(1),
     t1BeforeStopRate: z.number().min(0).max(1),
     stopRate: z.number().min(0).max(1),
-    expiryRate: z.number().min(0).max(1),
+    expiredUnfilledRate: z.number().min(0).max(1),
+    horizonExpiryRate: z.number().min(0).max(1),
     abandonedRate: z.number().min(0).max(1),
     medianMfePct: z.number().nullable(),
     medianMaePct: z.number().nullable(),
@@ -2808,9 +2811,9 @@ export const SetupCalibrationSchema = z
   })
   .strict()
   .refine(
-    ({ meetsMinimumSample, n }) =>
-      meetsMinimumSample === n >= PLAN_OUTCOME_MINIMUM_SAMPLE,
-    { message: "meetsMinimumSample must match the minimum sample" },
+    ({ meetsMinimumSample, enteredN }) =>
+      meetsMinimumSample === (enteredN >= PLAN_OUTCOME_MINIMUM_SAMPLE),
+    { message: "meetsMinimumSample must match the minimum sample based on enteredN" },
   )
   .refine(({ meetsMinimumSample, display }) => meetsMinimumSample || !display, {
     message: "A rate is displayed only at the minimum sample",
@@ -2826,6 +2829,7 @@ export const SetupCalibrationListSchema = z
   .object({
     platformAccountId: z.string().min(1),
     minimumSample: z.literal(PLAN_OUTCOME_MINIMUM_SAMPLE),
+    backtestPrior: z.enum(["AVAILABLE", "NOT_CONFIGURED"]),
     rows: z.array(SetupCalibrationSchema),
   })
   .strict();
