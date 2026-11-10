@@ -80,7 +80,7 @@ Server-only values:
 | `LEAN_WORKSPACE_ROOT` | API, worker | Shared local LEAN artifact workspace. Defaults to `/var/lib/stakes/lean`. |
 | `OPENAI_API_KEY` | Worker | Backend only. Used only by the worker's `ai_generation` explanation job, and only when `STAKES_AI_EXPLANATIONS_ENABLED=true`. When it is missing, the explanation role reports `AI_EXPLANATION_NOT_CONFIGURED`, the template thesis text stays, and no provider call is made. Never logged or stored; AI artifacts keep prompt and input hashes, not provider payloads. |
 | `STAKES_AI_EXPLANATIONS_ENABLED` | API, worker | Non-secret kill switch. Defaults to `false`. When `true`, the worker (queued trade calls) and the API (sync trade calls) enqueue one `ai_generation` explanation job per persisted call with request key `<platform_account_id>:explain:<run_id>`. The explanation never blocks the call result and cannot change levels, labels, or the call. |
-| `STAKES_AI_MODEL` | Worker | Non-secret. Model name for explanations. Empty uses `OPENAI_DEFAULT_EXPLANATION_MODEL` in `packages/runtime-config/stakes_runtime/config.py`. |
+| `STAKES_AI_MODEL` | Worker | Non-secret. Model name for explanations (e.g. `gpt-4o-mini`). Required when `STAKES_AI_EXPLANATIONS_ENABLED` is `true`; when empty, no provider call happens and the explanation role reports `AI_MODEL_NOT_CONFIGURED`. |
 | `STAKES_AI_REQUEST_TIMEOUT_SECONDS` | Worker | Non-secret. Per-call provider timeout. Defaults to `30`; timeouts retry through the worker's `WORKER_MAX_ATTEMPTS` and then keep the template text. |
 | `OBJECT_STORAGE_ENDPOINT` | API, worker | R2/S3/MinIO endpoint. |
 | `OBJECT_STORAGE_BUCKET` | API, worker | Usually non-secret. |

@@ -46,7 +46,16 @@ MAX_CITATIONS = 8
 MAX_OUTPUT_CHARS = 20_000
 RISK_PREFIX = "Risk: "
 # Deterministic safety lines that an explanation never replaces.
-PRESERVED_CONTRARY_PREFIXES = ("Confidence is capped at lower:", "Blocked by ")
+PRESERVED_CONTRARY_PREFIXES = (
+    "Confidence is capped at lower:",
+    "Blocked by ",
+    "Liquidity and spread checks are IEX-derived",
+    "The liquidity check is IEX-derived",
+    "The spread check is IEX-derived",
+    "Short exposure is not enabled",
+)
+# Demo label prefix (matches the text from role_records.py confidence_notes).
+DEMO_LABEL_PATTERN_END = ": fixture bars and quote, not live market data."
 
 ACCEPTED = "AI_EXPLANATION_ACCEPTED"
 REJECTED = "AI_OUTPUT_REJECTED"
@@ -59,7 +68,9 @@ CONFIDENCE_MISMATCH = "AI_OUTPUT_CONFIDENCE_MISMATCH"
 PROHIBITED_LANGUAGE = "AI_OUTPUT_PROHIBITED_LANGUAGE"
 TEMPLATE = "EXPLANATION_DETERMINISTIC_TEMPLATE"
 NOT_CONFIGURED = "AI_EXPLANATION_NOT_CONFIGURED"
+PENDING = "AI_EXPLANATION_PENDING"
 PROVIDER_UNAVAILABLE = "AI_PROVIDER_UNAVAILABLE"
+MODEL_NOT_CONFIGURED = "AI_MODEL_NOT_CONFIGURED"
 DILIGENCE_NOT_CONFIGURED = "DILIGENCE_NOT_CONFIGURED"
 DILIGENCE_APPLIED = "DILIGENCE_APPLIED"
 DILIGENCE_UNCITED_CLAIMS_DROPPED = "DILIGENCE_UNCITED_CLAIMS_DROPPED"
@@ -189,15 +200,18 @@ EXTERNAL_SOURCE_TERMS = (
     "10-q",
     "8-k",
     "13f",
-    "earnings call",
     "press release",
-    "analyst",
-    "consensus estimate",
-    "price target",
     "twitter",
     "reddit",
     "news report",
     "newsletter",
+)
+# Attribution patterns that cite external analysts without generic collisions.
+# Matches forms like "analysts expect", "analyst rating", "consensus", etc.
+_ANALYST_ATTRIBUTION = re.compile(
+    r"\banalysts?\s+(?:expect|estimate|rating|upgrade|downgrade|project|forecast)\b"
+    r"|\bconsensus\b",
+    re.IGNORECASE,
 )
 _CALL_MENTION = re.compile(
     r"\b(BUY_CALL|SELL_CALL|NO_TRADE|DATA_REJECTED)\b|\b(buy|sell)[ _-]call\b",
@@ -413,9 +427,15 @@ def payload_tokens(value: Any) -> _Tokens:
         if isinstance(item, bool) or item is None:
             continue
         if isinstance(item, int | float):
-            number = _quantize(str(abs(item)))
+            # Keep the sign; -152.57 must match a negative payload value.
+            number = _quantize(str(item))
             if number is not None:
                 numbers.add(number)
+                # Also add the absolute value for backward compatibility with
+                # unsigned references.
+                abs_number = _quantize(str(abs(item)))
+                if abs_number is not None:
+                    numbers.add(abs_number)
         elif isinstance(item, str):
             found = text_tokens(item)
             dates.update(found.dates)
@@ -592,6 +612,9 @@ def _unknown_sources(
         pattern = rf"(?<![\w-]){re.escape(term)}s?(?![\w-])"
         if re.search(pattern, lowered) and _normalize(term) not in vocabulary:
             return f"source {term!r}"
+    # Check for analyst attribution patterns separately.
+    if _ANALYST_ATTRIBUTION.search(text) and _normalize("analyst") not in vocabulary:
+        return "source 'analyst'"
     for match in _ATTRIBUTION.finditer(text):
         name = _normalize(match.group(1))
         if name not in vocabulary and not set(name.split("_")) <= vocabulary:
@@ -684,6 +707,7 @@ def apply_explanation(
             line
             for line in updated.get("contrary_thesis") or ()
             if line.startswith(PRESERVED_CONTRARY_PREFIXES)
+            or line.endswith(DEMO_LABEL_PATTERN_END)
         ]
         updated["contrary_thesis"] = [
             *(statement.text for statement in output.contrary_thesis),
@@ -734,6 +758,7 @@ def _engine_view(payload: Mapping[str, Any]) -> dict[str, Any]:
         line
         for line in payload.get("contrary_thesis") or ()
         if line.startswith(PRESERVED_CONTRARY_PREFIXES)
+        or line.endswith(DEMO_LABEL_PATTERN_END)
     ]
     view["has_thesis"] = bool(payload.get("trade_thesis"))
     return copy.deepcopy(view)
@@ -827,6 +852,36 @@ def not_configured_record(
         ),
         [TEMPLATE, NOT_CONFIGURED, *([reason_code] if reason_code else [])],
     )
+
+
+def mark_explanation_pending(payload: dict[str, Any]) -> dict[str, Any]:
+    """Mark the explanation as pending when AI is enabled but not yet produced.
+    
+    Returns a modified copy with the explanation role status set to pending.
+    Call this before persisting a verified call when AI explanations are enabled,
+    so the user sees PENDING rather than NOT_CONFIGURED until the job runs.
+    """
+    updated = copy.deepcopy(payload)
+    records = [
+        dict(item)
+        for item in updated.get("agent_outputs") or ()
+        if item.get("role") != EXPLANATION_ROLE
+    ]
+    thesis = len(payload.get("trade_thesis") or ())
+    contrary = len(payload.get("contrary_thesis") or ())
+    records.append(
+        _explanation_record(
+            payload,
+            "complete",
+            (
+                f"Rendered {thesis} thesis and {contrary} contrary-thesis statements "
+                "from deterministic engine outputs; AI explanation is pending."
+            ),
+            [TEMPLATE, PENDING],
+        )
+    )
+    updated["agent_outputs"] = records
+    return updated
 
 
 def _explanation_record(

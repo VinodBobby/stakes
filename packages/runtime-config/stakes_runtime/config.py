@@ -561,9 +561,6 @@ def read_notification_settings(env: EnvReader) -> NotificationRuntimeSettings:
     return settings
 
 
-OPENAI_DEFAULT_EXPLANATION_MODEL = "gpt-4.1-mini"
-
-
 @dataclass(frozen=True)
 class AiRuntimeSettings:
     """AI explanation settings. AI is off unless explicitly enabled."""
@@ -575,13 +572,17 @@ class AiRuntimeSettings:
 
     @property
     def provider_configured(self) -> bool:
-        return self.explanations_enabled and bool(self.openai_api_key)
+        return (
+            self.explanations_enabled
+            and bool(self.openai_api_key)
+            and bool(self.model)
+        )
 
 
 def read_ai_settings(env: EnvReader) -> AiRuntimeSettings:
     return AiRuntimeSettings(
         explanations_enabled=env.boolean("STAKES_AI_EXPLANATIONS_ENABLED", False),
-        model=env.text("STAKES_AI_MODEL") or OPENAI_DEFAULT_EXPLANATION_MODEL,
+        model=env.text("STAKES_AI_MODEL"),
         request_timeout_seconds=env.positive_number(
             "STAKES_AI_REQUEST_TIMEOUT_SECONDS", 30
         ),

@@ -317,11 +317,14 @@ class AiGenerationHandler:
         if skip is not None:
             return self._finish(**base, result="skipped", reason=skip)
         if self.provider is None or not self.settings.provider_configured:
-            reason = (
-                "AI_EXPLANATIONS_DISABLED"
-                if not self.settings.explanations_enabled
-                else "AI_PROVIDER_KEY_MISSING"
-            )
+            if not self.settings.explanations_enabled:
+                reason = "AI_EXPLANATIONS_DISABLED"
+            elif not self.settings.openai_api_key:
+                reason = "AI_PROVIDER_KEY_MISSING"
+            elif not self.settings.model:
+                reason = "AI_MODEL_NOT_CONFIGURED"
+            else:
+                reason = "AI_PROVIDER_NOT_CONFIGURED"
             record = not_configured_record(payload, reason_code=reason)
             return self._finish(
                 **base,
@@ -458,7 +461,9 @@ class AiGenerationHandler:
             "output": output,
             "output_hash": output_hash,
             "validation_result": result,
-            "rejection_reason": reason,
+            "rejection_reason": (
+                reason if result in ("rejected", "superseded") else None
+            ),
             "reason_codes": [reason] if reason else [],
             "provider_request_id": provider_request_id,
             "attempts": envelope.attempts + 1,

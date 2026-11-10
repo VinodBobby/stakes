@@ -239,6 +239,15 @@ class ExplanationValidationTests(unittest.TestCase):
 
         self.assertTrue(validate(self.payload, output).accepted)
 
+    def test_price_target_language_is_accepted(self) -> None:
+        output = with_text(
+            valid_output(self.payload),
+            "thesis",
+            "The first price target is the measured move.",
+        )
+
+        self.assertTrue(validate(self.payload, output).accepted)
+
 
 class ExplanationApplicationTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -350,6 +359,94 @@ class ExplanationApplicationTests(unittest.TestCase):
         codes = explanation_record(self.payload)["reason_codes"]
         self.assertIn("AI_EXPLANATION_NOT_CONFIGURED", codes)
         self.assertIn(DILIGENCE_NOT_CONFIGURED, codes)
+
+    def test_iex_feed_confidence_note_is_preserved(self) -> None:
+        iex_payload = copy.deepcopy(self.payload)
+        iex_note = (
+            "Liquidity and spread checks are IEX-derived, so confidence is capped "
+            "at medium."
+        )
+        iex_payload["contrary_thesis"].append(iex_note)
+        validation = validate(iex_payload, valid_output(iex_payload))
+        assert validation.output is not None
+        record = accepted_record(
+            iex_payload,
+            validation.output,
+            model="fixture-model",
+            completed_at="2026-11-10T14:05:00Z",
+            prompt_source_sha="a" * 40,
+        )
+
+        updated = apply_explanation(iex_payload, record, validation.output)
+
+        self.assertIn(iex_note, updated["contrary_thesis"])
+        cap_line = "Confidence is capped at lower: EVENT_CHECK_NOT_CONFIGURED."
+        self.assertIn(cap_line, updated["contrary_thesis"])
+
+    def test_sell_call_long_only_note_is_preserved(self) -> None:
+        sell_payload = copy.deepcopy(self.payload)
+        sell_payload["final_call"] = "SELL_CALL"
+        long_only = (
+            "Short exposure is not enabled; this call only supports moving "
+            "long exposure to cash."
+        )
+        sell_payload["contrary_thesis"] = [
+            "A reclaim of broken support would invalidate the exit signal.",
+            long_only,
+        ]
+        stop = sell_payload["stop_loss"]["price"]
+        entry_low = sell_payload["entry_zone"]["low"]
+        output = {
+            "thesis": [
+                {
+                    "text": f"Support broke at {stop}.",
+                    "sources": ["stop_loss"],
+                }
+            ],
+            "contrary_thesis": [
+                {
+                    "text": f"A close above {entry_low} would reclaim support.",
+                    "sources": ["entry_zone"],
+                }
+            ],
+            "risks": [
+                {
+                    "text": "Liquidity is derived from the IEX feed.",
+                    "sources": ["market_data"],
+                }
+            ],
+        }
+        validation = validate(sell_payload, output)
+        assert validation.output is not None
+        record = accepted_record(
+            sell_payload,
+            validation.output,
+            model="fixture-model",
+            completed_at="2026-11-10T14:05:00Z",
+            prompt_source_sha="a" * 40,
+        )
+
+        updated = apply_explanation(sell_payload, record, validation.output)
+
+        self.assertIn(long_only, updated["contrary_thesis"])
+
+    def test_demo_label_note_is_preserved(self) -> None:
+        demo_payload = copy.deepcopy(self.payload)
+        demo_note = "DEMO: fixture bars and quote, not live market data."
+        demo_payload["contrary_thesis"].append(demo_note)
+        validation = validate(demo_payload, valid_output(demo_payload))
+        assert validation.output is not None
+        record = accepted_record(
+            demo_payload,
+            validation.output,
+            model="fixture-model",
+            completed_at="2026-11-10T14:05:00Z",
+            prompt_source_sha="a" * 40,
+        )
+
+        updated = apply_explanation(demo_payload, record, validation.output)
+
+        self.assertIn(demo_note, updated["contrary_thesis"])
 
 
 class ExplanationInputTests(unittest.TestCase):

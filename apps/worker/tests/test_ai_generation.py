@@ -38,7 +38,6 @@ from stakes_market_signals.explanation import (
     explanation_record,
 )
 from stakes_runtime.config import (
-    OPENAI_DEFAULT_EXPLANATION_MODEL,
     AiRuntimeSettings,
     EnvReader,
     read_ai_settings,
@@ -622,7 +621,7 @@ class AiSettingsTests(unittest.TestCase):
 
         self.assertFalse(settings.explanations_enabled)
         self.assertFalse(settings.provider_configured)
-        self.assertEqual(settings.model, OPENAI_DEFAULT_EXPLANATION_MODEL)
+        self.assertEqual(settings.model, "")
         self.assertEqual(settings.request_timeout_seconds, 30)
 
     def test_settings_override_the_model_and_hide_the_key(self) -> None:
