@@ -240,3 +240,7 @@ The UI must not use language implying guaranteed profit, certainty, or financial
 ## Product Decision
 
 Proceed with a POC that validates the self-verifying loop against current Stakes primitives. Do not build the full source-document platform yet. The first milestone should prove that a single verified ticker call can be produced, rejected, audited, and optionally converted into a supervised paper preview without weakening existing safety boundaries.
+
+## Next Phase
+
+The POC slices above run on static demo fixtures. Outside demo mode every call is `DATA_REJECTED`, and the verifier flags for freshness, traceability, and reproducibility are fixed values rather than computed checks. The [Recommendation Engine Design](recommendation-engine-design.md) replaces the fixture path with stored daily indicator rows, adds setup-based entry plans, a daily scan, holdings repositioning, and outcome calibration, and keeps the call semantics and approval boundaries defined here.

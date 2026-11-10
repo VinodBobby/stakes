@@ -46,6 +46,24 @@ Use these values in the queue:
 | 9 | `STRATEGY-COMPARISON` | `merged` | `BACKTEST-LAB-SINGLE-STOCK`, `CONFIDENCE-FOUNDATION` | Comparison API/UI, contracts, tests | Compares strategies by return, drawdown, turnover, time in cash, confidence, and warnings; supports sorting/filtering; keeps comparison derived from persisted result summaries. |
 | 10 | `AUDIT-EVENTS-FOUNDATION` | `merged` | none | Audit event model/API helpers, tests | Records account-scoped audit events for strategy creation, validation, decisions, backtests, confidence changes, order previews, paper submissions, and Alpaca request metadata. |
 
+## Recommendation Engine Queue
+
+Source design: [Recommendation Engine Design](recommendation-engine-design.md). Slices are claimed in order; slices 1, 2, and 5 are correctness work and land before scan breadth is expanded.
+
+Every slice has a Plane work item in the Stakes project under the parent [STAKES-53](https://app.plane.so/one-stakes/projects/0e9a128c-2587-4f7b-a63d-476557fa4fbf/issues/6300e488-1057-4357-9706-c41205f27b81) and the "Recommendation Engine (Feature)" module. The work item carries the full implementation plan, file references, acceptance criteria, and pickup checklist. Branches are named `STAKES-<n>-<slug>-<suffix>` and PR titles start with `STAKES-<n>:`.
+
+| Priority | Slice | Plane | Status | Depends On | Primary Ownership | Acceptance Criteria |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `REC-MARKET-DATA-FOUNDATION` | STAKES-54 | `ready` | none | Worker ingestion, Alembic migration, worker tests | Session calendar gates daily runs, including explicit dates; `data_ingestion` writes `market_daily_features` rows with feed, input hash, Alpaca request IDs, and true SMA 20/50/200, ATR 14, RSI 14, dollar volume, 52-week range, and date-aligned relative strength versus SPY; each row references immutable input snapshots it recomputes from exactly; insufficient history yields nulls, not approximations; missed sessions are caught up. |
+| 2 | `REC-TRADE-CALL-LIVE-ENGINE` | STAKES-55 | `ready` | `REC-MARKET-DATA-FOUNDATION` | Trade-call API module, worker trade-call job, tests | Non-demo trade calls compute from stored features; fixtures and the frozen clock are limited to demo mode; verifier flags come from real freshness, traceability, and recomputation checks against stored input snapshots. |
+| 3 | `REC-SETUPS-AND-PLANS` | STAKES-56 | `ready` | `REC-TRADE-CALL-LIVE-ENGINE` | Setup engine, `trade_plans` migration, contracts, tests | Calls name a setup type with trigger, entry zone, invalidation, and targets with basis; extension and gap rules block entries; size hint follows the risk budget and policy caps; event check is enforced or reported `NOT_CONFIGURED`. |
+| 4 | `REC-REGIME-AND-DAILY-SCAN` | STAKES-57 | `ready` | `REC-SETUPS-AND-PLANS` | Regime module, `market_scan` job, `scan_runs` migration, API read routes, contracts | Scan runs record universe, filters, exclusions, match count, regime, and ranked candidates with visible columns; finalists fan out to verified trade calls. |
+| 5 | `REC-HOLDINGS-REPOSITIONING` | STAKES-58 | `ready` | `REC-MARKET-DATA-FOUNDATION` | `holdings_review` job, paper cycle evaluation, decision signals, tax gate, tests | Holdings get `HOLD`, `ADD`, `TRIM`, `EXIT`, or `RAISE_STOP`; tolerance bands prevent churn; exits and trims carry tax gate results; default-true decision signals are removed. |
+| 6 | `REC-ROLE-RECORDS-AND-LABELS` | STAKES-59 | `ready` | `REC-TRADE-CALL-LIVE-ENGINE` | Trade-call contracts, API module, web trade-call panel | Role records replace fixed agent outputs; constant score breakdown removed; risk and confidence labels follow the design. |
+| 7 | `REC-OUTCOME-CALIBRATION` | STAKES-60 | `ready` | `REC-SETUPS-AND-PLANS` | `plan_outcomes` migration, outcome tracker, LEAN prior, tests | Closed plans record outcomes and excursions; hit rates appear only above the minimum sample with the sample size. |
+| 8 | `REC-DAILY-WORKFLOW-UI` | STAKES-61 | `ready` | `REC-REGIME-AND-DAILY-SCAN`, `REC-HOLDINGS-REPOSITIONING` | Pre-open check, notifications, web dashboard views | Users see the daily scan, plan states, and reposition proposals; plan state changes notify once; converting a plan opens the existing order preview flow. |
+| 9 | `REC-AI-EXPLANATION-DILIGENCE` | STAKES-62 | `ready` | `REC-ROLE-RECORDS-AND-LABELS` | `ai_generation` handler, prompt assets, tests | AI output is schema-validated, introduces no numbers outside the verified payload, and cannot change levels or actionability. |
+
 ## Suggested File Boundaries
 
 These are starting points, not permission to create unnecessary files.
