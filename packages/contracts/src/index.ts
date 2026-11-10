@@ -3742,6 +3742,7 @@ export const WorkerJobNameSchema = z.enum([
   "contact_import",
   "connector_sandbox",
   "data_ingestion",
+  "holdings_review",
   "notification",
   "notification_fanout",
   "optimization",
@@ -3840,6 +3841,15 @@ const WorkerJobPayloadSchemas = {
           .length === 1,
       { message: "Name exactly one of symbol, symbols, or universe_id" },
     ),
+  holdings_review: z
+    .object({
+      connected_financial_account_id: z.string().min(1).optional(),
+      session_date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional(),
+    })
+    .strict(),
   notification: z
     .object({
       delivery_id: z.string().min(1),
@@ -4032,3 +4042,171 @@ export const WorkerJobEnvelopeSchema = z
       envelope.environment ?? envelope.context?.environment ?? "worker",
   }));
 export type WorkerJobEnvelope = z.infer<typeof WorkerJobEnvelopeSchema>;
+
+export const RepositionStateSchema = z.enum([
+  "EXIT",
+  "TRIM",
+  "RAISE_STOP",
+  "ADD",
+  "HOLD",
+]);
+export type RepositionState = z.infer<typeof RepositionStateSchema>;
+
+export const RepositionProposedActionSchema = z
+  .object({
+    id: z.string().min(1),
+    role: z.literal("holdings_review"),
+    security: z.string().min(1),
+    action: z.enum(["buy", "sell", "none"]),
+    side: OrderPreviewSideSchema.nullable(),
+    notional: z.number().nonnegative().nullable(),
+    targetWeightPct: z.number().min(0).max(100).nullable(),
+    basis: z.string().min(1),
+    reasonCodes: z.array(z.string()),
+    requiresUserPreview: z.literal(true),
+    quantityEstimate: z.number().nonnegative().nullable().optional(),
+  })
+  .strict();
+export type RepositionProposedAction = z.infer<
+  typeof RepositionProposedActionSchema
+>;
+
+export const TaxGateLotSchema = z
+  .object({
+    sourceId: z.string().min(1),
+    connectedFinancialAccountId: z.string().min(1),
+    quantity: z.number().positive(),
+    unitCost: z.number().nullable(),
+    costBasis: z.number().nullable(),
+    acquisitionDate: z.string().min(1),
+    holdingPeriod: z.enum(["short_term", "long_term"]),
+    longTermDate: z.string().min(1),
+    daysUntilLongTerm: z.number().int().nonnegative(),
+    estimatedGainLoss: z.number().nullable(),
+    flags: z.array(z.string()),
+  })
+  .strict();
+export type TaxGateLot = z.infer<typeof TaxGateLotSchema>;
+
+export const TaxGateSchema = z
+  .object({
+    actionId: z.string().min(1),
+    status: z.enum(["complete", "conditional"]),
+    method: z.literal("FIFO"),
+    symbol: z.string().min(1),
+    connectedFinancialAccountId: z.string().min(1),
+    saleDate: z.string().min(1),
+    saleQuantity: z.number().positive().nullable(),
+    salePrice: z.number().positive().nullable(),
+    lots: z.array(TaxGateLotSchema),
+    realizedGainLoss: z
+      .object({
+        shortTerm: z.number(),
+        longTerm: z.number(),
+        total: z.number(),
+      })
+      .strict()
+      .nullable(),
+    taxEstimate: z
+      .object({
+        status: z.literal("NOT_CONFIGURED"),
+        amount: z.number().nullable(),
+        reasonCode: z.string().min(1),
+      })
+      .strict(),
+    washSale: z
+      .object({
+        windowStart: z.string().min(1),
+        windowEnd: z.string().min(1),
+        lossPossible: z.boolean(),
+        purchases: z.array(
+          z
+            .object({
+              sourceId: z.string().min(1),
+              connectedFinancialAccountId: z.string().min(1),
+              date: z.string().min(1),
+              quantity: z.number().positive(),
+              activityType: z.enum(["fill", "dividend_reinvestment"]),
+            })
+            .strict(),
+        ),
+      })
+      .strict(),
+    reasonCodes: z.array(z.string()),
+    missingInputs: z.array(z.string()),
+    openQuestions: z.array(z.string()),
+  })
+  .strict();
+export type TaxGate = z.infer<typeof TaxGateSchema>;
+
+export const RepositionProposalSchema = z
+  .object({
+    proposalId: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    connectedFinancialAccountId: z.string().min(1),
+    reviewId: z.string().min(1),
+    sessionDate: z.string().min(1),
+    symbol: z.string().min(1),
+    state: RepositionStateSchema,
+    currentWeight: z.number().min(0),
+    targetWeight: z.number().min(0).max(100).nullable(),
+    bandLow: z.number().min(0).max(100).nullable(),
+    bandHigh: z.number().min(0).max(100).nullable(),
+    proposedAction: RepositionProposedActionSchema,
+    trailingStop: z.number().positive().nullable(),
+    taxGate: TaxGateSchema.nullable(),
+    reasonCodes: z.array(z.string()),
+    missingInputs: z.array(z.string()),
+    status: z.enum(["open", "superseded", "converted"]),
+    convertedPreviewId: z.string().min(1).nullable().optional(),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict()
+  .refine(
+    ({ state, taxGate }) =>
+      (state !== "EXIT" && state !== "TRIM") || taxGate !== null,
+    { message: "EXIT and TRIM proposals require a tax gate", path: ["taxGate"] },
+  );
+export type RepositionProposal = z.infer<typeof RepositionProposalSchema>;
+
+export const CreateHoldingsReviewRequestSchema = z
+  .object({
+    connectedFinancialAccountId: z.string().min(1).max(160),
+    sessionDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable()
+      .optional(),
+  })
+  .strict();
+export type CreateHoldingsReviewRequest = z.infer<
+  typeof CreateHoldingsReviewRequestSchema
+>;
+
+export const HoldingsReviewQueuedSchema = z
+  .object({
+    platformAccountId: z.string().min(1),
+    connectedFinancialAccountId: z.string().min(1),
+    sessionDate: z.string().nullable(),
+    status: z.literal("queued"),
+    jobId: z.string().min(1),
+    queueName: z.string().min(1),
+    requestKey: z.string().min(1),
+    traceId: z.string().min(1),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+export type HoldingsReviewQueued = z.infer<typeof HoldingsReviewQueuedSchema>;
+
+export const RepositionPaperPreviewSchema = z
+  .object({
+    proposal: RepositionProposalSchema,
+    preview: PaperOrderPreviewSchema,
+    taxGateStatus: z.enum(["complete", "conditional", "not_applicable"]),
+    warnings: z.array(z.string()),
+  })
+  .strict();
+export type RepositionPaperPreview = z.infer<
+  typeof RepositionPaperPreviewSchema
+>;

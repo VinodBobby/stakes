@@ -11,7 +11,7 @@ from stakes_execution_policy import (
 )
 
 from app.audit_events import AuditEventRepository, record_audit_event
-from app.decisions import build_single_stock_decision
+from app.decisions import build_single_stock_decision, single_stock_decision_signal
 from app.demo import is_demo_mode_enabled
 from app.identity import get_platform_account
 from app.kill_switch import kill_switch_reason_codes
@@ -642,6 +642,7 @@ def sample_paper_order_preview(
         platform_account_id=platform_account_id,
         strategy=strategy,
         portfolio=portfolio,
+        signal=single_stock_decision_signal(strategy),
     )
     return build_paper_order_preview(
         platform_account_id=platform_account_id,

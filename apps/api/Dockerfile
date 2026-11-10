@@ -21,6 +21,7 @@ COPY packages/contracts/src/api-contract-version.json ./contracts/api-contract-v
 COPY packages/execution-policy/stakes_execution_policy ./stakes_execution_policy
 COPY packages/market-signals/stakes_market_signals ./stakes_market_signals
 COPY packages/notifications/stakes_notifications ./stakes_notifications
+COPY packages/portfolio-rules/stakes_portfolio_rules ./stakes_portfolio_rules
 COPY packages/runtime-config/stakes_runtime ./stakes_runtime
 RUN python -c "import json; from pathlib import Path; path = Path('contracts/api-contract-version.json'); version = json.loads(path.read_text())['version']; assert isinstance(version, int) and not isinstance(version, bool) and version > 0"
 RUN python -c "import app.main; assert app.main.API_CONTRACT_VERSION > 0"

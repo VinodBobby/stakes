@@ -327,6 +327,13 @@ EXPECTED_ROUTES = frozenset(
             "POST",
             "/accounts/{platform_account_id}/service-principals/{service_principal_id}/revoke",
         ),
+        ("POST", "/accounts/{platform_account_id}/holdings-reviews"),
+        ("GET", "/accounts/{platform_account_id}/reposition-proposals"),
+        ("GET", "/accounts/{platform_account_id}/reposition-proposals/{proposal_id}"),
+        (
+            "POST",
+            "/accounts/{platform_account_id}/reposition-proposals/{proposal_id}/paper-preview",
+        ),
     }
 )
 
@@ -340,6 +347,7 @@ DOMAIN_MODULES = (
     "portfolio",
     "prediction_markets",
     "release_controls",
+    "reposition_proposals",
     "strategies",
     "subscriptions",
 )
@@ -777,6 +785,22 @@ EXPECTED_ROUTE_MODULES = {
         "POST",
         "/accounts/{platform_account_id}/service-principals/{service_principal_id}/revoke",
     ): "notifications",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/holdings-reviews",
+    ): "reposition_proposals",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/reposition-proposals",
+    ): "reposition_proposals",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/reposition-proposals/{proposal_id}",
+    ): "reposition_proposals",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/reposition-proposals/{proposal_id}/paper-preview",
+    ): "reposition_proposals",
 }
 
 EXPECTED_AUTH_POLICY = {
@@ -1158,6 +1182,16 @@ EXPECTED_AUTH_POLICY = {
         "POST",
         "/accounts/{platform_account_id}/service-principals/{service_principal_id}/revoke",
     ): "admin",
+    ("POST", "/accounts/{platform_account_id}/holdings-reviews"): "strategy_author",
+    ("GET", "/accounts/{platform_account_id}/reposition-proposals"): "read",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/reposition-proposals/{proposal_id}",
+    ): "read",
+    (
+        "POST",
+        "/accounts/{platform_account_id}/reposition-proposals/{proposal_id}/paper-preview",
+    ): "strategy_author",
 }
 
 

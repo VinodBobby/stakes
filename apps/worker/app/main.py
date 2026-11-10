@@ -23,6 +23,10 @@ from app.config import settings
 from app.consumer import RedisQueueConsumer, default_job_handlers
 from app.database import close_database_pool, database_pool, open_database_pool
 from app.health import check_worker_readiness
+from app.holdings_review import (
+    HoldingsReviewHandler,
+    PostgresHoldingsReviewRepository,
+)
 from app.job_store import PostgresWorkerJobStore
 from app.jobs import (
     JobName,
@@ -155,6 +159,12 @@ def main() -> None:
         feed=settings.alpaca.market_data_feed,
         post_close_delay=market_data_delay,
     )
+    holdings_review_handler = HoldingsReviewHandler(
+        repository=PostgresHoldingsReviewRepository(
+            settings.database_url,
+            pool=database_pool,
+        ),
+    )
     handlers = default_job_handlers(
         logger,
         paper_execution_engine=paper_execution_engine,
@@ -163,6 +173,7 @@ def main() -> None:
         notification_fanout_handler=notification_fanout_handler,
         contact_import_handler=contact_import_handler,
         data_ingestion_handler=data_ingestion_handler,
+        holdings_review_handler=holdings_review_handler,
     )
     queue_classes = queue_classes_for_profile(settings.execution.worker_profile)
     concurrency_by_class = {

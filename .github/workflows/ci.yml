@@ -70,6 +70,7 @@ jobs:
           if changed_any \
             '^apps/api/' \
             '^packages/market-signals/' \
+            '^packages/portfolio-rules/' \
             '^packages/notifications/' \
             '^packages/runtime-config/' \
             '^infra/docker-compose\.yml$' \
@@ -84,6 +85,7 @@ jobs:
 
           if changed_non_compute_worker_file || changed_any \
             '^packages/market-signals/' \
+            '^packages/portfolio-rules/' \
             '^packages/notifications/' \
             '^packages/runtime-config/' \
             '^infra/docker-compose\.yml$' \

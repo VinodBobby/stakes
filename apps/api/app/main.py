@@ -648,6 +648,7 @@ def _register_domain_routers() -> None:
     from app.routes.portfolio import router as portfolio_router
     from app.routes.prediction_markets import router as prediction_markets_router
     from app.routes.release_controls import router as release_controls_router
+    from app.routes.reposition_proposals import router as reposition_router
     from app.routes.strategies import router as strategies_router
     from app.routes.subscriptions import router as subscriptions_router
 
@@ -663,6 +664,7 @@ def _register_domain_routers() -> None:
         operations_router,
         prediction_markets_router,
         release_controls_router,
+        reposition_router,
     ):
         app.include_router(domain_router)
 

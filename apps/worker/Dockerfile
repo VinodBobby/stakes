@@ -29,6 +29,7 @@ COPY apps/worker/app ./app
 COPY packages/execution-policy/stakes_execution_policy ./stakes_execution_policy
 COPY packages/market-signals/stakes_market_signals ./stakes_market_signals
 COPY packages/notifications/stakes_notifications ./stakes_notifications
+COPY packages/portfolio-rules/stakes_portfolio_rules ./stakes_portfolio_rules
 COPY packages/runtime-config/stakes_runtime ./stakes_runtime
 
 ENTRYPOINT []

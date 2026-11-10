@@ -1292,6 +1292,7 @@ def default_job_handlers(
     notification_fanout_handler: JobHandler | None = None,
     contact_import_handler: JobHandler | None = None,
     data_ingestion_handler: JobHandler | None = None,
+    holdings_review_handler: JobHandler | None = None,
 ) -> dict[JobName, JobHandlerRegistration]:
     def handle_strategy_validation(
         envelope: WorkerJobEnvelope,
@@ -1345,6 +1346,7 @@ def default_job_handlers(
         ("notification_fanout", notification_fanout_handler),
         ("contact_import", contact_import_handler),
         ("data_ingestion", data_ingestion_handler),
+        ("holdings_review", holdings_review_handler),
     ):
         if handler is not None:
             handlers[job_name] = JobHandlerRegistration(

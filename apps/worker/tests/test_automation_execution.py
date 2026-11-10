@@ -32,6 +32,24 @@ def _envelope() -> WorkerJobEnvelope:
     )
 
 
+def _fresh_snapshot(
+    *,
+    holdings: list[dict[str, object]],
+    cash_balance: float | None = None,
+) -> dict[str, object]:
+    snapshot: dict[str, object] = {
+        "as_of": "2026-08-20T01:00:00Z",
+        "freshness_status": "fresh",
+        "reconciliation_status": "reconciled",
+        "sync_status": "succeeded",
+        "total_equity": 100_000,
+        "holdings": holdings,
+    }
+    if cash_balance is not None:
+        snapshot["cash_balance"] = cash_balance
+    return snapshot
+
+
 class AutomationExecutionTests(unittest.TestCase):
     def test_worker_kill_switch_check_uses_account_lock_and_fails_closed(self) -> None:
         with self.assertRaisesRegex(KillSwitchActiveError, "KILL_SWITCH_ACTIVE"):
@@ -181,38 +199,99 @@ class AutomationExecutionTests(unittest.TestCase):
         result = evaluate_paper_cycle(
             _envelope(),
             policy={"position_size_by_symbol": {"AAPL": 10}},
-            snapshot={
-                "as_of": "2026-08-20T01:00:00Z",
-                "freshness_status": "fresh",
-                "reconciliation_status": "reconciled",
-                "sync_status": "succeeded",
-                "total_equity": 100_000,
-                "holdings": [],
-            },
+            snapshot=_fresh_snapshot(holdings=[], cash_balance=50_000),
         )
 
         self.assertEqual(result["decision"]["action"], "REBALANCE")
+        self.assertIn(
+            "ALLOCATION_OUTSIDE_TOLERANCE_BAND", result["decision"]["reason_codes"]
+        )
         self.assertEqual(result["action"]["status"], "eligible")
         self.assertEqual(result["action"]["side"], "buy")
-        self.assertEqual(result["action"]["notional"], 10_000)
+        self.assertEqual(result["action"]["notional"], 5_000)
+        self.assertEqual(result["decision"]["band"]["low_pct"], 5.0)
 
     def test_holds_when_target_allocation_is_reached(self) -> None:
         result = evaluate_paper_cycle(
             _envelope(),
             policy={"position_size_by_symbol": {"AAPL": 10}},
-            snapshot={
-                "as_of": "2026-08-20T01:00:00Z",
-                "freshness_status": "fresh",
-                "reconciliation_status": "reconciled",
-                "sync_status": "succeeded",
-                "total_equity": 100_000,
-                "holdings": [{"symbol": "AAPL", "market_value": 10_000}],
-            },
+            snapshot=_fresh_snapshot(
+                holdings=[{"symbol": "AAPL", "market_value": 10_000}],
+                cash_balance=90_000,
+            ),
         )
 
         self.assertEqual(result["decision"]["action"], "HOLD")
-        self.assertEqual(result["action"]["reason"], "NO_REBALANCE_REQUIRED")
+        self.assertEqual(result["action"]["reason"], "WITHIN_TOLERANCE_BAND")
         self.assertEqual(result["result"]["simulated"], True)
+
+    def test_gap_inside_band_no_longer_proposes_a_trade(self) -> None:
+        for market_value in (5_000, 7_000, 13_500, 15_000):
+            with self.subTest(market_value=market_value):
+                result = evaluate_paper_cycle(
+                    _envelope(),
+                    policy={"position_size_by_symbol": {"AAPL": 10}},
+                    snapshot=_fresh_snapshot(
+                        holdings=[{"symbol": "AAPL", "market_value": market_value}],
+                        cash_balance=50_000,
+                    ),
+                )
+
+                self.assertEqual(result["decision"]["action"], "HOLD")
+                self.assertEqual(result["action"]["status"], "skipped")
+                self.assertEqual(result["decision"]["band_position"], "within")
+
+    def test_above_band_sells_back_to_the_upper_edge(self) -> None:
+        result = evaluate_paper_cycle(
+            _envelope(),
+            policy={"position_size_by_symbol": {"AAPL": 10}},
+            snapshot=_fresh_snapshot(
+                holdings=[{"symbol": "AAPL", "market_value": 20_000}],
+                cash_balance=80_000,
+            ),
+        )
+
+        self.assertEqual(result["action"]["side"], "sell")
+        self.assertEqual(result["action"]["notional"], 5_000)
+
+    def test_buy_is_limited_to_available_cash(self) -> None:
+        result = evaluate_paper_cycle(
+            _envelope(),
+            policy={"position_size_by_symbol": {"AAPL": 10}},
+            snapshot=_fresh_snapshot(holdings=[], cash_balance=2_000),
+        )
+
+        self.assertEqual(result["action"]["notional"], 2_000)
+        self.assertIn(
+            "BUY_LIMITED_BY_AVAILABLE_CASH", result["decision"]["reason_codes"]
+        )
+
+    def test_missing_cash_balance_blocks_buys(self) -> None:
+        result = evaluate_paper_cycle(
+            _envelope(),
+            policy={"position_size_by_symbol": {"AAPL": 10}},
+            snapshot=_fresh_snapshot(holdings=[]),
+        )
+
+        self.assertEqual(result["decision"]["action"], "HOLD")
+        self.assertEqual(result["action"]["reason"], "INSUFFICIENT_CASH_FOR_BAND_BUY")
+        self.assertIn("CASH_BALANCE_UNAVAILABLE", result["decision"]["reason_codes"])
+
+    def test_policy_drift_threshold_widens_the_band(self) -> None:
+        result = evaluate_paper_cycle(
+            _envelope(),
+            policy={
+                "position_size_by_symbol": {"AAPL": 10},
+                "execution_rules": {"rebalance": {"drift_threshold_pct": 8}},
+            },
+            snapshot=_fresh_snapshot(
+                holdings=[{"symbol": "AAPL", "market_value": 3_000}],
+                cash_balance=50_000,
+            ),
+        )
+
+        self.assertEqual(result["decision"]["action"], "HOLD")
+        self.assertEqual(result["decision"]["band"]["low_pct"], 2.0)
 
     def test_rejects_stale_account_data(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "PORTFOLIO_RISK_DATA_NOT_ELIGIBLE"):
@@ -231,14 +310,11 @@ class AutomationExecutionTests(unittest.TestCase):
     def test_builds_deterministic_multi_symbol_action_set(self) -> None:
         result = evaluate_paper_cycle(
             _envelope(),
-            policy={"position_size_by_symbol": {"MSFT": 5, "AAPL": 5}},
-            snapshot={
-                "freshness_status": "fresh",
-                "reconciliation_status": "reconciled",
-                "sync_status": "succeeded",
-                "total_equity": 100_000,
-                "holdings": [{"symbol": "AAPL", "market_value": 1_000}],
-            },
+            policy={"position_size_by_symbol": {"MSFT": 30, "AAPL": 30}},
+            snapshot=_fresh_snapshot(
+                holdings=[{"symbol": "AAPL", "market_value": 1_000}],
+                cash_balance=99_000,
+            ),
         )
 
         self.assertEqual(result["decision"]["symbols"], ["AAPL", "MSFT"])
@@ -247,27 +323,24 @@ class AutomationExecutionTests(unittest.TestCase):
         self.assertEqual(
             result["action"]["orders"],
             [
-                {"symbol": "AAPL", "side": "buy", "notional": 4_000.0},
-                {"symbol": "MSFT", "side": "buy", "notional": 5_000.0},
+                {"symbol": "AAPL", "side": "buy", "notional": 21_500.0},
+                {"symbol": "MSFT", "side": "buy", "notional": 22_500.0},
             ],
         )
 
     def test_multi_symbol_action_set_records_holds_and_rebalances(self) -> None:
         result = evaluate_paper_cycle(
             _envelope(),
-            policy={"position_size_by_symbol": {"AAPL": 5, "MSFT": 5}},
-            snapshot={
-                "freshness_status": "fresh",
-                "reconciliation_status": "reconciled",
-                "sync_status": "succeeded",
-                "total_equity": 100_000,
-                "holdings": [{"symbol": "AAPL", "market_value": 5_000}],
-            },
+            policy={"position_size_by_symbol": {"AAPL": 30, "MSFT": 30}},
+            snapshot=_fresh_snapshot(
+                holdings=[{"symbol": "AAPL", "market_value": 33_000}],
+                cash_balance=67_000,
+            ),
         )
 
         self.assertEqual(result["action"]["status"], "eligible")
         self.assertEqual(result["action"]["orders"], [
-            {"symbol": "MSFT", "side": "buy", "notional": 5_000.0},
+            {"symbol": "MSFT", "side": "buy", "notional": 22_500.0},
         ])
         self.assertEqual(
             result["result"]["order_outcomes"],
@@ -275,10 +348,50 @@ class AutomationExecutionTests(unittest.TestCase):
                 {
                     "symbol": "MSFT",
                     "side": "buy",
-                    "notional": 5_000.0,
+                    "notional": 22_500.0,
                     "status": "pending",
                 },
             ],
+        )
+
+    def test_multi_symbol_sale_proceeds_fund_buys_after_cash(self) -> None:
+        result = evaluate_paper_cycle(
+            _envelope(),
+            policy={"position_size_by_symbol": {"AAPL": 30, "MSFT": 30}},
+            snapshot=_fresh_snapshot(
+                holdings=[{"symbol": "AAPL", "market_value": 50_000}],
+                cash_balance=10_000,
+            ),
+        )
+
+        self.assertEqual(
+            result["action"]["orders"],
+            [
+                {"symbol": "AAPL", "side": "sell", "notional": 12_500.0},
+                {"symbol": "MSFT", "side": "buy", "notional": 22_500.0},
+            ],
+        )
+        self.assertEqual(result["decision"]["cash_applied"], 10_000.0)
+        self.assertEqual(result["decision"]["sale_proceeds_applied"], 12_500.0)
+
+    def test_multi_symbol_inside_bands_holds(self) -> None:
+        result = evaluate_paper_cycle(
+            _envelope(),
+            policy={"position_size_by_symbol": {"AAPL": 30, "MSFT": 30}},
+            snapshot=_fresh_snapshot(
+                holdings=[
+                    {"symbol": "AAPL", "market_value": 25_000},
+                    {"symbol": "MSFT", "market_value": 36_000},
+                ],
+                cash_balance=39_000,
+            ),
+        )
+
+        self.assertEqual(result["decision"]["action"], "HOLD")
+        self.assertEqual(result["action"]["orders"], [])
+        self.assertEqual(
+            {outcome["reason"] for outcome in result["result"]["order_outcomes"]},
+            {"WITHIN_TOLERANCE_BAND"},
         )
 
     def test_rejects_invalid_multi_symbol_plan(self) -> None:
