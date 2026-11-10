@@ -290,12 +290,26 @@ jobs:
         run: |
           image_ref="ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}"
           image_digest="$(docker buildx imagetools inspect "${image_ref}" \
-            | awk '/Digest:/ { print $2; exit }')"
+            | awk '/Digest:/ && !d { d=$2 } END { print d }')"
           if [[ -z "${image_digest}" ]]; then
             echo "Unable to resolve the published image digest for ${image_ref}." >&2
             exit 1
           fi
-          cosign sign --yes "${image_ref}@${image_digest}"
+          for attempt in 1 2 3; do
+            echo "Cosign sign attempt ${attempt}/3 for ${image_ref}@${image_digest}"
+            if cosign sign --yes "${image_ref}@${image_digest}"; then
+              break
+            fi
+            if [[ "${attempt}" -eq 3 ]]; then
+              echo "Cosign sign failed after 3 attempts." >&2
+              exit 1
+            fi
+            if [[ "${attempt}" -eq 1 ]]; then
+              sleep 10
+            else
+              sleep 20
+            fi
+          done
 
       - name: Publish latest after successful scans
         shell: bash
@@ -309,12 +323,26 @@ jobs:
         run: |
           image_ref="ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:latest"
           image_digest="$(docker buildx imagetools inspect "${image_ref}" \
-            | awk '/Digest:/ { print $2; exit }')"
+            | awk '/Digest:/ && !d { d=$2 } END { print d }')"
           if [[ -z "${image_digest}" ]]; then
             echo "Unable to resolve the published image digest for ${image_ref}." >&2
             exit 1
           fi
-          cosign sign --yes "${image_ref}@${image_digest}"
+          for attempt in 1 2 3; do
+            echo "Cosign sign attempt ${attempt}/3 for ${image_ref}@${image_digest}"
+            if cosign sign --yes "${image_ref}@${image_digest}"; then
+              break
+            fi
+            if [[ "${attempt}" -eq 3 ]]; then
+              echo "Cosign sign failed after 3 attempts." >&2
+              exit 1
+            fi
+            if [[ "${attempt}" -eq 1 ]]; then
+              sleep 10
+            else
+              sleep 20
+            fi
+          done
 
       - name: Prune hosted BuildKit cache
         if: always()
