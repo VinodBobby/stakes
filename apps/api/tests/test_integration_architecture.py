@@ -24,6 +24,7 @@ from app.paper_orders import (
     list_paper_orders,
     submit_paper_order,
 )
+from app.portfolio import PostgresPortfolioSnapshotStore
 from app.schemas import (
     CreateTradeCallRequest,
     OrderPreviewAllocationResponse,
@@ -91,6 +92,10 @@ class PostgresArchitectureIntegrationTests(unittest.TestCase):
         with (
             patch("app.trade_calls.validate_asset"),
             patch("app.trade_calls.get_risk_policy"),
+            patch(
+                "app.portfolio.default_portfolio_snapshot_store",
+                return_value=PostgresPortfolioSnapshotStore(self.database_url),
+            ),
             patch.object(settings, "trade_call_queue_name", self.redis_queue),
         ):
             queued = enqueue_trade_call(
@@ -107,6 +112,10 @@ class PostgresArchitectureIntegrationTests(unittest.TestCase):
         self.assertEqual(envelope["platform_account_id"], account_id)
         self.assertEqual(envelope["requested_by_user_id"], "integration-user")
         self.assertEqual(envelope["payload"]["kind"], "verified_trade_call")
+        self.assertEqual(
+            envelope["payload"]["account_inputs"]["position"],
+            {"quantity": None, "as_of": None},
+        )
 
     def test_paper_order_submission_is_concurrent_and_idempotent(self) -> None:
         account_id = self.account_ids[0]
