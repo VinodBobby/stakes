@@ -132,9 +132,12 @@ def upgrade() -> None:
         sa.Column("window_start", sa.Date(), nullable=True),
         sa.Column("window_end", sa.Date(), nullable=True),
         sa.Column("n", sa.Integer(), nullable=False),
+        sa.Column("entered_n", sa.Integer(), nullable=False),
+        sa.Column("fill_rate", RATIO, nullable=False),
         sa.Column("t1_before_stop_rate", RATIO, nullable=False),
         sa.Column("stop_rate", RATIO, nullable=False),
-        sa.Column("expiry_rate", RATIO, nullable=False),
+        sa.Column("expired_unfilled_rate", RATIO, nullable=False),
+        sa.Column("horizon_expiry_rate", RATIO, nullable=False),
         sa.Column("abandoned_rate", RATIO, nullable=False),
         sa.Column("median_mfe_pct", RATIO, nullable=True),
         sa.Column("median_mae_pct", RATIO, nullable=True),
@@ -163,6 +166,10 @@ def upgrade() -> None:
             SETUP_TYPES_CHECK, name="setup_calibration_setup_type_check"
         ),
         sa.CheckConstraint("n > 0", name="setup_calibration_n_check"),
+        sa.CheckConstraint(
+            "entered_n >= 0 and entered_n <= n",
+            name="setup_calibration_entered_n_check",
+        ),
     )
     op.create_index(
         "setup_calibration_live_key",

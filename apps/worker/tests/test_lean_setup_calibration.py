@@ -404,15 +404,16 @@ class SetupCalibrationOptimizerTests(unittest.TestCase):
         _, aggregates = baseline_backtest_aggregates(spec, result)
         small = aggregates[0]
 
-        self.assertLess(small.n, 50)
-        self.assertIsNone(
-            calibration_for_trade_call(
-                aggregates,
-                setup_type=small.setup_type,
-                regime=small.regime_at_entry,
-                parameters_version=small.parameters_version,
-            )
+        self.assertLess(small.entered_n, 50)
+        result_dict = calibration_for_trade_call(
+            aggregates,
+            setup_type=small.setup_type,
+            regime=small.regime_at_entry,
+            parameters_version=small.parameters_version,
         )
+        self.assertIsNotNone(result_dict)
+        self.assertEqual(result_dict.get("status"), "unavailable")
+        self.assertEqual(result_dict.get("reason"), "BACKTEST_SAMPLE_BELOW_MINIMUM")
         self.assertFalse(result.trials[0].constraints_passed)
 
 

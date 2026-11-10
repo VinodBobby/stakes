@@ -482,9 +482,20 @@ class MinimumSampleGateTests(unittest.TestCase):
 
     def test_below_minimum_sample_shows_no_rate(self) -> None:
         self.assertEqual(MINIMUM_CALIBRATION_SAMPLE, 50)
-        self.assertIsNone(self.lookup(aggregate("live", 49)))
-        self.assertIsNone(self.lookup(aggregate("backtest", 49)))
-        self.assertIsNone(self.lookup())
+        live_result = self.lookup(aggregate("live", 49))
+        self.assertIsNotNone(live_result)
+        self.assertEqual(live_result.get("status"), "unavailable")
+        self.assertEqual(live_result.get("reason"), "BACKTEST_EXECUTOR_NOT_CONFIGURED")
+        
+        backtest_result = self.lookup(aggregate("backtest", 49))
+        self.assertIsNotNone(backtest_result)
+        self.assertEqual(backtest_result.get("status"), "unavailable")
+        self.assertEqual(backtest_result.get("reason"), "BACKTEST_SAMPLE_BELOW_MINIMUM")
+        
+        empty_result = self.lookup()
+        self.assertIsNotNone(empty_result)
+        self.assertEqual(empty_result.get("status"), "unavailable")
+        self.assertEqual(empty_result.get("reason"), "BACKTEST_EXECUTOR_NOT_CONFIGURED")
 
     def test_minimum_sample_shows_rate_with_sample_source_setup_and_regime(
         self,
@@ -513,21 +524,44 @@ class MinimumSampleGateTests(unittest.TestCase):
         self.assertEqual(live["rate"], 0.6)
 
     def test_lookup_matches_regime_and_version_exactly(self) -> None:
-        self.assertIsNone(self.lookup(aggregate("live", 80), regime="risk_off"))
-        self.assertIsNone(
-            calibration_for_trade_call(
-                [aggregate("live", 80)],
-                setup_type="pullback_trend",
-                regime="risk_on",
-                parameters_version=2,
-            )
+        # Regime mismatch: risk_off vs risk_on
+        result1 = self.lookup(aggregate("live", 80), regime="risk_off")
+        self.assertIsNotNone(result1)
+        self.assertEqual(result1.get("status"), "unavailable")
+        
+        # Parameters version mismatch: 2 vs 1
+        result2 = calibration_for_trade_call(
+            [aggregate("live", 80)],
+            setup_type="pullback_trend",
+            regime="risk_on",
+            parameters_version=2,
         )
+        self.assertIsNotNone(result2)
+        self.assertEqual(result2.get("status"), "unavailable")
+        
+        # Exact match when not_configured
         self.assertIsNotNone(
             self.lookup(aggregate("live", 80, regime="not_configured"), regime=None)
         )
 
     def test_half_percent_rounds_up(self) -> None:
         self.assertIn("55%", calibration_display(aggregate("live", 60, 0.545)))
+
+    def test_lookup_returns_not_configured_when_no_backtest_exists(self) -> None:
+        result = self.lookup(aggregate("live", 49))
+        
+        self.assertIsNotNone(result)
+        self.assertEqual(result.get("status"), "unavailable")
+        self.assertEqual(result.get("reason"), "BACKTEST_EXECUTOR_NOT_CONFIGURED")
+
+    def test_lookup_returns_below_minimum_when_backtest_exists_but_small(self) -> None:
+        result = self.lookup(aggregate("live", 49), aggregate("backtest", 30))
+        
+        self.assertIsNotNone(result)
+        self.assertEqual(result.get("status"), "unavailable")
+        self.assertEqual(result.get("reason"), "BACKTEST_SAMPLE_BELOW_MINIMUM")
+        self.assertEqual(result.get("entered_n"), 30)
+        self.assertEqual(result.get("minimum_sample"), 50)
 
 
 class BacktestPlanTests(unittest.TestCase):

@@ -676,7 +676,8 @@ class PersistenceSchemaTests(unittest.TestCase):
             "parameters_version",
             "t1_before_stop_rate",
             "stop_rate",
-            "expiry_rate",
+            "expired_unfilled_rate",
+            "horizon_expiry_rate",
             "median_mfe_pct",
             "median_mae_pct",
         ):

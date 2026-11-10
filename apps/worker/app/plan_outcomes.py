@@ -63,9 +63,12 @@ MARKET_DATA_UNAVAILABLE = "MARKET_DATA_UNAVAILABLE"
 MARKET_DATA_INCOMPLETE = "MARKET_DATA_INCOMPLETE"
 SNAPSHOT_DOES_NOT_COVER_PLAN = "SNAPSHOT_DOES_NOT_COVER_PLAN"
 PRICE_ADJUSTMENT_CHANGED = "PRICE_ADJUSTMENT_CHANGED"
+PRICE_BASIS_MISSING = "PRICE_BASIS_MISSING"
+TRIGGER_BAR_MISSING = "TRIGGER_BAR_MISSING"
 
-# Price comparison tolerance for adjustment detection (2 decimal places).
+# Price comparison tolerance for adjustment detection (half-cent absolute).
 PRICE_TOLERANCE = 0.005
+PRICE_EPSILON = 1e-9
 
 
 class PlanOutcomePayloadError(ValueError):
@@ -656,16 +659,17 @@ class PlanOutcomeHandler:
                 if as_of is None or bar.session_date <= as_of
             )
             # Check price adjustment (split/dividend) between creation and now.
+            if plan.trigger_close == 0.0:
+                return None, PRICE_BASIS_MISSING
             trigger_bar = next(
                 (bar for bar in bars if bar.session_date == plan.trigger_session), None
             )
-            if trigger_bar is not None:
-                adjustment_factor = abs(
-                    trigger_bar.close / plan.trigger_close - 1.0
-                ) if plan.trigger_close != 0 else 0.0
-                if adjustment_factor > PRICE_TOLERANCE:
-                    # Price adjustment detected; skip this plan.
-                    return None, PRICE_ADJUSTMENT_CHANGED
+            if trigger_bar is None:
+                return None, TRIGGER_BAR_MISSING
+            # Use absolute half-cent tolerance (rounding bound for 2 decimals).
+            price_diff = abs(trigger_bar.close - plan.trigger_close)
+            if price_diff > PRICE_TOLERANCE + PRICE_EPSILON:
+                return None, PRICE_ADJUSTMENT_CHANGED
         # Without usable bars only recorded plan events can close the plan.
         try:
             outcome = evaluate_plan_outcome(

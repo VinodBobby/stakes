@@ -352,10 +352,12 @@ def calibration_for_trade_call(
     parameters_version: int | None,
     minimum_sample: int | None = None,
 ) -> dict[str, Any] | None:
-    """The hit rate a trade call may show, or ``None`` below the minimum sample.
+    """The hit rate a trade call may show, or status with reason when unavailable.
 
     Live outcomes are used once they reach the minimum sample; until then the
     LEAN backtest prior is used if it does. The two sources are never pooled.
+    Returns a rate dict, or a status dict with reason code when no qualifying
+    prior exists.
     """
 
     if setup_type is None or parameters_version is None:
@@ -369,6 +371,8 @@ def calibration_for_trade_call(
         current = by_source.get(aggregate.source)
         if current is None or aggregate.n > current.n:
             by_source[aggregate.source] = aggregate
+    
+    # Check live first, then backtest
     for source in CALIBRATION_SOURCES:
         aggregate = by_source.get(source)
         if aggregate is not None and meets_minimum_sample(aggregate, floor):
@@ -385,7 +389,21 @@ def calibration_for_trade_call(
                 "window_end": aggregate.window_end,
                 "display": calibration_display(aggregate),
             }
-    return None
+    
+    # No qualifying aggregate found; determine reason
+    backtest_aggregate = by_source.get("backtest")
+    if backtest_aggregate is None:
+        return {
+            "status": "unavailable",
+            "reason": "BACKTEST_EXECUTOR_NOT_CONFIGURED",
+        }
+    else:
+        return {
+            "status": "unavailable",
+            "reason": "BACKTEST_SAMPLE_BELOW_MINIMUM",
+            "entered_n": backtest_aggregate.entered_n,
+            "minimum_sample": floor,
+        }
 
 
 def propose_backtest_plan(

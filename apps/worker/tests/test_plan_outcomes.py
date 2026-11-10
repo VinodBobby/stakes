@@ -281,6 +281,61 @@ class PlanOutcomeHandlerTests(unittest.TestCase):
             result["plans_skipped"], {"tp-1": "PARAMETERS_VERSION_UNKNOWN"}
         )
 
+    def test_split_adjustment_skips_plan(self) -> None:
+        # 2:1 split: trigger_close 100, but current snapshot shows 50 on trigger day
+        # Need to override the trigger bar's close, but stored() wraps bars() which
+        # sets bar[29] to 100. We need the actual trigger bar to be 50.
+        days = weekdays(HISTORY + 3)
+        history = [(100.0, 101.0, 99.0, 100.0)] * (HISTORY - 1)
+        trigger_bar = (50.0, 51.0, 48.0, 50.0)  # Split-adjusted trigger bar
+        post_trigger = [QUIET, QUIET, QUIET]
+        all_ohlc = history + [trigger_bar] + post_trigger
+        all_bars = tuple(
+            DailyBar(day, *row, 1_000_000)
+            for day, row in zip(days, all_ohlc, strict=True)
+        )
+        repo = repository(
+            plan(trigger_close=100.0),
+            AAA=SymbolBars(snapshot_hash="snap-1", data_status="fresh", bars=all_bars),
+        )
+
+        result = self.handler(repo)(envelope())
+
+        self.assertEqual(
+            result["plans_skipped"], {"tp-1": "PRICE_ADJUSTMENT_CHANGED"}
+        )
+
+    def test_dividend_adjustment_skips_plan(self) -> None:
+        # 0.3% dividend: trigger_close 100, but current snapshot shows 99.7
+        days = weekdays(HISTORY + 3)
+        history = [(100.0, 101.0, 99.0, 100.0)] * (HISTORY - 1)
+        trigger_bar = (99.7, 100.5, 99.0, 99.7)  # Dividend-adjusted trigger bar
+        post_trigger = [QUIET, QUIET, QUIET]
+        all_ohlc = history + [trigger_bar] + post_trigger
+        all_bars = tuple(
+            DailyBar(day, *row, 1_000_000)
+            for day, row in zip(days, all_ohlc, strict=True)
+        )
+        repo = repository(
+            plan(trigger_close=100.0),
+            AAA=SymbolBars(snapshot_hash="snap-1", data_status="fresh", bars=all_bars),
+        )
+
+        result = self.handler(repo)(envelope())
+
+        self.assertEqual(
+            result["plans_skipped"], {"tp-1": "PRICE_ADJUSTMENT_CHANGED"}
+        )
+
+    def test_missing_price_basis_skips_plan(self) -> None:
+        repo = repository(
+            plan(trigger_close=0.0), AAA=stored((100.0, 102.0, 96.0, 97.0))
+        )
+
+        result = self.handler(repo)(envelope())
+
+        self.assertEqual(result["plans_skipped"], {"tp-1": "PRICE_BASIS_MISSING"})
+
     def test_invalid_session_date_is_rejected(self) -> None:
         with self.assertRaises(PlanOutcomePayloadError):
             self.handler(repository())(envelope(session_date="11/10/2026"))
