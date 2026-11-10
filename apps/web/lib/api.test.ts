@@ -306,3 +306,110 @@ test("version-compatible 204 responses return no content", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+const serializedTradeCall = {
+  run_id: "tc-account-1-nvda-20261110",
+  platform_account_id: "account-1",
+  ticker: "NVDA",
+  timeframe: "swing",
+  status: "completed",
+  final_call: "NO_TRADE",
+  direction: null,
+  current_price: 151.8,
+  entry_zone: null,
+  targets: [],
+  stop_loss: null,
+  risk_reward: null,
+  confidence_score: null,
+  score_breakdown: null,
+  confidence_label: "medium",
+  risk_label: null,
+  ranking_columns: {
+    setup_type: null,
+    relative_strength_percentile: null,
+    reward_risk_t1: null,
+    atr_pct: 1.42,
+    dollar_volume: 25_000_000,
+    distance_to_invalidation_pct: 3.1,
+    distance_to_invalidation_basis: "swing_low",
+    event_flag: null,
+    cohort_size: 4,
+    cohort_fingerprint: null,
+  },
+  verification: {
+    status: "PASS",
+    passes_completed: 2,
+    failed_items: [],
+    blocked_reason_codes: ["TECHNICAL_SETUP_NOT_ACTIONABLE"],
+    data_freshness: "PASS",
+    source_traceability: "PASS",
+    calculation_reproducibility: "PASS",
+    risk_rules: "PASS",
+  },
+  sources: [],
+  trade_thesis: [],
+  contrary_thesis: [],
+  prompt_actions: [
+    {
+      action: "create_paper_preview",
+      label: "Create paper preview",
+      enabled: false,
+      reason_codes: ["VERIFIED_ACTIONABLE_CALL_REQUIRED"],
+    },
+  ],
+  agent_outputs: [
+    {
+      role: "risk",
+      status: "conditional",
+      confidence: "medium",
+      data_as_of: { market_daily_features_iex: "2026-11-09T21:35:00Z" },
+      proposed_actions: [
+        {
+          id: "risk-1",
+          action: "no-action",
+          account: null,
+          security: "NVDA",
+          amount: null,
+          depends_on: ["technical-1"],
+        },
+      ],
+      missing_inputs: ["risk_cohort_insufficient", "earnings_calendar"],
+      open_questions: [],
+      reason_codes: ["LIQUIDITY_FEED_IEX", "EVENT_CHECK_NOT_RUN"],
+      summary: "Checked spread and dollar volume; no risk label (4 cohort rows).",
+    },
+  ],
+  as_of: "2026-11-10T14:00:00Z",
+  created_at: "2026-11-10T14:00:00Z",
+};
+
+test("trade calls carry role records and labels without a numeric score", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify([serializedTradeCall]), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Stakes-Contract-Version": String(API_CONTRACT_VERSION),
+      },
+    });
+
+  try {
+    const [tradeCall] = await stakesApi.tradeCalls("account-1");
+    assert.equal(tradeCall.confidenceScore, null);
+    assert.equal(tradeCall.confidenceLabel, "medium");
+    assert.equal(tradeCall.riskLabel, null);
+    assert.equal(tradeCall.rankingColumns?.cohortSize, 4);
+    const [risk] = tradeCall.agentOutputs;
+    assert.deepEqual(risk.dataAsOf, {
+      marketDailyFeaturesIex: "2026-11-09T21:35:00Z",
+    });
+    assert.deepEqual(risk.missingInputs, [
+      "risk_cohort_insufficient",
+      "earnings_calendar",
+    ]);
+    assert.deepEqual(risk.proposedActions[0].dependsOn, ["technical-1"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

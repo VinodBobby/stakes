@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from stakes_market_signals import DailyBar, compute_daily_features  # noqa: E402
+from stakes_market_signals.role_records import confidence_cap_reasons  # noqa: E402
 from stakes_market_signals.setup_fixtures import (  # noqa: E402
     breakout_base_bars,
     pullback_trend_bars,
@@ -15,7 +16,6 @@ from stakes_market_signals.setup_fixtures import (  # noqa: E402
 from stakes_market_signals.setups import (  # noqa: E402
     EXTENDED_FROM_SMA20,
     GAPPED_ABOVE_ENTRY_ZONE,
-    LOWER_CONFIDENCE_MAX,
     REWARD_RISK_BELOW_MINIMUM,
     TRADE_PLAN_TRANSITION_INVALID,
     ExitInputs,
@@ -24,7 +24,6 @@ from stakes_market_signals.setups import (  # noqa: E402
     SetupParameters,
     SizingInputs,
     build_trade_plan,
-    confidence_cap,
     evaluate_plan_session,
     evaluate_setups,
     event_check,
@@ -317,8 +316,17 @@ class TargetTests(unittest.TestCase):
         )
 
         self.assertIsNone(plan.risk_reward)
-        cap = confidence_cap(event_check_configured(), plan)
-        self.assertEqual(cap["reason_codes"], ["TARGETS_R_MULTIPLE_ONLY"])
+        self.assertFalse(plan.evidence_targets)
+        self.assertEqual(
+            confidence_cap_reasons(
+                {
+                    "final_call": "BUY_CALL",
+                    "targets": plan.targets,
+                    "event_check": event_check_configured(),
+                }
+            ),
+            ["TARGETS_R_MULTIPLE_ONLY"],
+        )
 
     def test_52_week_high_set_by_the_latest_bar_is_not_resistance(self) -> None:
         bars = [
@@ -443,10 +451,15 @@ class EventCheckTests(unittest.TestCase):
         )
 
         self.assertEqual(checked["status"], "NOT_CONFIGURED")
-        cap = confidence_cap(checked, None)
-        self.assertEqual(cap["label"], "lower")
-        self.assertEqual(cap["max_score"], LOWER_CONFIDENCE_MAX)
-        self.assertEqual(cap["reason_codes"], ["EVENT_CHECK_NOT_CONFIGURED"])
+        self.assertEqual(
+            confidence_cap_reasons({"final_call": "BUY_CALL", "event_check": checked}),
+            ["EVENT_CHECK_NOT_CONFIGURED"],
+        )
+        for call in ("NO_TRADE", "SELL_CALL", "DATA_REJECTED"):
+            self.assertEqual(
+                confidence_cap_reasons({"final_call": call, "event_check": checked}),
+                [],
+            )
 
     def test_configured_source_blocks_entries_inside_the_plan_window(self) -> None:
         bars = breakout_base_bars(sessions(60))
@@ -462,7 +475,16 @@ class EventCheckTests(unittest.TestCase):
         self.assertEqual(allowed.final_call, "BUY_CALL")
         self.assertEqual(allowed.event_check["status"], "PASS")
         self.assertEqual(outside.event_check["status"], "PASS")
-        self.assertIsNone(confidence_cap(outside.event_check, outside.plan))
+        self.assertEqual(
+            confidence_cap_reasons(
+                {
+                    "final_call": outside.final_call,
+                    "targets": outside.plan.targets,
+                    "event_check": outside.event_check,
+                }
+            ),
+            [],
+        )
 
     def test_calls_without_a_plan_check_only_the_session_date(self) -> None:
         bars = breakout_base_bars(sessions(60), breakout_volume_multiple=1.1)
@@ -640,9 +662,15 @@ class TradeCallIntegrationTests(unittest.TestCase):
         self.assertEqual(payload["missing_inputs"], ["earnings_calendar"])
         self.assertEqual(payload["regime"], "not_configured")
         self.assertEqual(payload["valid_until"], "2026-11-23")
-        self.assertLessEqual(payload["confidence_score"], LOWER_CONFIDENCE_MAX)
+        self.assertIsNone(payload["confidence_score"])
+        self.assertEqual(payload["confidence_label"], "lower")
         self.assertEqual(
-            payload["confidence_cap"]["reason_codes"], ["EVENT_CHECK_NOT_CONFIGURED"]
+            payload["confidence_cap"],
+            {
+                "label": "lower",
+                "max_score": None,
+                "reason_codes": ["EVENT_CHECK_NOT_CONFIGURED"],
+            },
         )
         self.assertTrue(
             any("capped at lower" in note for note in payload["contrary_thesis"])
@@ -681,7 +709,8 @@ class TradeCallIntegrationTests(unittest.TestCase):
         self.assertEqual(payload["final_call"], "DATA_REJECTED")
         self.assertIsNone(payload["plan_id"])
         self.assertIsNone(payload["size_hint"])
-        self.assertEqual(payload["confidence_score"], 0)
+        self.assertIsNone(payload["confidence_score"])
+        self.assertEqual(payload["confidence_label"], "lower")
 
     def test_features_unavailable_payload_carries_empty_plan_fields(self) -> None:
         payload = compute(breakout_base_bars(sessions(60)), feature_row=None).payload

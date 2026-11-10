@@ -16,10 +16,13 @@ import {
   RepositionProposalSchema,
   ReleaseGateReadinessResponseSchema,
   CreateTradeCallRequestSchema,
+  TradeCallConfidenceCapSchema,
   TradeCallEntryZoneSchema,
   TradeCallEventCheckSchema,
   TradeCallRiskRewardSchema,
   TradeCallSizeHintSchema,
+  TradeCallRankingColumnsSchema,
+  TradeCallRoleRecordSchema,
   TradeCallSourceSchema,
   TradeCallTriggerSchema,
   VerifiedTradeCallJobPayloadSchema,
@@ -918,6 +921,74 @@ test("trade-call plan fields and sizing account inputs match the API payload", (
       ...payload,
       avoid_earnings_window: "yes",
     }).success,
+    false,
+  );
+});
+
+test("trade-call role records carry status, labels, as-of times, and missing inputs", () => {
+  const record = {
+    role: "risk",
+    status: "conditional",
+    confidence: "medium",
+    dataAsOf: {
+      marketDailyFeaturesIex: "2026-11-09T21:35:00Z",
+      alpacaLatestQuoteIex: "2026-11-09T20:59:59Z",
+    },
+    proposedActions: [
+      {
+        id: "risk-1",
+        action: "buy",
+        account: null,
+        security: "NVDA",
+        amount: null,
+        dependsOn: ["technical-1"],
+      },
+    ],
+    missingInputs: ["earnings_calendar"],
+    openQuestions: [],
+    reasonCodes: ["LIQUIDITY_FEED_IEX", "RISK_LABEL_MODERATE"],
+    summary: "Checked spread 0.05% vs limit 0.5%.",
+  };
+  assert.equal(TradeCallRoleRecordSchema.safeParse(record).success, true);
+  assert.equal(
+    TradeCallRoleRecordSchema.safeParse({ ...record, status: "PASS" }).success,
+    false,
+  );
+  assert.equal(
+    TradeCallRoleRecordSchema.safeParse({ ...record, confidence: "high" }).success,
+    false,
+  );
+  assert.equal(
+    TradeCallRoleRecordSchema.safeParse({
+      ...record,
+      proposedActions: [{ ...record.proposedActions[0], action: "short" }],
+    }).success,
+    false,
+  );
+
+  const columns = {
+    setupType: null,
+    relativeStrengthPercentile: 62.5,
+    rewardRiskT1: 1.8,
+    atrPct: 2.1,
+    dollarVolume: 25_000_000,
+    distanceToInvalidationPct: 4.2,
+    distanceToInvalidationBasis: "plan_invalidation",
+    eventFlag: null,
+    cohortSize: 58,
+    cohortFingerprint: "a".repeat(64),
+  };
+  assert.equal(TradeCallRankingColumnsSchema.safeParse(columns).success, true);
+  assert.equal(
+    TradeCallConfidenceCapSchema.safeParse({
+      label: "lower",
+      maxScore: null,
+      reasonCodes: ["EVENT_CHECK_NOT_CONFIGURED"],
+    }).success,
+    true,
+  );
+  assert.equal(
+    TradeCallRankingColumnsSchema.safeParse({ ...columns, score: 70 }).success,
     false,
   );
 });

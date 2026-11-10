@@ -25,6 +25,7 @@ from app.main import app
 from app.market_features import (
     AlpacaTradeCallQuoteGateway,
     MemoryMarketFeatureReader,
+    PostgresMarketFeatureReader,
     trade_call_session_clock,
     us_equity_sessions,
 )
@@ -34,6 +35,7 @@ from app.trade_calls import (
     MemoryTradeCallStore,
     PostgresTradeCallStore,
     TradeCallMarketSources,
+    _trade_call_from_decision_payload,
     build_trade_call,
     create_trade_call,
     create_trade_call_paper_preview,
@@ -173,7 +175,10 @@ class TradeCallTests(unittest.TestCase):
 
         self.assertEqual(result.final_call, "DATA_REJECTED")
         self.assertEqual(result.verification.status, "FAIL")
-        self.assertEqual(result.confidence_score, 0)
+        self.assertIsNone(result.confidence_score)
+        self.assertIsNone(result.score_breakdown)
+        self.assertEqual(result.confidence_label, "lower")
+        self.assertIsNone(result.risk_label)
         self.assertFalse(result.prompt_actions[0].enabled)
         self.assertEqual(result.verification.failed_items[0].field, "market_data")
 
@@ -590,8 +595,13 @@ class LiveTradeCallTests(unittest.TestCase):
         self.assertEqual(verification.data_freshness, "PASS")
         self.assertEqual(verification.source_traceability, "PASS")
         self.assertEqual(verification.calculation_reproducibility, "PASS")
-        self.assertEqual(result.confidence_score, 39)
         self.assertEqual(result.missing_inputs, ["earnings_calendar"])
+        self.assertIsNone(result.confidence_score)
+        self.assertIsNone(result.score_breakdown)
+        self.assertEqual(result.confidence_label, "lower")
+        self.assertIsNone(result.risk_label)
+        risk = next(output for output in result.agent_outputs if output.role == "risk")
+        self.assertIn("risk_cohort_insufficient", risk.missing_inputs)
         self.assertTrue(
             any("IEX-derived" in note for note in result.contrary_thesis)
         )
@@ -756,6 +766,15 @@ class LiveTradeCallTests(unittest.TestCase):
         self.assertIn(
             "POSITION_DATA_UNAVAILABLE", result.verification.blocked_reason_codes
         )
+        technical = next(
+            output for output in result.agent_outputs if output.role == "technical"
+        )
+        self.assertEqual(technical.status, "blocked")
+        self.assertEqual(technical.missing_inputs, ["account_position"])
+        self.assertTrue(
+            set(technical.reason_codes) <= set(result.verification.blocked_reason_codes)
+        )
+        self.assertEqual(result.confidence_label, "lower")
 
     def test_dollar_volume_threshold_defaults_by_feed_and_maps_share_volume(
         self,
@@ -834,6 +853,124 @@ class LiveTradeCallTests(unittest.TestCase):
             sync.valid_until,
             session_after(SESSION.isoformat(), 10, static_upcoming_sessions(NOW)),
         )
+
+    def test_sync_and_queued_modes_share_role_records_and_cohort_labels(
+        self,
+    ) -> None:
+        market = replace(
+            _live_market({"NVDA": breakout_bars()}, cohort_symbols=COHORT_SYMBOLS),
+            run_nonce=lambda: "0parity0",
+        )
+        request = CreateTradeCallRequest(ticker="NVDA")
+        producer = MemoryTradeCallQueueProducer()
+
+        sync = create_trade_call(
+            PLATFORM_ACCOUNT_ID,
+            request,
+            store=MemoryTradeCallStore(),
+            audit_store=MemoryAuditEventStore(),
+            market=market,
+        )
+        enqueue_trade_call(
+            PLATFORM_ACCOUNT_ID,
+            request,
+            queue_producer=producer,
+            account_context=_parity_account_context(),  # type: ignore[arg-type]
+            market=market,
+        )
+
+        worker_payload = _run_worker_handler(
+            _worker_input(producer.items[0][1], market)
+        )
+
+        self.assertIsNotNone(sync.risk_label)
+        self.assertEqual(sync.ranking_columns.cohort_size, len(COHORT_SYMBOLS))
+        self.assertEqual(worker_payload, sync.model_dump(mode="json"))
+
+    def test_live_buy_call_with_cohort_reports_labels_and_ranking_columns(
+        self,
+    ) -> None:
+        market = _live_market({"NVDA": breakout_bars()}, cohort_symbols=COHORT_SYMBOLS)
+
+        result = build_trade_call(
+            PLATFORM_ACCOUNT_ID, CreateTradeCallRequest(ticker="NVDA"), market=market
+        )
+
+        self.assertEqual(result.final_call, "BUY_CALL")
+        self.assertEqual(result.confidence_label, "lower")
+        self.assertEqual(
+            result.confidence_cap.reason_codes, ["EVENT_CHECK_NOT_CONFIGURED"]
+        )
+        self.assertIsNone(result.confidence_cap.max_score)
+        self.assertIn(result.risk_label, {"lower", "moderate", "higher"})
+        columns = result.ranking_columns
+        self.assertEqual(columns.setup_type, result.setup_type)
+        self.assertIsNotNone(columns.setup_type)
+        self.assertEqual(columns.cohort_size, len(COHORT_SYMBOLS))
+        self.assertEqual(columns.reward_risk_t1, result.risk_reward.rr_to_t1)
+        self.assertIsNotNone(columns.atr_pct)
+        self.assertIsNotNone(columns.dollar_volume)
+        roles = {output.role: output for output in result.agent_outputs}
+        self.assertEqual(roles["technical"].proposed_actions[0].action, "buy")
+        self.assertEqual(roles["synthesis"].proposed_actions[0].action, "buy")
+        self.assertEqual(
+            roles["synthesis"].proposed_actions[0].depends_on,
+            ["technical-1", "risk-1"],
+        )
+        self.assertEqual(
+            roles["risk"].data_as_of["market_daily_features_cohort_iex"],
+            "2026-11-09T21:35:00Z",
+        )
+        for code in (
+            "CONFIDENCE_EVENT_CHECK_NOT_CONFIGURED",
+            "CONFIDENCE_IEX_DERIVED_LIQUIDITY",
+            "CONFIDENCE_IEX_DERIVED_SPREAD",
+        ):
+            self.assertIn(code, roles["synthesis"].reason_codes)
+        self.assertNotIn("tax", roles)
+
+    def test_policy_block_conflict_is_stated_by_risk_and_synthesis(self) -> None:
+        market = _live_market({"NVDA": breakout_bars()})
+
+        result = build_trade_call(
+            PLATFORM_ACCOUNT_ID,
+            CreateTradeCallRequest(ticker="NVDA", minimum_dollar_volume=10**12),
+            market=market,
+        )
+
+        roles = {output.role: output for output in result.agent_outputs}
+        self.assertEqual(roles["technical"].proposed_actions[0].action, "buy")
+        self.assertEqual(roles["risk"].proposed_actions[0].action, "no-action")
+        self.assertIn("LIQUIDITY_BELOW_MINIMUM", roles["risk"].open_questions[0])
+        self.assertEqual(
+            roles["synthesis"].open_questions,
+            [f"risk: {roles['risk'].open_questions[0]}"],
+        )
+        self.assertEqual(result.confidence_label, "lower")
+
+    def test_exit_call_reports_unrun_tax_review(self) -> None:
+        market = _live_market({"SPY": breakdown_bars()})
+
+        result = build_trade_call(
+            PLATFORM_ACCOUNT_ID, CreateTradeCallRequest(ticker="SPY"), market=market
+        )
+
+        roles = {output.role: output for output in result.agent_outputs}
+        self.assertEqual(result.final_call, "SELL_CALL")
+        self.assertEqual(roles["synthesis"].proposed_actions[0].action, "exit")
+        self.assertEqual(roles["tax"].status, "conditional")
+        self.assertEqual(roles["tax"].missing_inputs, ["tax_lots", "account_activity"])
+        self.assertIn("TAX_GATE_NOT_CONFIGURED", roles["tax"].reason_codes)
+        self.assertEqual(result.event_check.status, "NOT_CONFIGURED")
+        self.assertIsNone(result.confidence_cap)
+        self.assertNotIn(
+            "CONFIDENCE_EVENT_CHECK_NOT_CONFIGURED", roles["synthesis"].reason_codes
+        )
+        self.assertFalse(
+            any("capped at lower" in note for note in result.contrary_thesis)
+        )
+        self.assertIn("EVENT_CHECK_NOT_CONFIGURED", roles["risk"].reason_codes)
+        self.assertIn("earnings_calendar", roles["risk"].missing_inputs)
 
 
 class TradeCallQuoteGatewayTests(unittest.TestCase):
@@ -1040,6 +1177,93 @@ class TradeCallIdentifierLengthTests(unittest.TestCase):
 
 
 class PostgresTradeCallStoreTests(unittest.TestCase):
+    def test_reads_trade_calls_stored_before_role_records(self) -> None:
+        payload = build_trade_call(
+            PLATFORM_ACCOUNT_ID, CreateTradeCallRequest(ticker="NVDA")
+        ).model_dump(mode="json")
+        for key in ("confidence_label", "risk_label", "ranking_columns"):
+            payload.pop(key)
+        payload["confidence_score"] = 69
+        payload["score_breakdown"] = {
+            "technical": 30,
+            "risk_reward": 10,
+            "source_quality": 15,
+            "total": 55,
+        }
+        payload["agent_outputs"] = [
+            {
+                "role": "verifier",
+                "status": "PASS",
+                "summary": "Checked session freshness.",
+                "reason_codes": [],
+            },
+            {
+                "role": "explanation",
+                "status": "NOT_CONFIGURED",
+                "summary": "Explanation is constrained.",
+                "reason_codes": [],
+            },
+        ]
+
+        legacy = _trade_call_from_decision_payload(
+            {"kind": "verified_trade_call", "trade_call": payload}
+        )
+
+        self.assertEqual(legacy.confidence_score, 69)
+        self.assertIsNone(legacy.confidence_label)
+        self.assertEqual(
+            [(record.role, record.status) for record in legacy.agent_outputs],
+            [("verifier", "complete"), ("explanation", "conditional")],
+        )
+        self.assertEqual(legacy.agent_outputs[0].missing_inputs, ["data_as_of"])
+        self.assertIn("LEGACY_AGENT_OUTPUT", legacy.agent_outputs[0].reason_codes)
+
+    def test_cohort_reader_queries_shared_fresh_rows_for_the_session(self) -> None:
+        executed: list[tuple[str, object]] = []
+
+        class Cursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+            def execute(self, query: str, params: object = None) -> None:
+                executed.append((query, params))
+
+            def fetchall(self) -> list[dict[str, object]]:
+                return []
+
+        class Connection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+            def cursor(self, **_kwargs: object) -> Cursor:
+                return Cursor()
+
+        reader = PostgresMarketFeatureReader("postgresql://db/stakes")
+        with patch("app.market_features.psycopg.connect", return_value=Connection()):
+            rows = reader.cohort_feature_rows(
+                "2026-11-09",
+                "iex",
+                ["AAPL", "SPY"],
+                provider="ALPACA",
+                adjustment="all",
+            )
+
+        self.assertEqual(rows, [])
+        query, params = executed[0]
+        normalized = " ".join(query.split())
+        self.assertIn("platform_account_id is null", normalized)
+        self.assertIn("data_status = 'fresh'", normalized)
+        self.assertIn("and provider = %s and adjustment = %s", normalized)
+        self.assertEqual(
+            params, ("2026-11-09", "iex", "ALPACA", "all", ["AAPL", "SPY"])
+        )
+
     def test_create_uses_decision_runs_for_verified_trade_calls(self) -> None:
         state: dict[str, object] = {"runs": {}, "executed": []}
         store = PostgresTradeCallStore("postgresql://db/stakes")
@@ -1215,6 +1439,19 @@ def _connect_stub(state: dict[str, object]):
 
 
 SESSION = date(2026, 11, 9)
+COHORT_SYMBOLS = (
+    "AAPL",
+    "ABBV",
+    "ABT",
+    "ACN",
+    "ADBE",
+    "AMAT",
+    "AMD",
+    "AMZN",
+    "AVGO",
+    "BAC",
+    "CAT",
+)
 # 09:00 US/Eastern on the next session: the latest completed session is SESSION.
 NOW = datetime(2026, 11, 10, 14, 0, tzinfo=UTC)
 QUOTE_TIME = "2026-11-09T20:59:59.123456789Z"
@@ -1286,8 +1523,16 @@ def _live_market(
     *,
     quote_time: str = QUOTE_TIME,
     provider_request_ids: list[str] | None = None,
+    cohort_symbols: tuple[str, ...] = (),
 ) -> TradeCallMarketSources:
     reader = MemoryMarketFeatureReader()
+    bars_by_symbol = {
+        **{
+            symbol: breakout_bars(volume_scale=1 + index)
+            for index, symbol in enumerate(cohort_symbols)
+        },
+        **bars_by_symbol,
+    }
     for symbol, bars in bars_by_symbol.items():
         row, snapshots = build_stored_inputs(
             symbol=symbol,
@@ -1356,6 +1601,35 @@ def _snapshot_mapping(snapshot: StoredSnapshot) -> dict[str, object]:
         "adjustment": snapshot.adjustment,
         "symbol": snapshot.symbol,
         "bars": canonical_series(snapshot.bars),
+    }
+
+
+def _parity_account_context() -> SimpleNamespace:
+    return SimpleNamespace(
+        actor=SimpleNamespace(user_id="usr-admin"),
+        correlation_id="correlation-parity",
+        environment="test",
+        connected_financial_account_id=None,
+        require_platform_account=lambda _requested: None,
+    )
+
+
+def _worker_input(
+    envelope: dict[str, object], market: TradeCallMarketSources
+) -> dict[str, object]:
+    features = market.features
+    return {
+        "envelope": envelope,
+        "rows": {
+            symbol: feature_row_mapping(row)
+            for symbol, row in features.rows.items()  # type: ignore[attr-defined]
+        },
+        "snapshots": [
+            _snapshot_mapping(snapshot)
+            for snapshot in features.stored_snapshots.values()  # type: ignore[attr-defined]
+        ],
+        "quote": {"bid": QUOTE_BID, "ask": QUOTE_ASK, "timestamp": QUOTE_TIME},
+        "now": NOW.isoformat(),
     }
 
 

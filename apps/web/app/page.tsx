@@ -82,10 +82,15 @@ import type {
   StrategyRule,
   StrategyVersion,
   TradeCall,
+  TradeCallRoleRecord,
   UpdateBrokerCredentialRequest,
   UpdatePredictionMarketWatchlistItemRequest,
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
+import {
+  formatRewardRiskMultiple,
+  formatTradeCallRiskReward,
+} from "../lib/tradeCallPresentation";
 import {
   accountOnboardingVisibilityMessage,
   accountOnboardingValidationFailure,
@@ -2458,6 +2463,44 @@ const getTradeCallTone = (
 const getVerificationTone = (
   status: TradeCall["verification"]["status"],
 ): "neutral" | "good" | "warn" => (status === "PASS" ? "good" : "warn");
+
+const getTradeCallConfidenceTone = (
+  label: TradeCall["confidenceLabel"],
+): "neutral" | "good" | "warn" => {
+  if (label === "higher") {
+    return "good";
+  }
+  return label === "lower" ? "warn" : "neutral";
+};
+
+const getTradeCallRiskTone = (
+  label: TradeCall["riskLabel"],
+): "neutral" | "good" | "warn" => {
+  if (label === "lower") {
+    return "good";
+  }
+  return label === "higher" ? "warn" : "neutral";
+};
+
+const getTradeCallRoleTone = (
+  status: TradeCallRoleRecord["status"],
+): "good" | "warn" | "danger" => {
+  if (status === "complete") {
+    return "good";
+  }
+  return status === "conditional" ? "warn" : "danger";
+};
+
+const formatTradeCallSourceName = (source: string) =>
+  source.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+
+const formatTradeCallOptionalNumber = (
+  value: number | null,
+  suffix = "",
+) =>
+  value === null
+    ? "Unavailable"
+    : `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value)}${suffix}`;
 
 const buildSingleStockDecisionSummary = (
   strategy: Strategy,
@@ -19070,7 +19113,28 @@ function TradeCallDashboardScreen({
   const paperPromptEnabled = selectedCall.promptActions.some(
     (action) => action.enabled,
   );
+  const blockedRoles = selectedCall.agentOutputs.filter(
+    (record) => record.status === "blocked",
+  );
+  const missingRoleInputs = [
+    ...new Set(selectedCall.agentOutputs.flatMap((record) => record.missingInputs)),
+  ];
   const callReadinessItems: CompactReadinessCardItem[] = [
+    {
+      id: "role-records",
+      label: "Role records",
+      description:
+        blockedRoles.length > 0
+          ? `Blocked: ${blockedRoles.map((record) => formatTradeCallLabel(record.role)).join(", ")}.`
+          : missingRoleInputs.length > 0
+            ? `Missing inputs: ${missingRoleInputs.join(", ")}.`
+            : "Every role completed with all inputs.",
+      status: blockedRoles.length > 0 ? "blocked" : "complete",
+      statusLabel:
+        blockedRoles.length > 0
+          ? `${blockedRoles.length} blocked`
+          : `${missingRoleInputs.length} missing`,
+    },
     {
       id: "verification",
       label: "Verifier",
@@ -19162,6 +19226,7 @@ function TradeCallDashboardScreen({
             <span>Call</span>
             <span>Verification</span>
             <span>Confidence</span>
+            <span>Risk</span>
             <span>Prompt</span>
             <span>As of</span>
           </div>
@@ -19192,7 +19257,18 @@ function TradeCallDashboardScreen({
                   tone={getVerificationTone(tradeCall.verification.status)}
                 />
               </span>
-              <span>{tradeCall.confidenceScore}/100</span>
+              <span>
+                <StatusChip
+                  label={tradeCall.confidenceLabel ?? "unlabeled"}
+                  tone={getTradeCallConfidenceTone(tradeCall.confidenceLabel)}
+                />
+              </span>
+              <span>
+                <StatusChip
+                  label={tradeCall.riskLabel ?? "unlabeled"}
+                  tone={getTradeCallRiskTone(tradeCall.riskLabel)}
+                />
+              </span>
               <span>
                 {tradeCall.promptActions.some((action) => action.enabled)
                   ? "Enabled"
@@ -19247,9 +19323,7 @@ function TradeCallDashboardScreen({
             <div>
               <dt>Risk reward</dt>
               <dd>
-                {selectedCall.riskReward
-                  ? `${selectedCall.riskReward.rrToT1}R to T1, ${selectedCall.riskReward.rrToT2}R to T2`
-                  : "No risk/reward target"}
+                {formatTradeCallRiskReward(selectedCall.riskReward)}
               </dd>
             </div>
           </dl>
@@ -19259,11 +19333,16 @@ function TradeCallDashboardScreen({
           <h3>Verifier Notes</h3>
           <dl className="definition-list">
             <div>
-              <dt>Score breakdown</dt>
-              <dd>
-                Technical {selectedCall.scoreBreakdown.technical}, risk/reward{" "}
-                {selectedCall.scoreBreakdown.riskReward}, source{" "}
-                {selectedCall.scoreBreakdown.sourceQuality}
+              <dt>Labels</dt>
+              <dd className="status-stack">
+                <StatusChip
+                  label={`Confidence ${selectedCall.confidenceLabel ?? "unlabeled"}`}
+                  tone={getTradeCallConfidenceTone(selectedCall.confidenceLabel)}
+                />
+                <StatusChip
+                  label={`Risk ${selectedCall.riskLabel ?? "unlabeled"}`}
+                  tone={getTradeCallRiskTone(selectedCall.riskLabel)}
+                />
               </dd>
             </div>
             <div>
@@ -19291,6 +19370,87 @@ function TradeCallDashboardScreen({
           </dl>
         </section>
       </div>
+
+      <section className="surface">
+        <h3>Ranking Columns</h3>
+        {selectedCall.rankingColumns ? (
+          <dl className="definition-list">
+            <div>
+              <dt>Setup type</dt>
+              <dd>{selectedCall.rankingColumns.setupType ?? "None"}</dd>
+            </div>
+            <div>
+              <dt>Relative strength percentile (60 sessions)</dt>
+              <dd>
+                {formatTradeCallOptionalNumber(
+                  selectedCall.rankingColumns.relativeStrengthPercentile,
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>Reward/risk to T1</dt>
+              <dd>
+                {formatRewardRiskMultiple(
+                  selectedCall.rankingColumns.rewardRiskT1,
+                ) ?? "Unavailable"}
+              </dd>
+            </div>
+            <div>
+              <dt>ATR percent</dt>
+              <dd>
+                {formatTradeCallOptionalNumber(
+                  selectedCall.rankingColumns.atrPct,
+                  "%",
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>Dollar volume (20 sessions)</dt>
+              <dd>
+                {formatNullableCurrency(selectedCall.rankingColumns.dollarVolume)}
+              </dd>
+            </div>
+            <div>
+              <dt>Distance to invalidation</dt>
+              <dd>
+                {formatTradeCallOptionalNumber(
+                  selectedCall.rankingColumns.distanceToInvalidationPct,
+                  "%",
+                )}
+                {selectedCall.rankingColumns.distanceToInvalidationBasis
+                  ? ` (to ${
+                      selectedCall.rankingColumns.distanceToInvalidationBasis ===
+                      "plan_invalidation"
+                        ? "plan invalidation"
+                        : "swing low"
+                    })`
+                  : ""}
+              </dd>
+            </div>
+            <div>
+              <dt>Event flag</dt>
+              <dd>
+                {selectedCall.rankingColumns.eventFlag === null
+                  ? "Not checked"
+                  : selectedCall.rankingColumns.eventFlag
+                    ? "Event inside horizon"
+                    : "No event"}
+              </dd>
+            </div>
+            <div>
+              <dt>Risk cohort</dt>
+              <dd>
+                {selectedCall.rankingColumns.cohortSize} rows
+                {selectedCall.rankingColumns.cohortFingerprint
+                  ? ` (fingerprint ${selectedCall.rankingColumns.cohortFingerprint.slice(0, 12)})`
+                  : ""}
+              </dd>
+            </div>
+          </dl>
+        ) : (
+          <EmptyState label="This call was stored before ranking columns existed." />
+        )}
+      </section>
 
       <section className="surface">
         <h3>Targets</h3>
@@ -19339,25 +19499,44 @@ function TradeCallDashboardScreen({
       </section>
 
       <section className="surface">
-        <h3>Agent Outputs</h3>
-        <div className="table compact">
+        <h3>Role Records</h3>
+        <div className="table">
           <div className="table-row table-head">
-            <span>Role</span>
+            <span>Role and summary</span>
             <span>Status</span>
-            <span>Summary</span>
+            <span>Confidence</span>
+            <span>Data as of</span>
+            <span>Missing inputs</span>
             <span>Reason codes</span>
           </div>
-          {selectedCall.agentOutputs.map((output) => (
-            <div className="table-row" key={output.role}>
-              <span>{formatTradeCallLabel(output.role)}</span>
+          {selectedCall.agentOutputs.map((record) => (
+            <div className="table-row" key={record.role}>
+              <span>
+                <strong>{formatTradeCallLabel(record.role)}</strong>{" "}
+                {[record.summary, ...record.openQuestions].join(" ")}
+              </span>
               <span>
                 <StatusChip
-                  label={output.status}
-                  tone={output.status === "PASS" ? "good" : "warn"}
+                  label={record.status}
+                  tone={getTradeCallRoleTone(record.status)}
                 />
               </span>
-              <span>{output.summary}</span>
-              <span>{output.reasonCodes.join(", ") || "None"}</span>
+              <span>
+                <StatusChip
+                  label={record.confidence}
+                  tone={getTradeCallConfidenceTone(record.confidence)}
+                />
+              </span>
+              <span>
+                {Object.entries(record.dataAsOf)
+                  .map(
+                    ([source, asOf]) =>
+                      `${formatTradeCallSourceName(source)} ${formatDate(asOf)} ${formatTime(asOf)}`,
+                  )
+                  .join("; ") || "No sources read"}
+              </span>
+              <span>{record.missingInputs.join(", ") || "None"}</span>
+              <span>{record.reasonCodes.join(", ") || "None"}</span>
             </div>
           ))}
         </div>

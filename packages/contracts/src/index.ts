@@ -2361,6 +2361,86 @@ export type TradeCallAgentOutput = z.infer<
   typeof TradeCallAgentOutputSchema
 >;
 
+export const TradeCallConfidenceLabelSchema = z.enum([
+  "lower",
+  "medium",
+  "higher",
+]);
+export type TradeCallConfidenceLabel = z.infer<
+  typeof TradeCallConfidenceLabelSchema
+>;
+
+export const TradeCallRiskLabelSchema = z.enum(["lower", "moderate", "higher"]);
+export type TradeCallRiskLabel = z.infer<typeof TradeCallRiskLabelSchema>;
+
+export const TradeCallProposedActionSchema = z.object({
+  id: z.string().min(1),
+  action: z.enum([
+    "no-action",
+    "buy",
+    "sell",
+    "trim",
+    "exit",
+    "raise-stop",
+    "add",
+  ]),
+  account: z.string().min(1).nullable(),
+  security: z.string().min(1),
+  amount: z
+    .object({
+      unit: z.enum(["shares", "value", "percent"]),
+      value: z.number().finite(),
+    })
+    .strict()
+    .nullable(),
+  dependsOn: z.array(z.string().min(1)),
+}).strict();
+export type TradeCallProposedAction = z.infer<
+  typeof TradeCallProposedActionSchema
+>;
+
+/** Keys of dataAsOf are source names; the API client camelizes them. */
+export const TradeCallRoleRecordSchema = z.object({
+  role: z.enum([
+    "planner",
+    "market_data",
+    "technical",
+    "risk",
+    "synthesis",
+    "verifier",
+    "explanation",
+    "tax",
+  ]),
+  status: z.enum(["complete", "conditional", "blocked"]),
+  confidence: TradeCallConfidenceLabelSchema,
+  dataAsOf: z.record(z.string().datetime()),
+  proposedActions: z.array(TradeCallProposedActionSchema),
+  missingInputs: z.array(z.string().min(1)),
+  openQuestions: z.array(z.string().min(1)),
+  reasonCodes: z.array(z.string()),
+  summary: z.string().min(1),
+}).strict();
+export type TradeCallRoleRecord = z.infer<typeof TradeCallRoleRecordSchema>;
+
+export const TradeCallRankingColumnsSchema = z.object({
+  setupType: z.string().min(1).nullable(),
+  relativeStrengthPercentile: z.number().min(0).max(100).nullable(),
+  rewardRiskT1: z.number().nullable(),
+  atrPct: z.number().nullable(),
+  dollarVolume: z.number().nullable(),
+  distanceToInvalidationPct: z.number().nullable(),
+  distanceToInvalidationBasis: z
+    .enum(["plan_invalidation", "swing_low"])
+    .nullable(),
+  eventFlag: z.boolean().nullable(),
+  cohortSize: z.number().int().min(0),
+  /** sha256 of the sorted cohort symbol:input_hash pairs. */
+  cohortFingerprint: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+}).strict();
+export type TradeCallRankingColumns = z.infer<
+  typeof TradeCallRankingColumnsSchema
+>;
+
 export const TradeCallPromptActionSchema = z.object({
   action: z.literal("create_paper_preview"),
   label: z.string().min(1),
@@ -2454,7 +2534,8 @@ export type TradeCallEventCheck = z.infer<typeof TradeCallEventCheckSchema>;
 
 export const TradeCallConfidenceCapSchema = z.object({
   label: z.enum(["lower", "medium"]),
-  maxScore: z.number().int().min(0).max(100),
+  /** @deprecated Always null; the confidence label is the cap. */
+  maxScore: z.number().int().min(0).max(100).nullable(),
   reasonCodes: z.array(z.string()),
 }).strict();
 export type TradeCallConfidenceCap = z.infer<
@@ -2474,14 +2555,19 @@ export const TradeCallSchema = z.object({
   targets: z.array(TradeCallTargetSchema),
   stopLoss: TradeCallStopLossSchema.nullable(),
   riskReward: TradeCallRiskRewardSchema.nullable(),
-  confidenceScore: z.number().int().min(0).max(100),
-  scoreBreakdown: TradeCallScoreBreakdownSchema,
+  /** @deprecated Always null; use confidenceLabel. */
+  confidenceScore: z.number().int().min(0).max(100).nullable(),
+  /** @deprecated Always null; use rankingColumns. */
+  scoreBreakdown: TradeCallScoreBreakdownSchema.nullable(),
+  confidenceLabel: TradeCallConfidenceLabelSchema.nullable(),
+  riskLabel: TradeCallRiskLabelSchema.nullable(),
+  rankingColumns: TradeCallRankingColumnsSchema.nullable(),
   verification: TradeCallVerificationSchema,
   sources: z.array(TradeCallSourceSchema),
   tradeThesis: z.array(z.string()),
   contraryThesis: z.array(z.string()),
   promptActions: z.array(TradeCallPromptActionSchema),
-  agentOutputs: z.array(TradeCallAgentOutputSchema),
+  agentOutputs: z.array(TradeCallRoleRecordSchema),
   asOf: z.string().datetime(),
   createdAt: z.string().datetime(),
   setupType: TradeSetupTypeSchema.nullable().optional(),

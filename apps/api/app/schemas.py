@@ -2430,6 +2430,87 @@ class TradeCallAgentOutputResponse(BaseModel):
     reason_codes: list[str]
 
 
+TradeCallConfidenceLabel = Literal["lower", "medium", "higher"]
+TradeCallRiskLabel = Literal["lower", "moderate", "higher"]
+_LEGACY_ROLE_STATUS = {
+    "PASS": "complete",
+    "FAIL": "blocked",
+    "NOT_CONFIGURED": "conditional",
+}
+
+
+class TradeCallActionAmountResponse(BaseModel):
+    unit: Literal["shares", "value", "percent"]
+    value: float
+
+
+class TradeCallProposedActionResponse(BaseModel):
+    id: str = Field(min_length=1)
+    action: Literal["no-action", "buy", "sell", "trim", "exit", "raise-stop", "add"]
+    account: str | None = None
+    security: str = Field(min_length=1)
+    amount: TradeCallActionAmountResponse | None = None
+    depends_on: list[str] = Field(default_factory=list)
+
+
+class TradeCallRoleRecordResponse(BaseModel):
+    role: Literal[
+        "planner",
+        "market_data",
+        "technical",
+        "risk",
+        "synthesis",
+        "verifier",
+        "explanation",
+        "tax",
+    ]
+    status: Literal["complete", "conditional", "blocked"]
+    confidence: TradeCallConfidenceLabel
+    data_as_of: dict[str, str]
+    proposed_actions: list[TradeCallProposedActionResponse]
+    missing_inputs: list[str]
+    open_questions: list[str]
+    reason_codes: list[str]
+    summary: str = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def upgrade_legacy_agent_output(cls, value: Any) -> Any:
+        """Read fixed agent outputs stored before role records existed."""
+
+        if not isinstance(value, dict) or value.get("status") not in (
+            _LEGACY_ROLE_STATUS
+        ):
+            return value
+        legacy = TradeCallAgentOutputResponse.model_validate(value)
+        return {
+            "role": legacy.role,
+            "status": _LEGACY_ROLE_STATUS[legacy.status],
+            "confidence": "lower",
+            "data_as_of": {},
+            "proposed_actions": [],
+            "missing_inputs": ["data_as_of"],
+            "open_questions": [],
+            "reason_codes": [*legacy.reason_codes, "LEGACY_AGENT_OUTPUT"],
+            "summary": legacy.summary,
+        }
+
+
+class TradeCallRankingColumnsResponse(BaseModel):
+    setup_type: str | None
+    relative_strength_percentile: float | None
+    reward_risk_t1: float | None
+    atr_pct: float | None
+    dollar_volume: float | None
+    distance_to_invalidation_pct: float | None
+    distance_to_invalidation_basis: Literal["plan_invalidation", "swing_low"] | None = (
+        None
+    )
+    event_flag: bool | None
+    cohort_size: int = Field(ge=0)
+    cohort_fingerprint: str | None = None
+
+
 class TradeCallPromptActionResponse(BaseModel):
     action: Literal["create_paper_preview"]
     label: str
@@ -2500,7 +2581,12 @@ class TradeCallEventCheckResponse(BaseModel):
 
 class TradeCallConfidenceCapResponse(BaseModel):
     label: Literal["lower", "medium"]
-    max_score: int = Field(ge=0, le=100)
+    max_score: int | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+        deprecated="Always null; the confidence label is the cap.",
+    )
     reason_codes: list[str]
 
 
@@ -2550,14 +2636,25 @@ class TradeCallResponse(BaseModel):
     targets: list[TradeCallTargetResponse]
     stop_loss: TradeCallStopLossResponse | None
     risk_reward: TradeCallRiskRewardResponse | None
-    confidence_score: int = Field(ge=0, le=100)
-    score_breakdown: TradeCallScoreBreakdownResponse
+    confidence_score: int | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+        deprecated="Always null; use confidence_label.",
+    )
+    score_breakdown: TradeCallScoreBreakdownResponse | None = Field(
+        default=None,
+        deprecated="Always null; use ranking_columns.",
+    )
+    confidence_label: TradeCallConfidenceLabel | None = None
+    risk_label: TradeCallRiskLabel | None = None
+    ranking_columns: TradeCallRankingColumnsResponse | None = None
     verification: TradeCallVerificationResponse
     sources: list[TradeCallSourceResponse]
     trade_thesis: list[str]
     contrary_thesis: list[str]
     prompt_actions: list[TradeCallPromptActionResponse]
-    agent_outputs: list[TradeCallAgentOutputResponse]
+    agent_outputs: list[TradeCallRoleRecordResponse]
     as_of: str
     created_at: str
     setup_type: TradeSetupType | None = None
