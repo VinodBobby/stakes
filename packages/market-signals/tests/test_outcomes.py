@@ -354,6 +354,8 @@ def closed(
     mae_pct: float | None = 1.0,
 ) -> PlanOutcome:
     entered = outcome != "abandoned"
+    # Use HORIZON_REACHED for entered expired outcomes
+    exit_reason = HORIZON_REACHED if outcome == "expired" and entered else "X"
     return PlanOutcome(
         plan_id=f"tp-{outcome}-{closed_session}",
         setup_type=setup_type,
@@ -361,7 +363,7 @@ def closed(
         entry_session="2026-09-20" if entered else None,
         entry_price=100.0,
         exit_price=100.0 if entered else None,
-        exit_reason="X",
+        exit_reason=exit_reason,
         outcome=outcome,  # type: ignore[arg-type]
         mfe_pct=mfe_pct if entered else None,
         mae_pct=mae_pct if entered else None,
