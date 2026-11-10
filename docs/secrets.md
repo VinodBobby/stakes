@@ -67,9 +67,13 @@ Server-only values:
 | `ALPACA_REAL_API_KEY` | API, worker | Backend only. Live Trading API key. |
 | `ALPACA_REAL_API_SECRET` | API, worker | Backend only. Live Trading API secret. |
 | `ALPACA_REAL_API_URL` | API, worker | Live Trading API URL, usually `https://api.alpaca.markets`. |
-| `ALPACA_MARKET_DATA_API_KEY` | API | Backend only. Market-data provider key used by configured backtests. Keep separate from paper and live trading credentials. |
-| `ALPACA_MARKET_DATA_API_SECRET` | API | Backend only. Market-data provider secret used by configured backtests. |
+| `ALPACA_MARKET_DATA_API_KEY` | API, worker | Backend only. Market-data provider key used by configured backtests and daily market-data ingestion. Keep separate from paper and live trading credentials. |
+| `ALPACA_MARKET_DATA_API_SECRET` | API, worker | Backend only. Market-data provider secret used by configured backtests and daily market-data ingestion. |
 | `ALPACA_MARKET_DATA_API_URL` | API, worker | Market Data API URL, usually `https://data.alpaca.markets`. |
+| `ALPACA_MARKET_DATA_FEED` | API, worker | Non-secret. Bars feed, `iex` (default) or `sip`. Recorded on every stored indicator row. |
+| `STAKES_MARKET_DATA_PLATFORM_ACCOUNT_ID` | Worker | Non-secret. Platform account that owns the shared daily `data_ingestion` jobs in `worker_jobs`. The worker does not schedule ingestion when unset. Indicator rows themselves are shared and stored with a null `platform_account_id`. |
+| `STAKES_MARKET_DATA_UNIVERSE_ID` | Worker | Non-secret. Universe ingested after each session. Defaults to `platform_default`. |
+| `STAKES_MARKET_DATA_INGESTION_DELAY_MINUTES` | Worker | Non-secret. Minutes after the session close before ingestion runs. Defaults to `30`. |
 | `STAKES_ENVIRONMENT` | API, worker | Runtime environment. Use `local` or `test` only for local demo fixtures; shared, staging, and production use their real storage and providers. |
 | `STAKES_DEMO_MODE` | API, worker | Explicit demo switch. Fixtures require `true` together with a local/test environment and local/test auth mode. |
 | `ALPACA_REQUEST_TIMEOUT_SECONDS` | API | Optional Alpaca HTTP timeout. Defaults to `10`. |

@@ -81,6 +81,15 @@ class Settings:
         )
         self.broker_settings = read_broker_settings(env)
         self.alpaca: AlpacaSettings = load_alpaca_settings(self.broker_settings)
+        self.market_data_platform_account_id = env.text(
+            "STAKES_MARKET_DATA_PLATFORM_ACCOUNT_ID"
+        )
+        self.market_data_universe_id = env.text(
+            "STAKES_MARKET_DATA_UNIVERSE_ID", "platform_default"
+        )
+        self.market_data_ingestion_delay_minutes = env.positive_integer(
+            "STAKES_MARKET_DATA_INGESTION_DELAY_MINUTES", 30
+        )
 
     def validate_startup(self) -> None:
         validate_runtime_startup(

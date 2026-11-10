@@ -110,7 +110,7 @@ The worker determines trading sessions, early closes, and holidays from Alpaca's
 
 ### Daily Ingestion And Indicator Rows
 
-`data_ingestion` fetches daily bars for the universe in batches and writes one derived row per symbol per session.
+`data_ingestion` fetches daily bars for the universe in batches and writes one derived row per symbol per session. Indicator functions live in the shared Python package `packages/market-signals` (`stakes_market_signals`) so the API and worker compute identical values.
 
 Refetching is not a reliable way to reproduce a stored value: Alpaca rewrites adjusted historical bars after splits and dividends, so a later fetch can legitimately differ. Each calculation therefore keeps the exact normalized bars it used:
 
@@ -317,6 +317,8 @@ New job names are added to `JobName` in `apps/worker/app/jobs.py`, the API produ
 | Earnings calendar source | External provider or none | `NOT_CONFIGURED`, confidence capped at lower |
 | Fundamentals source | SEC EDGAR filings, a paid provider, or none | None; investor-profile lenses disabled |
 | Platform default universe | Size and membership | Liquid US ETFs plus a configured large-cap list |
+
+Decided in STAKES-54: shared `data_ingestion` jobs run under the platform account named by `STAKES_MARKET_DATA_PLATFORM_ACCOUNT_ID` with `requested_by_user_id = "system"`, matching the automation scheduler. That account only owns the `worker_jobs` record; `market_daily_features` rows are stored with a null `platform_account_id`. Scheduling is disabled when the setting is empty.
 
 ## Delivery Slices
 

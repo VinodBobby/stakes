@@ -1,3 +1,4 @@
+import re
 import unittest
 from pathlib import Path
 
@@ -84,6 +85,10 @@ NOTIFICATION_FEEDBACK_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202610180003_add_notification_feedback.py"
 )
+MARKET_DAILY_FEATURES_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202611100001_add_market_daily_features.py"
+)
 PRODUCTION_PROVISION_SCRIPT = REPO_ROOT / "infra/postgres/provision-production.sh"
 POSTGRES_RESTORE_SCRIPT = REPO_ROOT / "infra/scripts/restore-postgres.sh"
 RISK_LIMIT_OVERRIDES_MIGRATION = (
@@ -107,6 +112,34 @@ PAPER_ORDER_RECOVERY_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202608210002_add_paper_order_recovery_events.py"
 )
+
+
+MIGRATION_VERSIONS = REPO_ROOT / "apps/api/migrations/versions"
+
+
+class MigrationGraphTests(unittest.TestCase):
+    def test_alembic_history_has_a_single_head(self) -> None:
+        revision_pattern = re.compile(r'^revision: str = "([^"]+)"', re.MULTILINE)
+        down_pattern = re.compile(r"^down_revision: [^=]+= (.+)$", re.MULTILINE)
+        revisions: set[str] = set()
+        parents: set[str] = set()
+        for path in MIGRATION_VERSIONS.glob("*.py"):
+            text = path.read_text()
+            revision = revision_pattern.search(text)
+            down = down_pattern.search(text)
+            self.assertIsNotNone(revision, f"{path.name} has no revision")
+            self.assertIsNotNone(down, f"{path.name} has no down_revision")
+            revisions.add(revision.group(1))
+            parents.update(re.findall(r'"([^"]+)"', down.group(1)))
+
+        heads = sorted(revisions - parents)
+        self.assertEqual(
+            len(heads),
+            1,
+            f"Alembic has multiple heads {heads}; rebase and set down_revision "
+            "to the current head",
+        )
+        self.assertFalse(parents - revisions, "down_revision points to a gap")
 
 
 class PersistenceSchemaTests(unittest.TestCase):
@@ -477,6 +510,34 @@ class PersistenceSchemaTests(unittest.TestCase):
             f"grant execute on function public.{function_name}{signature}"
             " to service_role",
             normalized_migration,
+        )
+
+    def test_market_daily_features_migration_keeps_rows_reproducible(self) -> None:
+        migration = MARKET_DAILY_FEATURES_MIGRATION.read_text()
+
+        for expected in (
+            'down_revision: str | Sequence[str] | None = "202610180003"',
+            '"market_daily_features"',
+            '"market_input_snapshots"',
+            '"input_hash"',
+            '"request_fingerprint"',
+            '"provider_request_ids"',
+            '"bars_snapshot_hash"',
+            '"benchmark_snapshot_hash"',
+            'sa.ForeignKey("market_input_snapshots.snapshot_hash")',
+            "market_input_snapshots rows are immutable",
+            "jsonb_array_length(bars) = bar_count",
+            '"feature_version"',
+            "data_status in ('fresh', 'stale', 'incomplete', 'missing')",
+            '"market_daily_features_shared_key"',
+            'postgresql_where=sa.text("platform_account_id is null")',
+            'op.drop_table("market_daily_features")',
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+        self.assertIn(
+            'sa.Column("sma_200", PRICE, nullable=True)',
+            migration,
         )
 
     def test_worker_jobs_migration_adds_request_key_idempotency(self) -> None:

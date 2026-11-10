@@ -97,6 +97,45 @@ test("error envelopes reject unknown fields", () => {
   assert.equal(result.success, false);
 });
 
+test("data ingestion payloads name exactly one symbol selector", () => {
+  const envelope = (payload) => ({
+    schema_version: 1,
+    job_id: "job-market-data",
+    job_name: "data_ingestion",
+    queue_name: "stakes:data_ingestion",
+    platform_account_id: "platform-account-1",
+    requested_by_user_id: "system",
+    trace_id: "trace-1",
+    request_key: "market-data:platform_default:2026-11-10",
+    payload,
+  });
+
+  for (const payload of [
+    { symbol: "AAPL" },
+    { symbols: ["AAPL", "MSFT"] },
+    {
+      universe_id: "platform_default",
+      session_date: "2026-11-10",
+      timeframe: "1Day",
+    },
+  ]) {
+    assert.equal(
+      WorkerJobEnvelopeSchema.safeParse(envelope(payload)).success,
+      true,
+    );
+  }
+  for (const payload of [
+    {},
+    { symbol: "AAPL", universe_id: "platform_default" },
+    { universe_id: "platform_default", session_date: "11/10/2026" },
+  ]) {
+    assert.equal(
+      WorkerJobEnvelopeSchema.safeParse(envelope(payload)).success,
+      false,
+    );
+  }
+});
+
 test("versioned worker envelopes reject unknown fields", () => {
   const result = WorkerJobEnvelopeSchema.safeParse({
     schema_version: 1,

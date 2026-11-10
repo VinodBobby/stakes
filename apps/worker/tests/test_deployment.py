@@ -325,6 +325,10 @@ class DeploymentScriptTests(unittest.TestCase):
                 "SUPABASE_PUBLISHABLE_KEY": "publishable",
                 "SUPABASE_SERVICE_ROLE_KEY": "service-role",
                 "API_HOSTNAME": "api.example.com",
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
+                "ALPACA_MARKET_DATA_FEED": "sip",
+                "STAKES_MARKET_DATA_PLATFORM_ACCOUNT_ID": "acct-market-data",
             }
         )
         result = subprocess.run(
@@ -373,6 +377,17 @@ class DeploymentScriptTests(unittest.TestCase):
             services["worker"]["environment"]["WORKER_PROFILE"],
             "lightweight",
         )
+        worker_environment = services["worker"]["environment"]
+        for name, expected in (
+            ("ALPACA_MARKET_DATA_API_KEY", "market-key"),
+            ("ALPACA_MARKET_DATA_API_SECRET", "market-secret"),
+            ("ALPACA_MARKET_DATA_FEED", "sip"),
+            ("STAKES_MARKET_DATA_PLATFORM_ACCOUNT_ID", "acct-market-data"),
+            ("STAKES_MARKET_DATA_UNIVERSE_ID", "platform_default"),
+            ("STAKES_MARKET_DATA_INGESTION_DELAY_MINUTES", "30"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(worker_environment[name], expected)
         self.assertEqual(
             services["api"]["environment"]["DATABASE_URL"],
             "postgresql://stakes-app:app-secret@postgres:5432/stakes",
