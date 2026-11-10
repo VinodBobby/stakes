@@ -144,11 +144,12 @@ def main() -> None:
     )
     market_calendar = MarketCalendar(default_alpaca_calendar_gateway())
     market_data_delay = timedelta(minutes=settings.market_data_ingestion_delay_minutes)
+    market_feature_repository = PostgresMarketFeatureRepository(
+        settings.database_url,
+        pool=database_pool,
+    )
     data_ingestion_handler = DataIngestionHandler(
-        repository=PostgresMarketFeatureRepository(
-            settings.database_url,
-            pool=database_pool,
-        ),
+        repository=market_feature_repository,
         gateway=default_alpaca_historical_bars_gateway(),
         calendar=market_calendar,
         feed=settings.alpaca.market_data_feed,
@@ -248,6 +249,7 @@ def main() -> None:
         MarketDataIngestionScheduler(
             queue_client=client,
             calendar=market_calendar,
+            repository=market_feature_repository,
             platform_account_id=settings.market_data_platform_account_id,
             universe_id=settings.market_data_universe_id,
             post_close_delay=market_data_delay,
@@ -332,7 +334,7 @@ def main() -> None:
                             logger.exception("automation scheduler scan failed")
                         if market_data_scheduler is not None:
                             try:
-                                market_data_scheduler.enqueue_if_due()
+                                market_data_scheduler.enqueue_due_sessions()
                             except Exception:
                                 logger.exception("market data scheduler scan failed")
 

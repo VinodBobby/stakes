@@ -7,11 +7,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from stakes_market_signals import (  # noqa: E402
     DailyBar,
+    bars_from_canonical,
+    canonical_series,
     compute_daily_features,
     input_hash,
     period_return,
     relative_strength,
+    select_feature_inputs,
     sma,
+    snapshot_key,
     swing_high,
     swing_low,
     wilder_atr,
@@ -146,6 +150,53 @@ class ComputeDailyFeaturesTests(unittest.TestCase):
 
         self.assertIsNone(features.rs_spy_20)
         self.assertIsNone(features.rs_spy_60)
+
+    def test_relative_strength_requires_benchmark_on_both_dates(self) -> None:
+        bars = trend(80)
+        benchmark = [
+            b for b in trend(80, step=0.25) if b.session_date != bars[-21].session_date
+        ]
+
+        features = compute_daily_features("AAA", bars, benchmark)
+
+        self.assertIsNone(features.rs_spy_20)
+        self.assertIsNotNone(features.rs_spy_60)
+
+    def test_relative_strength_matches_same_date_returns(self) -> None:
+        bars = trend(80)
+        benchmark = trend(80, start=50.0, step=0.1)
+        features = compute_daily_features("AAA", bars, benchmark)
+
+        stock = (bars[-1].close - bars[-21].close) / bars[-21].close * 100
+        spy = (benchmark[-1].close - benchmark[-21].close) / benchmark[-21].close * 100
+        self.assertAlmostEqual(features.rs_spy_20, stock - spy)
+
+    def test_snapshot_round_trip_recomputes_identically(self) -> None:
+        inputs = select_feature_inputs(trend(300), trend(300, step=0.25))
+        original = compute_daily_features("AAA", trend(300), trend(300, step=0.25))
+
+        rebuilt = compute_daily_features(
+            "AAA",
+            bars_from_canonical(canonical_series(inputs.window)),
+            bars_from_canonical(canonical_series(inputs.benchmark)),
+        )
+
+        self.assertEqual(len(inputs.window), 253)
+        self.assertEqual(
+            inputs.benchmark[0].session_date, inputs.window[0].session_date
+        )
+        self.assertEqual(rebuilt, original)
+
+    def test_snapshot_key_depends_on_provenance(self) -> None:
+        bars = trend(5)
+        base = dict(provider="ALPACA", adjustment="all", symbol="AAA", bars=bars)
+
+        self.assertEqual(
+            snapshot_key(feed="iex", **base), snapshot_key(feed="iex", **base)
+        )
+        self.assertNotEqual(
+            snapshot_key(feed="iex", **base), snapshot_key(feed="sip", **base)
+        )
 
     def test_recomputation_is_reproducible(self) -> None:
         first = compute_daily_features("AAA", trend(260), trend(260))

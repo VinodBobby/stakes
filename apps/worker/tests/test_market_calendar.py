@@ -60,6 +60,22 @@ class StaticRulesTests(unittest.TestCase):
             us_equity_trading_dates(date(2026, 7, 1), date(2026, 7, 6)),
         )
 
+    def test_saturday_new_years_day_is_not_observed_on_friday(self) -> None:
+        trading_dates = us_equity_trading_dates(date(2027, 12, 29), date(2028, 1, 4))
+
+        self.assertIn(date(2027, 12, 31), trading_dates)
+        self.assertIn(date(2028, 1, 3), trading_dates)
+        self.assertIn(
+            date(2021, 12, 31),
+            us_equity_trading_dates(date(2021, 12, 30), date(2022, 1, 3)),
+        )
+
+    def test_sunday_new_years_day_is_observed_on_monday(self) -> None:
+        self.assertNotIn(
+            date(2023, 1, 2),
+            us_equity_trading_dates(date(2022, 12, 30), date(2023, 1, 3)),
+        )
+
     def test_summer_close_uses_daylight_time(self) -> None:
         session = static_sessions_between(date(2026, 8, 3), date(2026, 8, 3))[0]
         self.assertEqual(session.close_at, datetime(2026, 8, 3, 20, 0, tzinfo=UTC))

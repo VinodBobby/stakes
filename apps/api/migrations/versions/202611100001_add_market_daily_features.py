@@ -1,4 +1,4 @@
-"""Store reproducible daily market indicator rows.
+"""Store reproducible daily market indicator rows and their input snapshots.
 
 Revision ID: 202611100001
 Revises: 202610180003
@@ -11,6 +11,7 @@ from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects import postgresql
 
 revision: str = "202611100001"
 down_revision: str | Sequence[str] | None = "202610180003"
@@ -21,7 +22,67 @@ PRICE = sa.Numeric(20, 6)
 RATIO = sa.Numeric(20, 6)
 
 
+def jsonb() -> postgresql.JSONB:
+    return postgresql.JSONB(astext_type=sa.Text())
+
+
 def upgrade() -> None:
+    op.create_table(
+        "market_input_snapshots",
+        sa.Column("snapshot_hash", sa.String(length=64), primary_key=True),
+        sa.Column("provider", sa.String(length=64), nullable=False),
+        sa.Column("feed", sa.String(length=16), nullable=False),
+        sa.Column("adjustment", sa.String(length=16), nullable=False),
+        sa.Column("symbol", sa.String(length=32), nullable=False),
+        sa.Column("first_session", sa.Date(), nullable=False),
+        sa.Column("last_session", sa.Date(), nullable=False),
+        sa.Column("bar_count", sa.Integer(), nullable=False),
+        sa.Column("format_version", sa.Integer(), nullable=False),
+        sa.Column("bars", jsonb(), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
+        ),
+        sa.CheckConstraint(
+            "bar_count > 0 and jsonb_array_length(bars) = bar_count",
+            name="market_input_snapshots_bar_count_check",
+        ),
+        sa.CheckConstraint(
+            "first_session <= last_session",
+            name="market_input_snapshots_session_range_check",
+        ),
+    )
+    op.create_index(
+        "market_input_snapshots_symbol_session_idx",
+        "market_input_snapshots",
+        ["symbol", "last_session"],
+    )
+    op.execute(
+        sa.text(
+            """
+            create function market_input_snapshots_immutable()
+            returns trigger
+            language plpgsql
+            as $$
+            begin
+              raise exception 'market_input_snapshots rows are immutable';
+            end;
+            $$
+            """
+        )
+    )
+    op.execute(
+        sa.text(
+            """
+            create trigger market_input_snapshots_immutable
+            before update on market_input_snapshots
+            for each row execute function market_input_snapshots_immutable()
+            """
+        )
+    )
+
     op.create_table(
         "market_daily_features",
         sa.Column("id", sa.String(length=64), primary_key=True),
@@ -51,7 +112,25 @@ def upgrade() -> None:
         sa.Column("bars_used", sa.Integer(), nullable=False),
         sa.Column("input_hash", sa.String(length=128), nullable=False),
         sa.Column("feature_version", sa.Integer(), nullable=False),
-        sa.Column("provider_request_id", sa.String(length=200), nullable=False),
+        sa.Column(
+            "bars_snapshot_hash",
+            sa.String(length=64),
+            sa.ForeignKey("market_input_snapshots.snapshot_hash"),
+            nullable=False,
+        ),
+        sa.Column(
+            "benchmark_snapshot_hash",
+            sa.String(length=64),
+            sa.ForeignKey("market_input_snapshots.snapshot_hash"),
+            nullable=True,
+        ),
+        sa.Column("request_fingerprint", sa.String(length=200), nullable=False),
+        sa.Column(
+            "provider_request_ids",
+            jsonb(),
+            nullable=False,
+            server_default=sa.text("'[]'::jsonb"),
+        ),
         sa.Column("data_status", sa.String(length=16), nullable=False),
         sa.Column("computed_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column(
@@ -77,6 +156,10 @@ def upgrade() -> None:
         sa.CheckConstraint(
             "bars_used > 0",
             name="market_daily_features_bars_used_check",
+        ),
+        sa.CheckConstraint(
+            "jsonb_typeof(provider_request_ids) = 'array'",
+            name="market_daily_features_provider_request_ids_check",
         ),
     )
     op.create_index(
@@ -130,3 +213,14 @@ def downgrade() -> None:
         table_name="market_daily_features",
     )
     op.drop_table("market_daily_features")
+    op.execute(
+        sa.text(
+            "drop trigger market_input_snapshots_immutable on market_input_snapshots"
+        )
+    )
+    op.execute(sa.text("drop function market_input_snapshots_immutable()"))
+    op.drop_index(
+        "market_input_snapshots_symbol_session_idx",
+        table_name="market_input_snapshots",
+    )
+    op.drop_table("market_input_snapshots")

@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 
 FEATURE_VERSION = 1
+SNAPSHOT_FORMAT_VERSION = 1
 SESSIONS_PER_YEAR = 252
 HISTORY_SESSIONS_REQUIRED = SESSIONS_PER_YEAR
 SWING_WING = 2
@@ -185,28 +186,56 @@ def relative_strength(
     return symbol_return - benchmark_return
 
 
-def input_hash(
-    bars: Sequence[DailyBar],
-    benchmark_bars: Sequence[DailyBar] = (),
-) -> str:
-    def canonical(series: Sequence[DailyBar]) -> list[list[object]]:
-        return [
-            [
-                bar.session_date,
-                f"{bar.open:.6f}",
-                f"{bar.high:.6f}",
-                f"{bar.low:.6f}",
-                f"{bar.close:.6f}",
-                bar.volume,
-            ]
-            for bar in series
+def canonical_series(bars: Sequence[DailyBar]) -> list[list[object]]:
+    """Stable serialization of bars used for hashing and snapshot storage."""
+
+    return [
+        [
+            bar.session_date,
+            f"{bar.open:.6f}",
+            f"{bar.high:.6f}",
+            f"{bar.low:.6f}",
+            f"{bar.close:.6f}",
+            bar.volume,
         ]
+        for bar in bars
+    ]
+
+
+def bars_from_canonical(rows: Sequence[Sequence[object]]) -> list[DailyBar]:
+    """Rebuild bars from ``canonical_series`` output, e.g. a stored snapshot."""
+
+    return [
+        DailyBar(
+            session_date=str(row[0]),
+            open=float(row[1]),  # type: ignore[arg-type]
+            high=float(row[2]),  # type: ignore[arg-type]
+            low=float(row[3]),  # type: ignore[arg-type]
+            close=float(row[4]),  # type: ignore[arg-type]
+            volume=int(row[5]),  # type: ignore[call-overload]
+        )
+        for row in rows
+    ]
+
+
+def snapshot_key(
+    *,
+    provider: str,
+    feed: str,
+    adjustment: str,
+    symbol: str,
+    bars: Sequence[DailyBar],
+) -> str:
+    """Content address of one symbol's normalized input series."""
 
     payload = json.dumps(
         {
-            "feature_version": FEATURE_VERSION,
-            "bars": canonical(bars),
-            "benchmark": canonical(benchmark_bars),
+            "format_version": SNAPSHOT_FORMAT_VERSION,
+            "provider": provider,
+            "feed": feed,
+            "adjustment": adjustment,
+            "symbol": symbol,
+            "bars": canonical_series(bars),
         },
         separators=(",", ":"),
         sort_keys=True,
@@ -214,15 +243,38 @@ def input_hash(
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def compute_daily_features(
-    symbol: str,
+def input_hash(
     bars: Sequence[DailyBar],
     benchmark_bars: Sequence[DailyBar] = (),
-) -> DailyFeatures:
-    """Compute one session's features from bars ordered oldest to newest.
+) -> str:
+    payload = json.dumps(
+        {
+            "feature_version": FEATURE_VERSION,
+            "bars": canonical_series(bars),
+            "benchmark": canonical_series(benchmark_bars),
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()
 
-    The session is the last bar. Benchmark bars are trimmed to end on the same
-    session; when the benchmark lacks that session, relative strength is null.
+
+@dataclass(frozen=True)
+class FeatureInputs:
+    """The exact bars a feature calculation reads."""
+
+    window: tuple[DailyBar, ...]
+    benchmark: tuple[DailyBar, ...]
+
+
+def select_feature_inputs(
+    bars: Sequence[DailyBar],
+    benchmark_bars: Sequence[DailyBar] = (),
+) -> FeatureInputs:
+    """Trim history to the calculation window ending at the last bar.
+
+    The benchmark is limited to the same date range. It is dropped when it has
+    no bar for the session, because relative strength cannot be aligned.
     """
 
     if not bars:
@@ -233,15 +285,49 @@ def compute_daily_features(
         for earlier, later in zip(ordered, ordered[1:], strict=False)
     ):
         raise ValueError("Bars must be strictly ordered by session date")
-    window = ordered[-(HISTORY_SESSIONS_REQUIRED + 1) :]
+    window = tuple(ordered[-(HISTORY_SESSIONS_REQUIRED + 1) :])
+    first, last = window[0].session_date, window[-1].session_date
+    benchmark = tuple(
+        bar for bar in benchmark_bars if first <= bar.session_date <= last
+    )
+    if not benchmark or benchmark[-1].session_date != last:
+        benchmark = ()
+    return FeatureInputs(window=window, benchmark=benchmark)
+
+
+def aligned_benchmark_return(
+    window: Sequence[DailyBar],
+    benchmark: Sequence[DailyBar],
+    periods: int,
+) -> float | None:
+    """Benchmark return between the same two session dates as the symbol's."""
+
+    if len(window) < periods + 1:
+        return None
+    closes = {bar.session_date: bar.close for bar in benchmark}
+    start = closes.get(window[-(periods + 1)].session_date)
+    end = closes.get(window[-1].session_date)
+    if start is None or end is None:
+        return None
+    return (end - start) / start * 100
+
+
+def compute_daily_features(
+    symbol: str,
+    bars: Sequence[DailyBar],
+    benchmark_bars: Sequence[DailyBar] = (),
+) -> DailyFeatures:
+    """Compute one session's features from bars ordered oldest to newest.
+
+    The session is the last bar. Relative strength compares returns over the
+    same two session dates; it is null when the benchmark lacks either date.
+    """
+
+    inputs = select_feature_inputs(bars, benchmark_bars)
+    window, benchmark = inputs.window, inputs.benchmark
     session_date = window[-1].session_date
     closes = [bar.close for bar in window]
     close = closes[-1]
-
-    benchmark = [bar for bar in benchmark_bars if bar.session_date <= session_date]
-    benchmark = benchmark[-(HISTORY_SESSIONS_REQUIRED + 1) :]
-    benchmark_aligned = bool(benchmark) and benchmark[-1].session_date == session_date
-    benchmark_closes = [bar.close for bar in benchmark] if benchmark_aligned else []
 
     return_20 = period_return(closes, 20)
     return_60 = period_return(closes, 60)
@@ -267,13 +353,11 @@ def compute_daily_features(
         return_20=return_20,
         return_60=return_60,
         rs_spy_20=relative_strength(
-            return_20,
-            period_return(benchmark_closes, 20) if benchmark_aligned else None,
+            return_20, aligned_benchmark_return(window, benchmark, 20)
         ),
         rs_spy_60=relative_strength(
-            return_60,
-            period_return(benchmark_closes, 60) if benchmark_aligned else None,
+            return_60, aligned_benchmark_return(window, benchmark, 60)
         ),
         bars_used=len(window),
-        input_hash=input_hash(window, benchmark if benchmark_aligned else ()),
+        input_hash=input_hash(window, benchmark),
     )

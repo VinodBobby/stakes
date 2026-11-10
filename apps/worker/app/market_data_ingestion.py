@@ -6,32 +6,50 @@ import hashlib
 import json
 import logging
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, Protocol
 
 import psycopg
+from psycopg.types.json import Jsonb
 from stakes_market_signals import (
+    SNAPSHOT_FORMAT_VERSION,
     DailyBar,
     DailyFeatures,
+    canonical_series,
     compute_daily_features,
+    select_feature_inputs,
+    snapshot_key,
 )
 from stakes_runtime.database import PostgresConnectionPool
 
 from app.alpaca import AlpacaBarRecord, DailyBarsBatch, normalize_alpaca_symbol
 from app.jobs import WorkerJobEnvelope, stream_queue_name
-from app.market_calendar import MARKET_TIMEZONE, MarketCalendar
+from app.market_calendar import MARKET_TIMEZONE, MarketCalendar, MarketSession
 from app.universes import BENCHMARK_SYMBOL, resolve_universe
 
 INGESTION_LOOKBACK_DAYS = 400
 DATA_INGESTION_QUEUE = "stakes:data_ingestion"
-SCHEDULER_MARKER_TTL_SECONDS = 3 * 24 * 60 * 60
+DEFAULT_CATCH_UP_SESSIONS = 10
+SCHEDULER_MARKER_TTL_SECONDS = 21 * 24 * 60 * 60
 STATIC_FEED = "static"
 
 DataStatus = Literal["fresh", "stale", "incomplete", "missing"]
 
 logger = logging.getLogger(__name__)
+
+# Publish the job and record its marker in one step so a failed XADD never
+# leaves a marker that suppresses later attempts.
+PUBLISH_ONCE_SCRIPT = """
+if redis.call('EXISTS', KEYS[2]) == 1 then
+  return 0
+end
+redis.call('XADD', KEYS[1], 'MAXLEN', '~', ARGV[1], '*',
+  'event_id', ARGV[2], 'payload', ARGV[3])
+redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[4])
+return 1
+"""
 
 
 class DataIngestionError(ValueError):
@@ -43,12 +61,33 @@ class DataIngestionError(ValueError):
 
 
 @dataclass(frozen=True)
+class MarketInputSnapshot:
+    snapshot_hash: str
+    provider: str
+    feed: str
+    adjustment: str
+    symbol: str
+    bars: tuple[DailyBar, ...]
+
+    @property
+    def first_session(self) -> str:
+        return self.bars[0].session_date
+
+    @property
+    def last_session(self) -> str:
+        return self.bars[-1].session_date
+
+
+@dataclass(frozen=True)
 class MarketFeatureRow:
     provider: str
     feed: str
     adjustment: str
     features: DailyFeatures
-    provider_request_id: str
+    bars_snapshot_hash: str
+    benchmark_snapshot_hash: str | None
+    request_fingerprint: str
+    provider_request_ids: tuple[str, ...]
     data_status: DataStatus
     computed_at: datetime
 
@@ -64,7 +103,13 @@ class MarketFeatureRow:
 
 
 class MarketFeatureRepository(Protocol):
-    def upsert_rows(self, rows: Sequence[MarketFeatureRow]) -> int: ...
+    def write(
+        self,
+        rows: Sequence[MarketFeatureRow],
+        snapshots: Sequence[MarketInputSnapshot],
+    ) -> int: ...
+
+    def sessions_with_rows(self, session_dates: Sequence[date]) -> set[date]: ...
 
 
 class DailyBarsGateway(Protocol):
@@ -81,11 +126,22 @@ class DailyBarsGateway(Protocol):
 class MemoryMarketFeatureRepository:
     def __init__(self) -> None:
         self.rows: dict[tuple[str, str, str, str, str], MarketFeatureRow] = {}
+        self.snapshots: dict[str, MarketInputSnapshot] = {}
 
-    def upsert_rows(self, rows: Sequence[MarketFeatureRow]) -> int:
+    def write(
+        self,
+        rows: Sequence[MarketFeatureRow],
+        snapshots: Sequence[MarketInputSnapshot],
+    ) -> int:
+        for snapshot in snapshots:
+            self.snapshots.setdefault(snapshot.snapshot_hash, snapshot)
         for row in rows:
             self.rows[row.key] = row
         return len(rows)
+
+    def sessions_with_rows(self, session_dates: Sequence[date]) -> set[date]:
+        wanted = {session.isoformat() for session in session_dates}
+        return {date.fromisoformat(key[4]) for key in self.rows if key[4] in wanted}
 
 
 _FEATURE_COLUMNS = (
@@ -110,6 +166,15 @@ _FEATURE_COLUMNS = (
     "input_hash",
     "feature_version",
 )
+_ROW_COLUMNS = (
+    *_FEATURE_COLUMNS,
+    "bars_snapshot_hash",
+    "benchmark_snapshot_hash",
+    "request_fingerprint",
+    "provider_request_ids",
+    "data_status",
+    "computed_at",
+)
 
 
 class PostgresMarketFeatureRepository:
@@ -122,8 +187,12 @@ class PostgresMarketFeatureRepository:
         self.database_url = database_url
         self.pool = pool
 
-    def upsert_rows(self, rows: Sequence[MarketFeatureRow]) -> int:
-        if not rows:
+    def write(
+        self,
+        rows: Sequence[MarketFeatureRow],
+        snapshots: Sequence[MarketInputSnapshot],
+    ) -> int:
+        if not rows and not snapshots:
             return 0
         columns = (
             "id",
@@ -132,20 +201,9 @@ class PostgresMarketFeatureRepository:
             "adjustment",
             "symbol",
             "session_date",
-            *_FEATURE_COLUMNS,
-            "provider_request_id",
-            "data_status",
-            "computed_at",
+            *_ROW_COLUMNS,
         )
-        updates = ", ".join(
-            f"{column} = excluded.{column}"
-            for column in (
-                *_FEATURE_COLUMNS,
-                "provider_request_id",
-                "data_status",
-                "computed_at",
-            )
-        )
+        updates = ", ".join(f"{column} = excluded.{column}" for column in _ROW_COLUMNS)
         statement = f"""
             insert into market_daily_features ({", ".join(columns)})
             values ({", ".join(["%s"] * len(columns))})
@@ -154,29 +212,75 @@ class PostgresMarketFeatureRepository:
             do update set {updates}, updated_at = now()
         """
         with self._connect() as connection:
-            with connection.cursor() as cursor:
-                cursor.executemany(
-                    statement,
-                    [
-                        (
-                            uuid.uuid4().hex,
-                            row.provider,
-                            row.feed,
-                            row.adjustment,
-                            row.features.symbol,
-                            date.fromisoformat(row.features.session_date),
-                            *(
-                                getattr(row.features, column)
-                                for column in _FEATURE_COLUMNS
-                            ),
-                            row.provider_request_id,
-                            row.data_status,
-                            row.computed_at,
+            with connection.transaction():
+                with connection.cursor() as cursor:
+                    cursor.executemany(
+                        """
+                        insert into market_input_snapshots (
+                          snapshot_hash, provider, feed, adjustment, symbol,
+                          first_session, last_session, bar_count, format_version,
+                          bars
                         )
-                        for row in rows
-                    ],
-                )
+                        values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        on conflict (snapshot_hash) do nothing
+                        """,
+                        [
+                            (
+                                snapshot.snapshot_hash,
+                                snapshot.provider,
+                                snapshot.feed,
+                                snapshot.adjustment,
+                                snapshot.symbol,
+                                date.fromisoformat(snapshot.first_session),
+                                date.fromisoformat(snapshot.last_session),
+                                len(snapshot.bars),
+                                SNAPSHOT_FORMAT_VERSION,
+                                Jsonb(canonical_series(snapshot.bars)),
+                            )
+                            for snapshot in snapshots
+                        ],
+                    )
+                    cursor.executemany(
+                        statement,
+                        [
+                            (
+                                uuid.uuid4().hex,
+                                row.provider,
+                                row.feed,
+                                row.adjustment,
+                                row.features.symbol,
+                                date.fromisoformat(row.features.session_date),
+                                *(
+                                    getattr(row.features, column)
+                                    for column in _FEATURE_COLUMNS
+                                ),
+                                row.bars_snapshot_hash,
+                                row.benchmark_snapshot_hash,
+                                row.request_fingerprint,
+                                Jsonb(list(row.provider_request_ids)),
+                                row.data_status,
+                                row.computed_at,
+                            )
+                            for row in rows
+                        ],
+                    )
         return len(rows)
+
+    def sessions_with_rows(self, session_dates: Sequence[date]) -> set[date]:
+        if not session_dates:
+            return set()
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select distinct session_date
+                    from market_daily_features
+                    where platform_account_id is null
+                      and session_date = any(%s)
+                    """,
+                    (list(session_dates),),
+                )
+                return {row[0] for row in cursor.fetchall()}
 
     def _connect(self):
         if self.pool is not None:
@@ -196,7 +300,7 @@ class DataIngestionHandler:
         feed: str,
         adjustment: str = "all",
         provider: str = "ALPACA",
-        now: Any = None,
+        now: Callable[[], datetime] | None = None,
         post_close_delay: timedelta = timedelta(minutes=30),
     ) -> None:
         self.repository = repository
@@ -212,14 +316,15 @@ class DataIngestionHandler:
         payload = envelope.payload
         symbols, universe_id = _requested_symbols(payload)
         now = self.now()
-        session_date = self._session_date(payload.get("session_date"), now)
+        session_date, reason = self._completed_session(payload.get("session_date"), now)
         if session_date is None:
             return _summary(
                 status="skipped",
-                reason_code="NO_COMPLETED_SESSION",
+                reason_code=reason,
                 universe_id=universe_id,
                 symbols=symbols,
                 feed=self.feed,
+                session_date=_optional_str(payload.get("session_date")),
             )
 
         sessions = self.calendar.sessions_between(
@@ -244,15 +349,22 @@ class DataIngestionHandler:
             end_date=session_dates[-1],
             adjustment=self.adjustment,
         )
-        benchmark_bars = _daily_bars(batch.bars_by_symbol.get(BENCHMARK_SYMBOL, []))
         feed = (
             batch.request_metadata.feed
             if batch.request_metadata.source == "provider"
             and batch.request_metadata.feed
             else STATIC_FEED
         )
+        benchmark_bars = _daily_bars(batch.bars_by_symbol.get(BENCHMARK_SYMBOL, []))
+        benchmark_status, benchmark_reason = _coverage_status(
+            benchmark_bars, session_dates
+        )
+        benchmark_request_ids = batch.provider_request_ids_by_symbol.get(
+            BENCHMARK_SYMBOL, ()
+        )
 
         rows: list[MarketFeatureRow] = []
+        snapshots: dict[str, MarketInputSnapshot] = {}
         skipped: dict[str, str] = {}
         incomplete: dict[str, str] = {}
         for symbol in symbols:
@@ -263,10 +375,25 @@ class DataIngestionHandler:
                 continue
             if reason is not None:
                 incomplete[symbol] = reason
-            features = compute_daily_features(
-                symbol,
-                bars,
-                benchmark_bars if symbol != BENCHMARK_SYMBOL else (),
+            benchmark = benchmark_bars if symbol != BENCHMARK_SYMBOL else []
+            inputs = select_feature_inputs(bars, benchmark)
+            features = compute_daily_features(symbol, bars, benchmark)
+            bars_snapshot = self._snapshot(feed, symbol, inputs.window)
+            snapshots[bars_snapshot.snapshot_hash] = bars_snapshot
+            benchmark_snapshot = (
+                self._snapshot(feed, BENCHMARK_SYMBOL, inputs.benchmark)
+                if inputs.benchmark
+                else None
+            )
+            if benchmark_snapshot is not None:
+                snapshots[benchmark_snapshot.snapshot_hash] = benchmark_snapshot
+            request_ids = tuple(
+                dict.fromkeys(
+                    [
+                        *batch.provider_request_ids_by_symbol.get(symbol, ()),
+                        *(benchmark_request_ids if benchmark_snapshot else ()),
+                    ]
+                )
             )
             rows.append(
                 MarketFeatureRow(
@@ -274,13 +401,20 @@ class DataIngestionHandler:
                     feed=feed,
                     adjustment=self.adjustment,
                     features=features,
-                    provider_request_id=batch.request_metadata.request_id,
+                    bars_snapshot_hash=bars_snapshot.snapshot_hash,
+                    benchmark_snapshot_hash=(
+                        benchmark_snapshot.snapshot_hash
+                        if benchmark_snapshot is not None
+                        else None
+                    ),
+                    request_fingerprint=batch.request_metadata.request_id,
+                    provider_request_ids=request_ids,
                     data_status=status,
                     computed_at=now,
                 )
             )
 
-        written = self.repository.upsert_rows(rows)
+        written = self.repository.write(rows, list(snapshots.values()))
         return _summary(
             status="completed",
             reason_code=None,
@@ -289,109 +423,149 @@ class DataIngestionHandler:
             feed=feed,
             session_date=session_date.isoformat(),
             rows_written=written,
+            snapshots=len(snapshots),
             incomplete=incomplete,
             skipped=skipped,
-            provider_request_id=batch.request_metadata.request_id,
+            benchmark_status=benchmark_status or "missing",
+            benchmark_reason=benchmark_reason,
+            request_fingerprint=batch.request_metadata.request_id,
+            provider_request_ids=batch.request_metadata.provider_request_ids,
             source=batch.request_metadata.source,
         )
 
-    def _session_date(self, requested: object, now: datetime) -> date | None:
-        if requested is not None:
-            try:
-                return date.fromisoformat(str(requested))
-            except ValueError as error:
-                raise DataIngestionError("DATA_INGESTION_SESSION_DATE_INVALID") from (
-                    error
-                )
-        session = self.calendar.latest_completed_session(
-            now, delay=self.post_close_delay
+    def _snapshot(
+        self, feed: str, symbol: str, bars: Sequence[DailyBar]
+    ) -> MarketInputSnapshot:
+        return MarketInputSnapshot(
+            snapshot_hash=snapshot_key(
+                provider=self.provider,
+                feed=feed,
+                adjustment=self.adjustment,
+                symbol=symbol,
+                bars=bars,
+            ),
+            provider=self.provider,
+            feed=feed,
+            adjustment=self.adjustment,
+            symbol=symbol,
+            bars=tuple(bars),
         )
-        return session.session_date if session is not None else None
+
+    def _completed_session(
+        self, requested: object, now: datetime
+    ) -> tuple[date | None, str | None]:
+        """Resolve the target session; explicit dates pass the same gate."""
+
+        if requested is None:
+            session = self.calendar.latest_completed_session(
+                now, delay=self.post_close_delay
+            )
+            if session is None:
+                return None, "NO_COMPLETED_SESSION"
+            return session.session_date, None
+        try:
+            requested_date = date.fromisoformat(str(requested))
+        except ValueError as error:
+            raise DataIngestionError("DATA_INGESTION_SESSION_DATE_INVALID") from error
+        sessions = self.calendar.sessions_between(requested_date, requested_date)
+        if not sessions:
+            return None, "MARKET_CLOSED"
+        if not _completed(sessions[-1], now, self.post_close_delay):
+            return None, "SESSION_NOT_COMPLETED"
+        return requested_date, None
 
 
 class MarketDataQueueClient(Protocol):
-    def set(self, name: str, value: str, *, nx: bool, ex: int) -> Any: ...
-
     def xlen(self, name: str) -> int: ...
 
-    def xadd(
-        self,
-        name: str,
-        fields: Mapping[str, str],
-        *,
-        maxlen: int,
-        approximate: bool,
-    ) -> Any: ...
+    def eval(self, script: str, numkeys: int, *keys_and_args: str) -> Any: ...
 
 
 class MarketDataIngestionScheduler:
-    """Enqueue one data_ingestion job per completed session."""
+    """Enqueue one data_ingestion job for every recent session lacking rows."""
 
     def __init__(
         self,
         *,
         queue_client: MarketDataQueueClient,
         calendar: MarketCalendar,
+        repository: MarketFeatureRepository,
         platform_account_id: str,
         universe_id: str,
         post_close_delay: timedelta = timedelta(minutes=30),
+        catch_up_sessions: int = DEFAULT_CATCH_UP_SESSIONS,
         stream_maxlen: int = 10_000,
         queue_backpressure_limit: int | None = 8_000,
     ) -> None:
         if not platform_account_id:
             raise ValueError("MARKET_DATA_PLATFORM_ACCOUNT_REQUIRED")
+        if catch_up_sessions <= 0:
+            raise ValueError("MARKET_DATA_CATCH_UP_SESSIONS_INVALID")
         resolve_universe(universe_id)
         self.queue_client = queue_client
         self.calendar = calendar
+        self.repository = repository
         self.platform_account_id = platform_account_id
         self.universe_id = universe_id
         self.post_close_delay = post_close_delay
+        self.catch_up_sessions = catch_up_sessions
         self.stream_maxlen = stream_maxlen
         self.queue_backpressure_limit = queue_backpressure_limit
 
-    def enqueue_if_due(self, now: datetime | None = None) -> bool:
+    def enqueue_due_sessions(self, now: datetime | None = None) -> int:
+        """Publish jobs for unprocessed completed sessions, oldest first."""
+
         now = now or datetime.now(UTC)
-        session = self.calendar.latest_completed_session(
-            now, delay=self.post_close_delay
-        )
-        if session is None:
-            return False
-        envelope = build_data_ingestion_job(
-            platform_account_id=self.platform_account_id,
-            universe_id=self.universe_id,
-            session_date=session.session_date,
-        )
-        queue_name = stream_queue_name(DATA_INGESTION_QUEUE)
-        if (
-            self.queue_backpressure_limit is not None
-            and self.queue_client.xlen(queue_name) >= self.queue_backpressure_limit
-        ):
-            logger.warning(
-                "market data scheduler backpressure queue=%s limit=%s",
-                queue_name,
-                self.queue_backpressure_limit,
+        local_today = now.astimezone(MARKET_TIMEZONE).date()
+        completed = [
+            session.session_date
+            for session in self.calendar.sessions_between(
+                local_today - timedelta(days=self.catch_up_sessions * 2 + 14),
+                local_today,
             )
-            return False
-        marker = f"stakes:market-data:enqueued:{envelope['request_key']}"
-        if not self.queue_client.set(
-            marker, envelope["job_id"], nx=True, ex=SCHEDULER_MARKER_TTL_SECONDS
-        ):
-            return False
-        self.queue_client.xadd(
-            queue_name,
-            {
-                "event_id": envelope["job_id"],
-                "payload": json.dumps(envelope, sort_keys=True),
-            },
-            maxlen=self.stream_maxlen,
-            approximate=True,
-        )
-        logger.info(
-            "enqueued market data ingestion session=%s universe=%s",
-            session.session_date.isoformat(),
-            self.universe_id,
-        )
-        return True
+            if _completed(session, now, self.post_close_delay)
+        ][-self.catch_up_sessions :]
+        if not completed:
+            return 0
+        processed = self.repository.sessions_with_rows(completed)
+        queue_name = stream_queue_name(DATA_INGESTION_QUEUE)
+        enqueued = 0
+        for session_date in completed:
+            if session_date in processed:
+                continue
+            if (
+                self.queue_backpressure_limit is not None
+                and self.queue_client.xlen(queue_name) >= self.queue_backpressure_limit
+            ):
+                logger.warning(
+                    "market data scheduler backpressure queue=%s limit=%s",
+                    queue_name,
+                    self.queue_backpressure_limit,
+                )
+                break
+            job = build_data_ingestion_job(
+                platform_account_id=self.platform_account_id,
+                universe_id=self.universe_id,
+                session_date=session_date,
+            )
+            published = self.queue_client.eval(
+                PUBLISH_ONCE_SCRIPT,
+                2,
+                queue_name,
+                f"stakes:market-data:enqueued:{job['request_key']}",
+                str(self.stream_maxlen),
+                str(job["job_id"]),
+                json.dumps(job, sort_keys=True),
+                str(SCHEDULER_MARKER_TTL_SECONDS),
+            )
+            if int(published or 0) == 1:
+                enqueued += 1
+                logger.info(
+                    "enqueued market data ingestion session=%s universe=%s",
+                    session_date.isoformat(),
+                    self.universe_id,
+                )
+        return enqueued
 
 
 def build_data_ingestion_job(
@@ -425,6 +599,10 @@ def build_data_ingestion_job(
             "timeframe": "1Day",
         },
     }
+
+
+def _completed(session: MarketSession, now: datetime, delay: timedelta) -> bool:
+    return session.close_at + delay <= now
 
 
 def _requested_symbols(payload: Mapping[str, object]) -> tuple[list[str], str | None]:
@@ -490,6 +668,10 @@ def _coverage_status(
     return "fresh", None
 
 
+def _optional_str(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 def _summary(
     *,
     status: str,
@@ -499,9 +681,13 @@ def _summary(
     feed: str,
     session_date: str | None = None,
     rows_written: int = 0,
+    snapshots: int = 0,
     incomplete: Mapping[str, str] | None = None,
     skipped: Mapping[str, str] | None = None,
-    provider_request_id: str | None = None,
+    benchmark_status: str | None = None,
+    benchmark_reason: str | None = None,
+    request_fingerprint: str | None = None,
+    provider_request_ids: Sequence[str] = (),
     source: str | None = None,
 ) -> dict[str, object]:
     return {
@@ -513,8 +699,12 @@ def _summary(
         "feed": feed,
         "symbols_requested": len(symbols),
         "rows_written": rows_written,
+        "snapshots_referenced": snapshots,
         "incomplete_symbols": dict(incomplete or {}),
         "skipped_symbols": dict(skipped or {}),
-        "provider_request_id": provider_request_id,
+        "benchmark_status": benchmark_status,
+        "benchmark_reason": benchmark_reason,
+        "request_fingerprint": request_fingerprint,
+        "provider_request_ids": list(provider_request_ids),
         "source": source,
     }

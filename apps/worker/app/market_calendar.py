@@ -139,7 +139,11 @@ def us_equity_trading_dates(start: date, end: date) -> set[date]:
 def us_equity_holidays(first_year: int, last_year: int) -> set[date]:
     holidays: set[date] = set()
     for year in range(first_year, last_year + 1):
-        for month, day in ((1, 1), (7, 4), (12, 25)):
+        new_years_day = date(year, 1, 1)
+        # NYSE does not move a Saturday New Year's Day to the prior Friday.
+        if new_years_day.weekday() != 5:
+            holidays.add(_observed(new_years_day))
+        for month, day in ((7, 4), (12, 25)):
             holidays.add(_observed(date(year, month, day)))
         if year >= 2022:
             holidays.add(_observed(date(year, 6, 19)))

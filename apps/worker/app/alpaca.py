@@ -3,7 +3,7 @@ import json
 import math
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal
 from urllib.error import HTTPError, URLError
@@ -81,6 +81,7 @@ class AlpacaRequestMetadata:
     raw_payload_stored: bool
     source: Literal["provider", "static_fixture"] = "provider"
     feed: str | None = None
+    provider_request_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -149,7 +150,10 @@ def _market_data_json(
     credentials: AlpacaCredentials,
     *,
     query: dict[str, str],
+    provider_request_ids: list[str] | None = None,
 ) -> dict[str, object]:
+    """GET market-data bars; appends Alpaca's ``X-Request-ID`` when collected."""
+
     request = Request(
         f"{credentials.api_url.rstrip('/')}/v2/stocks/bars?{urlencode(query)}",
         headers=credentials.auth_headers(),
@@ -158,6 +162,10 @@ def _market_data_json(
     try:
         timeout = credentials.request_timeout_seconds
         with urlopen(request, timeout=timeout) as response:
+            if provider_request_ids is not None:
+                request_id = response.headers.get("X-Request-ID")
+                if request_id:
+                    provider_request_ids.append(str(request_id))
             payload = json.load(response)
     except json.JSONDecodeError as error:
         raise _provider_error_code("ALPACA_MARKET_DATA_RESPONSE_INVALID") from error
@@ -172,6 +180,9 @@ def _market_data_json(
 class DailyBarsBatch:
     bars_by_symbol: dict[str, list[AlpacaBarRecord]]
     request_metadata: AlpacaRequestMetadata
+    provider_request_ids_by_symbol: dict[str, tuple[str, ...]] = field(
+        default_factory=dict
+    )
 
 
 class StaticAlpacaHistoricalBarsGateway:
@@ -272,7 +283,7 @@ class AlpacaMarketDataHistoricalBarsGateway:
         if end < start:
             raise _provider_error_code("MARKET_DATA_DATE_RANGE_INVALID")
         settings = _validated_market_data_settings()
-        bars = _fetch_provider_bars(
+        bars_by_symbol, request_ids = _fetch_provider_bars(
             settings,
             symbols=[normalized_symbol],
             start_date=start_date,
@@ -280,7 +291,8 @@ class AlpacaMarketDataHistoricalBarsGateway:
             timeframe=timeframe,
             adjustment=adjustment,
             page_limit="1000",
-        ).get(normalized_symbol)
+        )
+        bars = bars_by_symbol.get(normalized_symbol)
         if bars is None:
             raise _provider_error_code("ALPACA_MARKET_DATA_RESPONSE_INVALID")
         _validate_bar_range(bars, start=start, end=end)
@@ -301,6 +313,7 @@ class AlpacaMarketDataHistoricalBarsGateway:
                 mode,
                 source="provider",
                 feed=settings.market_data_feed,
+                provider_request_ids=tuple(request_ids.get(normalized_symbol, ())),
             ),
         )
 
@@ -322,9 +335,11 @@ class AlpacaMarketDataHistoricalBarsGateway:
             raise _provider_error_code("MARKET_DATA_DATE_RANGE_INVALID")
         settings = _validated_market_data_settings()
         bars_by_symbol: dict[str, list[AlpacaBarRecord]] = {}
+        request_ids_by_symbol: dict[str, tuple[str, ...]] = {}
+        all_request_ids: list[str] = []
         for offset in range(0, len(normalized), ALPACA_BARS_BATCH_SYMBOLS):
             batch = normalized[offset : offset + ALPACA_BARS_BATCH_SYMBOLS]
-            fetched = _fetch_provider_bars(
+            fetched, request_ids = _fetch_provider_bars(
                 settings,
                 symbols=batch,
                 start_date=start_date,
@@ -336,6 +351,9 @@ class AlpacaMarketDataHistoricalBarsGateway:
             for symbol, bars in fetched.items():
                 _validate_bar_range(bars, start=start, end=end)
                 bars_by_symbol[symbol] = bars
+            for symbol, ids in request_ids.items():
+                request_ids_by_symbol[symbol] = tuple(dict.fromkeys(ids))
+                all_request_ids.extend(ids)
         return DailyBarsBatch(
             bars_by_symbol=bars_by_symbol,
             request_metadata=historical_bars_batch_request_metadata(
@@ -346,7 +364,9 @@ class AlpacaMarketDataHistoricalBarsGateway:
                 mode,
                 source="provider",
                 feed=settings.market_data_feed,
+                provider_request_ids=tuple(dict.fromkeys(all_request_ids)),
             ),
+            provider_request_ids_by_symbol=request_ids_by_symbol,
         )
 
 
@@ -438,8 +458,11 @@ def _fetch_provider_bars(
     timeframe: str,
     adjustment: str,
     page_limit: str,
-) -> dict[str, list[AlpacaBarRecord]]:
+) -> tuple[dict[str, list[AlpacaBarRecord]], dict[str, list[str]]]:
+    """Bars by symbol plus the Alpaca request IDs of the pages that held them."""
+
     bars: dict[str, list[AlpacaBarRecord]] = {}
+    request_ids: dict[str, list[str]] = {}
     page_token: str | None = None
     seen_tokens: set[str] = set()
     for _ in range(100):
@@ -455,7 +478,12 @@ def _fetch_provider_bars(
         }
         if page_token is not None:
             query["page_token"] = page_token
-        payload = _market_data_json(settings.market_data, query=query)
+        page_request_ids: list[str] = []
+        payload = _market_data_json(
+            settings.market_data,
+            query=query,
+            provider_request_ids=page_request_ids,
+        )
         raw_bars = payload.get("bars")
         if raw_bars is None and len(symbols) > 1:
             raw_bars = {}
@@ -468,6 +496,8 @@ def _fetch_provider_bars(
                 if not isinstance(raw_bar, dict):
                     raise _provider_error_code("ALPACA_MARKET_DATA_BAR_INVALID")
                 bars.setdefault(symbol, []).append(_provider_bar(raw_bar, symbol))
+            if symbol_bars:
+                request_ids.setdefault(symbol, []).extend(page_request_ids)
         next_token = payload.get("next_page_token")
         if not next_token:
             break
@@ -479,7 +509,7 @@ def _fetch_provider_bars(
         raise _provider_error_code("ALPACA_MARKET_DATA_PAGINATION_LIMIT")
     for symbol_bars in bars.values():
         symbol_bars.sort(key=lambda bar: bar.timestamp)
-    return bars
+    return bars, request_ids
 
 
 def _validate_bar_range(
@@ -594,6 +624,7 @@ def historical_bars_request_metadata(
     *,
     source: Literal["provider", "static_fixture"] = "provider",
     feed: str = MarketDataFeed.IEX.value,
+    provider_request_ids: tuple[str, ...] = (),
 ) -> AlpacaRequestMetadata:
     normalized_start = start_date.replace("-", "")
     normalized_end = end_date.replace("-", "")
@@ -609,6 +640,7 @@ def historical_bars_request_metadata(
         raw_payload_stored=False,
         source=source,
         feed=feed if source == "provider" else None,
+        provider_request_ids=provider_request_ids,
     )
 
 
@@ -621,6 +653,7 @@ def historical_bars_batch_request_metadata(
     *,
     source: Literal["provider", "static_fixture"] = "provider",
     feed: str = MarketDataFeed.IEX.value,
+    provider_request_ids: tuple[str, ...] = (),
 ) -> AlpacaRequestMetadata:
     symbols_digest = hashlib.sha256(",".join(sorted(symbols)).encode()).hexdigest()
     return AlpacaRequestMetadata(
@@ -636,6 +669,7 @@ def historical_bars_batch_request_metadata(
         raw_payload_stored=False,
         source=source,
         feed=feed if source == "provider" else None,
+        provider_request_ids=provider_request_ids,
     )
 
 
