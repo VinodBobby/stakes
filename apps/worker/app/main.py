@@ -9,6 +9,12 @@ from datetime import UTC, datetime, timedelta
 import redis
 from stakes_runtime.config import NotificationEmailProvider, WorkerProfile
 
+from app.ai_generation import (
+    AiGenerationHandler,
+    PostgresAiArtifactStore,
+    RedisExplanationEnqueuer,
+)
+from app.ai_provider import default_ai_provider
 from app.alpaca import (
     default_alpaca_calendar_gateway,
     default_alpaca_historical_bars_gateway,
@@ -217,12 +223,30 @@ def main() -> None:
         max_attempts=settings.worker_max_attempts,
         post_close_delay=market_data_delay,
         regimes=PostgresRegimeReader(settings.database_url, pool=database_pool),
+        explanations=(
+            RedisExplanationEnqueuer(
+                client, stream_maxlen=settings.worker_stream_maxlen
+            )
+            if settings.ai.explanations_enabled
+            else None
+        ),
     )
     plan_outcomes_handler = PlanOutcomeHandler(
         repository=PostgresPlanOutcomeRepository(
             settings.database_url, pool=database_pool
         ),
     )
+    ai_generation_handler = AiGenerationHandler(
+        store=PostgresAiArtifactStore(settings.database_url, pool=database_pool),
+        settings=settings.ai,
+        provider=default_ai_provider(settings.ai),
+        max_attempts=settings.worker_max_attempts,
+    )
+    if not settings.ai.provider_configured:
+        logger.info(
+            "ai explanations not configured; set STAKES_AI_EXPLANATIONS_ENABLED "
+            "and OPENAI_API_KEY to enable"
+        )
     handlers = default_job_handlers(
         logger,
         paper_execution_engine=paper_execution_engine,
@@ -235,6 +259,7 @@ def main() -> None:
         verified_trade_call_handler=verified_trade_call_handler,
         market_scan_handler=market_scan_handler,
         plan_outcomes_handler=plan_outcomes_handler,
+        ai_generation_handler=ai_generation_handler,
     )
     queue_classes = queue_classes_for_profile(settings.execution.worker_profile)
     concurrency_by_class = {

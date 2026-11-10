@@ -846,3 +846,161 @@ class PlanOutcomeIntegrationTests(unittest.TestCase):
             window_end="2025-12-31",
             outcome_counts={"t1_hit": 60, "stopped": 48, "expired": 12},
         )
+
+
+@unittest.skipUnless(
+    RUN_INTEGRATION,
+    "set STAKES_RUN_INTEGRATION=1 to run Redis/Postgres integration tests",
+)
+class AiArtifactPersistenceIntegrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from tests.test_ai_generation import RUN_ID, persisted_runs
+
+        self.database_url = os.environ["STAKES_TEST_DATABASE_URL"]
+        self.account_id = f"integration-{uuid.uuid4().hex[:24]}"
+        self.run_id = f"tc-{self.account_id}-nvda-20261110"
+        trade_call = persisted_runs()[RUN_ID]["decision_payload"]["trade_call"]
+        self.trade_call = {
+            **trade_call,
+            "run_id": self.run_id,
+            "platform_account_id": self.account_id,
+        }
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    insert into decision_runs (
+                      id, platform_account_id, credential_source, status,
+                      decision_payload
+                    )
+                    values (%s, %s, 'none', 'approved', %s)
+                    """,
+                    (
+                        self.run_id,
+                        self.account_id,
+                        Jsonb(
+                            {
+                                "kind": "verified_trade_call",
+                                "trade_call": self.trade_call,
+                            }
+                        ),
+                    ),
+                )
+
+    def tearDown(self) -> None:
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "delete from ai_artifacts where platform_account_id = %s",
+                    (self.account_id,),
+                )
+                cursor.execute(
+                    "delete from decision_runs where platform_account_id = %s",
+                    (self.account_id,),
+                )
+
+    def test_explanation_and_artifact_are_written_together(self) -> None:
+        from app.ai_generation import PostgresAiArtifactStore
+        from app.ai_provider import FakeAiProvider
+        from tests.test_ai_generation import (
+            explanation_envelope,
+            handler,
+            valid_output,
+        )
+
+        store = PostgresAiArtifactStore(self.database_url)
+        provider = FakeAiProvider([valid_output(self.trade_call)])
+        envelope = explanation_envelope(account=self.account_id, run_id=self.run_id)
+
+        result = handler(store, provider)(envelope)
+        repeat = handler(store, FakeAiProvider([]))(envelope)
+
+        self.assertEqual(result["status"], "accepted")
+        self.assertEqual(repeat["status"], "accepted")
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select decision_run_id, kind, provider, model, prompt_hash,
+                           prompt_source_sha, input_hash, output, output_hash,
+                           validation_result, rejection_reason, attempts,
+                           duration_ms, completed_at >= started_at
+                    from ai_artifacts where platform_account_id = %s
+                    """,
+                    (self.account_id,),
+                )
+                rows = cursor.fetchall()
+                cursor.execute(
+                    "select decision_payload from decision_runs where id = %s",
+                    (self.run_id,),
+                )
+                (decision,) = cursor.fetchone()
+        self.assertEqual(len(rows), 1)
+        (
+            run_id,
+            kind,
+            provider_name,
+            model,
+            prompt_hash,
+            source_sha,
+            input_hash,
+            output,
+            output_hash,
+            validation_result,
+            rejection_reason,
+            attempts,
+            duration_ms,
+            ordered,
+        ) = rows[0]
+        self.assertEqual(
+            (run_id, kind, provider_name, model, validation_result),
+            (
+                self.run_id,
+                "trade_call_explanation",
+                "fake",
+                "fixture-model",
+                "accepted",
+            ),
+        )
+        self.assertEqual(len(prompt_hash), 64)
+        self.assertEqual(len(source_sha), 40)
+        self.assertEqual(len(input_hash), 64)
+        self.assertEqual(len(output_hash), 64)
+        self.assertEqual(output, json.loads(valid_output(self.trade_call)))
+        self.assertIsNone(rejection_reason)
+        self.assertEqual((attempts, duration_ms, ordered), (1, 250, True))
+        explained = decision["trade_call"]
+        self.assertNotEqual(explained["trade_thesis"], self.trade_call["trade_thesis"])
+        for name in ("final_call", "entry_zone", "stop_loss", "targets", "size_hint"):
+            self.assertEqual(explained[name], self.trade_call[name])
+
+    def test_trade_call_replace_applies_only_to_the_expected_payload(self) -> None:
+        from app.trade_calls import PostgresTradeCallResultStore
+        from stakes_market_signals.explanation import (
+            ENQUEUE_FAILED,
+            mark_explanation_failed,
+            mark_explanation_pending,
+        )
+        from tests.test_ai_generation import explanation_envelope
+
+        store = PostgresTradeCallResultStore(self.database_url)
+        envelope = explanation_envelope(account=self.account_id, run_id=self.run_id)
+        pending = mark_explanation_pending(self.trade_call)
+        failed = mark_explanation_failed(pending, ENQUEUE_FAILED)
+        other_account = explanation_envelope(
+            account=f"integration-{uuid.uuid4().hex[:24]}", run_id=self.run_id
+        )
+
+        self.assertTrue(store.replace_trade_call(envelope, self.trade_call, pending))
+        self.assertFalse(store.replace_trade_call(other_account, pending, failed))
+        self.assertFalse(store.replace_trade_call(envelope, self.trade_call, failed))
+        self.assertTrue(store.replace_trade_call(envelope, pending, failed))
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "select decision_payload from decision_runs where id = %s",
+                    (self.run_id,),
+                )
+                (decision,) = cursor.fetchone()
+        self.assertEqual(decision["trade_call"], failed)
+        self.assertEqual(decision["kind"], "verified_trade_call")

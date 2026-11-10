@@ -1303,6 +1303,7 @@ def default_job_handlers(
     verified_trade_call_handler: JobHandler | None = None,
     market_scan_handler: JobHandler | None = None,
     plan_outcomes_handler: JobHandler | None = None,
+    ai_generation_handler: JobHandler | None = None,
 ) -> dict[JobName, JobHandlerRegistration]:
     def handle_strategy_validation(
         envelope: WorkerJobEnvelope,
@@ -1372,6 +1373,12 @@ def default_job_handlers(
                 handler=handler,
                 supported_schema_versions=frozenset({WORKER_JOB_SCHEMA_VERSION}),
             )
+    if ai_generation_handler is not None:
+        handlers["ai_generation"] = JobHandlerRegistration(
+            handler=ai_generation_handler,
+            supported_schema_versions=frozenset({WORKER_JOB_SCHEMA_VERSION}),
+            receives_resolved_attempt=True,
+        )
     logger.info(
         "worker job handlers configured implemented=%s",
         ",".join(sorted(handlers)),

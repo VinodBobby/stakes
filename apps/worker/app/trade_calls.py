@@ -616,6 +616,9 @@ class VerifiedTradeCallHandler:
         now: Callable[[], datetime] | None = None,
         post_close_delay: timedelta = timedelta(minutes=30),
         regimes: RegimeReader | None = None,
+        explanations: (
+            Callable[[WorkerJobEnvelope, dict[str, Any]], bool] | None
+        ) = None,
     ) -> None:
         self.inputs = inputs
         self.quotes = quotes
@@ -625,6 +628,7 @@ class VerifiedTradeCallHandler:
         self.now = now or (lambda: datetime.now(UTC))
         self.post_close_delay = post_close_delay
         self.regimes = regimes
+        self.explanations = explanations
 
     def __call__(self, envelope: WorkerJobEnvelope) -> dict[str, Any]:
         _require_trade_call_envelope(envelope)
@@ -697,6 +701,14 @@ class VerifiedTradeCallHandler:
                 "trade call ready notification failed run_id=%s",
                 computation.payload["run_id"],
             )
+        if self.explanations is not None:
+            try:
+                self.explanations(envelope, computation.payload)
+            except Exception:
+                logger.exception(
+                    "trade call explanation enqueue failed run_id=%s",
+                    computation.payload["run_id"],
+                )
 
     def compute(
         self,

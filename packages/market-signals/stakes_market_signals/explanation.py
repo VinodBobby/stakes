@@ -1,0 +1,959 @@
+"""AI explanation contract for verified trade calls.
+
+The engine computes every level, label, and call. An AI provider may only
+rewrite the thesis, contrary thesis, and risk notes of a verified payload. Its
+output is accepted only when it parses against the output schema, every number
+it writes appears in the payload's numeric set at the payload's precision, every
+source it names or cites is one the payload carries, and it restates the call
+and confidence label exactly. Anything else keeps the deterministic template
+text and records why.
+
+Finalist diligence is gated on a filings or fundamentals source. Without one it
+is ``NOT_CONFIGURED``; with one it may add open questions and lower confidence,
+never raise it.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any, Literal
+
+from stakes_market_signals.role_records import (
+    ConfidenceLabel,
+    RoleStatus,
+    explanation_role_record,
+)
+
+EXPLANATION_PROMPT_KIND = "trade_call_explanation"
+DILIGENCE_PROMPT_KIND = "finalist_diligence"
+AI_GENERATION_JOB_NAME = "ai_generation"
+AI_GENERATION_QUEUE = "stakes:ai_generation"
+EXPLANATION_ROLE = "explanation"
+
+# Levels, sizes, and percentages in the payload are rounded to cents.
+PAYLOAD_PRECISION = 2
+OUTPUT_SECTIONS = ("thesis", "contrary_thesis", "risks")
+MAX_STATEMENTS = 5
+MAX_STATEMENT_CHARS = 400
+MAX_CITATIONS = 8
+MAX_OUTPUT_CHARS = 20_000
+RISK_PREFIX = "Risk: "
+# Deterministic safety lines that an explanation never replaces.
+PRESERVED_CONTRARY_PREFIXES = ("Confidence is capped at lower:", "Blocked by ")
+
+ACCEPTED = "AI_EXPLANATION_ACCEPTED"
+REJECTED = "AI_OUTPUT_REJECTED"
+NOT_JSON = "AI_OUTPUT_NOT_JSON"
+SCHEMA_INVALID = "AI_OUTPUT_SCHEMA_INVALID"
+NUMBER_NOT_IN_PAYLOAD = "AI_OUTPUT_NUMBER_NOT_IN_PAYLOAD"
+SOURCE_NOT_IN_PAYLOAD = "AI_OUTPUT_SOURCE_NOT_IN_PAYLOAD"
+CALL_MISMATCH = "AI_OUTPUT_CALL_MISMATCH"
+CONFIDENCE_MISMATCH = "AI_OUTPUT_CONFIDENCE_MISMATCH"
+PROHIBITED_LANGUAGE = "AI_OUTPUT_PROHIBITED_LANGUAGE"
+TEMPLATE = "EXPLANATION_DETERMINISTIC_TEMPLATE"
+NOT_CONFIGURED = "AI_EXPLANATION_NOT_CONFIGURED"
+PROVIDER_UNAVAILABLE = "AI_PROVIDER_UNAVAILABLE"
+DILIGENCE_NOT_CONFIGURED = "DILIGENCE_NOT_CONFIGURED"
+DILIGENCE_APPLIED = "DILIGENCE_APPLIED"
+DILIGENCE_UNCITED_CLAIMS_DROPPED = "DILIGENCE_UNCITED_CLAIMS_DROPPED"
+DILIGENCE_LOWERED_CONFIDENCE = "DILIGENCE_LOWERED_CONFIDENCE"
+
+ValidationResult = Literal[
+    "accepted",
+    "rejected",
+    "not_configured",
+    "provider_error",
+    "skipped",
+    "superseded",
+]
+DiligenceGate = Literal["NOT_CONFIGURED", "AVAILABLE"]
+ClaimLabel = Literal["reported", "estimated", "calculated"]
+
+_STATEMENT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["text", "sources"],
+    "properties": {
+        "text": {"type": "string", "minLength": 1, "maxLength": MAX_STATEMENT_CHARS},
+        "sources": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": MAX_CITATIONS,
+            "items": {"type": "string", "minLength": 1},
+        },
+    },
+}
+_MIN_STATEMENTS = {"thesis": 0, "contrary_thesis": 1, "risks": 1}
+EXPLANATION_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": list(OUTPUT_SECTIONS),
+    "properties": {
+        section: {
+            "type": "array",
+            "minItems": _MIN_STATEMENTS[section],
+            "maxItems": MAX_STATEMENTS,
+            "items": _STATEMENT_SCHEMA,
+        }
+        for section in OUTPUT_SECTIONS
+    },
+}
+
+# Top-level payload fields the provider sees. Identifiers, account equity, and
+# prompt actions are left out.
+_INPUT_FIELDS = (
+    "ticker",
+    "timeframe",
+    "final_call",
+    "direction",
+    "current_price",
+    "entry_zone",
+    "targets",
+    "stop_loss",
+    "risk_reward",
+    "confidence_label",
+    "risk_label",
+    "confidence_cap",
+    "ranking_columns",
+    "verification",
+    "sources",
+    "trade_thesis",
+    "contrary_thesis",
+    "agent_outputs",
+    "setup_type",
+    "trigger",
+    "invalidation",
+    "size_hint",
+    "event_check",
+    "valid_until",
+    "missing_inputs",
+    "regime",
+    "as_of",
+)
+_SOURCE_FIELDS = ("field", "source", "timestamp", "provider", "feed")
+_PRIVATE_SIZE_FIELDS = frozenset({"account_equity", "risk_budget", "position_value"})
+_CALL_LABELS = ("BUY_CALL", "SELL_CALL", "NO_TRADE", "DATA_REJECTED")
+_LABEL_ORDER: Mapping[str, int] = {"lower": 0, "medium": 1, "higher": 2}
+_CONFIDENCE_WORDS: Mapping[str, str] = {
+    "low": "lower",
+    "lower": "lower",
+    "medium": "medium",
+    "moderate": "medium",
+    "high": "higher",
+    "higher": "higher",
+}
+
+_DATE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
+_TIME = re.compile(r"(?<![\d:])(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?![\d:])")
+_NUMBER = re.compile(
+    r"(?<![A-Za-z_\d.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?" r"|(?<![A-Za-z_\d])\.\d+"
+)
+_WINDOW = re.compile(r"(?<=[a-z]_)\d+(?![\d.])")
+_URL = re.compile(
+    r"https?://[^\s)\]]+|www\.[^\s)\]]+"
+    r"|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|gov|edu|co|ai|news)\b",
+    re.IGNORECASE,
+)
+_ATTRIBUTION = re.compile(
+    r"\b(?i:according to|reported by|citing|per|source:)\s+(?i:the\s+)?"
+    r"([A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*)*)"
+)
+EXTERNAL_SOURCE_TERMS = (
+    "bloomberg",
+    "reuters",
+    "cnbc",
+    "wall street journal",
+    "wsj",
+    "financial times",
+    "barron",
+    "marketwatch",
+    "yahoo",
+    "morningstar",
+    "factset",
+    "refinitiv",
+    "s&p global",
+    "zacks",
+    "seeking alpha",
+    "motley fool",
+    "benzinga",
+    "edgar",
+    "sec filing",
+    "10-k",
+    "10-q",
+    "8-k",
+    "13f",
+    "earnings call",
+    "press release",
+    "analyst",
+    "consensus estimate",
+    "price target",
+    "twitter",
+    "reddit",
+    "news report",
+    "newsletter",
+)
+_CALL_MENTION = re.compile(
+    r"\b(BUY_CALL|SELL_CALL|NO_TRADE|DATA_REJECTED)\b|\b(buy|sell)[ _-]call\b",
+    re.IGNORECASE,
+)
+_CONFIDENCE_WORD = r"(low|lower|medium|moderate|high|higher)"
+_CONFIDENCE_MENTION = re.compile(
+    rf"\b{_CONFIDENCE_WORD}[- ]confidence\b"
+    rf"|\bconfidence(?: label)?(?: is| of| at|:)?\s+{_CONFIDENCE_WORD}\b",
+    re.IGNORECASE,
+)
+_PROHIBITED = re.compile(
+    r"\bguarantee(?:s|d)?\b|\brisk[- ]free\b|\bcan(?:no|')t lose\b|\bsure thing\b"
+    r"|\bno[- ]brainer\b|\bcertain(?:ly)? to\b"
+    r"|\b(?:place|submit|send|stage)\s+(?:an?\s+|the\s+)?orders?\b"
+    r"|\bbuy now\b|\b(?:sell|go) short\b|\bshort (?:the|this) stock\b",
+    re.IGNORECASE,
+)
+
+
+class ExplanationInvariantError(RuntimeError):
+    """An explanation tried to change a field the engine owns."""
+
+    error_code = "AI_EXPLANATION_INVARIANT_VIOLATED"
+    retryable = False
+
+
+# --- Job contract -----------------------------------------------------------
+
+
+def explanation_request_key(platform_account_id: str, run_id: str) -> str:
+    return f"{platform_account_id}:explain:{run_id}"
+
+
+def explanation_job(
+    *,
+    platform_account_id: str,
+    requested_by_user_id: str,
+    run_id: str,
+    trace_id: str,
+    correlation_id: str | None = None,
+    environment: str = "worker",
+) -> dict[str, Any]:
+    """Worker envelope for one explanation; the request key deduplicates it."""
+
+    request_key = explanation_request_key(platform_account_id, run_id)
+    job_id = f"job-explain-{hashlib.sha256(request_key.encode()).hexdigest()[:16]}"
+    context = {
+        "platform_account_id": platform_account_id,
+        "requested_by_user_id": requested_by_user_id,
+        "trace_id": trace_id,
+        "correlation_id": correlation_id or trace_id,
+        "environment": environment,
+    }
+    return {
+        "schema_version": 1,
+        "attempts": 0,
+        "id": job_id,
+        "job_id": job_id,
+        "job_name": AI_GENERATION_JOB_NAME,
+        "queue_name": AI_GENERATION_QUEUE,
+        **context,
+        "context": context,
+        "request_key": request_key,
+        "payload": {
+            "prompt": EXPLANATION_PROMPT_KIND,
+            "input": {"run_id": run_id},
+        },
+    }
+
+
+# --- Verified input ---------------------------------------------------------
+
+
+def explanation_input(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """The verified payload the provider sees: levels, labels, roles, sources."""
+
+    selected: dict[str, Any] = {}
+    for name in _INPUT_FIELDS:
+        if name not in payload:
+            continue
+        value = copy.deepcopy(payload[name])
+        if name == "sources":
+            value = [
+                {key: source.get(key) for key in _SOURCE_FIELDS}
+                for source in value or ()
+                if isinstance(source, Mapping)
+            ]
+        elif name == "agent_outputs":
+            value = [
+                record
+                for record in value or ()
+                if isinstance(record, Mapping)
+                and record.get("role") != EXPLANATION_ROLE
+            ]
+        elif name == "size_hint" and isinstance(value, dict):
+            for key in _PRIVATE_SIZE_FIELDS:
+                value.pop(key, None)
+        selected[name] = value
+    return selected
+
+
+def canonical_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def sha256_hex(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def explanation_input_hash(payload: Mapping[str, Any]) -> str:
+    return sha256_hex(canonical_json(explanation_input(payload)))
+
+
+def explanation_skip_reason(payload: Mapping[str, Any]) -> str | None:
+    """Why a payload gets no explanation, or ``None`` when it can have one."""
+
+    verification = payload.get("verification")
+    if not isinstance(verification, Mapping) or verification.get("status") != "PASS":
+        return "AI_EXPLANATION_UNVERIFIED_PAYLOAD"
+    if payload.get("final_call") == "DATA_REJECTED":
+        return "AI_EXPLANATION_UNVERIFIED_PAYLOAD"
+    if ACCEPTED in explanation_record(payload).get("reason_codes", ()):
+        return "AI_EXPLANATION_ALREADY_APPLIED"
+    return None
+
+
+def explanation_record(payload: Mapping[str, Any]) -> dict[str, Any]:
+    for record in payload.get("agent_outputs") or ():
+        if isinstance(record, Mapping) and record.get("role") == EXPLANATION_ROLE:
+            return dict(record)
+    return {}
+
+
+# --- Output validation ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ExplanationStatement:
+    text: str
+    sources: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ExplanationOutput:
+    thesis: tuple[ExplanationStatement, ...]
+    contrary_thesis: tuple[ExplanationStatement, ...]
+    risks: tuple[ExplanationStatement, ...]
+
+    def statement_count(self) -> int:
+        return len(self.thesis) + len(self.contrary_thesis) + len(self.risks)
+
+
+@dataclass(frozen=True)
+class ExplanationValidation:
+    accepted: bool
+    output: ExplanationOutput | None
+    parsed: dict[str, Any] | None
+    reason_code: str | None = None
+    detail: str | None = None
+
+
+@dataclass(frozen=True)
+class _Tokens:
+    dates: frozenset[str]
+    times: frozenset[str]
+    numbers: frozenset[Decimal]
+
+
+def validate_explanation_output(
+    text: str, verified_input: Mapping[str, Any]
+) -> ExplanationValidation:
+    """Accept provider text only when every check passes against the input."""
+
+    parsed = _parse(text)
+    if parsed is None:
+        return ExplanationValidation(False, None, None, NOT_JSON, "output is not JSON")
+    output, problem = _schema(parsed)
+    if output is None:
+        return ExplanationValidation(False, None, parsed, SCHEMA_INVALID, problem)
+
+    allowed = payload_tokens(verified_input)
+    vocabulary = source_vocabulary(verified_input)
+    citations = allowed_citations(verified_input)
+    final_call = str(verified_input.get("final_call") or "")
+    confidence = verified_input.get("confidence_label")
+    for location, statement in _statements(output):
+        checks = (
+            (NUMBER_NOT_IN_PAYLOAD, _unknown_numbers(statement.text, allowed)),
+            (
+                SOURCE_NOT_IN_PAYLOAD,
+                _unknown_sources(statement, vocabulary, citations),
+            ),
+            (CALL_MISMATCH, _call_mismatch(statement.text, final_call)),
+            (CONFIDENCE_MISMATCH, _confidence_mismatch(statement.text, confidence)),
+            (PROHIBITED_LANGUAGE, _prohibited(statement.text)),
+        )
+        for code, found in checks:
+            if found:
+                return ExplanationValidation(
+                    False, None, parsed, code, f"{location}: {found}"
+                )
+    return ExplanationValidation(True, output, parsed)
+
+
+def payload_tokens(value: Any) -> _Tokens:
+    """Dates, times, and numbers anywhere in the verified input."""
+
+    dates: set[str] = set()
+    times: set[str] = set()
+    numbers: set[Decimal] = set()
+    for item in _leaves(value):
+        if isinstance(item, bool) or item is None:
+            continue
+        if isinstance(item, int | float):
+            number = _quantize(str(abs(item)))
+            if number is not None:
+                numbers.add(number)
+        elif isinstance(item, str):
+            found = text_tokens(item)
+            dates.update(found.dates)
+            times.update(found.times)
+            numbers.update(found.numbers)
+            # Indicator windows named in identifiers, such as ``sma_20``.
+            numbers.update(
+                number
+                for number in map(_quantize, _WINDOW.findall(item))
+                if number is not None
+            )
+    return _Tokens(frozenset(dates), frozenset(times), frozenset(numbers))
+
+
+def text_tokens(text: str) -> _Tokens:
+    dates: set[str] = set()
+    times: set[str] = set()
+    numbers: set[Decimal] = set()
+
+    def take_date(match: re.Match[str]) -> str:
+        dates.add(match.group(0))
+        return " "
+
+    def take_time(match: re.Match[str]) -> str:
+        times.add(f"{int(match.group(1)):02d}:{match.group(2)}")
+        return " "
+
+    remaining = _TIME.sub(take_time, _DATE.sub(take_date, text))
+    for match in _NUMBER.finditer(remaining):
+        number = _quantize(match.group(0).replace(",", ""))
+        if number is not None:
+            numbers.add(number)
+    return _Tokens(frozenset(dates), frozenset(times), frozenset(numbers))
+
+
+def source_vocabulary(verified_input: Mapping[str, Any]) -> frozenset[str]:
+    """Normalized source names the payload carries."""
+
+    names: set[str] = set()
+    for source in verified_input.get("sources") or ():
+        if isinstance(source, Mapping):
+            for key in ("field", "source", "provider", "feed"):
+                if isinstance(source.get(key), str):
+                    names.add(_normalize(source[key]))
+    for record in verified_input.get("agent_outputs") or ():
+        if isinstance(record, Mapping):
+            names.add(_normalize(str(record.get("role", ""))))
+            for key in record.get("data_as_of") or {}:
+                names.update(_normalize(part) for part in str(key).split("_"))
+                names.add(_normalize(str(key)))
+    event = verified_input.get("event_check")
+    if isinstance(event, Mapping) and isinstance(event.get("source"), str):
+        names.add(_normalize(event["source"]))
+    names.update(_normalize(name) for name in _owned_source_names(names))
+    names.discard("")
+    return frozenset(names)
+
+
+def allowed_citations(verified_input: Mapping[str, Any]) -> frozenset[str]:
+    """Names a statement may cite: source fields and names, roles, payload keys."""
+
+    names = {_normalize(key) for key in verified_input}
+    for source in verified_input.get("sources") or ():
+        if isinstance(source, Mapping):
+            for key in ("field", "source", "provider"):
+                if isinstance(source.get(key), str):
+                    names.add(_normalize(source[key]))
+    for record in verified_input.get("agent_outputs") or ():
+        if isinstance(record, Mapping):
+            names.add(_normalize(str(record.get("role", ""))))
+    names.discard("")
+    return frozenset(names)
+
+
+def _parse(text: str) -> dict[str, Any] | None:
+    if not isinstance(text, str) or len(text) > MAX_OUTPUT_CHARS:
+        return None
+    body = text.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", body, re.DOTALL)
+    if fenced:
+        body = fenced.group(1)
+    try:
+        value = json.loads(body, parse_constant=_reject_constant)
+    except (ValueError, TypeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _reject_constant(name: str) -> None:
+    raise ValueError(f"non-finite constant {name}")
+
+
+def _schema(parsed: Mapping[str, Any]) -> tuple[ExplanationOutput | None, str]:
+    keys = set(parsed)
+    if keys != set(OUTPUT_SECTIONS):
+        extra = sorted(keys - set(OUTPUT_SECTIONS))
+        missing = sorted(set(OUTPUT_SECTIONS) - keys)
+        return (
+            None,
+            f"keys must be {list(OUTPUT_SECTIONS)}; extra {extra}, missing {missing}",
+        )
+    sections: dict[str, tuple[ExplanationStatement, ...]] = {}
+    for section in OUTPUT_SECTIONS:
+        items = parsed[section]
+        if not isinstance(items, list):
+            return None, f"{section} must be a list"
+        minimum = _MIN_STATEMENTS[section]
+        if not minimum <= len(items) <= MAX_STATEMENTS:
+            return None, f"{section} must have {minimum} to {MAX_STATEMENTS} items"
+        statements: list[ExplanationStatement] = []
+        for index, item in enumerate(items):
+            where = f"{section}[{index}]"
+            if not isinstance(item, dict) or set(item) != {"text", "sources"}:
+                return None, f"{where} must have exactly text and sources"
+            text, sources = item["text"], item["sources"]
+            if (
+                not isinstance(text, str)
+                or not text.strip()
+                or len(text) > MAX_STATEMENT_CHARS
+                or "\n" in text
+            ):
+                return None, f"{where}.text must be one line within the length limit"
+            if (
+                not isinstance(sources, list)
+                or not 1 <= len(sources) <= MAX_CITATIONS
+                or any(
+                    not isinstance(name, str) or not name.strip() for name in sources
+                )
+            ):
+                return None, f"{where}.sources must list 1 to {MAX_CITATIONS} names"
+            statements.append(
+                ExplanationStatement(
+                    text.strip(), tuple(name.strip() for name in sources)
+                )
+            )
+        sections[section] = tuple(statements)
+    return ExplanationOutput(**sections), ""
+
+
+def _statements(
+    output: ExplanationOutput,
+) -> Iterable[tuple[str, ExplanationStatement]]:
+    for section in OUTPUT_SECTIONS:
+        for index, statement in enumerate(getattr(output, section)):
+            yield f"{section}[{index}]", statement
+
+
+def _unknown_numbers(text: str, allowed: _Tokens) -> str | None:
+    found = text_tokens(text)
+    for kind, extra in (
+        ("date", found.dates - allowed.dates),
+        ("time", found.times - allowed.times),
+        ("number", found.numbers - allowed.numbers),
+    ):
+        if extra:
+            return f"{kind} {sorted(extra)[0]}"
+    return None
+
+
+def _unknown_sources(
+    statement: ExplanationStatement,
+    vocabulary: frozenset[str],
+    citations: frozenset[str],
+) -> str | None:
+    for name in statement.sources:
+        if _normalize(name) not in citations:
+            return f"cited source {name!r}"
+    text = statement.text
+    lowered = text.lower()
+    link = _URL.search(text)
+    if link:
+        return f"link {link.group(0)!r}"
+    for term in EXTERNAL_SOURCE_TERMS:
+        pattern = rf"(?<![\w-]){re.escape(term)}s?(?![\w-])"
+        if re.search(pattern, lowered) and _normalize(term) not in vocabulary:
+            return f"source {term!r}"
+    for match in _ATTRIBUTION.finditer(text):
+        name = _normalize(match.group(1))
+        if name not in vocabulary and not set(name.split("_")) <= vocabulary:
+            return f"attribution {match.group(1)!r}"
+    return None
+
+
+def _call_mismatch(text: str, final_call: str) -> str | None:
+    for match in _CALL_MENTION.finditer(text):
+        label = (
+            match.group(1).upper()
+            if match.group(1)
+            else f"{match.group(2).upper()}_CALL"
+        )
+        if label != final_call:
+            return f"call {match.group(0)!r} while the call is {final_call}"
+    return None
+
+
+def _confidence_mismatch(text: str, confidence: object) -> str | None:
+    for match in _CONFIDENCE_MENTION.finditer(text):
+        word = (match.group(1) or match.group(2)).lower()
+        if _CONFIDENCE_WORDS[word] != confidence:
+            return f"confidence {match.group(0)!r} while the label is {confidence}"
+    return None
+
+
+def _prohibited(text: str) -> str | None:
+    match = _PROHIBITED.search(text)
+    return f"phrase {match.group(0)!r}" if match else None
+
+
+def _quantize(value: str) -> Decimal | None:
+    try:
+        number = Decimal(value)
+    except InvalidOperation:
+        return None
+    if not number.is_finite():
+        return None
+    return abs(number).quantize(Decimal(1).scaleb(-PAYLOAD_PRECISION), ROUND_HALF_UP)
+
+
+def _leaves(value: Any) -> Iterable[Any]:
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            yield str(key)
+            yield from _leaves(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from _leaves(item)
+    else:
+        yield value
+
+
+def _normalize(name: str) -> str:
+    return re.sub(r"[^a-z0-9&]+", "_", name.lower()).strip("_")
+
+
+def _owned_source_names(names: set[str]) -> tuple[str, ...]:
+    """Spoken forms of the payload's source names, such as ``Alpaca`` and ``IEX``."""
+
+    spoken: list[str] = []
+    for name in names:
+        spoken.extend(part for part in name.split("_") if len(part) > 2)
+    return tuple(spoken)
+
+
+# --- Applying a result ------------------------------------------------------
+
+
+def apply_explanation(
+    payload: Mapping[str, Any],
+    record: Mapping[str, Any],
+    output: ExplanationOutput | None = None,
+) -> dict[str, Any]:
+    """Return a copy with the explanation record and, when accepted, its text.
+
+    Only ``trade_thesis``, ``contrary_thesis``, and the explanation role record
+    change. A thesis is written only where the template had one, and the
+    deterministic cap and block lines stay at the end of the contrary thesis.
+    """
+
+    updated = copy.deepcopy(dict(payload))
+    if output is not None:
+        if updated.get("trade_thesis"):
+            updated["trade_thesis"] = [
+                statement.text for statement in output.thesis
+            ] or list(updated["trade_thesis"])
+        preserved = [
+            line
+            for line in updated.get("contrary_thesis") or ()
+            if line.startswith(PRESERVED_CONTRARY_PREFIXES)
+        ]
+        updated["contrary_thesis"] = [
+            *(statement.text for statement in output.contrary_thesis),
+            *(f"{RISK_PREFIX}{statement.text}" for statement in output.risks),
+            *preserved,
+        ]
+    records = [
+        dict(item)
+        for item in updated.get("agent_outputs") or ()
+        if item.get("role") != EXPLANATION_ROLE
+    ]
+    records.append(dict(record))
+    updated["agent_outputs"] = _ordered(records, payload)
+    assert_engine_fields_unchanged(payload, updated)
+    return updated
+
+
+def assert_engine_fields_unchanged(
+    before: Mapping[str, Any], after: Mapping[str, Any]
+) -> None:
+    """Raise unless only explanation text and the explanation record differ."""
+
+    if _engine_view(before) != _engine_view(after):
+        raise ExplanationInvariantError(
+            "AI explanation changed an engine-owned trade-call field"
+        )
+    record = explanation_record(after)
+    if record and _LABEL_ORDER.get(str(record.get("confidence")), 0) > _LABEL_ORDER.get(
+        str(after.get("confidence_label") or "lower"), 0
+    ):
+        raise ExplanationInvariantError(
+            "AI explanation raised confidence above the call's label"
+        )
+
+
+def _engine_view(payload: Mapping[str, Any]) -> dict[str, Any]:
+    view = {
+        key: value
+        for key, value in payload.items()
+        if key not in {"trade_thesis", "contrary_thesis", "agent_outputs"}
+    }
+    view["agent_outputs"] = [
+        record
+        for record in payload.get("agent_outputs") or ()
+        if record.get("role") != EXPLANATION_ROLE
+    ]
+    view["contrary_preserved"] = [
+        line
+        for line in payload.get("contrary_thesis") or ()
+        if line.startswith(PRESERVED_CONTRARY_PREFIXES)
+    ]
+    view["has_thesis"] = bool(payload.get("trade_thesis"))
+    return copy.deepcopy(view)
+
+
+def _ordered(
+    records: list[dict[str, Any]], payload: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    order = [item.get("role") for item in payload.get("agent_outputs") or ()]
+    if EXPLANATION_ROLE not in order:
+        return records
+    position = {role: index for index, role in enumerate(order)}
+    return sorted(records, key=lambda item: position.get(item["role"], len(order)))
+
+
+# --- Explanation role records -----------------------------------------------
+
+
+def accepted_record(
+    payload: Mapping[str, Any],
+    output: ExplanationOutput,
+    *,
+    model: str,
+    completed_at: str,
+    prompt_source_sha: str,
+) -> dict[str, Any]:
+    return _explanation_record(
+        payload,
+        "complete",
+        (
+            f"AI explanation from {model} (prompt sources {prompt_source_sha[:12]}) "
+            f"passed schema, number, and source checks against the verified payload: "
+            f"{len(output.thesis)} thesis, {len(output.contrary_thesis)} "
+            f"contrary-thesis, and {len(output.risks)} risk statements. Levels, "
+            "labels, and the call are unchanged."
+        ),
+        [ACCEPTED],
+        ai_as_of=completed_at,
+    )
+
+
+def rejected_record(
+    payload: Mapping[str, Any],
+    *,
+    model: str,
+    completed_at: str,
+    reason_code: str,
+) -> dict[str, Any]:
+    return _explanation_record(
+        payload,
+        "blocked",
+        (
+            f"AI output from {model} was rejected ({reason_code}); the "
+            "deterministic template text is kept."
+        ),
+        [REJECTED, reason_code, TEMPLATE],
+        ai_as_of=completed_at,
+    )
+
+
+def provider_unavailable_record(
+    payload: Mapping[str, Any],
+    *,
+    error_code: str,
+) -> dict[str, Any]:
+    return _explanation_record(
+        payload,
+        "conditional",
+        (
+            f"The AI provider was unavailable ({error_code}); the deterministic "
+            "template text is kept."
+        ),
+        [PROVIDER_UNAVAILABLE, error_code, TEMPLATE],
+        missing_inputs=["ai_explanation"],
+    )
+
+
+def not_configured_record(
+    payload: Mapping[str, Any],
+    *,
+    reason_code: str | None = None,
+) -> dict[str, Any]:
+    thesis = len(payload.get("trade_thesis") or ())
+    contrary = len(payload.get("contrary_thesis") or ())
+    return _explanation_record(
+        payload,
+        "complete",
+        (
+            f"Rendered {thesis} thesis and {contrary} contrary-thesis statements "
+            "from deterministic engine outputs; AI explanation is not configured."
+        ),
+        [TEMPLATE, NOT_CONFIGURED, *([reason_code] if reason_code else [])],
+    )
+
+
+def _explanation_record(
+    payload: Mapping[str, Any],
+    status: RoleStatus,
+    summary: str,
+    reason_codes: Sequence[str],
+    *,
+    ai_as_of: str | None = None,
+    missing_inputs: Sequence[str] = (),
+) -> dict[str, Any]:
+    current = explanation_record(payload)
+    data_as_of = {
+        key: value
+        for key, value in (current.get("data_as_of") or {}).items()
+        if key != "ai_explanation"
+    }
+    if ai_as_of is not None:
+        data_as_of["ai_explanation"] = ai_as_of
+    record = explanation_role_record(
+        status=status,
+        confidence=_explanation_confidence(payload, current),
+        data_as_of=data_as_of,
+        summary=summary,
+        missing_inputs=missing_inputs,
+        reason_codes=reason_codes,
+    )
+    return apply_diligence(record, None)
+
+
+def _explanation_confidence(
+    payload: Mapping[str, Any], current: Mapping[str, Any]
+) -> ConfidenceLabel:
+    labels = [
+        label
+        for label in (current.get("confidence"), payload.get("confidence_label"))
+        if label in _LABEL_ORDER
+    ]
+    if not labels:
+        return "lower"
+    return min(labels, key=lambda item: _LABEL_ORDER[item])  # type: ignore[return-value]
+
+
+# --- Finalist diligence -----------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DiligenceClaim:
+    text: str
+    source_document: str
+    source_date: str
+    label: ClaimLabel
+
+
+@dataclass(frozen=True)
+class DiligenceFindings:
+    """Sourced company research from a filings or fundamentals adapter."""
+
+    source_name: str
+    claims: tuple[DiligenceClaim, ...]
+    open_questions: tuple[str, ...] = ()
+    confidence: ConfidenceLabel | None = None
+
+
+def diligence_gate(filings_source: object | None) -> DiligenceGate:
+    """Diligence runs only when a filings or fundamentals source is connected."""
+
+    return "NOT_CONFIGURED" if filings_source is None else "AVAILABLE"
+
+
+def apply_diligence(
+    record: Mapping[str, Any],
+    findings: DiligenceFindings | None,
+) -> dict[str, Any]:
+    """Fold diligence into a role record; it can only lower confidence.
+
+    Without findings the record carries ``DILIGENCE_NOT_CONFIGURED``. Claims
+    without a source document, an ISO date, and a reported, estimated, or
+    calculated label are dropped and reported as an open question.
+    """
+
+    updated = copy.deepcopy(dict(record))
+    codes = [
+        code
+        for code in updated.get("reason_codes") or ()
+        if not code.startswith("DILIGENCE_")
+    ]
+    if findings is None:
+        updated["reason_codes"] = [*codes, DILIGENCE_NOT_CONFIGURED]
+        return updated
+
+    cited = [claim for claim in findings.claims if _claim_cited(claim)]
+    dropped = len(findings.claims) - len(cited)
+    questions = list(updated.get("open_questions") or ())
+    questions.extend(question for question in findings.open_questions if question)
+    if dropped:
+        questions.append(
+            f"{dropped} diligence claim{'' if dropped == 1 else 's'} from "
+            f"{findings.source_name} lacked a dated source document and were dropped."
+        )
+        codes.append(DILIGENCE_UNCITED_CLAIMS_DROPPED)
+    current = updated.get("confidence")
+    if (
+        findings.confidence in _LABEL_ORDER
+        and current in _LABEL_ORDER
+        and _LABEL_ORDER[findings.confidence] < _LABEL_ORDER[current]
+    ):
+        updated["confidence"] = findings.confidence
+        codes.append(DILIGENCE_LOWERED_CONFIDENCE)
+    for claim in cited:
+        updated.setdefault("data_as_of", {})
+        key = f"diligence_{_normalize(findings.source_name)}"
+        previous = updated["data_as_of"].get(key)
+        if previous is None or claim.source_date > previous[:10]:
+            updated["data_as_of"][key] = f"{claim.source_date}T00:00:00Z"
+    updated["open_questions"] = questions
+    updated["reason_codes"] = [*codes, DILIGENCE_APPLIED]
+    return updated
+
+
+def _claim_cited(claim: DiligenceClaim) -> bool:
+    if not claim.text.strip() or not claim.source_document.strip():
+        return False
+    if claim.label not in ("reported", "estimated", "calculated"):
+        return False
+    try:
+        date.fromisoformat(claim.source_date)
+    except (TypeError, ValueError):
+        return False
+    return True

@@ -52,6 +52,10 @@ from app.account_context import (
     AccountContext,
     require_current_account_context,
 )
+from app.ai_explanations import (
+    ExplanationQueueProducer,
+    enqueue_trade_call_explanation,
+)
 from app.audit_events import (
     AuditEventRepository,
     PostgresAuditEventStore,
@@ -588,6 +592,7 @@ def create_trade_call(
     notification_producer: SystemNotificationProducer | None = None,
     market: TradeCallMarketSources | None = None,
     plan_store: TradePlanRepository | None = None,
+    explanation_producer: ExplanationQueueProducer | None = None,
 ) -> TradeCallResponse:
     active_store = _active_store(store)
     active_audit_store = audit_store or default_audit_event_store()
@@ -645,6 +650,12 @@ def create_trade_call(
         response,
         account_context=account_context,
         producer=notification_producer,
+    )
+    enqueue_trade_call_explanation(
+        platform_account_id=response.platform_account_id,
+        run_id=response.run_id,
+        account_context=account_context,
+        producer=explanation_producer,
     )
     return response
 

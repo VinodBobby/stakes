@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from urllib.parse import urlparse
 
@@ -559,6 +559,34 @@ def read_notification_settings(env: EnvReader) -> NotificationRuntimeSettings:
                 details={"missing": missing},
             )
     return settings
+
+
+OPENAI_DEFAULT_EXPLANATION_MODEL = "gpt-4.1-mini"
+
+
+@dataclass(frozen=True)
+class AiRuntimeSettings:
+    """AI explanation settings. AI is off unless explicitly enabled."""
+
+    explanations_enabled: bool
+    model: str
+    request_timeout_seconds: float
+    openai_api_key: str = field(default="", repr=False)
+
+    @property
+    def provider_configured(self) -> bool:
+        return self.explanations_enabled and bool(self.openai_api_key)
+
+
+def read_ai_settings(env: EnvReader) -> AiRuntimeSettings:
+    return AiRuntimeSettings(
+        explanations_enabled=env.boolean("STAKES_AI_EXPLANATIONS_ENABLED", False),
+        model=env.text("STAKES_AI_MODEL") or OPENAI_DEFAULT_EXPLANATION_MODEL,
+        request_timeout_seconds=env.positive_number(
+            "STAKES_AI_REQUEST_TIMEOUT_SECONDS", 30
+        ),
+        openai_api_key=env.text("OPENAI_API_KEY"),
+    )
 
 
 def _optional_http_url(env: EnvReader, name: str) -> str:
