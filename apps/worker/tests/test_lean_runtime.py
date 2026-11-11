@@ -64,3 +64,24 @@ class LeanRuntimeTests(unittest.TestCase):
         self.assertIn('"${LEAN_WORKSPACE_ROOT}/projects"', dockerfile_text)
         self.assertIn('"${LEAN_WORKSPACE_ROOT}/data"', dockerfile_text)
         self.assertIn('"${LEAN_WORKSPACE_ROOT}/results"', dockerfile_text)
+
+    def test_compute_dockerfile_upgrades_os_packages_right_after_from(self) -> None:
+        dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile.compute"
+        dockerfile_text = dockerfile.read_text()
+        instructions = [
+            line
+            for line in dockerfile_text.splitlines()
+            if line and not line.startswith((" ", "#"))
+        ]
+
+        from_index = instructions.index("FROM ${LEAN_ENGINE_IMAGE} AS runtime")
+        self.assertTrue(instructions[from_index + 1].startswith("RUN "))
+        self.assertIn("apt-get update", dockerfile_text)
+        self.assertIn("apt-get upgrade -y --no-install-recommends", dockerfile_text)
+        self.assertIn("rm -rf /var/lib/apt/lists/*", dockerfile_text)
+        self.assertIn("grep -E '^(dotnet|aspnetcore|netstandard)-'", dockerfile_text)
+        self.assertIn("apt-mark hold", dockerfile_text)
+        self.assertLess(
+            dockerfile_text.index("apt-get upgrade"),
+            dockerfile_text.index("pip install"),
+        )
