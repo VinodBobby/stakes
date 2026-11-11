@@ -22,40 +22,37 @@ export function createRecommendationsService(
   apiClient: RecommendationsApiClient = stakesApi,
 ) {
   return {
-    loadScans: async (
+    loadScans: (
       accountId: string,
       token?: string | null,
-    ): Promise<ScanRun[]> => apiClient.scans(accountId, token).catch(() => []),
+    ): Promise<ScanRun[]> => apiClient.scans(accountId, token),
 
-    loadScan: async (
+    loadScan: (
       accountId: string,
       scanRunId: string,
       token?: string | null,
-    ): Promise<ScanRun | null> =>
-      apiClient.scan(accountId, scanRunId, token).catch(() => null),
+    ): Promise<ScanRun> => apiClient.scan(accountId, scanRunId, token),
 
-    loadTradePlans: async (
+    loadTradePlans: (
       accountId: string,
       params: { state?: TradePlanState; scanRunId?: string } = {},
       token?: string | null,
-    ): Promise<TradePlan[]> =>
-      apiClient.tradePlans(accountId, params, token).catch(() => []),
+    ): Promise<TradePlan[]> => apiClient.tradePlans(accountId, params, token),
 
-    loadTradePlan: async (
+    loadTradePlan: (
       accountId: string,
       planId: string,
       token?: string | null,
-    ): Promise<TradePlan | null> =>
-      apiClient.tradePlan(accountId, planId, token).catch(() => null),
+    ): Promise<TradePlan> => apiClient.tradePlan(accountId, planId, token),
 
-    loadTradePlanEvents: async (
+    loadTradePlanEvents: (
       accountId: string,
       planId: string,
       token?: string | null,
     ): Promise<TradePlanEvent[]> =>
-      apiClient.tradePlanEvents(accountId, planId, token).catch(() => []),
+      apiClient.tradePlanEvents(accountId, planId, token),
 
-    loadRepositionProposals: async (
+    loadRepositionProposals: (
       accountId: string,
       params: {
         connectedFinancialAccountId?: string;
@@ -63,14 +60,14 @@ export function createRecommendationsService(
       } = {},
       token?: string | null,
     ): Promise<RepositionProposal[]> =>
-      apiClient.repositionProposals(accountId, params, token).catch(() => []),
+      apiClient.repositionProposals(accountId, params, token),
 
-    loadRepositionProposal: async (
+    loadRepositionProposal: (
       accountId: string,
       proposalId: string,
       token?: string | null,
-    ): Promise<RepositionProposal | null> =>
-      apiClient.repositionProposal(accountId, proposalId, token).catch(() => null),
+    ): Promise<RepositionProposal> =>
+      apiClient.repositionProposal(accountId, proposalId, token),
   };
 }
 

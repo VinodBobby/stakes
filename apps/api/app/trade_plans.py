@@ -564,6 +564,13 @@ def _plan_from_row(row: dict[str, Any]) -> TradePlanResponse:
         values[name] = float(values[name])
     for name in ("valid_until", "created_at", "updated_at"):
         values[name] = _text_time(values[name])
+    # Provide defaults for fields not yet in database
+    values.setdefault("confidence_label", None)
+    values.setdefault("risk_label", None)
+    values.setdefault("role_records", [])
+    values.setdefault("sources", [])
+    values.setdefault("feed", None)
+    values.setdefault("as_of", None)
     return TradePlanResponse.model_validate(values)
 
 

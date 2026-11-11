@@ -257,12 +257,144 @@ export function PlanDetailScreen({
             label="Capital at risk"
             value={capitalAtRisk !== null ? formatCurrency(capitalAtRisk) : "—"}
           />
+          <Metric
+            label="Entry (top)"
+            value={formatCurrency(plan.entryHigh)}
+          />
+          <Metric
+            label="Stop"
+            value={formatCurrency(plan.invalidationPrice)}
+          />
+          <Metric
+            label="Target 1"
+            value={
+              targets.length > 0 && typeof targets[0]?.price === "number"
+                ? formatCurrency(targets[0].price as number)
+                : "—"
+            }
+          />
         </div>
         <div className="body-copy" style={{ fontSize: "0.875rem", color: "var(--text-muted)", marginTop: "1rem" }}>
-          Size hints are calculated from the top of the entry zone. Actual fills may differ. No
+          Reward/risk and size hints are calculated from the top of the entry zone. Actual fills may differ. No
           guarantee of returns.
         </div>
       </section>
+
+      <section className="surface">
+        <h3>Confidence & Risk</h3>
+        <div className="summary-grid">
+          <Metric
+            label="Confidence"
+            value={
+              plan.confidenceLabel ? (
+                <StatusChip label={plan.confidenceLabel} />
+              ) : (
+                "—"
+              )
+            }
+          />
+          <Metric
+            label="Risk"
+            value={
+              plan.riskLabel ? (
+                <StatusChip label={plan.riskLabel} />
+              ) : (
+                <span style={{ color: "var(--text-muted)" }}>
+                  risk label unavailable
+                </span>
+              )
+            }
+          />
+        </div>
+      </section>
+
+      {plan.roleRecords && plan.roleRecords.length > 0 && (
+        <section className="surface">
+          <div className="panel-heading">
+            <h3>Role Records</h3>
+            <span className="step-indicator">{plan.roleRecords.length} roles</span>
+          </div>
+          <div className="table">
+            <div className="table-row table-head">
+              <span>Role</span>
+              <span>Status</span>
+              <span>Confidence</span>
+              <span>Missing inputs</span>
+            </div>
+            {plan.roleRecords.map((record, index) => (
+              <div key={index} className="table-row">
+                <span><strong>{record.role}</strong></span>
+                <span>
+                  <StatusChip
+                    label={record.status}
+                    tone={
+                      record.status === "complete"
+                        ? "good"
+                        : record.status === "blocked"
+                          ? "warn"
+                          : "neutral"
+                    }
+                  />
+                </span>
+                <span>{record.confidence}</span>
+                <span>{record.missingInputs.length > 0 ? record.missingInputs.join(", ") : "—"}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {plan.sources && plan.sources.length > 0 && (
+        <section className="surface">
+          <div className="panel-heading">
+            <h3>Source Trace</h3>
+            <span className="step-indicator">{plan.sources.length} sources</span>
+          </div>
+          <div className="table">
+            <div className="table-row table-head">
+              <span>Field</span>
+              <span>Source</span>
+              <span>Feed</span>
+              <span>Timestamp</span>
+            </div>
+            {plan.sources.map((source, index) => (
+              <div key={index} className="table-row">
+                <span>{source.field}</span>
+                <span>{source.source}</span>
+                <span>
+                  {source.feed === "iex" ? (
+                    <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
+                      IEX (demo data)
+                    </span>
+                  ) : (
+                    source.feed ?? "—"
+                  )}
+                </span>
+                <span style={{ fontSize: "0.875rem" }}>
+                  {formatDateTime(source.timestamp)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {plan.feed && (
+        <section className="surface">
+          <h3>Data Feed</h3>
+          <div className="body-copy">
+            {plan.feed === "iex" ? (
+              <p style={{ color: "var(--text-muted)" }}>
+                <strong>IEX demo data:</strong> Volume and liquidity metrics are based on IEX
+                market share, not consolidated volume. Confidence capped at medium.
+              </p>
+            ) : (
+              <p>Feed: {plan.feed}</p>
+            )}
+            {plan.asOf && <p>Data as of: {formatDateTime(plan.asOf)}</p>}
+          </div>
+        </section>
+      )}
 
       {events.length > 0 && (
         <section className="surface">

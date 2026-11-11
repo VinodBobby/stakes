@@ -12,6 +12,7 @@ import type {
   BrokerCredentialValidation,
   BrokerFallbackPolicy,
   RepositionProposal,
+  RepositionPaperPreview,
   ScanRun,
   TradePlan,
   TradePlanEvent,
@@ -121,6 +122,7 @@ import {
   PortfolioSnapshotHistoryPageSchema,
   PortfolioSnapshotSchema,
   RepositionProposalSchema,
+  RepositionPaperPreviewSchema,
   ScanRunSchema,
   TradePlanEventSchema,
   TradePlanSchema,
@@ -1169,6 +1171,15 @@ export const stakesApi = {
     apiFetch<RepositionProposal>(
       `/accounts/${accountId}/reposition-proposals/${proposalId}`,
       { token, responseSchema: RepositionProposalSchema },
+    ),
+  repositionProposalPaperPreview: (
+    accountId: string,
+    proposalId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<RepositionPaperPreview>(
+      `/accounts/${accountId}/reposition-proposals/${proposalId}/paper-preview`,
+      { method: "POST", token, responseSchema: RepositionPaperPreviewSchema },
     ),
   portfolioSnapshotHistory: (
     accountId: string,

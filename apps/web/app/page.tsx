@@ -200,6 +200,9 @@ type ScreenId =
   | "backtest-lab"
   | "backtest-detail"
   | "leaderboard"
+  | "daily-scan"
+  | "plan-detail"
+  | "holdings-review"
   | "paper-deployments"
   | "order-preview"
   | "order-approval"
@@ -659,6 +662,21 @@ const screenTemplates: ScreenTemplate[] = [
   {
     id: "leaderboard",
     label: "Leaderboard",
+    group: "Research",
+  },
+  {
+    id: "daily-scan",
+    label: "Daily Scan",
+    group: "Research",
+  },
+  {
+    id: "plan-detail",
+    label: "Trade Plan Detail",
+    group: "Research",
+  },
+  {
+    id: "holdings-review",
+    label: "Holdings Review",
     group: "Research",
   },
   {
@@ -5510,6 +5528,21 @@ export default function Home() {
                   onNavigate={handleNavigate}
                   strategies={accountStrategies}
                 />
+              )}
+              {activeScreenId === "daily-scan" && (
+                <div className="feature-placeholder">
+                  <p>Daily Scan view - coming soon</p>
+                </div>
+              )}
+              {activeScreenId === "plan-detail" && (
+                <div className="feature-placeholder">
+                  <p>Trade Plan Detail view - coming soon</p>
+                </div>
+              )}
+              {activeScreenId === "holdings-review" && (
+                <div className="feature-placeholder">
+                  <p>Holdings Review view - coming soon</p>
+                </div>
               )}
               {activeScreenId === "execution-management" && (
                 <ExecutionManagementScreen

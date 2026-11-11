@@ -2610,6 +2610,12 @@ class TradePlanResponse(BaseModel):
     targets: list[dict[str, Any]]
     size_hint: dict[str, Any]
     event_check: Literal["PASS", "BLOCKED", "NOT_CONFIGURED"]
+    confidence_label: TradeCallConfidenceLabel | None = None
+    risk_label: TradeCallRiskLabel | None = None
+    role_records: list[TradeCallRoleRecordResponse] = Field(default_factory=list)
+    sources: list[TradeCallSourceResponse] = Field(default_factory=list)
+    feed: str | None = None
+    as_of: str | None = None
     state: TradePlanState
     valid_until: str
     parameters_version: int

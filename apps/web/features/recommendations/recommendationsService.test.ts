@@ -52,6 +52,12 @@ const mockPlan: TradePlan = {
   targets: [],
   sizeHint: {},
   eventCheck: "PASS",
+  confidenceLabel: "medium",
+  riskLabel: "moderate",
+  roleRecords: [],
+  sources: [],
+  feed: null,
+  asOf: null,
   state: "ARMED",
   validUntil: "2026-11-20",
   parametersVersion: 1,
@@ -121,7 +127,7 @@ test("recommendations service loads scans", async () => {
   assert.deepEqual(result, [mockScan]);
 });
 
-test("recommendations service returns empty array on scans error", async () => {
+test("recommendations service propagates scans error", async () => {
   const apiClient: RecommendationsApiClient = {
     scans: async () => {
       throw new Error("API error");
@@ -135,9 +141,30 @@ test("recommendations service returns empty array on scans error", async () => {
   };
   const service = createRecommendationsService(apiClient);
 
-  const result = await service.loadScans(mockAccountId, mockToken);
+  await assert.rejects(
+    async () => service.loadScans(mockAccountId, mockToken),
+    { message: "API error" },
+  );
+});
 
-  assert.deepEqual(result, []);
+test("recommendations service propagates trade plans error", async () => {
+  const apiClient: RecommendationsApiClient = {
+    scans: async () => [],
+    scan: async () => mockScan,
+    tradePlans: async () => {
+      throw new Error("Plans API error");
+    },
+    tradePlan: async () => mockPlan,
+    tradePlanEvents: async () => [],
+    repositionProposals: async () => [],
+    repositionProposal: async () => mockProposal,
+  };
+  const service = createRecommendationsService(apiClient);
+
+  await assert.rejects(
+    async () => service.loadTradePlans(mockAccountId),
+    { message: "Plans API error" },
+  );
 });
 
 test("recommendations service loads trade plans", async () => {

@@ -1,8 +1,12 @@
-import type { RepositionProposal } from "@stakes/contracts";
+import type { RepositionProposal, RepositionPaperPreview } from "@stakes/contracts";
+import { useState } from "react";
+import { stakesApi } from "../../lib/api.ts";
 
 type HoldingsReviewScreenProps = {
   proposals: RepositionProposal[];
   loading: boolean;
+  accountId: string;
+  token?: string | null;
 };
 
 const formatCurrency = (value: number) =>
@@ -101,7 +105,42 @@ function getTaxGateTone(proposal: RepositionProposal): "neutral" | "good" | "war
 export function HoldingsReviewScreen({
   proposals,
   loading,
+  accountId,
+  token,
 }: HoldingsReviewScreenProps) {
+  const [previewState, setPreviewState] = useState<
+    Record<
+      string,
+      | { status: "idle" }
+      | { status: "loading" }
+      | { status: "success"; data: RepositionPaperPreview }
+      | { status: "error"; error: string }
+    >
+  >({});
+
+  const handlePreview = async (proposalId: string) => {
+    setPreviewState((prev) => ({ ...prev, [proposalId]: { status: "loading" } }));
+    try {
+      const preview = await stakesApi.repositionProposalPaperPreview(
+        accountId,
+        proposalId,
+        token,
+      );
+      setPreviewState((prev) => ({
+        ...prev,
+        [proposalId]: { status: "success", data: preview },
+      }));
+    } catch (error) {
+      setPreviewState((prev) => ({
+        ...prev,
+        [proposalId]: {
+          status: "error",
+          error: error instanceof Error ? error.message : "Failed to load preview",
+        },
+      }));
+    }
+  };
+
   if (loading) {
     return (
       <div className="stack">
@@ -149,62 +188,147 @@ export function HoldingsReviewScreen({
 
       <section className="surface">
         <h3>Proposals</h3>
-        <div className="table holdings-review-table">
-          <div className="table-row table-head">
-            <span>Symbol</span>
-            <span>State</span>
-            <span>Weight</span>
-            <span>Target</span>
-            <span>Band</span>
-            <span>Action</span>
-            <span>Stop</span>
-            <span>Tax gate</span>
-            <span>Status</span>
-          </div>
-          {proposals.map((proposal) => (
-            <div key={proposal.proposalId} className="table-row">
-              <span>
-                <strong>{proposal.symbol}</strong>
-              </span>
-              <span>
-                <StatusChip label={proposal.state} tone={getStateTone(proposal.state)} />
-              </span>
-              <span>{formatPercent(proposal.currentWeight)}</span>
-              <span>
-                {proposal.targetWeight !== null
-                  ? formatPercent(proposal.targetWeight)
-                  : "—"}
-              </span>
-              <span>
-                {proposal.bandLow !== null && proposal.bandHigh !== null
-                  ? `${formatPercent(proposal.bandLow, 0)}–${formatPercent(proposal.bandHigh, 0)}`
-                  : "—"}
-              </span>
-              <span>
-                {proposal.proposedAction.action === "none"
-                  ? "—"
-                  : proposal.proposedAction.action}
-              </span>
-              <span>
-                {proposal.trailingStop !== null
-                  ? formatCurrency(proposal.trailingStop)
-                  : "—"}
-              </span>
-              <span>
-                <StatusChip
-                  label={getTaxGateLabel(proposal)}
-                  tone={getTaxGateTone(proposal)}
+        {proposals.map((proposal) => {
+          const hasActionableQuantity =
+            proposal.proposedAction.action !== "none" &&
+            proposal.proposedAction.quantityEstimate !== null &&
+            proposal.proposedAction.quantityEstimate !== undefined &&
+            proposal.proposedAction.quantityEstimate > 0;
+          const currentPreview = previewState[proposal.proposalId];
+
+          return (
+            <div key={proposal.proposalId} className="stack" style={{ marginBottom: "2rem" }}>
+              <div className="summary-grid">
+                <Metric label="Symbol" value={proposal.symbol} />
+                <Metric
+                  label="State"
+                  value={
+                    <StatusChip
+                      label={proposal.state}
+                      tone={getStateTone(proposal.state)}
+                    /> as unknown as string
+                  }
                 />
-              </span>
-              <span>
-                <StatusChip
-                  label={proposal.status}
-                  tone={proposal.status === "open" ? "good" : "neutral"}
+                <Metric label="Weight" value={formatPercent(proposal.currentWeight)} />
+                <Metric
+                  label="Target"
+                  value={
+                    proposal.targetWeight !== null
+                      ? formatPercent(proposal.targetWeight)
+                      : "—"
+                  }
                 />
-              </span>
+                <Metric
+                  label="Band"
+                  value={
+                    proposal.bandLow !== null && proposal.bandHigh !== null
+                      ? `${formatPercent(proposal.bandLow, 0)}–${formatPercent(proposal.bandHigh, 0)}`
+                      : "—"
+                  }
+                />
+                <Metric
+                  label="Action"
+                  value={
+                    proposal.proposedAction.action === "none"
+                      ? "—"
+                      : `${proposal.proposedAction.action} ${proposal.proposedAction.quantityEstimate ?? 0} shares (est)`
+                  }
+                />
+                <Metric
+                  label="Stop"
+                  value={
+                    proposal.trailingStop !== null
+                      ? formatCurrency(proposal.trailingStop)
+                      : "—"
+                  }
+                />
+                <Metric
+                  label="Tax gate"
+                  value={
+                    <StatusChip
+                      label={getTaxGateLabel(proposal)}
+                      tone={getTaxGateTone(proposal)}
+                    /> as unknown as string
+                  }
+                />
+              </div>
+
+              {hasActionableQuantity && (
+                <div style={{ marginTop: "1rem" }}>
+                  <button
+                    onClick={() => handlePreview(proposal.proposalId)}
+                    disabled={currentPreview?.status === "loading"}
+                    style={{
+                      padding: "0.5rem 1rem",
+                      fontSize: "0.875rem",
+                      cursor: currentPreview?.status === "loading" ? "wait" : "pointer",
+                    }}
+                  >
+                    {currentPreview?.status === "loading"
+                      ? "Loading preview..."
+                      : "Create paper preview"}
+                  </button>
+
+                  {currentPreview?.status === "success" && (
+                    <div
+                      className="surface"
+                      style={{ marginTop: "1rem", padding: "1rem" }}
+                    >
+                      <h4>Paper Preview</h4>
+                      <div className="summary-grid">
+                        <Metric
+                          label="Side"
+                          value={currentPreview.data.preview.side ?? "—"}
+                        />
+                        <Metric
+                          label="Symbol"
+                          value={currentPreview.data.preview.symbol}
+                        />
+                        <Metric
+                          label="Status"
+                          value={currentPreview.data.preview.status}
+                        />
+                        <Metric
+                          label="Tax gate"
+                          value={currentPreview.data.taxGateStatus}
+                        />
+                      </div>
+                      {currentPreview.data.warnings.length > 0 && (
+                        <div style={{ marginTop: "1rem" }}>
+                          <strong>Warnings:</strong>
+                          <ul>
+                            {currentPreview.data.warnings.map((warn, idx) => (
+                              <li key={idx}>{warn}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {currentPreview?.status === "error" && (
+                    <div
+                      className="surface"
+                      style={{
+                        marginTop: "1rem",
+                        padding: "1rem",
+                        borderLeft: "3px solid var(--error)",
+                      }}
+                    >
+                      <strong>Error:</strong> {currentPreview.error}
+                      <button
+                        onClick={() => handlePreview(proposal.proposalId)}
+                        style={{ marginLeft: "1rem" }}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
-          ))}
-        </div>
+          );
+        })}
       </section>
 
       <section className="surface">
