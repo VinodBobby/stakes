@@ -1,219 +1,108 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createRecommendationsService } from "./recommendationsService.ts";
 import type {
-  RepositionProposal,
+  RepositionPaperPreview,
   ScanRun,
+  TradeCall,
   TradePlan,
   TradePlanEvent,
 } from "@stakes/contracts";
-import type { RecommendationsApiClient } from "./recommendationsService.ts";
+import {
+  createRecommendationsService,
+  type RecommendationsApiClient,
+} from "./recommendationsService.ts";
 
-const mockAccountId = "account-1";
-const mockToken = "test-token";
+const accountId = "account-1";
+const token = "test-token";
 
-const mockScan: ScanRun = {
-  scanRunId: "scan-1",
-  platformAccountId: mockAccountId,
-  sessionDate: "2026-11-10",
-  universeId: "default",
-  universeSize: 100,
-  universeSources: {},
-  feed: "iex",
-  regime: "risk_on",
-  regimeInputsHash: "hash",
-  maxFinalists: 5,
-  filterOverrides: {},
-  filters: {},
-  matchCount: 10,
-  exclusions: [],
-  candidates: [],
-  finalists: [],
-  fanOut: [],
-  status: "completed",
-  errorCode: null,
-  startedAt: "2026-11-10T10:00:00Z",
-  completedAt: "2026-11-10T10:05:00Z",
-  createdAt: "2026-11-10T10:00:00Z",
-};
+const scan = { scanRunId: "scan-1" } as ScanRun;
+const plan = { id: "plan-1", decisionRunId: "tc-1" } as TradePlan;
+const event = { id: "event-1", planId: "plan-1" } as TradePlanEvent;
+const tradeCall = { runId: "tc-1", riskLabel: null } as TradeCall;
+const preview = { taxGateStatus: "conditional" } as RepositionPaperPreview;
 
-const mockPlan: TradePlan = {
-  id: "plan-1",
-  platformAccountId: mockAccountId,
-  decisionRunId: "run-1",
-  scanRunId: "scan-1",
-  symbol: "AAPL",
-  setupType: "breakout_base",
-  trigger: { condition: "test", met: true },
-  entryLow: 100,
-  entryHigh: 105,
-  invalidationPrice: 95,
-  invalidationBasis: "base low",
-  targets: [],
-  sizeHint: {},
-  eventCheck: "PASS",
-  confidenceLabel: "medium",
-  riskLabel: "moderate",
-  roleRecords: [],
-  sources: [],
-  feed: null,
-  asOf: null,
-  state: "ARMED",
-  validUntil: "2026-11-20",
-  parametersVersion: 1,
-  createdAt: "2026-11-10T10:00:00Z",
-  updatedAt: "2026-11-10T10:00:00Z",
-};
-
-const mockEvent: TradePlanEvent = {
-  id: "event-1",
-  planId: "plan-1",
-  platformAccountId: mockAccountId,
-  fromState: null,
-  toState: "ARMED",
-  reasonCode: "TRIGGER_MET",
-  observedPrice: 102,
-  observedAt: "2026-11-10T10:00:00Z",
-};
-
-const mockProposal: RepositionProposal = {
-  proposalId: "proposal-1",
-  platformAccountId: mockAccountId,
-  connectedFinancialAccountId: "account-1",
-  reviewId: "review-1",
-  sessionDate: "2026-11-10",
-  symbol: "AAPL",
-  state: "HOLD",
-  currentWeight: 10,
-  targetWeight: 10,
-  bandLow: 8,
-  bandHigh: 12,
-  proposedAction: {
-    id: "action-1",
-    role: "holdings_review",
-    side: null,
-    notional: null,
-    reasonCodes: [],
-    action: "none",
-    basis: "in band",
-    security: "AAPL",
-    targetWeightPct: 10,
-    requiresUserPreview: true,
-  },
-  trailingStop: null,
-  taxGate: null,
-  reasonCodes: [],
-  missingInputs: [],
-  status: "open",
-  lastPreviewId: null,
-  createdAt: "2026-11-10T10:00:00Z",
-  updatedAt: "2026-11-10T10:00:00Z",
-};
-
-test("recommendations service loads scans", async () => {
-  const apiClient: RecommendationsApiClient = {
-    scans: async () => [mockScan],
-    scan: async () => mockScan,
-    tradePlans: async () => [],
-    tradePlan: async () => mockPlan,
-    tradePlanEvents: async () => [],
-    repositionProposals: async () => [],
-    repositionProposal: async () => mockProposal,
+function recordingClient(overrides: Partial<RecommendationsApiClient> = {}) {
+  const calls: Array<[string, unknown[]]> = [];
+  const record =
+    <T>(name: string, value: T) =>
+    async (...args: unknown[]) => {
+      calls.push([name, args]);
+      return value;
+    };
+  const client: RecommendationsApiClient = {
+    scans: record("scans", [scan]),
+    tradePlans: record("tradePlans", [plan]),
+    tradePlanEvents: record("tradePlanEvents", [event]),
+    tradeCall: record("tradeCall", tradeCall),
+    repositionProposals: record("repositionProposals", []),
+    repositionProposalPaperPreview: record("repositionProposalPaperPreview", preview),
+    ...overrides,
   };
-  const service = createRecommendationsService(apiClient);
+  return { client, calls };
+}
 
-  const result = await service.loadScans(mockAccountId, mockToken);
+test("latest scan is the newest run, or null when none has run", async () => {
+  const { client } = recordingClient();
+  assert.equal(await createRecommendationsService(client).loadLatestScan(accountId, token), scan);
 
-  assert.deepEqual(result, [mockScan]);
+  const empty = recordingClient({ scans: async () => [] });
+  assert.equal(await createRecommendationsService(empty.client).loadLatestScan(accountId), null);
 });
 
-test("recommendations service propagates scans error", async () => {
-  const apiClient: RecommendationsApiClient = {
-    scans: async () => {
-      throw new Error("API error");
-    },
-    scan: async () => mockScan,
-    tradePlans: async () => [],
-    tradePlan: async () => mockPlan,
-    tradePlanEvents: async () => [],
-    repositionProposals: async () => [],
-    repositionProposal: async () => mockProposal,
-  };
-  const service = createRecommendationsService(apiClient);
+test("plan detail loads state history and the linked trade call", async () => {
+  const { client, calls } = recordingClient();
 
-  await assert.rejects(
-    async () => service.loadScans(mockAccountId, mockToken),
-    { message: "API error" },
+  const detail = await createRecommendationsService(client).loadPlanDetail(accountId, plan, token);
+
+  assert.deepEqual(detail, { events: [event], tradeCall });
+  assert.deepEqual(calls, [
+    ["tradePlanEvents", [accountId, "plan-1", token]],
+    ["tradeCall", [accountId, "tc-1", token]],
+  ]);
+});
+
+test("holdings review loads open proposals only", async () => {
+  const { client, calls } = recordingClient();
+
+  await createRecommendationsService(client).loadRepositionProposals(accountId, token);
+
+  assert.deepEqual(calls, [["repositionProposals", [accountId, { status: "open" }, token]]]);
+});
+
+test("paper preview calls only the proposal paper-preview endpoint", async () => {
+  const { client, calls } = recordingClient();
+
+  const result = await createRecommendationsService(client).createProposalPaperPreview(
+    accountId,
+    "proposal-1",
+    token,
   );
+
+  assert.equal(result, preview);
+  assert.deepEqual(calls, [["repositionProposalPaperPreview", [accountId, "proposal-1", token]]]);
 });
 
-test("recommendations service propagates trade plans error", async () => {
-  const apiClient: RecommendationsApiClient = {
-    scans: async () => [],
-    scan: async () => mockScan,
-    tradePlans: async () => {
-      throw new Error("Plans API error");
-    },
-    tradePlan: async () => mockPlan,
-    tradePlanEvents: async () => [],
-    repositionProposals: async () => [],
-    repositionProposal: async () => mockProposal,
+test("load failures reject instead of resolving to empty data", async () => {
+  const failing = async () => {
+    throw new Error("API request failed: 503");
   };
-  const service = createRecommendationsService(apiClient);
-
-  await assert.rejects(
-    async () => service.loadTradePlans(mockAccountId),
-    { message: "Plans API error" },
+  const service = createRecommendationsService(
+    recordingClient({
+      scans: failing,
+      tradePlans: failing,
+      tradeCall: failing,
+      repositionProposals: failing,
+      repositionProposalPaperPreview: failing,
+    }).client,
   );
-});
 
-test("recommendations service loads trade plans", async () => {
-  const apiClient: RecommendationsApiClient = {
-    scans: async () => [],
-    scan: async () => mockScan,
-    tradePlans: async () => [mockPlan],
-    tradePlan: async () => mockPlan,
-    tradePlanEvents: async () => [],
-    repositionProposals: async () => [],
-    repositionProposal: async () => mockProposal,
-  };
-  const service = createRecommendationsService(apiClient);
-
-  const result = await service.loadTradePlans(mockAccountId, { state: "ARMED" }, mockToken);
-
-  assert.deepEqual(result, [mockPlan]);
-});
-
-test("recommendations service loads trade plan events", async () => {
-  const apiClient: RecommendationsApiClient = {
-    scans: async () => [],
-    scan: async () => mockScan,
-    tradePlans: async () => [],
-    tradePlan: async () => mockPlan,
-    tradePlanEvents: async () => [mockEvent],
-    repositionProposals: async () => [],
-    repositionProposal: async () => mockProposal,
-  };
-  const service = createRecommendationsService(apiClient);
-
-  const result = await service.loadTradePlanEvents(mockAccountId, "plan-1", mockToken);
-
-  assert.deepEqual(result, [mockEvent]);
-});
-
-test("recommendations service loads reposition proposals", async () => {
-  const apiClient: RecommendationsApiClient = {
-    scans: async () => [],
-    scan: async () => mockScan,
-    tradePlans: async () => [],
-    tradePlan: async () => mockPlan,
-    tradePlanEvents: async () => [],
-    repositionProposals: async () => [mockProposal],
-    repositionProposal: async () => mockProposal,
-  };
-  const service = createRecommendationsService(apiClient);
-
-  const result = await service.loadRepositionProposals(mockAccountId, { status: "open" }, mockToken);
-
-  assert.deepEqual(result, [mockProposal]);
+  for (const load of [
+    () => service.loadLatestScan(accountId),
+    () => service.loadTradePlans(accountId),
+    () => service.loadPlanDetail(accountId, plan),
+    () => service.loadRepositionProposals(accountId),
+    () => service.createProposalPaperPreview(accountId, "proposal-1"),
+  ]) {
+    await assert.rejects(load, { message: "API request failed: 503" });
+  }
 });

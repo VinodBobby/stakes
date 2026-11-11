@@ -72,6 +72,7 @@ TRADE_PLAN_EVENT_COLUMNS = (
     "observed_at",
 )
 JSON_COLUMNS = frozenset({"trigger", "targets", "size_hint"})
+TRADE_PLAN_LIST_LIMIT = 200
 
 
 class TradePlanRepository(Protocol):
@@ -148,7 +149,9 @@ class MemoryTradePlanStore:
             plans = [plan for plan in plans if plan.state == state]
         if scan_run_id is not None:
             plans = [plan for plan in plans if plan.scan_run_id == scan_run_id]
-        return sorted(plans, key=lambda plan: (plan.created_at, plan.id))
+        newest_first = sorted(plans, key=lambda plan: plan.id)
+        newest_first.sort(key=lambda plan: plan.created_at, reverse=True)
+        return newest_first[:TRADE_PLAN_LIST_LIMIT]
 
     def events(
         self, platform_account_id: str, plan_id: str
@@ -249,8 +252,9 @@ class PostgresTradePlanStore:
                     from trade_plans
                     where {" and ".join(conditions)}
                     order by created_at desc, id
+                    limit %s
                     """,
-                    tuple(params),
+                    (*params, TRADE_PLAN_LIST_LIMIT),
                 )
                 rows = cursor.fetchall()
         return [_plan_from_row(row) for row in rows]
@@ -343,7 +347,7 @@ def get_trade_plan(
     store = default_trade_plan_store()
     plan = store.get(platform_account_id, plan_id)
     if plan is None:
-        raise HTTPException(status_code=404, detail="Plan not found")
+        raise HTTPException(status_code=404, detail="TRADE_PLAN_NOT_FOUND")
     return plan
 
 
@@ -369,7 +373,7 @@ def get_trade_plan_events(
     store = default_trade_plan_store()
     plan = store.get(platform_account_id, plan_id)
     if plan is None:
-        raise HTTPException(status_code=404, detail="Plan not found")
+        raise HTTPException(status_code=404, detail="TRADE_PLAN_NOT_FOUND")
     return store.events(platform_account_id, plan_id)
 
 
@@ -564,13 +568,6 @@ def _plan_from_row(row: dict[str, Any]) -> TradePlanResponse:
         values[name] = float(values[name])
     for name in ("valid_until", "created_at", "updated_at"):
         values[name] = _text_time(values[name])
-    # Provide defaults for fields not yet in database
-    values.setdefault("confidence_label", None)
-    values.setdefault("risk_label", None)
-    values.setdefault("role_records", [])
-    values.setdefault("sources", [])
-    values.setdefault("feed", None)
-    values.setdefault("as_of", None)
     return TradePlanResponse.model_validate(values)
 
 

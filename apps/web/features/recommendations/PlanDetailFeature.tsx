@@ -1,91 +1,68 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import type { TradePlan, TradePlanEvent } from "@stakes/contracts";
-import { PlanDetailScreen } from "./PlanDetailScreen";
+import { useState } from "react";
+import { PlanDetailScreen, PlanList } from "./PlanDetailScreen";
+import {
+  EmptyState,
+  LoadingState,
+  LocalDemoNotice,
+  NoAccountState,
+  RequestError,
+} from "./RecommendationStates";
 import { recommendationsService } from "./recommendationsService";
+import { useRecommendationRequest } from "./useRecommendationRequest";
 
 type PlanDetailFeatureProps = {
   accountId: string;
   token?: string | null;
 };
 
-export function PlanDetailFeature({
-  accountId,
-  token,
-}: PlanDetailFeatureProps) {
-  const [plan, setPlan] = useState<TradePlan | null>(null);
-  const [events, setEvents] = useState<TradePlanEvent[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+export function PlanDetailFeature({ accountId, token }: PlanDetailFeatureProps) {
+  const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
+  const plans = useRecommendationRequest(
+    accountId ? () => recommendationsService.loadTradePlans(accountId, token) : null,
+    `${accountId}:${token ?? ""}`,
+  );
+  const planList = plans.state.status === "success" ? plans.state.data : [];
+  const selectedPlan =
+    planList.find((plan) => plan.id === selectedPlanId) ?? planList[0] ?? null;
+  const detail = useRecommendationRequest(
+    selectedPlan
+      ? () => recommendationsService.loadPlanDetail(accountId, selectedPlan, token)
+      : null,
+    `${accountId}:${token ?? ""}:${selectedPlan?.id ?? ""}`,
+  );
 
-  useEffect(() => {
-    let cancelled = false;
-
-    async function load() {
-      if (!accountId) {
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      setError(null);
-      try {
-        // Load all plans and show the first one
-        const plans = await recommendationsService.loadTradePlans(
-          accountId,
-          {},
-          token,
-        );
-        if (!cancelled && plans.length > 0) {
-          const firstPlan = plans[0];
-          setPlan(firstPlan);
-          const planEvents = await recommendationsService.loadTradePlanEvents(
-            accountId,
-            firstPlan.id,
-            token,
-          );
-          if (!cancelled) {
-            setEvents(planEvents);
-          }
-        }
-        if (!cancelled) {
-          setLoading(false);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(
-            err instanceof Error ? err.message : "Failed to load plan",
-          );
-          setLoading(false);
-        }
-      }
-    }
-
-    load();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [accountId, token]);
-
-  if (error) {
-    return (
-      <div className="stack">
-        <div
-          className="surface"
-          style={{ padding: "2rem", borderLeft: "3px solid var(--error)" }}
-        >
-          <strong>Error loading plan:</strong> {error}
-          <button
-            onClick={() => window.location.reload()}
-            style={{ marginLeft: "1rem" }}
-          >
-            Retry
-          </button>
-        </div>
-      </div>
-    );
+  if (!accountId) {
+    return <NoAccountState />;
   }
 
-  return <PlanDetailScreen plan={plan} events={events} loading={loading} />;
+  return (
+    <div className="stack">
+      <LocalDemoNotice />
+      {plans.state.status === "error" ? (
+        <RequestError title="Could not load trade plans." message={plans.state.error} onRetry={plans.retry} />
+      ) : plans.state.status !== "success" ? (
+        <LoadingState label="Loading trade plans..." />
+      ) : selectedPlan === null ? (
+        <EmptyState label="No trade plans yet. A plan is created when a trade call returns a buy setup." />
+      ) : (
+        <>
+          <PlanList plans={planList} selectedPlanId={selectedPlan.id} onSelect={setSelectedPlanId} />
+          {detail.state.status === "error" ? (
+            <RequestError
+              title={`Could not load the ${selectedPlan.symbol} plan detail.`}
+              message={detail.state.error}
+              onRetry={detail.retry}
+            />
+          ) : detail.state.status !== "success" ||
+            detail.state.data.tradeCall.runId !== selectedPlan.decisionRunId ? (
+            <LoadingState label={`Loading the ${selectedPlan.symbol} plan...`} />
+          ) : (
+            <PlanDetailScreen plan={selectedPlan} detail={detail.state.data} />
+          )}
+        </>
+      )}
+    </div>
+  );
 }

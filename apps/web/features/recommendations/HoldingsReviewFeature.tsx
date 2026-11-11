@@ -1,85 +1,50 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import type { RepositionProposal } from "@stakes/contracts";
 import { HoldingsReviewScreen } from "./HoldingsReviewScreen";
+import {
+  EmptyState,
+  LoadingState,
+  LocalDemoNotice,
+  NoAccountState,
+  RequestError,
+} from "./RecommendationStates";
 import { recommendationsService } from "./recommendationsService";
+import { useRecommendationRequest } from "./useRecommendationRequest";
 
 type HoldingsReviewFeatureProps = {
   accountId: string;
   token?: string | null;
 };
 
-export function HoldingsReviewFeature({
-  accountId,
-  token,
-}: HoldingsReviewFeatureProps) {
-  const [proposals, setProposals] = useState<RepositionProposal[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+export function HoldingsReviewFeature({ accountId, token }: HoldingsReviewFeatureProps) {
+  const { state, retry } = useRecommendationRequest(
+    accountId
+      ? () => recommendationsService.loadRepositionProposals(accountId, token)
+      : null,
+    `${accountId}:${token ?? ""}`,
+  );
 
-  useEffect(() => {
-    let cancelled = false;
-
-    async function load() {
-      if (!accountId) {
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      setError(null);
-      try {
-        const data = await recommendationsService.loadRepositionProposals(
-          accountId,
-          {},
-          token,
-        );
-        if (!cancelled) {
-          setProposals(data);
-          setLoading(false);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(
-            err instanceof Error ? err.message : "Failed to load proposals",
-          );
-          setLoading(false);
-        }
-      }
-    }
-
-    load();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [accountId, token]);
-
-  if (error) {
-    return (
-      <div className="stack">
-        <div
-          className="surface"
-          style={{ padding: "2rem", borderLeft: "3px solid var(--error)" }}
-        >
-          <strong>Error loading holdings review:</strong> {error}
-          <button
-            onClick={() => window.location.reload()}
-            style={{ marginLeft: "1rem" }}
-          >
-            Retry
-          </button>
-        </div>
-      </div>
-    );
+  if (!accountId) {
+    return <NoAccountState />;
   }
 
   return (
-    <HoldingsReviewScreen
-      proposals={proposals}
-      loading={loading}
-      accountId={accountId}
-      token={token}
-    />
+    <div className="stack">
+      <LocalDemoNotice />
+      {state.status === "error" ? (
+        <RequestError title="Could not load the holdings review." message={state.error} onRetry={retry} />
+      ) : state.status !== "success" ? (
+        <LoadingState label="Loading the holdings review..." />
+      ) : state.data.length === 0 ? (
+        <EmptyState label="No open holdings review proposals for this account." />
+      ) : (
+        <HoldingsReviewScreen
+          proposals={state.data}
+          createPaperPreview={(proposalId) =>
+            recommendationsService.createProposalPaperPreview(accountId, proposalId, token)
+          }
+        />
+      )}
+    </div>
   );
 }

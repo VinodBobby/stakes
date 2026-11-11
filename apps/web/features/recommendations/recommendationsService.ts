@@ -1,74 +1,75 @@
 import type {
+  RepositionPaperPreview,
   RepositionProposal,
   ScanRun,
+  TradeCall,
   TradePlan,
   TradePlanEvent,
-  TradePlanState,
 } from "@stakes/contracts";
 import { stakesApi } from "../../lib/api.ts";
 
 export type RecommendationsApiClient = Pick<
   typeof stakesApi,
   | "scans"
-  | "scan"
   | "tradePlans"
-  | "tradePlan"
   | "tradePlanEvents"
+  | "tradeCall"
   | "repositionProposals"
-  | "repositionProposal"
+  | "repositionProposalPaperPreview"
 >;
+
+export type PlanDetail = {
+  events: TradePlanEvent[];
+  tradeCall: TradeCall;
+};
 
 export function createRecommendationsService(
   apiClient: RecommendationsApiClient = stakesApi,
 ) {
   return {
-    loadScans: (
+    /** Newest scan run for the account, or null when none has run. */
+    loadLatestScan: async (
       accountId: string,
       token?: string | null,
-    ): Promise<ScanRun[]> => apiClient.scans(accountId, token),
-
-    loadScan: (
-      accountId: string,
-      scanRunId: string,
-      token?: string | null,
-    ): Promise<ScanRun> => apiClient.scan(accountId, scanRunId, token),
+    ): Promise<ScanRun | null> =>
+      (await apiClient.scans(accountId, token))[0] ?? null,
 
     loadTradePlans: (
       accountId: string,
-      params: { state?: TradePlanState; scanRunId?: string } = {},
       token?: string | null,
-    ): Promise<TradePlan[]> => apiClient.tradePlans(accountId, params, token),
+    ): Promise<TradePlan[]> => apiClient.tradePlans(accountId, {}, token),
 
-    loadTradePlan: (
+    /** State history plus the decision run that carries labels, roles, and sources. */
+    loadPlanDetail: async (
       accountId: string,
-      planId: string,
+      plan: TradePlan,
       token?: string | null,
-    ): Promise<TradePlan> => apiClient.tradePlan(accountId, planId, token),
-
-    loadTradePlanEvents: (
-      accountId: string,
-      planId: string,
-      token?: string | null,
-    ): Promise<TradePlanEvent[]> =>
-      apiClient.tradePlanEvents(accountId, planId, token),
+    ): Promise<PlanDetail> => {
+      const [events, tradeCall] = await Promise.all([
+        apiClient.tradePlanEvents(accountId, plan.id, token),
+        apiClient.tradeCall(accountId, plan.decisionRunId, token),
+      ]);
+      return { events, tradeCall };
+    },
 
     loadRepositionProposals: (
       accountId: string,
-      params: {
-        connectedFinancialAccountId?: string;
-        status?: "open" | "superseded" | "converted";
-      } = {},
       token?: string | null,
     ): Promise<RepositionProposal[]> =>
-      apiClient.repositionProposals(accountId, params, token),
+      apiClient.repositionProposals(accountId, { status: "open" }, token),
 
-    loadRepositionProposal: (
+    /** Builds a paper preview only; approval and submission stay in the order flow. */
+    createProposalPaperPreview: (
       accountId: string,
       proposalId: string,
       token?: string | null,
-    ): Promise<RepositionProposal> =>
-      apiClient.repositionProposal(accountId, proposalId, token),
+    ): Promise<RepositionPaperPreview> =>
+      apiClient.repositionProposalPaperPreview(accountId, proposalId, token),
   };
 }
+
+export type RecommendationsService = ReturnType<
+  typeof createRecommendationsService
+>;
 
 export const recommendationsService = createRecommendationsService();

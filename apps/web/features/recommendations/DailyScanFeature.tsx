@@ -1,9 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import type { ScanRun } from "@stakes/contracts";
 import { DailyScanScreen } from "./DailyScanScreen";
+import {
+  EmptyState,
+  LoadingState,
+  LocalDemoNotice,
+  NoAccountState,
+  RequestError,
+} from "./RecommendationStates";
 import { recommendationsService } from "./recommendationsService";
+import { useRecommendationRequest } from "./useRecommendationRequest";
 
 type DailyScanFeatureProps = {
   accountId: string;
@@ -11,60 +17,27 @@ type DailyScanFeatureProps = {
 };
 
 export function DailyScanFeature({ accountId, token }: DailyScanFeatureProps) {
-  const [scan, setScan] = useState<ScanRun | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { state, retry } = useRecommendationRequest(
+    accountId ? () => recommendationsService.loadLatestScan(accountId, token) : null,
+    `${accountId}:${token ?? ""}`,
+  );
 
-  useEffect(() => {
-    let cancelled = false;
-
-    async function load() {
-      if (!accountId) {
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      setError(null);
-      try {
-        // Load all scans and show the most recent one
-        const data = await recommendationsService.loadScans(accountId, token);
-        if (!cancelled) {
-          setScan(data.length > 0 ? data[0] : null);
-          setLoading(false);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Failed to load scans");
-          setLoading(false);
-        }
-      }
-    }
-
-    load();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [accountId, token]);
-
-  if (error) {
-    return (
-      <div className="stack">
-        <div
-          className="surface"
-          style={{ padding: "2rem", borderLeft: "3px solid var(--error)" }}
-        >
-          <strong>Error loading scans:</strong> {error}
-          <button
-            onClick={() => window.location.reload()}
-            style={{ marginLeft: "1rem" }}
-          >
-            Retry
-          </button>
-        </div>
-      </div>
-    );
+  if (!accountId) {
+    return <NoAccountState />;
   }
 
-  return <DailyScanScreen scan={scan} loading={loading} />;
+  return (
+    <div className="stack">
+      <LocalDemoNotice />
+      {state.status === "error" ? (
+        <RequestError title="Could not load the daily scan." message={state.error} onRetry={retry} />
+      ) : state.status !== "success" ? (
+        <LoadingState label="Loading the latest daily scan..." />
+      ) : state.data === null ? (
+        <EmptyState label="No daily scan has run for this account yet." />
+      ) : (
+        <DailyScanScreen scan={state.data} />
+      )}
+    </div>
+  );
 }

@@ -1,258 +1,200 @@
 import type { ScanRun } from "@stakes/contracts";
+import {
+  DataLabelChip,
+  DecisionSupportNotice,
+  EmptyState,
+  Metric,
+  StatusChip,
+} from "./RecommendationStates";
+import {
+  EMPTY_VALUE,
+  feedLabel,
+  formatCompactMoney,
+  formatFilterValue,
+  formatMoney,
+  formatNumber,
+  formatPercent,
+  formatSessionDate,
+  formatTimestamp,
+  humanizeCode,
+  scanStatusNotice,
+} from "./recommendationPresentation";
 
-type DailyScanScreenProps = {
-  scan: ScanRun | null;
-  loading: boolean;
+const CANDIDATE_COLUMNS = [
+  "Rank",
+  "Symbol",
+  "Setup",
+  "RS vs SPY (60d)",
+  "RS %ile",
+  "R/R to T1",
+  "ATR %",
+  "Avg $ vol (20d)",
+  "Event",
+  "Close",
+  "Entry zone",
+  "Invalidation",
+  "Feed",
+];
+
+const candidateGrid = {
+  gridTemplateColumns: `0.45fr 0.75fr 1fr repeat(${CANDIDATE_COLUMNS.length - 3}, minmax(0, 1fr))`,
+  minWidth: 960,
 };
-
-const formatCurrency = (value: number) =>
-  new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: 0,
-  }).format(value);
-
-const formatPercent = (value: number, decimals = 1) =>
-  `${new Intl.NumberFormat("en-US", {
-    maximumFractionDigits: decimals,
-    minimumFractionDigits: decimals,
-  }).format(value)}%`;
-
-const formatRatio = (value: number) =>
-  new Intl.NumberFormat("en-US", {
-    maximumFractionDigits: 2,
-    minimumFractionDigits: 1,
-  }).format(value);
-
-const formatDate = (value: string) => {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  const dateValue = match
-    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
-    : new Date(value);
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(dateValue);
-};
-
-function StatusChip({
-  label,
-  tone = "neutral",
-}: {
-  label: string;
-  tone?: "neutral" | "good" | "warn";
-}) {
-  return (
-    <span className={`status-chip ${tone}`}>
-      <span aria-hidden="true" className="status-chip-dot" />
-      {label}
-    </span>
-  );
-}
-
-function EmptyState({ label }: { label: string }) {
-  return <div className="empty-state">{label}</div>;
-}
-
-function Metric({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="metric">
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
-  );
-}
 
 function ExclusionSummary({ scan }: { scan: ScanRun }) {
-  const exclusionCounts = scan.exclusions.reduce(
-    (acc, exclusion) => {
-      acc[exclusion.reasonCode] = (acc[exclusion.reasonCode] || 0) + 1;
-      return acc;
-    },
-    {} as Record<string, number>,
-  );
-
-  const exclusionEntries = Object.entries(exclusionCounts).sort(
-    ([, a], [, b]) => b - a,
-  );
-
-  if (exclusionEntries.length === 0) {
-    return <EmptyState label="No exclusions." />;
+  const counts = new Map<string, number>();
+  for (const exclusion of scan.exclusions) {
+    counts.set(exclusion.reasonCode, (counts.get(exclusion.reasonCode) ?? 0) + 1);
   }
-
+  const entries = [...counts.entries()].sort(([, a], [, b]) => b - a);
   return (
-    <div className="exclusion-summary">
-      {exclusionEntries.map(([code, count]) => (
-        <div key={code} className="exclusion-row">
-          <span>{code.toLowerCase().replace(/_/g, " ")}</span>
-          <strong>{count}</strong>
+    <div className="table compact">
+      {entries.map(([code, count]) => (
+        <div className="table-row" key={code}>
+          <span>{humanizeCode(code)}</span>
+          <span>
+            <strong>{count}</strong>
+          </span>
+          <span>
+            {scan.exclusions
+              .filter((exclusion) => exclusion.reasonCode === code)
+              .map((exclusion) => exclusion.symbol)
+              .join(", ")}
+          </span>
         </div>
       ))}
     </div>
   );
 }
 
-export function DailyScanScreen({ scan, loading }: DailyScanScreenProps) {
-  if (loading) {
-    return <div className="stack"><EmptyState label="Loading scan..." /></div>;
-  }
-
-  if (!scan) {
-    return (
-      <div className="stack">
-        <EmptyState label="No scan data available. Run a daily scan to see recommendations." />
-      </div>
-    );
-  }
-
-  const regimeLabel = scan.regime ?? "unknown";
-  const dataFeedLabel = scan.feed
-    ? scan.feed === "iex"
-      ? "IEX (demo data, limited volume)"
-      : scan.feed
-    : "unknown feed";
-
-  const candidateCount = scan.candidates.length;
-  const finalistCount = scan.finalists.length;
+export function DailyScanScreen({ scan }: { scan: ScanRun }) {
+  const notice = scanStatusNotice(scan);
+  const filters = Object.entries(scan.filters);
 
   return (
     <div className="stack">
       <section className="surface">
         <div className="panel-heading">
           <div>
-            <h2>Daily Scan — {formatDate(scan.sessionDate)}</h2>
+            <h2>Daily scan for {formatSessionDate(scan.sessionDate)}</h2>
             <p className="body-copy">
-              Market regime, universe size, filters, match count, exclusions, and ranked candidates.
+              Rule-based screen of the {humanizeCode(scan.universeId)} universe. Candidates are
+              ranked by the listed columns in order; there is no composite score.
             </p>
           </div>
           <StatusChip
             label={scan.status}
-            tone={
-              scan.status === "completed"
-                ? "good"
-                : scan.status === "failed"
-                  ? "warn"
-                  : "neutral"
-            }
+            tone={scan.status === "completed" ? "good" : scan.status === "failed" ? "warn" : "neutral"}
           />
         </div>
+        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          <DataLabelChip label={feedLabel(scan.feed)} />
+        </div>
+        {notice && <p className="body-copy">{notice}</p>}
         <div className="summary-grid">
-          <Metric label="Regime" value={regimeLabel} />
-          <Metric
-            label="Universe size"
-            value={scan.universeSize !== null ? String(scan.universeSize) : "—"}
-          />
-          <Metric
-            label="Match count"
-            value={scan.matchCount !== null ? String(scan.matchCount) : "—"}
-          />
-          <Metric label="Candidates" value={String(candidateCount)} />
-          <Metric label="Finalists" value={String(finalistCount)} />
+          <Metric label="Market regime" value={scan.regime ? humanizeCode(scan.regime) : "not reported"} />
+          <Metric label="Universe size" value={formatNumber(scan.universeSize, 0)} />
+          <Metric label="Matches" value={formatNumber(scan.matchCount, 0)} />
+          <Metric label="Candidates" value={String(scan.candidates.length)} />
+          <Metric label="Finalists" value={String(scan.finalists.length)} />
           <Metric label="Exclusions" value={String(scan.exclusions.length)} />
         </div>
-        <div className="body-copy" style={{ fontSize: "0.875rem", color: "var(--text-muted)" }}>
-          Data feed: {dataFeedLabel}
-        </div>
+        <p className="body-copy" style={{ color: "var(--muted)" }}>
+          Completed {formatTimestamp(scan.completedAt)}
+        </p>
       </section>
 
-      {scan.exclusions.length > 0 && (
-        <section className="surface">
-          <h3>Exclusion Summary</h3>
-          <ExclusionSummary scan={scan} />
-        </section>
-      )}
-
       <section className="surface">
-        <div className="panel-heading">
-          <h3>Ranked Candidates</h3>
-          <span className="step-indicator">{candidateCount} symbols</span>
-        </div>
-        {candidateCount === 0 ? (
-          <EmptyState label="No candidates matched the filters." />
+        <h3>Filters applied</h3>
+        {filters.length === 0 ? (
+          <EmptyState label="This scan did not record its filters." />
         ) : (
-          <div className="table scan-candidates">
-            <div className="table-row table-head">
-              <span>Rank</span>
-              <span>Symbol</span>
-              <span>Setup</span>
-              <span>RS %ile</span>
-              <span>R/R to T1</span>
-              <span>ATR %</span>
-              <span>Vol ($)</span>
-              <span>Event</span>
-              <span>Close</span>
-              <span>Entry</span>
-              <span>Stop</span>
-              <span>Feed</span>
-            </div>
-            {scan.candidates.map((candidate) => (
-              <div key={candidate.symbol} className="table-row">
-                <span>{candidate.rank}</span>
-                <span>
-                  <strong>{candidate.symbol}</strong>
-                </span>
-                <span>{candidate.setupPresent ? candidate.setupType : "—"}</span>
-                <span>
-                  {candidate.rsSpy60Percentile !== null
-                    ? formatPercent(candidate.rsSpy60Percentile, 0)
-                    : "—"}
-                </span>
-                <span>
-                  {candidate.rewardRiskToT1 !== null
-                    ? formatRatio(candidate.rewardRiskToT1)
-                    : "—"}
-                </span>
-                <span>{formatPercent(candidate.atrPct, 2)}</span>
-                <span>{formatCurrency(candidate.avgDollarVolume20)}</span>
-                <span>
-                  {candidate.eventFlag === "NONE" ? (
-                    "clear"
-                  ) : candidate.eventFlag === "NOT_CONFIGURED" ? (
-                    <span style={{ color: "var(--text-muted)" }}>not configured</span>
-                  ) : (
-                    <span style={{ color: "var(--warning)" }}>
-                      {candidate.eventFlag.toLowerCase().replace(/_/g, " ")}
-                    </span>
-                  )}
-                </span>
-                <span>{formatCurrency(candidate.close)}</span>
-                <span>
-                  {formatCurrency(candidate.entryLow)}–{formatCurrency(candidate.entryHigh)}
-                </span>
-                <span>{formatCurrency(candidate.invalidationPrice)}</span>
-                <span>
-                  {candidate.feed === "iex" ? (
-                    <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
-                      IEX
-                    </span>
-                  ) : (
-                    candidate.feed
-                  )}
-                </span>
-              </div>
+          <div className="summary-grid">
+            {filters.map(([name, value]) => (
+              <Metric key={name} label={humanizeCode(name)} value={formatFilterValue(value)} />
             ))}
           </div>
         )}
       </section>
 
-      {scan.finalists.length > 0 && (
-        <section className="surface">
-          <div className="panel-heading">
-            <h3>Finalists</h3>
-            <p className="body-copy">
-              These candidates were sent for verified trade-call generation.
-            </p>
-          </div>
-          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-            {scan.finalists.map((symbol) => (
-              <span key={symbol} className="status-chip">
-                {symbol}
-              </span>
+      <section className="surface">
+        <h3>Exclusions</h3>
+        {scan.exclusions.length === 0 ? (
+          <EmptyState label="No symbols were excluded." />
+        ) : (
+          <ExclusionSummary scan={scan} />
+        )}
+      </section>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <h3>Ranked candidates</h3>
+          <span className="step-indicator">{scan.candidates.length} symbols</span>
+        </div>
+        {scan.candidates.length === 0 ? (
+          <EmptyState label="No candidates passed the filters in this scan." />
+        ) : (
+          <div className="table">
+            <div className="table-row table-head" style={candidateGrid}>
+              {CANDIDATE_COLUMNS.map((column) => (
+                <span key={column}>{column}</span>
+              ))}
+            </div>
+            {scan.candidates.map((candidate) => (
+              <div className="table-row" key={candidate.symbol} style={candidateGrid}>
+                <span>{candidate.rank}</span>
+                <span>
+                  <strong>{candidate.symbol}</strong>
+                </span>
+                <span>{candidate.setupPresent ? humanizeCode(candidate.setupType) : "no setup"}</span>
+                <span>{formatNumber(candidate.rsSpy60)}</span>
+                <span>{formatPercent(candidate.rsSpy60Percentile, 0)}</span>
+                <span>{formatNumber(candidate.rewardRiskToT1)}</span>
+                <span>{formatPercent(candidate.atrPct, 2)}</span>
+                <span title={`Liquidity basis: ${humanizeCode(candidate.liquidityBasis)}`}>
+                  {formatCompactMoney(candidate.avgDollarVolume20)}
+                </span>
+                <span>
+                  {candidate.eventFlag === "NONE"
+                    ? "clear"
+                    : candidate.eventFlag === "NOT_CONFIGURED"
+                      ? "not checked"
+                      : humanizeCode(candidate.eventFlag)}
+                </span>
+                <span>{formatMoney(candidate.close)}</span>
+                <span>
+                  {formatMoney(candidate.entryLow)} to {formatMoney(candidate.entryHigh)}
+                </span>
+                <span>{formatMoney(candidate.invalidationPrice)}</span>
+                <span>{candidate.feed === "iex" ? "IEX" : candidate.feed || EMPTY_VALUE}</span>
+              </div>
             ))}
           </div>
-        </section>
-      )}
+        )}
+        {scan.candidates.some((candidate) => candidate.feed === "iex") && (
+          <p className="body-copy" style={{ color: "var(--muted)" }}>
+            IEX rows use IEX-only volume, a fraction of consolidated market volume, so liquidity
+            figures are approximate.
+          </p>
+        )}
+      </section>
+
+      <section className="surface">
+        <h3>Finalists</h3>
+        {scan.finalists.length === 0 ? (
+          <EmptyState label="No finalists were sent for a trade-call check." />
+        ) : (
+          <>
+            <p className="body-copy">Sent for a verified trade-call check.</p>
+            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+              {scan.finalists.map((symbol) => (
+                <StatusChip key={symbol} label={symbol} />
+              ))}
+            </div>
+          </>
+        )}
+        <DecisionSupportNotice />
+      </section>
     </div>
   );
 }

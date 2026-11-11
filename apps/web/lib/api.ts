@@ -368,7 +368,7 @@ export type BacktestEquityCurvePoint = {
 };
 
 function camelizeKey(key: string) {
-  return key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
+  return key.replace(/_([a-z0-9])/g, (_, letter: string) => letter.toUpperCase());
 }
 
 function snakifyKey(key: string) {
@@ -1116,11 +1116,6 @@ export const stakesApi = {
       token,
       responseSchema: z.array(ScanRunSchema),
     }),
-  scan: (accountId: string, scanRunId: string, token?: string | null) =>
-    apiFetch<ScanRun>(`/accounts/${accountId}/scans/${scanRunId}`, {
-      token,
-      responseSchema: ScanRunSchema,
-    }),
   tradePlans: (
     accountId: string,
     params: { state?: TradePlanState; scanRunId?: string } = {},
@@ -1139,16 +1134,16 @@ export const stakesApi = {
       { token, responseSchema: z.array(TradePlanSchema) },
     );
   },
-  tradePlan: (accountId: string, planId: string, token?: string | null) =>
-    apiFetch<TradePlan>(`/accounts/${accountId}/trade-plans/${planId}`, {
-      token,
-      responseSchema: TradePlanSchema,
-    }),
   tradePlanEvents: (accountId: string, planId: string, token?: string | null) =>
     apiFetch<TradePlanEvent[]>(
       `/accounts/${accountId}/trade-plans/${planId}/events`,
       { token, responseSchema: z.array(TradePlanEventSchema) },
     ),
+  tradeCall: (accountId: string, runId: string, token?: string | null) =>
+    apiFetch<TradeCall>(`/accounts/${accountId}/trade-calls/${runId}`, {
+      token,
+      responseSchema: TradeCallSchema,
+    }),
   repositionProposals: (
     accountId: string,
     params: { connectedFinancialAccountId?: string; status?: "open" | "superseded" | "converted" } = {},
@@ -1167,11 +1162,6 @@ export const stakesApi = {
       { token, responseSchema: z.array(RepositionProposalSchema) },
     );
   },
-  repositionProposal: (accountId: string, proposalId: string, token?: string | null) =>
-    apiFetch<RepositionProposal>(
-      `/accounts/${accountId}/reposition-proposals/${proposalId}`,
-      { token, responseSchema: RepositionProposalSchema },
-    ),
   repositionProposalPaperPreview: (
     accountId: string,
     proposalId: string,

@@ -36,6 +36,7 @@ import {
   SetupCalibrationListSchema,
   SetupCalibrationSchema,
   TradeCallHitRateSchema,
+  TradePlanSchema,
   WorkerJobNameSchema,
 } from "./src/index.ts";
 
@@ -1247,4 +1248,68 @@ test("pre-open check jobs require one session date", () => {
     ).success,
     false,
   );
+});
+
+test("trade plans parse the stored trigger evidence, targets, and size hint", () => {
+  const plan = {
+    id: "tp-1",
+    platformAccountId: "platform-account-1",
+    decisionRunId: "tc-1",
+    scanRunId: null,
+    symbol: "NVDA",
+    setupType: "breakout_base",
+    trigger: {
+      condition: "Close above the 28-session base high.",
+      level: 149.76,
+      observedClose: 150.24,
+      sessionDate: "2026-06-21",
+      met: true,
+      parametersVersion: 1,
+      evidence: { baseSessions: 28, baseHigh: 149.7634 },
+    },
+    entryLow: 149.76,
+    entryHigh: 150.57,
+    invalidationPrice: 148.15,
+    invalidationBasis: "BASE_HIGH_MINUS_ATR",
+    targets: [
+      { label: "T1", price: 155.93, basis: "MEASURED_MOVE", expectedGainPct: 3.56 },
+    ],
+    sizeHint: {
+      method: "fixed_fractional_risk",
+      entryPrice: 150.57,
+      invalidationPrice: 148.15,
+      riskPerShare: 2.42,
+      riskPctPerShare: 1.61,
+      riskPerTradePct: 0.5,
+      accountEquity: 248620,
+      riskBudget: 1243.1,
+      riskBasedShares: 513,
+      caps: [
+        {
+          name: "max_single_position_pct",
+          status: "EVALUATED",
+          limitPct: 10,
+          maxShares: 165,
+          applied: true,
+        },
+      ],
+      appliedCaps: ["max_single_position_pct"],
+      regime: "risk_on",
+      regimeSizeMultiplier: 1,
+      shares: 165,
+      positionValue: 24844.05,
+      positionPctOfEquity: 9.99,
+      reasonCodes: [],
+    },
+    eventCheck: "NOT_CONFIGURED",
+    state: "ARMED",
+    validUntil: "2026-07-06",
+    parametersVersion: 1,
+    createdAt: "2026-06-21T15:30:00Z",
+    updatedAt: "2026-06-21T15:30:00Z",
+  };
+  const parsed = TradePlanSchema.parse(plan);
+  assert.equal(parsed.trigger.evidence.baseSessions, 28);
+  assert.equal(parsed.sizeHint.shares, 165);
+  assert.equal(TradePlanSchema.safeParse({ ...plan, riskLabel: null }).success, false);
 });
