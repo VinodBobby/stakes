@@ -502,7 +502,7 @@ class MissingRegimeTests(unittest.TestCase):
         synthesis = synthesis_record(payload)
 
         self.assertEqual(payload["regime"], "risk_on")
-        self.assertNotIn("market_regime", payload["missing_inputs"])
+        self.assertEqual(payload["missing_inputs"], ["earnings_calendar"])
         self.assertEqual(synthesis["missing_inputs"], [])
         self.assertNotIn("CONFIDENCE_REGIME_UNCHECKED", synthesis["reason_codes"])
         self.assertIn("setup and regime agree", synthesis["summary"])
