@@ -18,6 +18,7 @@ JobName = Literal[
     "connector_sandbox",
     "data_ingestion",
     "holdings_review",
+    "market_scan",
     "notification",
     "notification_fanout",
     "optimization",
@@ -37,6 +38,7 @@ JOB_QUEUE_CLASSES: dict[JobName, WorkerQueueClass] = {
     "contact_import": WorkerQueueClass.NOTIFICATIONS,
     "data_ingestion": WorkerQueueClass.SYNCHRONIZATION,
     "holdings_review": WorkerQueueClass.COMPUTE,
+    "market_scan": WorkerQueueClass.COMPUTE,
     "notification": WorkerQueueClass.NOTIFICATIONS,
     "notification_fanout": WorkerQueueClass.NOTIFICATIONS,
     "optimization": WorkerQueueClass.COMPUTE,
@@ -105,6 +107,9 @@ JOB_PAYLOAD_FIELDS: dict[str, frozenset[str]] = {
         }
     ),
     "holdings_review": frozenset({"connected_financial_account_id", "session_date"}),
+    "market_scan": frozenset(
+        {"session_date", "universe_id", "max_finalists", "filter_overrides"}
+    ),
     "notification": frozenset({"delivery_id", "notification_id", "channel"}),
     "notification_fanout": frozenset({"broadcast_id"}),
     "optimization": frozenset({"optimization_run_id", "strategy_version_id"}),
@@ -132,6 +137,7 @@ JOB_PAYLOAD_FIELDS: dict[str, frozenset[str]] = {
         "require_human_approval", "retryable_verifier_fields",
         "minimum_dollar_volume", "account_inputs", "demo",
         "avoid_earnings_window",
+        "scan_run_id",
     }),
 }
 JOB_PAYLOAD_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
@@ -142,6 +148,7 @@ JOB_PAYLOAD_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     "contact_import": frozenset({"import_id"}),
     "data_ingestion": frozenset(),
     "holdings_review": frozenset(),
+    "market_scan": frozenset({"session_date", "universe_id"}),
     "notification": frozenset({"delivery_id", "notification_id", "channel"}),
     "notification_fanout": frozenset({"broadcast_id"}),
     "optimization": frozenset({"optimization_run_id"}),
@@ -181,6 +188,7 @@ JOB_PAYLOAD_STRING_FIELDS = frozenset(
         "trigger",
         "paper_order_id",
         "client_order_id",
+        "scan_run_id",
     }
 )
 JOB_PAYLOAD_STRING_LIST_FIELDS = frozenset({"symbols", "retryable_verifier_fields"})
@@ -891,6 +899,10 @@ def _validate_typed_job_payload(job_name: str, payload: dict[str, Any]) -> None:
                 "Worker job payload must name exactly one of data_ingestion "
                 + ", ".join(DATA_INGESTION_SELECTOR_FIELDS)
             )
+    if job_name == "market_scan":
+        from app.market_scan import validate_market_scan_payload
+
+        validate_market_scan_payload(payload)
     if job_name != "strategy_validation":
         return
     if payload.get("kind") != "verified_trade_call":

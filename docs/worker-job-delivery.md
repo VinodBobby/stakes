@@ -30,7 +30,8 @@ classes. The `compute` class has two deployment profiles:
 - execution: `paper_execution`, `reconciliation`
 - synchronization: `account_sync`, `data_ingestion`
 - notifications: `notification`
-- compute: `ai_generation`, `connector_sandbox`, `strategy_validation`
+- compute: `ai_generation`, `connector_sandbox`, `market_scan`,
+  `strategy_validation`
 - LEAN compute profile: `backtest`, `optimization`
 
 `WORKER_PROFILE=all` starts one polling pool per class. A deployment can run

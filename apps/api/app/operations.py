@@ -10,6 +10,10 @@ from typing import Protocol
 import psycopg
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
+from stakes_market_signals.trade_call_enqueue import (
+    default_risk_policy,
+    effective_policy_limits,
+)
 from stakes_runtime.database import PostgresConnectionPool
 
 from app.account_context import AccountContext
@@ -33,8 +37,6 @@ from app.portfolio import (
     list_portfolio_snapshots,
 )
 from app.risk import (
-    MAX_STRATEGY_ALLOCATION_PCT,
-    MAX_STRATEGY_DRAWDOWN_PCT,
     effective_strategy_allocation_limit_pct,
     effective_strategy_drawdown_limit_pct,
     evaluate_strategy_limits,
@@ -550,7 +552,7 @@ class PostgresOperationsStore:
                     )
                     values (%s, %s, %s, %s, %s, %s)
                     on conflict (platform_account_id) do update
-                    set settings = excluded.settings,
+                    set settings = account_settings.settings || excluded.settings,
                         updated_by_user_id = excluded.updated_by_user_id,
                         updated_at = now()
                     """,
@@ -1347,25 +1349,7 @@ def _default_risk_policy(platform_account_id: str) -> RiskPolicyResponse:
     account = get_platform_account(platform_account_id)
     return RiskPolicyResponse(
         platform_account_id=platform_account_id,
-        no_margin=True,
-        no_shorting=True,
-        no_options=True,
-        paper_only=True,
-        cash_buffer_pct=_pct_value(account.risk_limits.get("minCashBuffer", ""), 5),
-        max_single_position_pct=_pct_value(
-            account.risk_limits.get("maxSinglePosition", ""),
-            10,
-        ),
-        max_strategy_allocation_pct=_pct_value(
-            account.risk_limits.get("maxStrategyAllocation", ""),
-            MAX_STRATEGY_ALLOCATION_PCT,
-        ),
-        max_strategy_drawdown_pct=_pct_value(
-            account.risk_limits.get("maxStrategyDrawdown", ""),
-            MAX_STRATEGY_DRAWDOWN_PCT,
-        ),
-        data_freshness_tolerance_minutes=15,
-        confidence_threshold=40,
+        **default_risk_policy(account.risk_limits),
     )
 
 
@@ -1377,16 +1361,7 @@ def get_risk_policy(
     get_platform_account(platform_account_id)
     persisted = _active_store(store).get_risk_policy(platform_account_id)
     policy = persisted or _default_risk_policy(platform_account_id)
-    return policy.model_copy(
-        update={
-            "max_strategy_allocation_pct": effective_strategy_allocation_limit_pct(
-                policy.max_strategy_allocation_pct
-            ),
-            "max_strategy_drawdown_pct": effective_strategy_drawdown_limit_pct(
-                policy.max_strategy_drawdown_pct
-            ),
-        }
-    )
+    return policy.model_copy(update=effective_policy_limits(policy.model_dump()))
 
 
 def active_risk_overrides(

@@ -327,3 +327,277 @@ class WorkerArchitectureIntegrationTests(unittest.TestCase):
             job_store=PostgresWorkerJobStore(self.database_url),
             dead_letter_queue=self.dead_letter_queue,
         )
+
+
+@unittest.skipUnless(
+    RUN_INTEGRATION,
+    "set STAKES_RUN_INTEGRATION=1 to run Redis/Postgres integration tests",
+)
+class MarketScanIntegrationTests(unittest.TestCase):
+    """Ingestion, regime, scheduled scan, persistence, and fan-out end to end."""
+
+    SESSION = "2026-11-10"
+
+    def setUp(self) -> None:
+        from datetime import UTC, date, datetime
+
+        from app.market_calendar import static_sessions_between
+        from psycopg.types.json import Jsonb
+
+        self.database_url = os.environ["STAKES_TEST_DATABASE_URL"]
+        self.redis_client = redis.Redis.from_url(
+            os.environ["STAKES_TEST_REDIS_URL"],
+            socket_connect_timeout=2,
+            socket_timeout=2,
+        )
+        self.account_id = f"integration-scan-{uuid.uuid4().hex[:16]}"
+        self.trade_call_queue = f"stakes:stream:integration-{uuid.uuid4().hex}"
+        self.now = datetime(2026, 11, 10, 22, 0, tzinfo=UTC)
+        self.days = [
+            session.session_date.isoformat()
+            for session in static_sessions_between(
+                date(2025, 6, 1), date.fromisoformat(self.SESSION)
+            )
+        ][-280:]
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "insert into account_settings (id, platform_account_id, settings) "
+                    "values (%s, %s, %s)",
+                    (
+                        f"settings-{self.account_id}",
+                        self.account_id,
+                        Jsonb(
+                            {
+                                "recommendations_enabled": True,
+                                "recommendation_watchlist": ["MSFT"],
+                            }
+                        ),
+                    ),
+                )
+                cursor.execute(
+                    "insert into risk_policy_versions "
+                    "(id, platform_account_id, version_number, status, policy) "
+                    "values (%s, %s, 1, 'active', %s)",
+                    (
+                        f"risk-{self.account_id}",
+                        self.account_id,
+                        Jsonb(
+                            {
+                                "platform_account_id": self.account_id,
+                                "no_margin": True,
+                                "paper_only": True,
+                                "no_shorting": True,
+                                "no_options": True,
+                                "max_single_position_pct": 10,
+                                "cash_buffer_pct": 5,
+                                "max_strategy_allocation_pct": 25,
+                                "max_strategy_drawdown_pct": 20,
+                                "data_freshness_tolerance_minutes": 15,
+                                "confidence_threshold": 40,
+                            }
+                        ),
+                    ),
+                )
+
+    def tearDown(self) -> None:
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                for table in (
+                    "scan_runs",
+                    "audit_events",
+                    "account_settings",
+                    "risk_policy_versions",
+                ):
+                    cursor.execute(
+                        f"delete from {table} where platform_account_id = %s",
+                        (self.account_id,),
+                    )
+                cursor.execute(
+                    "delete from market_daily_features where feed = 'static' "
+                    "and session_date = %s and symbol in ('SPY', 'MSFT')",
+                    (self.SESSION,),
+                )
+                cursor.execute(
+                    "delete from market_regime_snapshots where feed = 'static' "
+                    "and session_date = %s",
+                    (self.SESSION,),
+                )
+        for stream in ("stakes:stream:market_scan", self.trade_call_queue):
+            for entry_id, fields in self.redis_client.xrange(stream):
+                if self.account_id.encode() in fields.get(b"payload", b""):
+                    self.redis_client.xdel(stream, entry_id)
+        markers = list(
+            self.redis_client.scan_iter(match=f"stakes:market-scan:*{self.account_id}*")
+        )
+        if markers:
+            self.redis_client.delete(*markers)
+        self.redis_client.close()
+
+    def test_scheduled_scan_persists_run_and_fans_out_once(self) -> None:
+        from app.alpaca import AlpacaBarRecord, StaticAlpacaHistoricalBarsGateway
+        from app.market_calendar import MarketCalendar
+        from app.market_data_ingestion import (
+            DataIngestionHandler,
+            PostgresMarketFeatureRepository,
+            PostgresMarketRegimeRepository,
+        )
+        from app.market_scan import (
+            AssetValidation,
+            MarketScanHandler,
+            MarketScanScheduler,
+            PostgresMarketScanStore,
+            PostgresScanAccountSource,
+            PostgresScanMarketInputs,
+            TradeCallFanOut,
+            market_scan_audit_event,
+        )
+        from stakes_market_signals.setup_fixtures import pullback_trend_bars
+
+        def records(symbol, bars):
+            return [
+                AlpacaBarRecord(
+                    symbol=symbol,
+                    timestamp=f"{bar.session_date}T05:00:00Z",
+                    open=bar.open,
+                    high=bar.high,
+                    low=bar.low,
+                    close=bar.close,
+                    volume=bar.volume,
+                )
+                for bar in bars
+            ]
+
+        class Assets:
+            def validate(self, symbol):
+                return AssetValidation("2026-11-10T21:59:00Z", f"assets-{symbol}")
+
+        accounts = PostgresScanAccountSource(self.database_url)
+        self.assertIn(self.account_id, accounts.enabled_accounts())
+        scheduled: list[str] = []
+        scheduler = MarketScanScheduler(
+            queue_client=self.redis_client,
+            accounts=accounts,
+            universe_id="platform_default",
+        )
+
+        def post_ingestion(session, snapshot):
+            scheduled.append(session)
+            return scheduler.enqueue_for_session(session, snapshot)
+
+        ingestion = DataIngestionHandler(
+            repository=PostgresMarketFeatureRepository(self.database_url),
+            gateway=StaticAlpacaHistoricalBarsGateway(
+                {
+                    "SPY": records("SPY", pullback_trend_bars(self.days, start=300.0)),
+                    "MSFT": records("MSFT", pullback_trend_bars(self.days)),
+                }
+            ),
+            calendar=MarketCalendar(),
+            feed="iex",
+            now=lambda: self.now,
+            regime_repository=PostgresMarketRegimeRepository(self.database_url),
+            post_ingestion=post_ingestion,
+        )
+        ingest = ingestion(
+            parse_worker_job(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "job_id": "job-ingest",
+                        "job_name": "data_ingestion",
+                        "platform_account_id": "integration-market",
+                        "requested_by_user_id": "system",
+                        "trace_id": "trace-ingest",
+                        "payload": {"universe_id": "platform_default"},
+                    }
+                )
+            )
+        )
+        self.assertEqual(scheduled, [self.SESSION])
+        self.assertGreaterEqual(ingest["market_scans_enqueued"], 1)
+
+        scan_jobs = [
+            parse_worker_job(fields[b"payload"])
+            for _entry, fields in self.redis_client.xrange("stakes:stream:market_scan")
+            if self.account_id.encode() in fields[b"payload"]
+        ]
+        self.assertEqual(len(scan_jobs), 1)
+        self.assertEqual(
+            scan_jobs[0].request_key, f"{self.account_id}:market-scan:{self.SESSION}"
+        )
+
+        handler = MarketScanHandler(
+            market=PostgresScanMarketInputs(self.database_url),
+            accounts=accounts,
+            store=PostgresMarketScanStore(self.database_url),
+            fan_out=TradeCallFanOut(
+                queue_client=self.redis_client,
+                assets=Assets(),
+                queue_name=self.trade_call_queue,
+            ),
+            calendar=MarketCalendar(),
+            now=lambda: self.now,
+        )
+        first = handler(scan_jobs[0])
+        second = handler(scan_jobs[0])
+
+        self.assertEqual(first["scan_run_id"], second["scan_run_id"])
+        self.assertEqual(second["fan_out"]["enqueued"], 0)
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "select status, regime, universe_size, match_count, finalists, "
+                    "jsonb_array_length(exclusions), fan_out "
+                    "from scan_runs where platform_account_id = %s",
+                    (self.account_id,),
+                )
+                rows = cursor.fetchall()
+                cursor.execute(
+                    "select count(*) from audit_events where platform_account_id = %s "
+                    "and action = 'market_scan.completed'",
+                    (self.account_id,),
+                )
+                audits = cursor.fetchone()[0]
+        self.assertEqual(len(rows), 1)
+        status, regime, universe_size, match_count, finalists, excluded, fan_out = (
+            rows[0]
+        )
+        self.assertEqual(status, "completed")
+        self.assertNotEqual(regime, "not_configured")
+        self.assertEqual(match_count, 1)
+        self.assertEqual(finalists, ["MSFT"])
+        self.assertEqual(excluded, universe_size - 1)
+        self.assertEqual([item["status"] for item in fan_out], ["duplicate"])
+        self.assertEqual(audits, 1)
+        trade_jobs = [
+            parse_worker_job(fields[b"payload"])
+            for _entry, fields in self.redis_client.xrange(self.trade_call_queue)
+        ]
+        self.assertEqual(
+            [job.request_key for job in trade_jobs],
+            [f"{self.account_id}:{first['scan_run_id']}:MSFT"],
+        )
+        self.assertEqual(trade_jobs[0].payload["scan_run_id"], first["scan_run_id"])
+
+        store = PostgresMarketScanStore(self.database_url)
+        stored = store.completed(self.account_id, first["scan_run_id"])
+        racing = {
+            **stored,
+            "session_date": stored["session_date"].isoformat(),
+            "started_at": "2026-11-10T23:00:00Z",
+            "completed_at": "2026-11-10T23:00:01Z",
+            "finalists": [],
+            "candidates": [],
+        }
+        kept = store.save_completed(racing, market_scan_audit_event(racing))
+        with psycopg.connect(self.database_url) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "select count(*) from audit_events where platform_account_id = %s "
+                    "and action = 'market_scan.completed'",
+                    (self.account_id,),
+                )
+                self.assertEqual(cursor.fetchone()[0], 1)
+        self.assertEqual(kept["finalists"], ["MSFT"])
+        self.assertEqual(kept["completed_at"], stored["completed_at"])

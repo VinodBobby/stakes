@@ -31,7 +31,10 @@ from app.trade_calls import (
     trade_call_parameters_from_payload,
 )
 from stakes_market_signals import DailyBar
-from stakes_market_signals.setup_fixtures import breakout_base_bars
+from stakes_market_signals.setup_fixtures import (
+    breakout_base_bars,
+    regime_snapshot_fixture,
+)
 from stakes_market_signals.trade_call import (
     AccountInputs,
     LatestQuote,
@@ -646,6 +649,7 @@ class TradeCallSessionTests(unittest.TestCase):
             store=store,
             max_attempts=1,
             now=lambda: NOW,
+            regimes=RISK_ON_REGIMES,
         )
 
         with self.assertLogs("app.trade_calls", level="WARNING") as logs:
@@ -700,6 +704,7 @@ class TradePlanPersistenceTests(unittest.TestCase):
             store=store,
             max_attempts=1,
             now=lambda: NOW,
+            regimes=RISK_ON_REGIMES,
         )
 
         handler(_trade_call_envelope("NVDA"))
@@ -846,6 +851,14 @@ def _market_inputs(symbol: str, bars: list[DailyBar]) -> MemoryTradeCallMarketIn
     return MemoryTradeCallMarketInputs(rows={symbol: row}, stored_snapshots=snapshots)
 
 
+class _RiskOnRegimes:
+    def regime(self, session_date: str):
+        return regime_snapshot_fixture(session_date)
+
+
+RISK_ON_REGIMES = _RiskOnRegimes()
+
+
 def _handler(
     inputs: MemoryTradeCallMarketInputs,
     store: MemoryTradeCallResultStore,
@@ -864,6 +877,7 @@ def _handler(
         store=store,
         max_attempts=max_attempts,
         now=lambda: NOW,
+        regimes=RISK_ON_REGIMES,
     )
 
 

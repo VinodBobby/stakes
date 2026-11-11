@@ -12,6 +12,11 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from stakes_market_signals.trade_call_enqueue import (
+    DEFAULT_MAX_SPREAD_PCT,
+    DEFAULT_MINIMUM_RR,
+    DEFAULT_RISK_PER_TRADE_PCT,
+)
 
 DECIMAL_STRING_PATTERN = (
     r"^\$?(?:0|[1-9]\d{0,2}(?:,\d{3})*|[1-9]\d*)(?:\.\d+)?$"
@@ -2326,10 +2331,10 @@ class CreateTradeCallRequest(BaseModel):
     ticker: str = Field(min_length=1, max_length=10)
     timeframe: Literal["swing"] = "swing"
     strategy_type: Literal["long_only"] = "long_only"
-    minimum_rr: float = Field(default=2.0, gt=0, le=10)
-    risk_per_trade_pct: float = Field(default=0.5, ge=0, le=10)
+    minimum_rr: float = Field(default=DEFAULT_MINIMUM_RR, gt=0, le=10)
+    risk_per_trade_pct: float = Field(default=DEFAULT_RISK_PER_TRADE_PCT, ge=0, le=10)
     avoid_earnings_window: bool = True
-    max_spread_pct: float = Field(default=0.5, gt=0, le=10)
+    max_spread_pct: float = Field(default=DEFAULT_MAX_SPREAD_PCT, gt=0, le=10)
     minimum_liquidity: int | None = Field(
         default=None,
         ge=0,
@@ -2682,6 +2687,125 @@ class TradeCallQueuedResponse(BaseModel):
     created_at: str
 
 
+ScanExclusionCode = Literal[
+    "STALE_DATA",
+    "PRICE_BELOW_MIN",
+    "LIQUIDITY_BELOW_MIN",
+    "INSUFFICIENT_HISTORY",
+    "VOLATILITY_OUT_OF_RANGE",
+    "NO_SETUP",
+    "EXTENDED",
+    "REGIME_RISK_OFF",
+]
+ScanRegime = Literal["risk_on", "neutral", "risk_off", "not_configured"]
+ScanRunStatus = Literal["queued", "running", "completed", "failed"]
+
+
+class ScanFilterOverridesRequest(BaseModel):
+    """Overrides may only tighten the default filters."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_close: float | None = Field(default=None, ge=10, le=100_000)
+    min_avg_dollar_volume_20: float | None = Field(default=None, ge=0, le=1e13)
+    min_atr_pct: float | None = Field(default=None, ge=1, le=8)
+    max_atr_pct: float | None = Field(default=None, ge=1, le=8)
+
+    @model_validator(mode="after")
+    def atr_range_must_be_ordered(self) -> ScanFilterOverridesRequest:
+        if (
+            self.min_atr_pct is not None
+            and self.max_atr_pct is not None
+            and self.min_atr_pct > self.max_atr_pct
+        ):
+            raise ValueError("min_atr_pct must not exceed max_atr_pct")
+        return self
+
+
+class CreateScanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    universe_id: Literal["platform_default"] = "platform_default"
+    max_finalists: int = Field(default=10, ge=1, le=25)
+    filter_overrides: ScanFilterOverridesRequest | None = None
+
+
+class ScanCandidateResponse(BaseModel):
+    rank: int = Field(ge=1)
+    symbol: str
+    setup_present: bool
+    setup_type: TradeSetupType
+    rs_spy_60: float | None
+    rs_spy_60_percentile: float | None
+    reward_risk_to_t1: float | None
+    atr_pct: float
+    avg_dollar_volume_20: float
+    event_flag: Literal["NONE", "NOT_CONFIGURED", "EARNINGS_IN_WINDOW"]
+    close: float
+    entry_low: float
+    entry_high: float
+    invalidation_price: float
+    feed: str
+    liquidity_basis: str
+
+
+class ScanExclusionResponse(BaseModel):
+    symbol: str
+    reason_code: ScanExclusionCode
+    detail: str | None = None
+    value: float | str | None = None
+
+
+class ScanFanOutResponse(BaseModel):
+    symbol: str
+    status: Literal["enqueued", "duplicate", "skipped"]
+    reason_code: str | None = None
+    run_id: str | None = None
+    job_id: str | None = None
+    request_key: str | None = None
+
+
+class ScanRunResponse(BaseModel):
+    scan_run_id: str
+    platform_account_id: str
+    session_date: str
+    universe_id: str
+    universe_size: int | None
+    universe_sources: dict[str, Any]
+    feed: str | None
+    regime: ScanRegime | None
+    regime_inputs_hash: str | None
+    max_finalists: int
+    filter_overrides: dict[str, float]
+    filters: dict[str, Any]
+    match_count: int | None
+    exclusions: list[ScanExclusionResponse]
+    candidates: list[ScanCandidateResponse]
+    finalists: list[str]
+    fan_out: list[ScanFanOutResponse]
+    status: ScanRunStatus
+    error_code: str | None
+    started_at: str | None
+    completed_at: str | None
+    created_at: str
+
+
+class ScanRunQueuedResponse(BaseModel):
+    scan_run_id: str
+    platform_account_id: str
+    session_date: str
+    universe_id: str
+    max_finalists: int
+    filter_overrides: dict[str, float]
+    status: ScanRunStatus
+    job_id: str
+    queue_name: str
+    request_key: str
+    trace_id: str
+    created_at: str
+
+
 class CreateBacktestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -3018,6 +3142,8 @@ class AuditEventResponse(BaseModel):
         "service_principal.revoked",
         "trade_plan.created",
         "trade_plan.state_changed",
+        "market_scan.requested",
+        "market_scan.completed",
     ]
     object_type: Literal[
         "platform_account",
@@ -3050,6 +3176,7 @@ class AuditEventResponse(BaseModel):
         "contact_import",
         "service_principal",
         "trade_plan",
+        "scan_run",
     ]
     object_id: str
     outcome: Literal["succeeded", "blocked", "failed"]

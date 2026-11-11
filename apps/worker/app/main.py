@@ -41,6 +41,16 @@ from app.market_data_ingestion import (
     DataIngestionHandler,
     MarketDataIngestionScheduler,
     PostgresMarketFeatureRepository,
+    PostgresMarketRegimeRepository,
+)
+from app.market_scan import (
+    MarketScanHandler,
+    MarketScanScheduler,
+    PostgresMarketScanStore,
+    PostgresScanAccountSource,
+    PostgresScanMarketInputs,
+    TradeCallFanOut,
+    default_asset_validator,
 )
 from app.notifications.audience import SupabaseAudienceSource
 from app.notifications.delivery import (
@@ -59,6 +69,7 @@ from app.notifications.relay import NotificationOutboxRelay, NotificationRelayRe
 from app.notifications.senders import ConsoleEmailSender, SmtpEmailSender
 from app.strategy_execution_guard import PostgresStrategyExecutionGuard
 from app.trade_calls import (
+    PostgresRegimeReader,
     PostgresTradeCallMarketInputs,
     PostgresTradeCallResultStore,
     VerifiedTradeCallHandler,
@@ -158,11 +169,35 @@ def main() -> None:
         settings.database_url,
         pool=database_pool,
     )
+    scan_accounts = PostgresScanAccountSource(settings.database_url, pool=database_pool)
+    market_scan_scheduler = MarketScanScheduler(
+        queue_client=client,
+        accounts=scan_accounts,
+        universe_id=settings.market_data_universe_id,
+        stream_maxlen=settings.worker_stream_maxlen,
+    )
     data_ingestion_handler = DataIngestionHandler(
         repository=market_feature_repository,
         gateway=default_alpaca_historical_bars_gateway(),
         calendar=market_calendar,
         feed=settings.alpaca.market_data_feed,
+        post_close_delay=market_data_delay,
+        regime_repository=PostgresMarketRegimeRepository(
+            settings.database_url, pool=database_pool
+        ),
+        post_ingestion=market_scan_scheduler.enqueue_for_session,
+    )
+    market_scan_handler = MarketScanHandler(
+        market=PostgresScanMarketInputs(settings.database_url, pool=database_pool),
+        accounts=scan_accounts,
+        store=PostgresMarketScanStore(settings.database_url, pool=database_pool),
+        fan_out=TradeCallFanOut(
+            queue_client=client,
+            assets=default_asset_validator(),
+            queue_name=settings.execution.trade_call_queue_name,
+            stream_maxlen=settings.worker_stream_maxlen,
+        ),
+        calendar=market_calendar,
         post_close_delay=market_data_delay,
     )
     holdings_review_handler = HoldingsReviewHandler(
@@ -180,6 +215,7 @@ def main() -> None:
         store=PostgresTradeCallResultStore(settings.database_url, pool=database_pool),
         max_attempts=settings.worker_max_attempts,
         post_close_delay=market_data_delay,
+        regimes=PostgresRegimeReader(settings.database_url, pool=database_pool),
     )
     handlers = default_job_handlers(
         logger,
@@ -191,6 +227,7 @@ def main() -> None:
         data_ingestion_handler=data_ingestion_handler,
         holdings_review_handler=holdings_review_handler,
         verified_trade_call_handler=verified_trade_call_handler,
+        market_scan_handler=market_scan_handler,
     )
     queue_classes = queue_classes_for_profile(settings.execution.worker_profile)
     concurrency_by_class = {

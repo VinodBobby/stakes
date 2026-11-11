@@ -92,6 +92,10 @@ MARKET_DAILY_FEATURES_MIGRATION = (
 TRADE_PLANS_MIGRATION = (
     REPO_ROOT / "apps/api/migrations/versions/202611120001_add_trade_plans.py"
 )
+REGIME_AND_SCAN_RUNS_MIGRATION = (
+    REPO_ROOT
+    / "apps/api/migrations/versions/202611130001_add_regime_and_scan_runs.py"
+)
 PRODUCTION_PROVISION_SCRIPT = REPO_ROOT / "infra/postgres/provision-production.sh"
 POSTGRES_RESTORE_SCRIPT = REPO_ROOT / "infra/scripts/restore-postgres.sh"
 RISK_LIMIT_OVERRIDES_MIGRATION = (
@@ -582,6 +586,49 @@ class PersistenceSchemaTests(unittest.TestCase):
             "reason_code",
             "observed_price",
             "observed_at",
+        ):
+            with self.subTest(column=column):
+                self.assertIn(f'"{column}"', migration)
+
+    def test_regime_and_scan_runs_migration_scopes_scans_to_accounts(self) -> None:
+        migration = REGIME_AND_SCAN_RUNS_MIGRATION.read_text()
+
+        for expected in (
+            'revision: str = "202611130001"',
+            'down_revision: str | Sequence[str] | None = "202611120001"',
+            '"market_regime_snapshots"',
+            '"market_regime_snapshots_shared_key"',
+            'postgresql_where=sa.text("platform_account_id is null")',
+            '"scan_runs"',
+            '"platform_account_id", sa.String(length=64), nullable=False',
+            '"scan_runs_completed_check"',
+            'op.drop_table("scan_runs")',
+            'op.drop_table("market_regime_snapshots")',
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+        for column in (
+            "spy_close",
+            "spy_sma_50",
+            "spy_sma_200",
+            "breadth_above_sma50_pct",
+            "spy_realized_vol_20",
+            "spy_vol_percentile_252",
+            "regime",
+            "inputs_hash",
+            "computed_at",
+            "session_date",
+            "universe_id",
+            "universe_size",
+            "feed",
+            "filters",
+            "match_count",
+            "exclusions",
+            "candidates",
+            "finalists",
+            "status",
+            "started_at",
+            "completed_at",
         ):
             with self.subTest(column=column):
                 self.assertIn(f'"{column}"', migration)

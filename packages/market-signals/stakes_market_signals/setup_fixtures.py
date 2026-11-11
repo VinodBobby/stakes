@@ -1,6 +1,7 @@
-"""Deterministic synthetic bar series that trigger each named setup.
+"""Deterministic synthetic bar series that trigger each named setup, and a
+stored regime snapshot.
 
-Used by tests in every service and by the local demo adapter. Each builder
+Used by tests in every service and by the local demo adapter. Each bar builder
 takes the session dates to label, oldest first, and returns one bar per date.
 """
 
@@ -10,6 +11,7 @@ import math
 from collections.abc import Sequence
 
 from stakes_market_signals import DailyBar
+from stakes_market_signals.regime import Regime, RegimeSnapshot
 
 
 def _bar(
@@ -193,3 +195,38 @@ def reclaim_bars(
         )
     )
     return bars
+
+
+def regime_snapshot_fixture(
+    session_date: str,
+    *,
+    regime: Regime = "risk_on",
+    feed: str = "iex",
+    computed_at: str | None = None,
+) -> RegimeSnapshot:
+    """A complete stored regime snapshot for ``session_date``.
+
+    Ingestion writes one for every completed session, so callers that are not
+    about the regime supply this instead of the fail-closed missing snapshot.
+    """
+
+    spy_close, breadth, percentile = {
+        "risk_on": (500.0, 60.0, 50.0),
+        "neutral": (500.0, 45.0, 50.0),
+        "risk_off": (400.0, 30.0, 90.0),
+    }[regime]
+    return RegimeSnapshot(
+        session_date=session_date,
+        feed=feed,
+        spy_close=spy_close,
+        spy_sma_50=450.0,
+        spy_sma_200=440.0,
+        breadth_above_sma50_pct=breadth,
+        breadth_symbols=100,
+        breadth_excluded_null_sma50=0,
+        spy_realized_vol_20=0.15,
+        spy_vol_percentile_252=percentile,
+        regime=regime,
+        inputs_hash=f"fixture-regime-{regime}-{feed}-{session_date}",
+        computed_at=computed_at or f"{session_date}T21:00:00Z",
+    )

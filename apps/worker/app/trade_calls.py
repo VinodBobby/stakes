@@ -7,7 +7,7 @@ import math
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -15,6 +15,11 @@ from urllib.request import Request, urlopen
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from stakes_market_signals.regime import (
+    REGIME_SNAPSHOT_SQL,
+    RegimeSnapshot,
+    regime_snapshot_from_mapping,
+)
 from stakes_market_signals.sessions import static_session_rows
 from stakes_market_signals.setups import (
     plan_creation_event,
@@ -72,8 +77,10 @@ VERIFIED_TRADE_CALL_PAYLOAD_FIELDS = frozenset(
         "retryable_verifier_fields",
         "account_inputs",
         "demo",
+        "scan_run_id",
     }
 )
+SCAN_RUN_ID_PATTERN = re.compile(r"^scan-[a-f0-9]{8,59}$")
 TRADE_CALL_READY_LIST_KEY = "system.strategy_alerts"
 
 logger = logging.getLogger(__name__)
@@ -132,6 +139,7 @@ def validate_verified_trade_call_payload(payload: dict[str, Any]) -> None:
         raise VerifiedTradeCallPayloadError(
             "Verified trade call demo marker must be a boolean"
         )
+    _optional_scan_run_id(payload)
 
 
 def is_verified_trade_call_job(envelope: WorkerJobEnvelope) -> bool:
@@ -205,6 +213,35 @@ class TradeCallMarketInputs(Protocol):
         provider: str,
         adjustment: str,
     ) -> list[StoredFeatureRow]: ...
+
+
+class RegimeReader(Protocol):
+    def regime(self, session_date: str) -> RegimeSnapshot | None: ...
+
+
+class PostgresRegimeReader:
+    def __init__(
+        self,
+        database_url: str,
+        *,
+        pool: PostgresConnectionPool | None = None,
+    ) -> None:
+        self.database_url = database_url
+        self.pool = pool
+
+    def regime(self, session_date: str) -> RegimeSnapshot | None:
+        connection_scope = (
+            self.pool.connection()
+            if self.pool is not None
+            else psycopg.connect(self.database_url, connect_timeout=2)
+        )
+        with connection_scope as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    REGIME_SNAPSHOT_SQL, (date.fromisoformat(session_date),)
+                )
+                row = cursor.fetchone()
+        return regime_snapshot_from_mapping(row) if row is not None else None
 
 
 class LatestQuoteGateway(Protocol):
@@ -380,7 +417,7 @@ class MemoryTradeCallResultStore:
         self.runs[payload["run_id"]] = _decision_run_row(envelope, computation)
         event = trade_call_audit_event(payload)
         self.audit_events.setdefault(event["audit_event_id"], event)
-        plan = trade_plan_rows(payload)
+        plan = trade_plan_rows(payload, scan_run_id=_scan_run_id(envelope))
         if plan is not None and plan[0]["id"] not in self.plans:
             record, creation, audit = plan
             self.plans[record["id"]] = record
@@ -470,7 +507,9 @@ class PostgresTradeCallResultStore:
                         _parse(event["occurred_at"]),
                     ),
                 )
-                plan = trade_plan_rows(computation.payload)
+                plan = trade_plan_rows(
+                    computation.payload, scan_run_id=_scan_run_id(envelope)
+                )
                 if plan is not None:
                     _insert_trade_plan(cursor, *plan)
 
@@ -576,6 +615,7 @@ class VerifiedTradeCallHandler:
         max_attempts: int,
         now: Callable[[], datetime] | None = None,
         post_close_delay: timedelta = timedelta(minutes=30),
+        regimes: RegimeReader | None = None,
     ) -> None:
         self.inputs = inputs
         self.quotes = quotes
@@ -584,6 +624,7 @@ class VerifiedTradeCallHandler:
         self.max_attempts = max_attempts
         self.now = now or (lambda: datetime.now(UTC))
         self.post_close_delay = post_close_delay
+        self.regimes = regimes
 
     def __call__(self, envelope: WorkerJobEnvelope) -> dict[str, Any]:
         _require_trade_call_envelope(envelope)
@@ -713,6 +754,11 @@ class VerifiedTradeCallHandler:
                 start.isoformat(),
                 local_today.isoformat(),
             )
+        regime = (
+            self.regimes.regime(row.session_date)
+            if row is not None and self.regimes is not None
+            else None
+        )
         return compute_trade_call(
             TradeCallInputs(
                 platform_account_id=envelope.platform_account_id,
@@ -728,6 +774,7 @@ class VerifiedTradeCallHandler:
                 forced_failures=forced_failures,
                 upcoming_sessions=static_upcoming_sessions(now),
                 cohort=cohort,
+                regime=regime,
             )
         )
 
@@ -771,12 +818,15 @@ def trade_call_audit_event(payload: dict[str, Any]) -> dict[str, Any]:
 
 def trade_plan_rows(
     payload: dict[str, Any],
+    *,
+    scan_run_id: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]] | None:
     """Plan, creation event, and ``trade_plan.created`` audit for a BUY_CALL."""
 
     record = trade_plan_record(payload)
     if record is None:
         return None
+    record["scan_run_id"] = scan_run_id
     creation = plan_creation_event(record, payload["current_price"])
     outcome = "succeeded"
     key_parts = [
@@ -920,6 +970,7 @@ def _decision_run_row(
             "market_inputs": computation.input_references,
             "request_key": envelope.request_key,
             "job_id": envelope.job_id,
+            "scan_run_id": _scan_run_id(envelope),
         },
         "decision_payload": {"kind": TRADE_CALL_JOB_KIND, "trade_call": payload},
         "created_at": _parse(payload["created_at"]),
@@ -1106,6 +1157,21 @@ def _optional_non_negative_int(payload: dict[str, Any], key: str) -> int | None:
             f"Verified trade call payload has invalid {key}"
         )
     return value
+
+
+def _optional_scan_run_id(payload: dict[str, Any]) -> str | None:
+    value = payload.get("scan_run_id")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not SCAN_RUN_ID_PATTERN.fullmatch(value):
+        raise VerifiedTradeCallPayloadError(
+            "Verified trade call scan_run_id is invalid"
+        )
+    return value
+
+
+def _scan_run_id(envelope: WorkerJobEnvelope) -> str | None:
+    return _optional_scan_run_id(envelope.payload)
 
 
 def _retryable_verifier_fields(payload: dict[str, Any]) -> list[str]:

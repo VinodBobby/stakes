@@ -235,6 +235,16 @@ class ConfidenceFacts:
     mixed_signals: bool
 
 
+def _setup_regime_agrees(final_call: str, regime: object) -> bool:
+    """True when regime agreement is satisfied or not required for ``final_call``."""
+
+    if final_call != "BUY_CALL":
+        return True
+    if regime in (None, REGIME_NOT_CONFIGURED):
+        return False
+    return regime == "risk_on"
+
+
 def confidence_label(facts: ConfidenceFacts) -> tuple[ConfidenceLabel, list[str]]:
     """Return the label and the reason codes that produced it.
 
@@ -430,7 +440,11 @@ def build_role_outputs(
     synthesis_missing = (
         ["market_regime"]
         if payload.get("regime") in (None, REGIME_NOT_CONFIGURED)
-        else []
+        else [
+            name
+            for name in payload.get("missing_inputs") or ()
+            if str(name).startswith("market_regime.")
+        ]
     )
     gaps = _unique(
         name
@@ -457,7 +471,9 @@ def build_role_outputs(
             targets_r_multiple_only=_targets_r_multiple_only(payload),
             unverified_assumptions=_unverified_assumptions(facts),
             gaps=tuple(_unique([*gaps, *synthesis_missing])),
-            regime_agrees=None,
+            regime_agrees=_setup_regime_agrees(
+                facts.final_call, payload.get("regime")
+            ),
             mixed_signals=any(record["open_questions"] for record in evidence),
         )
     )
@@ -469,6 +485,7 @@ def build_role_outputs(
         assessment.label,
         synthesis_missing,
         regime=payload.get("regime"),
+        regime_agrees=_setup_regime_agrees(facts.final_call, payload.get("regime")),
     )
     records = [planner, market_data, technical, risk, synthesis, verifier]
     records.append(_explanation(facts, payload, label))
@@ -1003,6 +1020,21 @@ def _unavailable(facts: RoleRecordInputs, role: Role, summary: str) -> dict[str,
     )
 
 
+def _synthesis_regime_text(
+    final_call: str, regime: object, missing: Sequence[str], *, agrees: bool
+) -> str:
+    if "market_regime" in missing:
+        return "market regime agreement was not checked: no regime input"
+    if final_call != "BUY_CALL":
+        return (
+            f"market regime input {regime}; regime agreement is not evaluated "
+            f"for {final_call}"
+        )
+    if agrees:
+        return f"market regime input {regime}; setup and regime agree"
+    return f"market regime input {regime}; setup and regime do not agree"
+
+
 def _synthesis(
     facts: RoleRecordInputs,
     evidence: Sequence[Mapping[str, Any]],
@@ -1012,13 +1044,11 @@ def _synthesis(
     missing: Sequence[str],
     *,
     regime: object = None,
+    regime_agrees: bool = True,
 ) -> dict[str, Any]:
     ticker = facts.inputs.parameters.ticker
-    regime_text = (
-        "market regime agreement was not checked: no regime input"
-        if "market_regime" in missing
-        else f"market regime input {regime}; agreement with the setup was not "
-        "evaluated"
+    regime_text = _synthesis_regime_text(
+        facts.final_call, regime, missing, agrees=regime_agrees
     )
     conflicts = [
         f"{record['role']}: {question}"

@@ -12,6 +12,7 @@ from stakes_market_signals.setup_fixtures import (  # noqa: E402
     breakout_base_bars,
     pullback_trend_bars,
     reclaim_bars,
+    regime_snapshot_fixture,
 )
 from stakes_market_signals.setups import (  # noqa: E402
     EXTENDED_FROM_SMA20,
@@ -101,6 +102,7 @@ def propose(bars: list[DailyBar], **overrides: object):
         "risk_per_trade_pct": 0.5,
         "avoid_earnings_window": True,
         "sizing": FULL_SIZING,
+        "regime": "risk_on",
     }
     values.update(overrides)
     return propose_call(**values)  # type: ignore[arg-type]
@@ -313,6 +315,7 @@ class TargetTests(unittest.TestCase):
             risk_per_trade_pct=0.5,
             sizing=FULL_SIZING,
             valid_until="2026-11-23",
+            regime="risk_on",
         )
 
         self.assertIsNone(plan.risk_reward)
@@ -360,6 +363,7 @@ class SizingTests(unittest.TestCase):
     def test_risk_based_shares_then_caps_then_regime(self) -> None:
         hint = size_hint(
             entry=100.0,
+            regime="risk_on",
             invalidation=98.0,
             risk_per_trade_pct=0.5,
             sizing=SizingInputs(
@@ -377,7 +381,7 @@ class SizingTests(unittest.TestCase):
         self.assertEqual(hint["risk_based_shares"], 250)
         self.assertEqual(hint["applied_caps"], [])
         self.assertEqual(hint["shares"], 250)
-        self.assertEqual(hint["regime"], "not_configured")
+        self.assertEqual(hint["regime"], "risk_on")
         self.assertEqual(hint["regime_size_multiplier"], 1.0)
         self.assertEqual(hint["position_value"], 25_000.0)
 
@@ -400,6 +404,7 @@ class SizingTests(unittest.TestCase):
             with self.subTest(cap=name):
                 hint = size_hint(
                     entry=100.0,
+                    regime="risk_on",
                     invalidation=98.0,
                     risk_per_trade_pct=0.5,
                     sizing=sizing,
@@ -413,6 +418,7 @@ class SizingTests(unittest.TestCase):
     def test_without_equity_reports_per_share_risk_only(self) -> None:
         hint = size_hint(
             entry=100.0,
+            regime="risk_on",
             invalidation=98.0,
             risk_per_trade_pct=0.5,
             sizing=SizingInputs(),
@@ -428,6 +434,7 @@ class SizingTests(unittest.TestCase):
     def test_unavailable_caps_are_reported_not_assumed(self) -> None:
         hint = size_hint(
             entry=100.0,
+            regime="risk_on",
             invalidation=98.0,
             risk_per_trade_pct=0.5,
             sizing=SizingInputs(equity=100_000, max_single_position_pct=10),
@@ -633,6 +640,7 @@ def compute(bars: list[DailyBar], **overrides: object):
             timestamp=NOW.isoformat(),
             request_id="quote-req",
         ),
+        "regime": regime_snapshot_fixture(row.session_date),
     }
     values.update(overrides)
     return compute_trade_call(TradeCallInputs(**values))  # type: ignore[arg-type]
@@ -660,7 +668,7 @@ class TradeCallIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(payload["event_check"]["status"], "NOT_CONFIGURED")
         self.assertEqual(payload["missing_inputs"], ["earnings_calendar"])
-        self.assertEqual(payload["regime"], "not_configured")
+        self.assertEqual(payload["regime"], "risk_on")
         self.assertEqual(payload["valid_until"], "2026-11-23")
         self.assertIsNone(payload["confidence_score"])
         self.assertEqual(payload["confidence_label"], "lower")

@@ -4,7 +4,6 @@ import unittest
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -26,6 +25,7 @@ from stakes_market_signals.setup_fixtures import (  # noqa: E402
     breakout_base_bars,
     pullback_trend_bars,
     reclaim_bars,
+    regime_snapshot_fixture,
 )
 from stakes_market_signals.trade_call import (  # noqa: E402
     FEATURE_VALUE_FIELDS,
@@ -954,11 +954,25 @@ class ReviewFixRoundOneTests(unittest.TestCase):
         self.assertIn("feature row data_status incomplete FAIL", summary)
 
     def test_synthesis_regime_text_follows_the_regime_input(self) -> None:
-        row, snapshots = stored()
+        row, snapshots = build_stored_inputs(
+            symbol="AAA",
+            bars=breakout_base_bars(sessions(60)),
+            provider="ALPACA",
+            feed="iex",
+            provider_request_ids=["bars-req"],
+            request_fingerprint="fp",
+            computed_at=NOW,
+        )
+        base = replace(
+            inputs(row, snapshots),
+            parameters=TradeCallParameters(ticker="AAA", minimum_dollar_volume=0),
+            earnings_dates=(),
+        )
 
-        unchecked = records(compute_trade_call(inputs(row, snapshots)).payload)
-        with patch("stakes_market_signals.trade_call.REGIME_NOT_CONFIGURED", "risk_on"):
-            supplied = compute_trade_call(inputs(row, snapshots)).payload
+        unchecked = records(compute_trade_call(base).payload)
+        supplied = compute_trade_call(
+            replace(base, regime=regime_snapshot_fixture(row.session_date))
+        ).payload
 
         self.assertIn(
             "market regime agreement was not checked: no regime input",
@@ -967,8 +981,8 @@ class ReviewFixRoundOneTests(unittest.TestCase):
         synthesis = records(supplied)["synthesis"]
         self.assertEqual(supplied["regime"], "risk_on")
         self.assertNotIn("market_regime", synthesis["missing_inputs"])
-        self.assertIn("market regime input risk_on", synthesis["summary"])
-        self.assertIn("CONFIDENCE_REGIME_UNCHECKED", synthesis["reason_codes"])
+        self.assertIn("setup and regime agree", synthesis["summary"])
+        self.assertNotIn("CONFIDENCE_REGIME_UNCHECKED", synthesis["reason_codes"])
 
     def test_distance_to_invalidation_uses_the_plan_when_one_exists(self) -> None:
         entry = compute(breakout_base_bars(sessions(60))).payload

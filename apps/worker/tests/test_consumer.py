@@ -2226,6 +2226,10 @@ def _job_payload(
         "contact_import": {"import_id": "import-1"},
         "connector_sandbox": {"connector": "test", "operation": "check"},
         "data_ingestion": {"symbol": "SPY"},
+        "market_scan": {
+            "session_date": "2026-11-10",
+            "universe_id": "platform_default",
+        },
         "notification": {
             "delivery_id": "delivery-1",
             "notification_id": "notification-1",
