@@ -388,6 +388,7 @@ class DeploymentScriptTests(unittest.TestCase):
             ("STAKES_MARKET_DATA_PLATFORM_ACCOUNT_ID", "acct-market-data"),
             ("STAKES_MARKET_DATA_UNIVERSE_ID", "platform_default"),
             ("STAKES_MARKET_DATA_INGESTION_DELAY_MINUTES", "30"),
+            ("STAKES_PRE_OPEN_MAX_QUOTE_AGE_MINUTES", "30"),
             ("OPENAI_API_KEY", "openai-secret"),
             ("STAKES_AI_EXPLANATIONS_ENABLED", "true"),
             ("STAKES_AI_MODEL", "fixture-model"),

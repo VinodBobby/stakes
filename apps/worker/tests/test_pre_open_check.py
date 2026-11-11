@@ -1,7 +1,9 @@
 import json
 import logging
+import os
 import unittest
 from datetime import UTC, date, datetime, timedelta
+from unittest import mock
 
 from app.consumer import default_job_handlers
 from app.jobs import WorkerJobEnvelope, job_queue_class, parse_worker_job
@@ -144,6 +146,7 @@ class PreOpenCheckHandlerTests(unittest.TestCase):
         atr: dict[tuple[str, str], float] | None = None,
         now: datetime = PRE_OPEN + timedelta(minutes=5),
         redis: FakeRedis | None = None,
+        max_quote_age: timedelta = timedelta(minutes=30),
     ):
         self.repository = MemoryPreOpenRepository(
             plans, atr=daily_atr() if atr is None else atr
@@ -158,6 +161,7 @@ class PreOpenCheckHandlerTests(unittest.TestCase):
             notifications=self.store,
             publisher=FanoutPublisher(self.redis),
             now=lambda: now,
+            max_quote_age=max_quote_age,
         )
 
     def states(self) -> dict[str, str]:
@@ -188,10 +192,10 @@ class PreOpenCheckHandlerTests(unittest.TestCase):
         self.assertEqual(
             {plan_id: event["reason_code"] for plan_id, event in events.items()},
             {
-                "tp-arm": "PRICE_ENTERED_ENTRY_ZONE",
-                "tp-gap": "GAPPED_ABOVE_ENTRY_ZONE",
-                "tp-inv": "PRICE_BELOW_INVALIDATION",
-                "tp-exp": "PLAN_EXPIRED",
+                "tp-arm": "PRE_OPEN_ENTERED_ENTRY_ZONE",
+                "tp-gap": "PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE",
+                "tp-inv": "PRE_OPEN_BELOW_INVALIDATION",
+                "tp-exp": "PRE_OPEN_PLAN_EXPIRED",
             },
         )
         self.assertEqual(events["tp-arm"]["from_state"], "WAITING")
@@ -323,6 +327,50 @@ class PreOpenCheckHandlerTests(unittest.TestCase):
         )(envelope())
         self.assertEqual(result["skipped_by_reason"], {QUOTE_STALE: 1})
         self.assertEqual(self.states(), {"tp-arm": "WAITING"})
+
+    def test_quote_age_limit_is_inclusive_at_the_boundary(self) -> None:
+        now = datetime(2026, 11, 10, 14, 25, tzinfo=UTC)
+        cases = {
+            "2026-11-10T13:55:00Z": ("ARMED", {}),
+            "2026-11-10T13:54:59Z": ("WAITING", {QUOTE_STALE: 1}),
+        }
+        for quoted_at, (state, skipped) in cases.items():
+            with self.subTest(quoted_at=quoted_at):
+                result = self.build(
+                    [plan("tp-arm", "ARM")],
+                    {"ARM": quote(101.0, timestamp=quoted_at)},
+                    now=now,
+                )(envelope())
+                self.assertEqual(self.states(), {"tp-arm": state})
+                self.assertEqual(result["skipped_by_reason"], skipped)
+
+    def test_quote_age_limit_is_configurable(self) -> None:
+        result = self.build(
+            [plan("tp-arm", "ARM")],
+            {"ARM": quote(101.0)},
+            max_quote_age=timedelta(minutes=5),
+        )(envelope())
+        self.assertEqual(result["skipped_by_reason"], {QUOTE_STALE: 1})
+        with self.assertRaises(ValueError):
+            self.build([], {}, max_quote_age=timedelta(0))
+
+    def test_max_quote_age_setting_defaults_to_thirty_and_must_be_positive(
+        self,
+    ) -> None:
+        from app.config import Settings
+        from stakes_runtime.errors import StakesError
+
+        name = "STAKES_PRE_OPEN_MAX_QUOTE_AGE_MINUTES"
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(name, None)
+            self.assertEqual(Settings().pre_open_max_quote_age_minutes, 30)
+        with mock.patch.dict(os.environ, {name: "45"}):
+            self.assertEqual(Settings().pre_open_max_quote_age_minutes, 45)
+        for value in ("0", "-5"):
+            with self.subTest(value=value):
+                with mock.patch.dict(os.environ, {name: value}):
+                    with self.assertRaises(StakesError):
+                        Settings()
 
     def test_quotes_are_fetched_once_per_symbol(self) -> None:
         self.build(
@@ -504,6 +552,35 @@ class PreOpenCheckSchedulerTests(unittest.TestCase):
         )
         self.assertEqual(
             scheduler.enqueue_due_session(datetime(2026, 7, 1, 13, 0, tzinfo=UTC)), 1
+        )
+
+    def test_first_sessions_after_dst_changes_fire_at_nine_eastern(self) -> None:
+        cases = (
+            ("2026-03-09", datetime(2026, 3, 9, 13, 0, tzinfo=UTC)),
+            ("2026-11-02", datetime(2026, 11, 2, 14, 0, tzinfo=UTC)),
+        )
+        for session_date, nine_eastern in cases:
+            with self.subTest(session_date=session_date):
+                redis = FakeRedis()
+                scheduler = self.scheduler(redis)
+                self.assertEqual(
+                    scheduler.enqueue_due_session(nine_eastern - timedelta(seconds=1)),
+                    0,
+                )
+                self.assertEqual(scheduler.enqueue_due_session(nine_eastern), 1)
+                self.assertEqual(self.published(redis), [session_date])
+        redis = FakeRedis()
+        self.assertEqual(
+            self.scheduler(redis).enqueue_due_session(
+                datetime(2026, 11, 2, 13, 0, tzinfo=UTC)
+            ),
+            0,
+        )
+        self.assertEqual(
+            self.scheduler(redis).enqueue_due_session(
+                datetime(2026, 3, 6, 14, 0, tzinfo=UTC)
+            ),
+            1,
         )
 
     def test_failed_publish_does_not_suppress_retry(self) -> None:

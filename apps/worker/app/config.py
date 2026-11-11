@@ -92,6 +92,9 @@ class Settings:
         self.market_data_ingestion_delay_minutes = env.positive_integer(
             "STAKES_MARKET_DATA_INGESTION_DELAY_MINUTES", 30
         )
+        self.pre_open_max_quote_age_minutes = env.positive_integer(
+            "STAKES_PRE_OPEN_MAX_QUOTE_AGE_MINUTES", 30
+        )
         self.ai: AiRuntimeSettings = read_ai_settings(env)
 
     def validate_startup(self) -> None:

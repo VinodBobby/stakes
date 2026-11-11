@@ -52,6 +52,7 @@ PRE_OPEN_CHECK_JOB_NAME = "pre_open_check"
 PRE_OPEN_CHECK_QUEUE = "stakes:pre_open_check"
 PRE_OPEN_CHECK_TIME = time(9, 0)
 SCHEDULER_MARKER_TTL_SECONDS = 21 * 24 * 60 * 60
+DEFAULT_MAX_QUOTE_AGE = timedelta(minutes=30)
 TRANSITION_ACTION = "trade_plan.state_changed"
 
 QUOTE_UNAVAILABLE = "QUOTE_UNAVAILABLE"
@@ -342,7 +343,11 @@ class PreOpenCheckHandler:
         notifications: PlanNotificationStore,
         publisher: FanoutPublisher | None,
         now: Callable[[], datetime] | None = None,
+        max_quote_age: timedelta = DEFAULT_MAX_QUOTE_AGE,
     ) -> None:
+        if max_quote_age <= timedelta(0):
+            raise ValueError("PRE_OPEN_MAX_QUOTE_AGE_INVALID")
+        self.max_quote_age = max_quote_age
         self.repository = repository
         self.quotes = quotes
         self.calendar = calendar
@@ -482,6 +487,7 @@ class PreOpenCheckHandler:
         if (
             quoted_at.astimezone(MARKET_TIMEZONE).date() != session_date
             or quoted_at > now
+            or now - quoted_at > self.max_quote_age
         ):
             return None, None, QUOTE_STALE
         return round((quote.bid + quote.ask) / 2, 6), _iso(quoted_at), None

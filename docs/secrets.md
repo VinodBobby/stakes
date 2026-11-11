@@ -74,6 +74,7 @@ Server-only values:
 | `STAKES_MARKET_DATA_PLATFORM_ACCOUNT_ID` | Worker | Non-secret. Platform account that owns the shared daily `data_ingestion` jobs in `worker_jobs`. The worker does not schedule ingestion when unset. Indicator rows themselves are shared and stored with a null `platform_account_id`. |
 | `STAKES_MARKET_DATA_UNIVERSE_ID` | Worker | Non-secret. Universe ingested after each session. Defaults to `platform_default`. |
 | `STAKES_MARKET_DATA_INGESTION_DELAY_MINUTES` | Worker | Non-secret. Minutes after the session close before ingestion runs. Defaults to `30`. |
+| `STAKES_PRE_OPEN_MAX_QUOTE_AGE_MINUTES` | Worker | Non-secret. Oldest latest-quote age, in minutes, that the 09:00 ET pre-open plan check accepts; older quotes are skipped as `QUOTE_STALE`. Positive integer. Defaults to `30`. |
 | `STAKES_ENVIRONMENT` | API, worker | Runtime environment. Use `local` or `test` only for local demo fixtures; shared, staging, and production use their real storage and providers. |
 | `STAKES_DEMO_MODE` | API, worker | Explicit demo switch. Fixtures require `true` together with a local/test environment and local/test auth mode. |
 | `ALPACA_REQUEST_TIMEOUT_SECONDS` | API | Optional Alpaca HTTP timeout. Defaults to `10`. |

@@ -266,6 +266,7 @@ def main() -> None:
         calendar=market_calendar,
         notifications=plan_notification_store,
         publisher=plan_notification_publisher,
+        max_quote_age=timedelta(minutes=settings.pre_open_max_quote_age_minutes),
     )
     ai_generation_handler = AiGenerationHandler(
         store=PostgresAiArtifactStore(settings.database_url, pool=database_pool),

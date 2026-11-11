@@ -104,8 +104,9 @@ All times are US/Eastern and gated by the market session calendar. Holidays skip
 
 Implemented in STAKES-68:
 
-- After ingestion, the hook publishes the market scans, one `holdings_review` per active connected account of each recommendations-enabled account, and one `plan_outcomes` run per account with plans that have no outcome.
-- The pre-open check runs between 09:00 ET and the session open. A missed window is not caught up because the check reads pre-market quotes. The latest quote mid stands in for the open. The gap rule uses the previous session's ATR 14 and is skipped, and reported as a missing input, when that row is absent. Expiry needs no quote; after the open only expiry is applied. An `ARMED` plan is not returned to `WAITING` before the open, because that decision is close-based.
+- After ingestion, the hook publishes the market scans, one `holdings_review` per active connected account of each recommendations-enabled account, and one `plan_outcomes` run per account with plans that have no outcome. Outcome tracking continues for an account's open plans after it disables recommendations, so the evidence record stays complete.
+- The pre-open check runs between 09:00 ET and the session open. A missed window is not caught up because the check reads pre-market quotes. The latest quote mid stands in for the open, and quotes older than `STAKES_PRE_OPEN_MAX_QUOTE_AGE_MINUTES` (default 30) are skipped as stale. The gap rule uses the previous session's ATR 14 and is skipped, and reported as a missing input, when that row is absent. Expiry needs no quote; after the open only expiry is applied. An `ARMED` plan is not returned to `WAITING` before the open, because that decision is close-based.
+- Pre-open events carry their own reason codes (`PRE_OPEN_ENTERED_ENTRY_ZONE`, `PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE`, `PRE_OPEN_BELOW_INVALIDATION`, `PRE_OPEN_PLAN_EXPIRED`). Outcome tracking places an event with one of these codes on the session of its own ET date when that date is a trading day; every other event before 09:30 ET still belongs to the previous session.
 - Plan and `EXIT`/`TRIM` notifications are broadcasts on the account's `system.strategy_alerts` list, so the notification fan-out applies each recipient's preferences. Each plan event and each proposal state notifies once.
 
 ## Components

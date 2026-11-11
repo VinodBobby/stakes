@@ -31,7 +31,22 @@ from app.pre_open_check import (
     build_pre_open_check_job,
     pre_open_request_key,
 )
+from stakes_market_signals import setups
+from stakes_market_signals.setups import (
+    PRE_OPEN_BELOW_INVALIDATION,
+    PRE_OPEN_ENTERED_ENTRY_ZONE,
+    PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE,
+    PRE_OPEN_PLAN_EXPIRED,
+    PRE_OPEN_REASON_CODES,
+)
 from tests.test_pre_open_check import FakeRedis
+
+PLAN_REASON_CODES = sorted(
+    value
+    for name, value in vars(setups).items()
+    if name.isupper() and isinstance(value, str) and value == name
+)
+LONGEST_REASON_CODE = max(PLAN_REASON_CODES, key=len)
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "api" / "migrations" / "versions"
 SESSION = date(2026, 12, 31)
@@ -125,10 +140,10 @@ def longest_transitions() -> list[PlanTransition]:
             session_date=SESSION.isoformat(),
         )
         for from_state, to_state, reason in (
-            ("WAITING", "ARMED", "PRICE_ENTERED_ENTRY_ZONE"),
-            ("ARMED", "GAPPED_ABANDON", "GAPPED_ABOVE_ENTRY_ZONE"),
-            ("WAITING", "INVALIDATED", "PRICE_BELOW_INVALIDATION"),
-            ("ARMED", "EXPIRED", "PLAN_EXPIRED"),
+            ("WAITING", "ARMED", PRE_OPEN_ENTERED_ENTRY_ZONE),
+            ("ARMED", "GAPPED_ABANDON", PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE),
+            ("WAITING", "INVALIDATED", PRE_OPEN_BELOW_INVALIDATION),
+            ("ARMED", "EXPIRED", PRE_OPEN_PLAN_EXPIRED),
         )
     ]
 
@@ -176,6 +191,24 @@ class DailyWorkflowColumnLengthTests(unittest.TestCase):
                 self.assertFits(audit["action"], "audit_events", "action")
                 self.assertFits(audit["action"], "audit_events", "event_type")
                 self.assertFits(audit["object_type"], "audit_events", "resource_type")
+
+    def test_every_plan_reason_code_fits_the_event_column(self) -> None:
+        self.assertTrue(PRE_OPEN_REASON_CODES <= set(PLAN_REASON_CODES))
+        for code in PLAN_REASON_CODES:
+            with self.subTest(code=code):
+                self.assertFits(code, "trade_plan_events", "reason_code")
+        transition = longest_transitions()[0]
+        event = PlanTransition(
+            plan=transition.plan,
+            to_state=transition.to_state,
+            reason_code=LONGEST_REASON_CODE,
+            observed_price=transition.observed_price,
+            observed_at=transition.observed_at,
+            session_date=transition.session_date,
+        ).event()
+        self.assertEqual(event["reason_code"], LONGEST_REASON_CODE)
+        self.assertFits(event["reason_code"], "trade_plan_events", "reason_code")
+        self.assertFits(event["id"], "trade_plan_events", "id")
 
     def test_plan_notification_broadcast_fields_fit(self) -> None:
         correlation_id = pre_open_request_key(SESSION)

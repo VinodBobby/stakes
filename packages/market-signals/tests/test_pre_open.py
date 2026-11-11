@@ -3,12 +3,13 @@ from dataclasses import replace
 
 from stakes_market_signals.setups import (
     DEFAULT_SETUP_PARAMETERS,
-    GAPPED_ABOVE_ENTRY_ZONE,
-    PLAN_EXPIRED,
     PLAN_STATES,
     PLAN_TRANSITIONS,
-    PRICE_BELOW_INVALIDATION,
-    PRICE_ENTERED_ENTRY_ZONE,
+    PRE_OPEN_BELOW_INVALIDATION,
+    PRE_OPEN_ENTERED_ENTRY_ZONE,
+    PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE,
+    PRE_OPEN_PLAN_EXPIRED,
+    PRE_OPEN_REASON_CODES,
     pre_open_transition,
 )
 
@@ -54,7 +55,9 @@ class PreOpenTransitionTests(unittest.TestCase):
     def test_waiting_plan_arms_inside_the_zone_including_both_edges(self) -> None:
         for price in (ENTRY_LOW, 101.0, ENTRY_HIGH):
             with self.subTest(price=price):
-                self.assertEqual(transition(price), ("ARMED", PRICE_ENTERED_ENTRY_ZONE))
+                self.assertEqual(
+                    transition(price), ("ARMED", PRE_OPEN_ENTERED_ENTRY_ZONE)
+                )
 
     def test_waiting_plan_just_outside_the_zone_keeps_waiting(self) -> None:
         for price in (ENTRY_LOW - 0.01, ENTRY_HIGH + 0.01, GAP_LIMIT):
@@ -72,7 +75,7 @@ class PreOpenTransitionTests(unittest.TestCase):
             with self.subTest(state=state):
                 self.assertEqual(
                     transition(GAP_LIMIT + 0.01, state=state),
-                    ("GAPPED_ABANDON", GAPPED_ABOVE_ENTRY_ZONE),
+                    ("GAPPED_ABANDON", PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE),
                 )
 
     def test_gap_rule_follows_the_setup_parameters(self) -> None:
@@ -94,14 +97,14 @@ class PreOpenTransitionTests(unittest.TestCase):
             with self.subTest(state=state):
                 self.assertEqual(
                     transition(INVALIDATION - 0.01, state=state),
-                    ("INVALIDATED", PRICE_BELOW_INVALIDATION),
+                    ("INVALIDATED", PRE_OPEN_BELOW_INVALIDATION),
                 )
 
     def test_plan_expires_only_after_valid_until(self) -> None:
         self.assertIsNone(transition(103.0, valid_until=SESSION))
         self.assertEqual(
             transition(103.0, valid_until=SESSION, session_date="2026-11-11"),
-            ("EXPIRED", PLAN_EXPIRED),
+            ("EXPIRED", PRE_OPEN_PLAN_EXPIRED),
         )
 
     def test_expiry_needs_no_quote(self) -> None:
@@ -109,14 +112,15 @@ class PreOpenTransitionTests(unittest.TestCase):
             with self.subTest(state=state):
                 self.assertEqual(
                     transition(None, state=state, valid_until="2026-11-09"),
-                    ("EXPIRED", PLAN_EXPIRED),
+                    ("EXPIRED", PRE_OPEN_PLAN_EXPIRED),
                 )
         self.assertIsNone(transition(None))
         self.assertIsNone(transition(None, state="ARMED"))
 
     def test_expired_plan_is_not_armed_inside_the_zone(self) -> None:
         self.assertEqual(
-            transition(101.0, valid_until="2026-11-09"), ("EXPIRED", PLAN_EXPIRED)
+            transition(101.0, valid_until="2026-11-09"),
+            ("EXPIRED", PRE_OPEN_PLAN_EXPIRED),
         )
 
     def test_rule_order_matches_the_session_evaluator(self) -> None:
@@ -139,6 +143,7 @@ class PreOpenTransitionTests(unittest.TestCase):
             if result is not None:
                 with self.subTest(state=state, price=price, valid_until=valid_until):
                     self.assertIn(result[0], PLAN_TRANSITIONS[state])
+                    self.assertIn(result[1], PRE_OPEN_REASON_CODES)
                     self.assertIn(
                         result[0], {"ARMED", "GAPPED_ABANDON", "EXPIRED", "INVALIDATED"}
                     )

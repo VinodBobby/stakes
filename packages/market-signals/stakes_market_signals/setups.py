@@ -72,7 +72,20 @@ PRICE_ENTERED_ENTRY_ZONE = "PRICE_ENTERED_ENTRY_ZONE"
 PRICE_ABOVE_ENTRY_ZONE = "PRICE_ABOVE_ENTRY_ZONE"
 PRICE_BELOW_ENTRY_ZONE = "PRICE_BELOW_ENTRY_ZONE"
 CLOSE_BELOW_INVALIDATION = "CLOSE_BELOW_INVALIDATION"
-PRICE_BELOW_INVALIDATION = "PRICE_BELOW_INVALIDATION"
+PRE_OPEN_ENTERED_ENTRY_ZONE = "PRE_OPEN_ENTERED_ENTRY_ZONE"
+PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE = "PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE"
+PRE_OPEN_BELOW_INVALIDATION = "PRE_OPEN_BELOW_INVALIDATION"
+PRE_OPEN_PLAN_EXPIRED = "PRE_OPEN_PLAN_EXPIRED"
+# Written only by the pre-open check; outcome tracking places these events on
+# the session of their own ET date instead of the previous session.
+PRE_OPEN_REASON_CODES = frozenset(
+    {
+        PRE_OPEN_ENTERED_ENTRY_ZONE,
+        PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE,
+        PRE_OPEN_BELOW_INVALIDATION,
+        PRE_OPEN_PLAN_EXPIRED,
+    }
+)
 PLAN_EXPIRED = "PLAN_EXPIRED"
 TRADE_PLAN_TRANSITION_INVALID = "TRADE_PLAN_TRANSITION_INVALID"
 
@@ -759,13 +772,13 @@ def pre_open_transition(
                 parameters=parameters,
             )
             if gap is not None:
-                return "GAPPED_ABANDON", gap
+                return "GAPPED_ABANDON", PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE
         if price < invalidation_price:
-            return "INVALIDATED", PRICE_BELOW_INVALIDATION
+            return "INVALIDATED", PRE_OPEN_BELOW_INVALIDATION
     if session_date > valid_until:
-        return "EXPIRED", PLAN_EXPIRED
+        return "EXPIRED", PRE_OPEN_PLAN_EXPIRED
     if price is not None and state == "WAITING" and entry_low <= price <= entry_high:
-        return "ARMED", PRICE_ENTERED_ENTRY_ZONE
+        return "ARMED", PRE_OPEN_ENTERED_ENTRY_ZONE
     return None
 
 

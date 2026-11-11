@@ -92,6 +92,8 @@ class PostgresDailyAccountSource:
                 return [(str(row[0]), str(row[1])) for row in cursor.fetchall()]
 
     def plan_outcome_accounts(self) -> list[str]:
+        # Not filtered by recommendations_enabled: tracking continues for open
+        # plans after an account opts out, so the evidence record stays complete.
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
