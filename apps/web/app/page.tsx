@@ -87,6 +87,9 @@ import type {
   UpdatePredictionMarketWatchlistItemRequest,
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
+import { DailyScanFeature } from "../features/recommendations/DailyScanFeature";
+import { PlanDetailFeature } from "../features/recommendations/PlanDetailFeature";
+import { HoldingsReviewFeature } from "../features/recommendations/HoldingsReviewFeature";
 import {
   formatRewardRiskMultiple,
   formatTradeCallRiskReward,
@@ -5530,19 +5533,22 @@ export default function Home() {
                 />
               )}
               {activeScreenId === "daily-scan" && (
-                <div className="feature-placeholder">
-                  <p>Daily Scan view - coming soon</p>
-                </div>
+                <DailyScanFeature
+                  accountId={activeAccountState?.id ?? ""}
+                  token={sessionToken}
+                />
               )}
               {activeScreenId === "plan-detail" && (
-                <div className="feature-placeholder">
-                  <p>Trade Plan Detail view - coming soon</p>
-                </div>
+                <PlanDetailFeature
+                  accountId={activeAccountState?.id ?? ""}
+                  token={sessionToken}
+                />
               )}
               {activeScreenId === "holdings-review" && (
-                <div className="feature-placeholder">
-                  <p>Holdings Review view - coming soon</p>
-                </div>
+                <HoldingsReviewFeature
+                  accountId={activeAccountState?.id ?? ""}
+                  token={sessionToken}
+                />
               )}
               {activeScreenId === "execution-management" && (
                 <ExecutionManagementScreen
