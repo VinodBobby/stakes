@@ -99,8 +99,14 @@ All times are US/Eastern and gated by the market session calendar. Holidays skip
 | After ingestion | Regime computation inside `data_ingestion` | `market_regime_snapshots` row |
 | After regime | `market_scan` per account | `scan_runs` with ranked candidates, then one verified trade call per finalist |
 | After regime | `holdings_review` per connected account | Reposition proposals with tax gate results |
-| 09:00 | Pre-open check | Plans marked `ARMED`, `GAPPED_ABANDON`, or `EXPIRED`; notifications on state changes |
+| 09:00 | Pre-open check | Plans marked `ARMED`, `GAPPED_ABANDON`, `INVALIDATED`, or `EXPIRED`; notifications for `ARMED`, `GAPPED_ABANDON`, and `INVALIDATED` |
 | Plan horizon | Outcome tracker | Plan outcome rows feeding calibration |
+
+Implemented in STAKES-68:
+
+- After ingestion, the hook publishes the market scans, one `holdings_review` per active connected account of each recommendations-enabled account, and one `plan_outcomes` run per account with plans that have no outcome.
+- The pre-open check runs between 09:00 ET and the session open. A missed window is not caught up because the check reads pre-market quotes. The latest quote mid stands in for the open. The gap rule uses the previous session's ATR 14 and is skipped, and reported as a missing input, when that row is absent. Expiry needs no quote; after the open only expiry is applied. An `ARMED` plan is not returned to `WAITING` before the open, because that decision is close-based.
+- Plan and `EXIT`/`TRIM` notifications are broadcasts on the account's `system.strategy_alerts` list, so the notification fan-out applies each recipient's preferences. Each plan event and each proposal state notifies once.
 
 ## Components
 
