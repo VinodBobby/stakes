@@ -28,6 +28,7 @@ from tests.test_plan_outcomes import (
 )
 
 SESSION = weekdays(HISTORY + 1)[-1]
+NEXT_SESSION = weekdays(HISTORY + 2)[-1]
 STOP_BAR = (100.0, 102.0, 96.0, 97.0)
 
 
@@ -92,26 +93,89 @@ class PreOpenEventSessionTests(unittest.TestCase):
 
 
 class PreOpenOutcomeTests(unittest.TestCase):
-    def run_outcome(self, to_state: str, code: str, *bars):
+    def run_outcome(
+        self,
+        to_state: str,
+        code: str,
+        *bars,
+        observed_at: str | None = None,
+        **overrides,
+    ):
         repo = repository(
             plan(
                 initial_state="WAITING",
                 events=(
-                    StoredPlanEvent("WAITING", to_state, code, pre_open_at(SESSION)),
+                    StoredPlanEvent(
+                        "WAITING", to_state, code, observed_at or pre_open_at(SESSION)
+                    ),
                 ),
+                **overrides,
             ),
             AAA=stored(*bars),
         )
         PlanOutcomeHandler(repository=repo, now=lambda: NOW)(envelope())
-        return repo.outcomes["tp-1"].outcome
+        record = repo.outcomes.get("tp-1")
+        return record.outcome if record is not None else None
 
-    def test_pre_open_armed_enters_on_its_own_session(self) -> None:
+    def test_pre_open_armed_is_stopped_by_its_own_session_bar(self) -> None:
+        outcome = self.run_outcome("ARMED", PRE_OPEN_ENTERED_ENTRY_ZONE, STOP_BAR)
+
+        self.assertIsNotNone(outcome)
+        self.assertEqual(outcome.outcome, "stopped")
+        self.assertEqual(outcome.exit_reason, "STOP_TOUCHED")
+        self.assertEqual(outcome.entry_session, SESSION)
+        self.assertEqual(outcome.closed_session, SESSION)
+        self.assertEqual(outcome.sessions_held, 1)
+        self.assertEqual(outcome.entry_price, 101.0)
+        self.assertEqual(outcome.exit_price, 97.0)
+
+    def test_pre_open_armed_counts_its_session_toward_holding(self) -> None:
         outcome = self.run_outcome(
             "ARMED", PRE_OPEN_ENTERED_ENTRY_ZONE, QUIET, STOP_BAR
         )
+
+        self.assertIsNotNone(outcome)
+        self.assertEqual(outcome.outcome, "stopped")
         self.assertEqual(outcome.entry_session, SESSION)
         self.assertNotEqual(outcome.entry_session, CREATED)
-        self.assertEqual(outcome.outcome, "stopped")
+        self.assertEqual(outcome.closed_session, NEXT_SESSION)
+        self.assertEqual(outcome.sessions_held, 2)
+
+    def test_pre_open_armed_hits_its_target_on_its_own_session(self) -> None:
+        outcome = self.run_outcome(
+            "ARMED",
+            PRE_OPEN_ENTERED_ENTRY_ZONE,
+            (101.0, 106.0, 100.5, 105.5),
+            targets=(105.0,),
+        )
+
+        self.assertIsNotNone(outcome)
+        self.assertEqual(outcome.outcome, "t1_hit")
+        self.assertEqual(outcome.exit_reason, "T1_TOUCHED")
+        self.assertEqual(outcome.closed_session, SESSION)
+        self.assertEqual(outcome.sessions_held, 1)
+        self.assertEqual(outcome.exit_price, 105.0)
+        self.assertAlmostEqual(outcome.mfe_pct, round((105 - 101) / 101 * 100, 4))
+        self.assertAlmostEqual(outcome.mae_pct, round((101 - 100.5) / 101 * 100, 4))
+
+    def test_close_based_entry_still_ignores_its_entry_bar(self) -> None:
+        close_entry = f"{SESSION}T21:15:00Z"
+        open_on_entry_bar = self.run_outcome(
+            "ARMED", "PRICE_ENTERED_ENTRY_ZONE", STOP_BAR, observed_at=close_entry
+        )
+        self.assertIsNone(open_on_entry_bar)
+
+        stopped_next = self.run_outcome(
+            "ARMED",
+            "PRICE_ENTERED_ENTRY_ZONE",
+            STOP_BAR,
+            STOP_BAR,
+            observed_at=close_entry,
+        )
+        self.assertIsNotNone(stopped_next)
+        self.assertEqual(stopped_next.entry_session, SESSION)
+        self.assertEqual(stopped_next.closed_session, NEXT_SESSION)
+        self.assertEqual(stopped_next.sessions_held, 1)
 
     def test_pre_open_closures_close_on_their_own_session(self) -> None:
         for to_state, code in (
@@ -120,6 +184,7 @@ class PreOpenOutcomeTests(unittest.TestCase):
         ):
             with self.subTest(to_state=to_state):
                 outcome = self.run_outcome(to_state, code, QUIET, QUIET)
+                self.assertIsNotNone(outcome)
                 self.assertEqual(outcome.closed_session, SESSION)
                 self.assertIsNone(outcome.entry_session)
                 self.assertEqual(outcome.exit_reason, code)

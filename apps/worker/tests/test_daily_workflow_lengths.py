@@ -41,10 +41,31 @@ from stakes_market_signals.setups import (
 )
 from tests.test_pre_open_check import FakeRedis
 
-PLAN_REASON_CODES = sorted(
-    value
-    for name, value in vars(setups).items()
-    if name.isupper() and isinstance(value, str) and value == name
+PLAN_REASON_CODES = (
+    setups.CLOSE_BELOW_INVALIDATION,
+    setups.EARNINGS_WITHIN_PLAN_WINDOW,
+    setups.EVENT_CHECK_NOT_CONFIGURED,
+    setups.EXTENDED_FROM_SMA20,
+    setups.GAPPED_ABOVE_ENTRY_ZONE,
+    setups.INDICATOR_HISTORY_INSUFFICIENT,
+    setups.INVALIDATION_NOT_BELOW_ENTRY,
+    setups.PAPER_PREVIEW_CREATED,
+    setups.PLAN_CREATED,
+    setups.PLAN_EXPIRED,
+    setups.PRE_OPEN_BELOW_INVALIDATION,
+    setups.PRE_OPEN_ENTERED_ENTRY_ZONE,
+    setups.PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE,
+    setups.PRE_OPEN_PLAN_EXPIRED,
+    setups.PRICE_ABOVE_ENTRY_ZONE,
+    setups.PRICE_BELOW_ENTRY_ZONE,
+    setups.PRICE_ENTERED_ENTRY_ZONE,
+    setups.REGIME_RISK_OFF,
+    setups.REWARD_RISK_BELOW_MINIMUM,
+    setups.TARGETS_R_MULTIPLE_ONLY,
+    setups.TRADE_PLAN_TRANSITION_INVALID,
+)
+NON_REASON_STRING_CONSTANTS = frozenset(
+    {"EARNINGS_CALENDAR_INPUT", "REGIME_NOT_CONFIGURED", "SIZE_HINT_METHOD"}
 )
 LONGEST_REASON_CODE = max(PLAN_REASON_CODES, key=len)
 
@@ -191,6 +212,21 @@ class DailyWorkflowColumnLengthTests(unittest.TestCase):
                 self.assertFits(audit["action"], "audit_events", "action")
                 self.assertFits(audit["action"], "audit_events", "event_type")
                 self.assertFits(audit["object_type"], "audit_events", "resource_type")
+
+    def test_reason_code_list_matches_every_exported_string_constant(self) -> None:
+        exported = {
+            name
+            for name, value in vars(setups).items()
+            if name.isupper() and isinstance(value, str)
+        }
+        listed = {
+            name for name in exported if getattr(setups, name) in PLAN_REASON_CODES
+        }
+        self.assertEqual(len(set(PLAN_REASON_CODES)), len(PLAN_REASON_CODES))
+        self.assertEqual(listed, exported - NON_REASON_STRING_CONSTANTS)
+        self.assertEqual(
+            {getattr(setups, name) for name in listed}, set(PLAN_REASON_CODES)
+        )
 
     def test_every_plan_reason_code_fits_the_event_column(self) -> None:
         self.assertTrue(PRE_OPEN_REASON_CODES <= set(PLAN_REASON_CODES))

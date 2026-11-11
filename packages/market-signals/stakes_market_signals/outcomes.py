@@ -6,6 +6,8 @@ backtest (which vendors this module) score plans with identical rules:
 - Entry is the top of the entry zone, the same conservative endpoint used for
   reward/risk, at the close of the activation session. The activation bar is
   excluded from excursions because the order of prices inside it is unknown.
+  A pre-open activation (``PRE_OPEN_REASON_CODES``) enters before its session
+  trades, so that session's bar is evaluated like any later bar.
 - Before entry the STAKES-56 session rule (gap, invalidation, expiry, zone
   entry) is replayed over the bars; a recorded plan event wins when it is
   earlier or on the same session.
@@ -36,6 +38,7 @@ from stakes_market_signals import (
 from stakes_market_signals.sessions import MARKET_TIMEZONE, REGULAR_CLOSE
 from stakes_market_signals.setups import (
     DEFAULT_SETUP_PARAMETERS,
+    PRE_OPEN_REASON_CODES,
     REGIME_NOT_CONFIGURED,
     ExitInputs,
     SetupInputs,
@@ -194,7 +197,13 @@ def evaluate_plan_outcome(
         return None
     state, session_date, reason, observed_at = pre_entry
     if state in ACTIVATION_STATES:
-        outcome = _post_entry(plan, ordered, session_date, parameters)
+        outcome = _post_entry(
+            plan,
+            ordered,
+            session_date,
+            parameters,
+            entry_at_open=reason in PRE_OPEN_REASON_CODES,
+        )
     else:
         outcome = PlanOutcome(
             plan_id=plan.plan_id,
@@ -550,6 +559,8 @@ def _post_entry(
     bars: Sequence[DailyBar],
     entry_session: str,
     parameters: SetupParameters,
+    *,
+    entry_at_open: bool = False,
 ) -> PlanOutcome | None:
     entry = plan.entry_high
     stop = plan.invalidation_price
@@ -588,7 +599,9 @@ def _post_entry(
 
     held = 0
     for bar in bars:
-        if bar.session_date <= entry_session:
+        if bar.session_date < entry_session or (
+            bar.session_date == entry_session and not entry_at_open
+        ):
             continue
         held += 1
         stopped_outcome: OutcomeType = "t1_hit" if t1_hit else "stopped"
