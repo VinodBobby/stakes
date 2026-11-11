@@ -641,8 +641,14 @@ EXPECTED_ROUTE_MODULES = {
     ("GET", "/accounts/{platform_account_id}/scans"): "scans",
     ("GET", "/accounts/{platform_account_id}/scans/{scan_run_id}"): "scans",
     ("GET", "/accounts/{platform_account_id}/trade-plans"): "trade_plans",
-    ("GET", "/accounts/{platform_account_id}/trade-plans/{plan_id}"): "trade_plans",
-    ("GET", "/accounts/{platform_account_id}/trade-plans/{plan_id}/events"): "trade_plans",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/trade-plans/{plan_id}",
+    ): "trade_plans",
+    (
+        "GET",
+        "/accounts/{platform_account_id}/trade-plans/{plan_id}/events",
+    ): "trade_plans",
     ("POST", "/accounts/{platform_account_id}/plan-outcomes/runs"): "execution",
     ("GET", "/accounts/{platform_account_id}/setup-calibration"): "execution",
     ("GET", "/accounts/{platform_account_id}/jobs"): "operations",
