@@ -4216,6 +4216,7 @@ export const WorkerJobNameSchema = z.enum([
   "notification_fanout",
   "optimization",
   "paper_execution",
+  "plan_outcomes",
   "reconciliation",
   "strategy_validation",
 ]);
@@ -4439,6 +4440,14 @@ const WorkerJobPayloadSchemas = {
         .optional(),
       pilot_drawdown_pct: z.number().min(0).max(100).finite().optional(),
       strategy_policy_version: z.number().int().positive().finite().optional(),
+    })
+    .strict(),
+  plan_outcomes: z
+    .object({
+      session_date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional(),
     })
     .strict(),
   reconciliation: z

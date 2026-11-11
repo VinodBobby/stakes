@@ -460,6 +460,7 @@ def propose_backtest_plan(
             )
         ),
         parameters=parameters,
+        regime="risk_on",
     )
     plan = proposal.plan
     if proposal.final_call != "BUY_CALL" or plan is None:

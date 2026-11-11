@@ -32,7 +32,7 @@ from stakes_market_signals.setups import DEFAULT_SETUP_PARAMETERS
 
 ACCOUNT = "platform-account-id"
 NOW = datetime(2026, 11, 10, 22, 0, tzinfo=UTC)
-VENDORED = ("__init__.py", "sessions.py", "setups.py", "outcomes.py")
+VENDORED = ("__init__.py", "sessions.py", "regime.py", "setups.py", "outcomes.py")
 
 
 def strategy(**overrides: object) -> dict[str, Any]:

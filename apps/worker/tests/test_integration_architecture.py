@@ -339,6 +339,10 @@ class WorkerArchitectureIntegrationTests(unittest.TestCase):
         )
 
 
+@unittest.skipUnless(
+    RUN_INTEGRATION,
+    "set STAKES_RUN_INTEGRATION=1 to run Redis/Postgres integration tests",
+)
 class MarketScanIntegrationTests(unittest.TestCase):
     """Ingestion, regime, scheduled scan, persistence, and fan-out end to end."""
 

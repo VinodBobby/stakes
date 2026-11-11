@@ -32,7 +32,13 @@ SUPPORTED_STRATEGY_TYPES = frozenset(
 TEMPLATE_DIR = Path(__file__).with_name("templates")
 # The setup backtest imports these unchanged so it scores the live rules.
 SIGNAL_PACKAGE_DIR = Path(stakes_market_signals.__file__).parent
-VENDORED_SIGNAL_MODULES = ("__init__.py", "sessions.py", "setups.py", "outcomes.py")
+VENDORED_SIGNAL_MODULES = (
+    "__init__.py",
+    "sessions.py",
+    "regime.py",
+    "setups.py",
+    "outcomes.py",
+)
 SETUP_CALIBRATION_HISTORY_SESSIONS = 300
 
 
