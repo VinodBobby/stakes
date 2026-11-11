@@ -96,6 +96,9 @@ REGIME_AND_SCAN_RUNS_MIGRATION = (
     REPO_ROOT
     / "apps/api/migrations/versions/202611130001_add_regime_and_scan_runs.py"
 )
+PLAN_OUTCOMES_MIGRATION = (
+    REPO_ROOT / "apps/api/migrations/versions/202611140001_add_plan_outcomes.py"
+)
 PRODUCTION_PROVISION_SCRIPT = REPO_ROOT / "infra/postgres/provision-production.sh"
 POSTGRES_RESTORE_SCRIPT = REPO_ROOT / "infra/scripts/restore-postgres.sh"
 RISK_LIMIT_OVERRIDES_MIGRATION = (
@@ -629,6 +632,54 @@ class PersistenceSchemaTests(unittest.TestCase):
             "status",
             "started_at",
             "completed_at",
+        ):
+            with self.subTest(column=column):
+                self.assertIn(f'"{column}"', migration)
+
+    def test_plan_outcomes_migration_keeps_outcomes_and_sources_separate(
+        self,
+    ) -> None:
+        migration = PLAN_OUTCOMES_MIGRATION.read_text()
+
+        for expected in (
+            'revision: str = "202611140001"',
+            'down_revision: str | Sequence[str] | None = "202611130001"',
+            '"plan_outcomes"',
+            '"setup_calibration"',
+            'sa.ForeignKey("trade_plans.id")',
+            '"platform_account_id", sa.String(length=64), nullable=False',
+            "outcome in ('t1_hit', 't2_hit', 'stopped', 'expired', 'abandoned')",
+            "plan_outcomes rows are immutable",
+            "(source = 'live' and platform_account_id is not null",
+            "(source = 'backtest' and platform_account_id is null",
+            '"setup_calibration_live_key"',
+            '"setup_calibration_backtest_key"',
+            'op.drop_table("setup_calibration")',
+            'op.drop_table("plan_outcomes")',
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+        for column in (
+            "plan_id",
+            "setup_type",
+            "regime_at_entry",
+            "entry_price",
+            "exit_reason",
+            "outcome",
+            "mfe_pct",
+            "mae_pct",
+            "mfe_r",
+            "mae_r",
+            "sessions_held",
+            "ambiguous_bar",
+            "closed_at",
+            "parameters_version",
+            "t1_before_stop_rate",
+            "stop_rate",
+            "expired_unfilled_rate",
+            "horizon_expiry_rate",
+            "median_mfe_pct",
+            "median_mae_pct",
         ):
             with self.subTest(column=column):
                 self.assertIn(f'"{column}"', migration)

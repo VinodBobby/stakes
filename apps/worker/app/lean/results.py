@@ -115,6 +115,15 @@ def parse_lean_backtest_result(
     )
 
 
+def lean_runtime_statistics(payload: Mapping[str, Any]) -> dict[str, str]:
+    """Runtime statistics set by the algorithm with ``SetRuntimeStatistic``."""
+
+    statistics = _mapping(
+        _field(_result_payload(payload), "RuntimeStatistics", "runtimeStatistics")
+    )
+    return {str(key): str(value) for key, value in statistics.items()}
+
+
 def _result_payload(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     nested = _field(payload, "Result", "result")
     return nested if isinstance(nested, Mapping) else payload

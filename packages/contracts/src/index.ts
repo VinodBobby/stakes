@@ -2746,6 +2746,130 @@ export const ScanRunQueuedSchema = z
   .strict();
 export type ScanRunQueued = z.infer<typeof ScanRunQueuedSchema>;
 
+export const PLAN_OUTCOME_MINIMUM_SAMPLE = 50;
+
+export const PlanOutcomeTypeSchema = z.enum([
+  "t1_hit",
+  "t2_hit",
+  "stopped",
+  "expired",
+  "abandoned",
+]);
+export type PlanOutcomeType = z.infer<typeof PlanOutcomeTypeSchema>;
+
+export const CalibrationSourceSchema = z.enum(["live", "backtest"]);
+export type CalibrationSource = z.infer<typeof CalibrationSourceSchema>;
+
+export const PlanOutcomeRunRequestSchema = z
+  .object({
+    sessionDate: z.string().date().nullable().optional(),
+  })
+  .strict();
+export type PlanOutcomeRunRequest = z.infer<typeof PlanOutcomeRunRequestSchema>;
+
+export const PlanOutcomeRunQueuedSchema = z
+  .object({
+    runId: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    status: z.literal("queued"),
+    sessionDate: z.string().date().nullable(),
+    jobId: z.string().min(1),
+    queueName: z.string().min(1),
+    requestKey: z.string().min(1),
+    traceId: z.string().min(1),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+export type PlanOutcomeRunQueued = z.infer<typeof PlanOutcomeRunQueuedSchema>;
+
+export const SetupCalibrationSchema = z
+  .object({
+    source: CalibrationSourceSchema,
+    setupType: TradeSetupTypeSchema,
+    regimeAtEntry: z.string().min(1),
+    parametersVersion: z.number().int().positive(),
+    n: z.number().int().positive(),
+    enteredN: z.number().int().nonnegative(),
+    fillRate: z.number().min(0).max(1),
+    t1BeforeStopRate: z.number().min(0).max(1),
+    stopRate: z.number().min(0).max(1),
+    expiredUnfilledRate: z.number().min(0).max(1),
+    horizonExpiryRate: z.number().min(0).max(1),
+    abandonedRate: z.number().min(0).max(1),
+    medianMfePct: z.number().nullable(),
+    medianMaePct: z.number().nullable(),
+    medianMfeR: z.number().nullable(),
+    medianMaeR: z.number().nullable(),
+    outcomeCounts: z.record(PlanOutcomeTypeSchema, z.number().int().nonnegative()),
+    windowDays: z.number().int().positive().nullable(),
+    windowStart: z.string().date().nullable(),
+    windowEnd: z.string().date().nullable(),
+    backtestReference: z.record(z.unknown()).nullable(),
+    computedAt: z.string().datetime(),
+    meetsMinimumSample: z.boolean(),
+    display: z.string().min(1).nullable(),
+  })
+  .strict()
+  .refine(
+    ({ meetsMinimumSample, enteredN }) =>
+      meetsMinimumSample === (enteredN >= PLAN_OUTCOME_MINIMUM_SAMPLE),
+    { message: "meetsMinimumSample must match the minimum sample based on enteredN" },
+  )
+  .refine(({ meetsMinimumSample, display }) => meetsMinimumSample || !display, {
+    message: "A rate is displayed only at the minimum sample",
+  })
+  .refine(
+    ({ source, backtestReference }) =>
+      (source === "backtest") === (backtestReference !== null),
+    { message: "Only backtest rows carry a backtest reference" },
+  );
+export type SetupCalibration = z.infer<typeof SetupCalibrationSchema>;
+
+export const SetupCalibrationBacktestPriorReasonSchema = z.enum([
+  "BACKTEST_EXECUTOR_NOT_CONFIGURED",
+  "BACKTEST_SAMPLE_BELOW_MINIMUM",
+]);
+export type SetupCalibrationBacktestPriorReason = z.infer<
+  typeof SetupCalibrationBacktestPriorReasonSchema
+>;
+
+export const SetupCalibrationListSchema = z
+  .object({
+    platformAccountId: z.string().min(1),
+    minimumSample: z.literal(PLAN_OUTCOME_MINIMUM_SAMPLE),
+    backtestPrior: z.enum(["AVAILABLE", "NOT_CONFIGURED"]),
+    backtestPriorReason: SetupCalibrationBacktestPriorReasonSchema.nullable(),
+    plansSkippedByReason: z.record(z.string().min(1), z.number().int().nonnegative()),
+    rows: z.array(SetupCalibrationSchema),
+  })
+  .strict()
+  .refine(
+    ({ backtestPrior, backtestPriorReason }) =>
+      (backtestPrior === "AVAILABLE") === (backtestPriorReason === null),
+    {
+      message:
+        "backtestPriorReason must be set only when backtestPrior is NOT_CONFIGURED",
+    },
+  );
+export type SetupCalibrationList = z.infer<typeof SetupCalibrationListSchema>;
+
+export const TradeCallHitRateSchema = z
+  .object({
+    label: z.literal("T1 before stop"),
+    rate: z.number().min(0).max(1),
+    ratePct: z.number().int().min(0).max(100),
+    n: z.number().int().min(PLAN_OUTCOME_MINIMUM_SAMPLE),
+    source: CalibrationSourceSchema,
+    setupType: TradeSetupTypeSchema,
+    regime: z.string().min(1),
+    parametersVersion: z.number().int().positive(),
+    windowStart: z.string().date().nullable(),
+    windowEnd: z.string().date().nullable(),
+    display: z.string().min(1),
+  })
+  .strict();
+export type TradeCallHitRate = z.infer<typeof TradeCallHitRateSchema>;
+
 export const JobStatusSchema = z.enum([
   "queued",
   "running",
@@ -4092,6 +4216,7 @@ export const WorkerJobNameSchema = z.enum([
   "notification_fanout",
   "optimization",
   "paper_execution",
+  "plan_outcomes",
   "reconciliation",
   "strategy_validation",
 ]);
@@ -4315,6 +4440,14 @@ const WorkerJobPayloadSchemas = {
         .optional(),
       pilot_drawdown_pct: z.number().min(0).max(100).finite().optional(),
       strategy_policy_version: z.number().int().positive().finite().optional(),
+    })
+    .strict(),
+  plan_outcomes: z
+    .object({
+      session_date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional(),
     })
     .strict(),
   reconciliation: z

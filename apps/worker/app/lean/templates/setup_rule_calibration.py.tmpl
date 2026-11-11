@@ -1,0 +1,97 @@
+from AlgorithmImports import *
+
+import json
+
+from stakes_market_signals import DailyBar
+from stakes_market_signals.outcomes import (
+    BACKTEST_SOURCE,
+    aggregate_outcomes,
+    evaluate_plan_outcome,
+    propose_backtest_plan,
+)
+from stakes_market_signals.setups import SetupParameters
+
+SYMBOLS = $SYMBOLS
+SETUP_PARAMETERS = SetupParameters(**json.loads($SETUP_PARAMETERS_JSON))
+PARAMETERS_BY_VERSION = {SETUP_PARAMETERS.version: SETUP_PARAMETERS}
+MINIMUM_RR = $MINIMUM_RR
+HISTORY_SESSIONS = $HISTORY_SESSIONS
+CALIBRATION_STATISTIC = "StakesSetupCalibration"
+OUTCOME_COUNT_STATISTIC = "StakesSetupOutcomes"
+OPEN_PLAN_STATISTIC = "StakesSetupOpenPlans"
+
+
+class StakesMaterializedStrategy(QCAlgorithm):
+    """Scores the live setup rules on daily bars. It never places orders."""
+
+    def Initialize(self):
+        self.SetStartDate($START_YEAR, $START_MONTH, $START_DAY)
+        self.SetEndDate($END_YEAR, $END_MONTH, $END_DAY)
+        self.SetCash(100000)
+
+        self.symbols = {}
+        for ticker in SYMBOLS:
+            self.symbols[ticker] = self.AddEquity(ticker, Resolution.Daily).Symbol
+        self.history = {ticker: [] for ticker in SYMBOLS}
+        self.open_plans = {}
+        self.outcomes = []
+
+    def OnData(self, data):
+        for ticker in SYMBOLS:
+            symbol = self.symbols[ticker]
+            if not data.Bars.ContainsKey(symbol):
+                continue
+            bar = data.Bars[symbol]
+            session_date = bar.Time.date().isoformat()
+            history = self.history[ticker]
+            if history and history[-1].session_date >= session_date:
+                continue
+            try:
+                daily = DailyBar(
+                    session_date,
+                    float(bar.Open),
+                    float(bar.High),
+                    float(bar.Low),
+                    float(bar.Close),
+                    int(bar.Volume),
+                )
+            except ValueError:
+                continue
+            history.append(daily)
+            del history[:-HISTORY_SESSIONS]
+            self._advance(ticker, history)
+
+    def _advance(self, ticker, history):
+        plan = self.open_plans.get(ticker)
+        if plan is not None:
+            outcome = evaluate_plan_outcome(
+                plan,
+                history,
+                parameters_by_version=PARAMETERS_BY_VERSION,
+            )
+            if outcome is not None:
+                self.outcomes.append(outcome)
+                del self.open_plans[ticker]
+            return
+        plan = propose_backtest_plan(
+            f"bt-{ticker}-{history[-1].session_date}",
+            ticker,
+            history,
+            minimum_rr=MINIMUM_RR,
+            parameters=SETUP_PARAMETERS,
+        )
+        if plan is not None:
+            self.open_plans[ticker] = plan
+
+    def OnEndOfAlgorithm(self):
+        aggregates = aggregate_outcomes(self.outcomes, source=BACKTEST_SOURCE)
+        self.SetRuntimeStatistic(OUTCOME_COUNT_STATISTIC, str(len(self.outcomes)))
+        self.SetRuntimeStatistic(OPEN_PLAN_STATISTIC, str(len(self.open_plans)))
+        self.SetRuntimeStatistic(
+            CALIBRATION_STATISTIC,
+            json.dumps(
+                [aggregate.as_dict() for aggregate in aggregates],
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+        )

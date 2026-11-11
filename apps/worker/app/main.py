@@ -67,6 +67,7 @@ from app.notifications.imports import (
 )
 from app.notifications.relay import NotificationOutboxRelay, NotificationRelayRepository
 from app.notifications.senders import ConsoleEmailSender, SmtpEmailSender
+from app.plan_outcomes import PlanOutcomeHandler, PostgresPlanOutcomeRepository
 from app.strategy_execution_guard import PostgresStrategyExecutionGuard
 from app.trade_calls import (
     PostgresRegimeReader,
@@ -217,6 +218,11 @@ def main() -> None:
         post_close_delay=market_data_delay,
         regimes=PostgresRegimeReader(settings.database_url, pool=database_pool),
     )
+    plan_outcomes_handler = PlanOutcomeHandler(
+        repository=PostgresPlanOutcomeRepository(
+            settings.database_url, pool=database_pool
+        ),
+    )
     handlers = default_job_handlers(
         logger,
         paper_execution_engine=paper_execution_engine,
@@ -228,6 +234,7 @@ def main() -> None:
         holdings_review_handler=holdings_review_handler,
         verified_trade_call_handler=verified_trade_call_handler,
         market_scan_handler=market_scan_handler,
+        plan_outcomes_handler=plan_outcomes_handler,
     )
     queue_classes = queue_classes_for_profile(settings.execution.worker_profile)
     concurrency_by_class = {

@@ -4,10 +4,14 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
+from datetime import date
 from pathlib import Path
 from string import Template
 from typing import Any
+
+import stakes_market_signals
+from stakes_market_signals.setups import SetupParameters
 
 from app.lean.runtime import (
     DEFAULT_LEAN_ENGINE_IMAGE,
@@ -17,10 +21,25 @@ from app.lean.runtime import (
 )
 
 APPROVED_STRATEGY_STATUSES = frozenset({"approved", "validated"})
+SETUP_RULE_CALIBRATION = "setup_rule_calibration"
 SUPPORTED_STRATEGY_TYPES = frozenset(
-    {"single_stock_vs_cash", "two_stock_relative_strength_vs_cash"}
+    {
+        "single_stock_vs_cash",
+        "two_stock_relative_strength_vs_cash",
+        SETUP_RULE_CALIBRATION,
+    }
 )
 TEMPLATE_DIR = Path(__file__).with_name("templates")
+# The setup backtest imports these unchanged so it scores the live rules.
+SIGNAL_PACKAGE_DIR = Path(stakes_market_signals.__file__).parent
+VENDORED_SIGNAL_MODULES = (
+    "__init__.py",
+    "sessions.py",
+    "regime.py",
+    "setups.py",
+    "outcomes.py",
+)
+SETUP_CALIBRATION_HISTORY_SESSIONS = 300
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +79,7 @@ def render_lean_project(
 
     files = [
         _render_algorithm_file(strategy),
+        *_vendored_files(strategy),
         _json_file("strategy.json", strategy),
         _json_file("project.json", _project_metadata(strategy, spec_hash, runtime)),
     ]
@@ -139,20 +159,24 @@ def _normalize_strategy_version(strategy_version: Mapping[str, Any]) -> dict[str
         "lifecycle_status": status,
         "source": _optional_str(strategy_version, "source") or "MANUAL",
         "universe_symbols": _symbols(strategy_version),
-        "cash_buffer_pct": _required_float(
-            strategy_version,
-            "cash_buffer_pct",
-            "cashBufferPct",
-        ),
-        "target_cash_allocation_pct": _required_float(
-            strategy_version,
-            "target_cash_allocation_pct",
-            "targetCashAllocationPct",
-        ),
         "risk_rules": _string_list(strategy_version, "risk_rules", "riskRules"),
     }
 
-    if strategy_type == "single_stock_vs_cash":
+    if strategy_type != SETUP_RULE_CALIBRATION:
+        normalized["cash_buffer_pct"] = _required_float(
+            strategy_version,
+            "cash_buffer_pct",
+            "cashBufferPct",
+        )
+        normalized["target_cash_allocation_pct"] = _required_float(
+            strategy_version,
+            "target_cash_allocation_pct",
+            "targetCashAllocationPct",
+        )
+
+    if strategy_type == SETUP_RULE_CALIBRATION:
+        normalized.update(_setup_calibration_parameters(strategy_version))
+    elif strategy_type == "single_stock_vs_cash":
         normalized.update(_single_stock_parameters(strategy_version))
     else:
         normalized.update(_two_stock_parameters(strategy_version))
@@ -197,7 +221,10 @@ def _two_stock_parameters(strategy_version: Mapping[str, Any]) -> dict[str, Any]
 
 
 def _render_algorithm_file(strategy: Mapping[str, Any]) -> MaterializedLeanFile:
-    if strategy["strategy_type"] == "single_stock_vs_cash":
+    if strategy["strategy_type"] == SETUP_RULE_CALIBRATION:
+        template_name = "setup_rule_calibration.py.tmpl"
+        substitutions = _setup_calibration_template_values(strategy)
+    elif strategy["strategy_type"] == "single_stock_vs_cash":
         template_name = "single_stock_vs_cash.py.tmpl"
         substitutions = _single_stock_template_values(strategy)
     else:
@@ -264,6 +291,89 @@ def _two_stock_template_values(strategy: Mapping[str, Any]) -> dict[str, str]:
             rebalance_rule["drift_threshold_pct"],
         ),
     }
+
+
+def _setup_calibration_parameters(
+    strategy_version: Mapping[str, Any],
+) -> dict[str, Any]:
+    raw = _as_mapping(
+        _field(strategy_version, "setup_parameters", "setupParameters"),
+        "setup_parameters",
+    )
+    declared = {item.name: item.type for item in fields(SetupParameters)}
+    unknown = sorted(set(raw) - set(declared))
+    if unknown:
+        raise ValueError(f"Unknown setup parameters: {', '.join(unknown)}")
+    values: dict[str, Any] = {}
+    for name, value in raw.items():
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ValueError(f"Setup parameter {name} must be numeric")
+        if declared[name] in {"int", int}:
+            if not float(value).is_integer():
+                raise ValueError(f"Setup parameter {name} must be an integer")
+            values[name] = int(value)
+        else:
+            values[name] = float(value)
+    start_date = _iso_date(strategy_version, "start_date", "startDate")
+    end_date = _iso_date(strategy_version, "end_date", "endDate")
+    if start_date >= end_date:
+        raise ValueError("Setup calibration start_date must precede end_date")
+    minimum_rr = _required_float(strategy_version, "minimum_rr", "minimumRr")
+    if minimum_rr <= 0:
+        raise ValueError("Setup calibration minimum_rr must be positive")
+    return {
+        "setup_parameters": asdict(SetupParameters(**values)),
+        "minimum_rr": minimum_rr,
+        "start_date": start_date,
+        "end_date": end_date,
+        "universe_id": _optional_str(strategy_version, "universe_id", "universeId"),
+    }
+
+
+def _setup_calibration_template_values(strategy: Mapping[str, Any]) -> dict[str, str]:
+    symbols = sorted(
+        symbol for symbol in strategy["universe_symbols"] if symbol != "CASH"
+    )
+    if not symbols:
+        raise ValueError("Setup calibration universe must contain stock symbols")
+    start = date.fromisoformat(strategy["start_date"])
+    end = date.fromisoformat(strategy["end_date"])
+    return {
+        "SYMBOLS": json.dumps(symbols),
+        "SETUP_PARAMETERS_JSON": _python_literal(
+            json.dumps(
+                strategy["setup_parameters"], sort_keys=True, separators=(",", ":")
+            )
+        ),
+        "MINIMUM_RR": _python_number(strategy["minimum_rr"]),
+        "HISTORY_SESSIONS": str(SETUP_CALIBRATION_HISTORY_SESSIONS),
+        "START_YEAR": str(start.year),
+        "START_MONTH": str(start.month),
+        "START_DAY": str(start.day),
+        "END_YEAR": str(end.year),
+        "END_MONTH": str(end.month),
+        "END_DAY": str(end.day),
+    }
+
+
+def _vendored_files(strategy: Mapping[str, Any]) -> list[MaterializedLeanFile]:
+    if strategy["strategy_type"] != SETUP_RULE_CALIBRATION:
+        return []
+    return [
+        _text_file(
+            f"stakes_market_signals/{name}",
+            (SIGNAL_PACKAGE_DIR / name).read_text(encoding="utf-8"),
+        )
+        for name in VENDORED_SIGNAL_MODULES
+    ]
+
+
+def _iso_date(data: Mapping[str, Any], key: str, alt_key: str) -> str:
+    value = _required_str(data, key, alt_key)
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError as error:
+        raise ValueError(f"Strategy version {key} must be an ISO date") from error
 
 
 def _project_metadata(

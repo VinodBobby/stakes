@@ -47,6 +47,12 @@ from app.paper_orders import (
 from app.paper_orders import (
     retry_paper_order_recovery as _retry_paper_order_recovery,
 )
+from app.plan_outcomes import (
+    enqueue_plan_outcome_run as _enqueue_plan_outcome_run,
+)
+from app.plan_outcomes import (
+    list_setup_calibration as _list_setup_calibration,
+)
 from app.route_compat import resolve_service
 from app.routes.dependencies import (
     ACCOUNT_OPERATOR_DEPENDENCIES,
@@ -64,6 +70,9 @@ from app.schemas import (
     PaperOrderRecoveryResponse,
     PaperOrderReplaceRequest,
     PaperOrderResponse,
+    PlanOutcomeRunQueuedResponse,
+    PlanOutcomeRunRequest,
+    SetupCalibrationListResponse,
     TradeCallQueuedResponse,
     TradeCallResponse,
 )
@@ -111,6 +120,8 @@ get_execution_controls = _proxy("get_execution_controls", _get_execution_control
 get_paper_order = _proxy("get_paper_order", _get_paper_order)
 get_paper_order_recovery = _proxy("get_paper_order_recovery", _get_paper_order_recovery)
 get_trade_call = _proxy("get_trade_call", _get_trade_call)
+enqueue_plan_outcome_run = _proxy("enqueue_plan_outcome_run", _enqueue_plan_outcome_run)
+list_setup_calibration = _proxy("list_setup_calibration", _list_setup_calibration)
 list_paper_order_recoveries = _proxy(
     "list_paper_order_recoveries", _list_paper_order_recoveries
 )
@@ -181,6 +192,35 @@ def trade_call_paper_preview(
         run_id,
         connected_financial_account_id=connected_financial_account_id,
     )
+
+
+@router.post(
+    "/accounts/{platform_account_id}/plan-outcomes/runs",
+    response_model=PlanOutcomeRunQueuedResponse,
+    status_code=202,
+    dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
+)
+def create_account_plan_outcome_run(
+    platform_account_id: str,
+    http_request: Request,
+    request: PlanOutcomeRunRequest | None = None,
+) -> PlanOutcomeRunQueuedResponse:
+    return enqueue_plan_outcome_run(
+        platform_account_id,
+        request,
+        account_context=getattr(http_request.state, "account_context", None),
+    )
+
+
+@router.get(
+    "/accounts/{platform_account_id}/setup-calibration",
+    response_model=SetupCalibrationListResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def account_setup_calibration(
+    platform_account_id: str,
+) -> SetupCalibrationListResponse:
+    return list_setup_calibration(platform_account_id)
 
 
 @router.get(
