@@ -4,10 +4,12 @@ Every function is pure, so the worker's outcome tracker and the LEAN setup
 backtest (which vendors this module) score plans with identical rules:
 
 - Entry is the top of the entry zone, the same conservative endpoint used for
-  reward/risk, at the close of the activation session. The activation bar is
-  excluded from excursions because the order of prices inside it is unknown.
-  A pre-open activation (``PRE_OPEN_REASON_CODES``) enters before its session
-  trades, so that session's bar is evaluated like any later bar.
+  reward/risk. A close-based activation enters at the close of its session,
+  and that bar is excluded from excursions because the order of prices inside
+  it is unknown. A pre-open activation (``PRE_OPEN_REASON_CODES``) observed on
+  its session's ET date enters before that session trades, so its bar is
+  evaluated like any later bar. The zone-top fill is optimistic when the
+  session opens above the zone within the allowed gap.
 - Before entry the STAKES-56 session rule (gap, invalidation, expiry, zone
   entry) is replayed over the bars; a recorded plan event wins when it is
   earlier or on the same session.
@@ -202,7 +204,7 @@ def evaluate_plan_outcome(
             ordered,
             session_date,
             parameters,
-            entry_at_open=reason in PRE_OPEN_REASON_CODES,
+            entry_at_open=_enters_at_open(reason, session_date, observed_at),
         )
     else:
         outcome = PlanOutcome(
@@ -488,6 +490,22 @@ def propose_backtest_plan(
         valid_until=plan.valid_until,
         parameters_version=plan.parameters_version,
     )
+
+
+def _enters_at_open(
+    reason: str, session_date: str, observed_at: str | None
+) -> bool:
+    """A pre-open activation enters before ``session_date`` trades.
+
+    A pre-open event observed on another ET date (a weekend or holiday mapped
+    back to the prior session) entered after that session's bar, so it is
+    scored like a close-based entry.
+    """
+
+    if reason not in PRE_OPEN_REASON_CODES or observed_at is None:
+        return False
+    observed = datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
+    return observed.astimezone(MARKET_TIMEZONE).date().isoformat() == session_date
 
 
 def _pre_entry(

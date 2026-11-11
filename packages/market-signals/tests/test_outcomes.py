@@ -32,6 +32,7 @@ from stakes_market_signals.setups import (  # noqa: E402
     CLOSE_BELOW_INVALIDATION,
     GAPPED_ABOVE_ENTRY_ZONE,
     PLAN_EXPIRED,
+    PRE_OPEN_ENTERED_ENTRY_ZONE,
 )
 
 START = date(2026, 6, 1)
@@ -303,6 +304,48 @@ class PreEntryOutcomeTests(unittest.TestCase):
 
         self.assertEqual(outcome.outcome, "expired")
         self.assertEqual(outcome.closed_session, later)
+
+    def test_pre_open_entry_gapping_below_the_stop_closes_on_its_session(
+        self,
+    ) -> None:
+        session = weekdays(HISTORY_SESSIONS + 1)[-1]
+        outcome = evaluate(
+            self.waiting(),
+            with_sessions((95.0, 96.5, 94.5, 95.5)),
+            transitions=(
+                RecordedTransition(
+                    "ARMED",
+                    session,
+                    PRE_OPEN_ENTERED_ENTRY_ZONE,
+                    f"{session}T13:00:00Z",
+                ),
+            ),
+        )
+
+        self.assertEqual(outcome.entry_session, session)
+        self.assertEqual(outcome.outcome, "stopped")
+        self.assertEqual(outcome.exit_reason, STOP_GAPPED)
+        self.assertEqual(outcome.sessions_held, 1)
+
+    def test_pre_open_entry_observed_after_its_session_skips_that_bar(
+        self,
+    ) -> None:
+        session = weekdays(HISTORY_SESSIONS + 1)[-1]
+        next_day = (date.fromisoformat(session) + timedelta(days=1)).isoformat()
+        outcome = evaluate(
+            self.waiting(),
+            with_sessions((98.0, 98.5, 95.0, 95.5)),
+            transitions=(
+                RecordedTransition(
+                    "ARMED",
+                    session,
+                    PRE_OPEN_ENTERED_ENTRY_ZONE,
+                    f"{next_day}T13:00:00Z",
+                ),
+            ),
+        )
+
+        self.assertIsNone(outcome)
 
 
 class OutcomeContextTests(unittest.TestCase):
