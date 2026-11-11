@@ -36,6 +36,11 @@ from stakes_runtime.database import PostgresConnectionPool
 from app.automation.execution import _strategy_id_from_version_id
 from app.jobs import WorkerJobEnvelope
 from app.market_calendar import MARKET_TIMEZONE, MarketCalendar
+from app.plan_notifications import (
+    FanoutPublisher,
+    PlanNotificationStore,
+    notify_reposition_proposals,
+)
 
 HOLDINGS_REVIEW_QUEUE = "stakes:holdings_review"
 HOLDINGS_REVIEW_ROLE = "holdings_review"
@@ -566,11 +571,15 @@ class HoldingsReviewHandler:
         calendar: MarketCalendar | None = None,
         now: Callable[[], datetime] | None = None,
         post_close_delay: timedelta = DEFAULT_POST_CLOSE_DELAY,
+        notification_store: PlanNotificationStore | None = None,
+        notification_publisher: FanoutPublisher | None = None,
     ) -> None:
         self.repository = repository
         self.calendar = calendar or MarketCalendar()
         self.now = now or (lambda: datetime.now(UTC))
         self.post_close_delay = post_close_delay
+        self.notification_store = notification_store
+        self.notification_publisher = notification_publisher
 
     def __call__(self, envelope: WorkerJobEnvelope) -> dict[str, Any]:
         connected_account_id = _connected_account_id(envelope)
@@ -697,6 +706,17 @@ class HoldingsReviewHandler:
                 summary=summary,
             )
         )
+        if (
+            self.notification_store is not None
+            and self.notification_publisher is not None
+            and session_date == latest.session_date
+        ):
+            summary["notifications_created"] = notify_reposition_proposals(
+                store=self.notification_store,
+                publisher=self.notification_publisher,
+                proposals=proposals,
+                correlation_id=review_id,
+            )
         return summary
 
     def _review_holding(

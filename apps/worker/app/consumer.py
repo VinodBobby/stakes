@@ -1304,6 +1304,7 @@ def default_job_handlers(
     market_scan_handler: JobHandler | None = None,
     plan_outcomes_handler: JobHandler | None = None,
     ai_generation_handler: JobHandler | None = None,
+    pre_open_check_handler: JobHandler | None = None,
 ) -> dict[JobName, JobHandlerRegistration]:
     def handle_strategy_validation(
         envelope: WorkerJobEnvelope,
@@ -1367,6 +1368,7 @@ def default_job_handlers(
         ("holdings_review", holdings_review_handler),
         ("market_scan", market_scan_handler),
         ("plan_outcomes", plan_outcomes_handler),
+        ("pre_open_check", pre_open_check_handler),
     ):
         if handler is not None:
             handlers[job_name] = JobHandlerRegistration(

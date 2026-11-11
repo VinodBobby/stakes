@@ -24,6 +24,7 @@ JobName = Literal[
     "optimization",
     "paper_execution",
     "plan_outcomes",
+    "pre_open_check",
     "reconciliation",
     "strategy_validation",
 ]
@@ -45,6 +46,7 @@ JOB_QUEUE_CLASSES: dict[JobName, WorkerQueueClass] = {
     "optimization": WorkerQueueClass.COMPUTE,
     "paper_execution": WorkerQueueClass.EXECUTION,
     "plan_outcomes": WorkerQueueClass.COMPUTE,
+    "pre_open_check": WorkerQueueClass.COMPUTE,
     "reconciliation": WorkerQueueClass.EXECUTION,
     "strategy_validation": WorkerQueueClass.COMPUTE,
 }
@@ -133,6 +135,7 @@ JOB_PAYLOAD_FIELDS: dict[str, frozenset[str]] = {
         }
     ),
     "plan_outcomes": frozenset({"session_date"}),
+    "pre_open_check": frozenset({"session_date"}),
     "reconciliation": frozenset({"paper_order_id", "client_order_id"}),
     "strategy_validation": frozenset({
         "kind", "run_id", "ticker", "timeframe", "strategy_type", "minimum_rr",
@@ -157,6 +160,7 @@ JOB_PAYLOAD_REQUIRED_FIELDS: dict[str, frozenset[str]] = {
     "optimization": frozenset({"optimization_run_id"}),
     "paper_execution": frozenset({"automation_deployment_id", "strategy_version_id"}),
     "plan_outcomes": frozenset(),
+    "pre_open_check": frozenset({"session_date"}),
     "reconciliation": frozenset({"paper_order_id"}),
     "strategy_validation": frozenset({"kind"}),
 }
