@@ -45,7 +45,8 @@ MAX_STATEMENT_CHARS = 400
 MAX_CITATIONS = 8
 MAX_OUTPUT_CHARS = 20_000
 RISK_PREFIX = "Risk: "
-# Deterministic safety lines that an explanation never replaces.
+# Engine caveat lines in ``contrary_thesis`` (role_records.py): an explanation
+# keeps them first, in engine order, and adds its own text after them.
 PRESERVED_CONTRARY_PREFIXES = (
     "Confidence is capped at lower:",
     "Blocked by ",
@@ -54,7 +55,7 @@ PRESERVED_CONTRARY_PREFIXES = (
     "The spread check is IEX-derived",
     "Short exposure is not enabled",
 )
-# Demo label prefix (matches the text from role_records.py confidence_notes).
+# Ending of the demo label line, ``f"{demo_label}: fixture bars ..."``.
 DEMO_LABEL_PATTERN_END = ": fixture bars and quote, not live market data."
 
 ACCEPTED = "AI_EXPLANATION_ACCEPTED"
@@ -62,6 +63,8 @@ REJECTED = "AI_OUTPUT_REJECTED"
 NOT_JSON = "AI_OUTPUT_NOT_JSON"
 SCHEMA_INVALID = "AI_OUTPUT_SCHEMA_INVALID"
 NUMBER_NOT_IN_PAYLOAD = "AI_OUTPUT_NUMBER_NOT_IN_PAYLOAD"
+NUMBER_MISATTRIBUTED = "AI_OUTPUT_NUMBER_MISATTRIBUTED"
+CAVEAT_LINE_DROPPED = "AI_OUTPUT_CAVEAT_LINE_DROPPED"
 SOURCE_NOT_IN_PAYLOAD = "AI_OUTPUT_SOURCE_NOT_IN_PAYLOAD"
 CALL_MISMATCH = "AI_OUTPUT_CALL_MISMATCH"
 CONFIDENCE_MISMATCH = "AI_OUTPUT_CONFIDENCE_MISMATCH"
@@ -69,6 +72,8 @@ PROHIBITED_LANGUAGE = "AI_OUTPUT_PROHIBITED_LANGUAGE"
 TEMPLATE = "EXPLANATION_DETERMINISTIC_TEMPLATE"
 NOT_CONFIGURED = "AI_EXPLANATION_NOT_CONFIGURED"
 PENDING = "AI_EXPLANATION_PENDING"
+FAILED = "AI_EXPLANATION_FAILED"
+ENQUEUE_FAILED = "AI_EXPLANATION_ENQUEUE_FAILED"
 PROVIDER_UNAVAILABLE = "AI_PROVIDER_UNAVAILABLE"
 MODEL_NOT_CONFIGURED = "AI_MODEL_NOT_CONFIGURED"
 DILIGENCE_NOT_CONFIGURED = "DILIGENCE_NOT_CONFIGURED"
@@ -117,8 +122,8 @@ EXPLANATION_OUTPUT_SCHEMA: dict[str, Any] = {
     },
 }
 
-# Top-level payload fields the provider sees. Identifiers, account equity, and
-# prompt actions are left out.
+# Top-level payload fields the provider sees. Identifiers and prompt actions are
+# left out, and ``size_hint`` keeps only per-share and percentage risk inputs.
 _INPUT_FIELDS = (
     "ticker",
     "timeframe",
@@ -149,7 +154,19 @@ _INPUT_FIELDS = (
     "as_of",
 )
 _SOURCE_FIELDS = ("field", "source", "timestamp", "provider", "feed")
-_PRIVATE_SIZE_FIELDS = frozenset({"account_equity", "risk_budget", "position_value"})
+# Size values from which account equity or the risk budget can be recovered,
+# for example ``shares * entry_price / position_pct_of_equity``.
+_PRIVATE_SIZE_FIELDS = frozenset(
+    {
+        "account_equity",
+        "risk_budget",
+        "position_value",
+        "shares",
+        "risk_based_shares",
+        "position_pct_of_equity",
+    }
+)
+_PRIVATE_CAP_FIELDS = frozenset({"max_shares"})
 _CALL_LABELS = ("BUY_CALL", "SELL_CALL", "NO_TRADE", "DATA_REJECTED")
 _LABEL_ORDER: Mapping[str, int] = {"lower": 0, "medium": 1, "higher": 2}
 _CONFIDENCE_WORDS: Mapping[str, str] = {
@@ -164,9 +181,28 @@ _CONFIDENCE_WORDS: Mapping[str, str] = {
 _DATE = re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)")
 _TIME = re.compile(r"(?<![\d:])(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?![\d:])")
 _NUMBER = re.compile(
-    r"(?<![A-Za-z_\d.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?" r"|(?<![A-Za-z_\d])\.\d+"
+    r"(?P<sign>(?<![\w.)\]%])[-+\u2212](?=\.?\d))?"
+    r"(?P<value>(?<![A-Za-z_\d.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+    r"|(?<![A-Za-z_\d])\.\d+)"
 )
 _WINDOW = re.compile(r"(?<=[a-z]_)\d+(?![\d.])")
+# Words that tie the number after them to payload fields; see ``level_values``.
+_LEVEL_KEYWORD = re.compile(
+    r"\b(?:(?P<label>T\d+)"
+    r"|(?P<rr>R:R|R/R|reward[- /](?:to[- /])?risk|risk[- /](?:to[- /])?reward)"
+    r"|(?P<stop>stop(?:[- ]loss)?(?:es|s)?|invalidat\w*)"
+    r"|(?P<entry>entr(?:y|ies))"
+    r"|(?P<target>(?:price )?targets?))\b",
+    re.IGNORECASE,
+)
+_MAX_BINDING_WORDS = 3
+_RANGE_JOIN = re.compile(r"\s*(?:-|\u2013|\u2014|to|and|through)\s*\$?", re.IGNORECASE)
+_SHARES_UNIT = re.compile(r"\s*shares?\b", re.IGNORECASE)
+_OTHER_UNIT = re.compile(
+    r"\s*(?:%|percent\b|[Rx]\b"
+    r"|-?\s?(?:sessions?|days?|bars?|weeks?|months?|years?)\b)",
+    re.IGNORECASE,
+)
 _URL = re.compile(
     r"https?://[^\s)\]]+|www\.[^\s)\]]+"
     r"|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|gov|edu|co|ai|news)\b",
@@ -310,6 +346,10 @@ def explanation_input(payload: Mapping[str, Any]) -> dict[str, Any]:
         elif name == "size_hint" and isinstance(value, dict):
             for key in _PRIVATE_SIZE_FIELDS:
                 value.pop(key, None)
+            for cap in value.get("caps") or ():
+                if isinstance(cap, dict):
+                    for key in _PRIVATE_CAP_FIELDS:
+                        cap.pop(key, None)
         selected[name] = value
     return selected
 
@@ -380,6 +420,21 @@ class _Tokens:
     times: frozenset[str]
     numbers: frozenset[Decimal]
 
+    @property
+    def magnitudes(self) -> frozenset[Decimal]:
+        return frozenset(abs(number) for number in self.numbers)
+
+
+@dataclass(frozen=True)
+class _Number:
+    """A number in text; ``signed`` when written with an explicit sign."""
+
+    value: Decimal
+    signed: bool
+    start: int
+    end: int
+    text: str
+
 
 def validate_explanation_output(
     text: str, verified_input: Mapping[str, Any]
@@ -394,6 +449,7 @@ def validate_explanation_output(
         return ExplanationValidation(False, None, parsed, SCHEMA_INVALID, problem)
 
     allowed = payload_tokens(verified_input)
+    levels = level_values(verified_input)
     vocabulary = source_vocabulary(verified_input)
     citations = allowed_citations(verified_input)
     final_call = str(verified_input.get("final_call") or "")
@@ -401,6 +457,7 @@ def validate_explanation_output(
     for location, statement in _statements(output):
         checks = (
             (NUMBER_NOT_IN_PAYLOAD, _unknown_numbers(statement.text, allowed)),
+            (NUMBER_MISATTRIBUTED, _misattributed_numbers(statement.text, levels)),
             (
                 SOURCE_NOT_IN_PAYLOAD,
                 _unknown_sources(statement, vocabulary, citations),
@@ -427,15 +484,9 @@ def payload_tokens(value: Any) -> _Tokens:
         if isinstance(item, bool) or item is None:
             continue
         if isinstance(item, int | float):
-            # Keep the sign; -152.57 must match a negative payload value.
             number = _quantize(str(item))
             if number is not None:
                 numbers.add(number)
-                # Also add the absolute value for backward compatibility with
-                # unsigned references.
-                abs_number = _quantize(str(abs(item)))
-                if abs_number is not None:
-                    numbers.add(abs_number)
         elif isinstance(item, str):
             found = text_tokens(item)
             dates.update(found.dates)
@@ -451,24 +502,172 @@ def payload_tokens(value: Any) -> _Tokens:
 
 
 def text_tokens(text: str) -> _Tokens:
+    dates, times, remaining = _mask_dates_and_times(text)
+    numbers = {number.value for number in _numbers(remaining)}
+    return _Tokens(frozenset(dates), frozenset(times), frozenset(numbers))
+
+
+def level_values(verified_input: Mapping[str, Any]) -> dict[str, frozenset[Decimal]]:
+    """Numbers a statement may tie to each level word, from the payload fields.
+
+    Keys are ``entry``, ``stop`` (also invalidation), ``target``, each target
+    label such as ``T1``, ``rr`` (reward/risk), and ``shares``. Numbers the
+    payload's own text ties to a level word count for that level too.
+    """
+
+    groups: dict[str, set[Decimal]] = {}
+
+    def add(group: str, value: Any) -> None:
+        groups.setdefault(group, set()).update(_numeric_leaves(value))
+
+    add("entry", verified_input.get("entry_zone"))
+    trigger = verified_input.get("trigger")
+    if isinstance(trigger, Mapping):
+        add("entry", trigger.get("level"))
+    add("stop", verified_input.get("stop_loss"))
+    add("stop", verified_input.get("invalidation"))
+    for name in ("risk_reward", "size_hint"):
+        section = verified_input.get(name)
+        if not isinstance(section, Mapping):
+            continue
+        for key, value in section.items():
+            target = re.search(r"_t(\d+)$", str(key))
+            if key == "entry_price":
+                add("entry", value)
+            elif key in (
+                "invalidation_price",
+                "risk_per_share",
+                "risk_pct_per_share",
+                "downside_pct",
+            ):
+                add("stop", value)
+            elif target:
+                add("target", value)
+                add(f"T{target.group(1)}", value)
+            if str(key).startswith("rr_"):
+                add("rr", value)
+            if key in ("shares", "risk_based_shares"):
+                add("shares", value)
+    for index, target in enumerate(verified_input.get("targets") or ()):
+        if not isinstance(target, Mapping):
+            continue
+        label = str(target.get("label") or f"T{index + 1}").upper()
+        add("target", target)
+        add(label, target)
+        for key, value in target.items():
+            if "r_multiple" in str(key):
+                add("rr", value)
+    columns = verified_input.get("ranking_columns")
+    if isinstance(columns, Mapping):
+        add("rr", columns.get("reward_risk_t1"))
+    for item in _leaves(verified_input):
+        if isinstance(item, str):
+            for group, number in _bound_numbers(item):
+                groups.setdefault(group, set()).add(number.value)
+    return {group: frozenset(values) for group, values in groups.items()}
+
+
+def _mask_dates_and_times(text: str) -> tuple[set[str], set[str], str]:
+    """Dates and times in ``text``, and the text with them blanked in place."""
+
     dates: set[str] = set()
     times: set[str] = set()
-    numbers: set[Decimal] = set()
 
     def take_date(match: re.Match[str]) -> str:
         dates.add(match.group(0))
-        return " "
+        return " " * len(match.group(0))
 
     def take_time(match: re.Match[str]) -> str:
         times.add(f"{int(match.group(1)):02d}:{match.group(2)}")
-        return " "
+        return " " * len(match.group(0))
 
-    remaining = _TIME.sub(take_time, _DATE.sub(take_date, text))
-    for match in _NUMBER.finditer(remaining):
-        number = _quantize(match.group(0).replace(",", ""))
-        if number is not None:
-            numbers.add(number)
-    return _Tokens(frozenset(dates), frozenset(times), frozenset(numbers))
+    return dates, times, _TIME.sub(take_time, _DATE.sub(take_date, text))
+
+
+def _numbers(text: str) -> list[_Number]:
+    found: list[_Number] = []
+    for match in _NUMBER.finditer(text):
+        value = _quantize(match.group("value").replace(",", ""))
+        if value is None:
+            continue
+        sign = match.group("sign")
+        start = match.start()
+        if sign and text[:start].rstrip()[-1:].isdigit():
+            # A spaced range such as "151.76 - 152.57", not a negative number.
+            sign, start = None, match.start("value")
+        if sign in ("-", "\u2212"):
+            value = -value
+        found.append(_Number(value, sign is not None, start, match.end(), match[0]))
+    return found
+
+
+def _bound_numbers(text: str) -> list[tuple[str, _Number]]:
+    """Numbers tied to a level word, such as ``Stop at 150.15`` or ``65 shares``.
+
+    A level word binds the first number after it, within a few words and the
+    same clause, then any number joined to that one as a range.
+    """
+
+    remaining = _mask_dates_and_times(text)[2]
+    numbers = _numbers(remaining)
+    keywords = list(_LEVEL_KEYWORD.finditer(remaining))
+    bound: list[tuple[str, _Number]] = []
+    for index, keyword in enumerate(keywords):
+        group = _level_group(keyword)
+        limit = (
+            keywords[index + 1].start() if index + 1 < len(keywords) else len(remaining)
+        )
+        previous: _Number | None = None
+        for number in numbers:
+            if number.start < keyword.end():
+                continue
+            if number.start >= limit:
+                break
+            if previous is None:
+                gap = remaining[keyword.end() : number.start]
+                if not _binds(gap):
+                    break
+            elif not _RANGE_JOIN.fullmatch(remaining[previous.end : number.start]):
+                break
+            if _SHARES_UNIT.match(remaining, number.end) or _OTHER_UNIT.match(
+                remaining, number.end
+            ):
+                break
+            bound.append((group, number))
+            previous = number
+    bound.extend(
+        ("shares", number)
+        for number in numbers
+        if _SHARES_UNIT.match(remaining, number.end)
+    )
+    return bound
+
+
+def _level_group(keyword: re.Match[str]) -> str:
+    if keyword.group("label"):
+        return keyword.group("label").upper()
+    return next(
+        name
+        for name in ("rr", "stop", "entry", "target")
+        if keyword.group(name) is not None
+    )
+
+
+def _binds(gap: str) -> bool:
+    cleaned = gap.replace("$", " ")
+    if re.search(r"[,;.!?]", cleaned):
+        return False
+    return len(re.findall(r"[A-Za-z]+", cleaned)) <= _MAX_BINDING_WORDS
+
+
+def _numeric_leaves(value: Any) -> set[Decimal]:
+    numbers: set[Decimal] = set()
+    for item in _leaves(value):
+        if isinstance(item, int | float) and not isinstance(item, bool):
+            number = _quantize(str(item))
+            if number is not None:
+                numbers.add(number)
+    return numbers
 
 
 def source_vocabulary(verified_input: Mapping[str, Any]) -> frozenset[str]:
@@ -584,14 +783,29 @@ def _statements(
 
 
 def _unknown_numbers(text: str, allowed: _Tokens) -> str | None:
-    found = text_tokens(text)
+    dates, times, remaining = _mask_dates_and_times(text)
     for kind, extra in (
-        ("date", found.dates - allowed.dates),
-        ("time", found.times - allowed.times),
-        ("number", found.numbers - allowed.numbers),
+        ("date", dates - allowed.dates),
+        ("time", times - allowed.times),
     ):
         if extra:
             return f"{kind} {sorted(extra)[0]}"
+    magnitudes = allowed.magnitudes
+    for number in _numbers(remaining):
+        known = allowed.numbers if number.signed else magnitudes
+        if number.value not in known:
+            return f"number {number.text.strip()}"
+    return None
+
+
+def _misattributed_numbers(
+    text: str, levels: Mapping[str, frozenset[Decimal]]
+) -> str | None:
+    for group, number in _bound_numbers(text):
+        values = levels.get(group, frozenset())
+        known = values if number.signed else {abs(value) for value in values}
+        if number.value not in known:
+            return f"number {number.text.strip()} is not a payload {group} value"
     return None
 
 
@@ -654,7 +868,7 @@ def _quantize(value: str) -> Decimal | None:
         return None
     if not number.is_finite():
         return None
-    return abs(number).quantize(Decimal(1).scaleb(-PAYLOAD_PRECISION), ROUND_HALF_UP)
+    return number.quantize(Decimal(1).scaleb(-PAYLOAD_PRECISION), ROUND_HALF_UP)
 
 
 def _leaves(value: Any) -> Iterable[Any]:
@@ -693,8 +907,9 @@ def apply_explanation(
     """Return a copy with the explanation record and, when accepted, its text.
 
     Only ``trade_thesis``, ``contrary_thesis``, and the explanation role record
-    change. A thesis is written only where the template had one, and the
-    deterministic cap and block lines stay at the end of the contrary thesis.
+    change. A thesis is written only where the template had one. The engine's
+    caveat lines open the contrary thesis in engine order, and the AI text
+    follows; AI lines that read as an engine caveat are dropped.
     """
 
     updated = copy.deepcopy(dict(payload))
@@ -703,16 +918,9 @@ def apply_explanation(
             updated["trade_thesis"] = [
                 statement.text for statement in output.thesis
             ] or list(updated["trade_thesis"])
-        preserved = [
-            line
-            for line in updated.get("contrary_thesis") or ()
-            if line.startswith(PRESERVED_CONTRARY_PREFIXES)
-            or line.endswith(DEMO_LABEL_PATTERN_END)
-        ]
         updated["contrary_thesis"] = [
-            *(statement.text for statement in output.contrary_thesis),
-            *(f"{RISK_PREFIX}{statement.text}" for statement in output.risks),
-            *preserved,
+            *engine_caveats(updated),
+            *(line for _, line in _contrary_lines(output) if not _is_caveat(line)),
         ]
     records = [
         dict(item)
@@ -725,14 +933,59 @@ def apply_explanation(
     return updated
 
 
+def engine_caveats(payload: Mapping[str, Any]) -> list[str]:
+    """The engine's caveat lines in a template ``contrary_thesis``, in order."""
+
+    return [line for line in payload.get("contrary_thesis") or () if _is_caveat(line)]
+
+
+def caveat_collisions(output: ExplanationOutput) -> tuple[str, ...]:
+    """Locations of AI statements that would read as an engine caveat line."""
+
+    return tuple(
+        location for location, line in _contrary_lines(output) if _is_caveat(line)
+    )
+
+
+def _contrary_lines(output: ExplanationOutput) -> list[tuple[str, str]]:
+    return [
+        *(
+            (f"contrary_thesis[{index}]", statement.text)
+            for index, statement in enumerate(output.contrary_thesis)
+        ),
+        *(
+            (f"risks[{index}]", f"{RISK_PREFIX}{statement.text}")
+            for index, statement in enumerate(output.risks)
+        ),
+    ]
+
+
+def _is_caveat(line: object) -> bool:
+    return isinstance(line, str) and (
+        line.startswith(PRESERVED_CONTRARY_PREFIXES)
+        or line.endswith(DEMO_LABEL_PATTERN_END)
+    )
+
+
 def assert_engine_fields_unchanged(
     before: Mapping[str, Any], after: Mapping[str, Any]
 ) -> None:
-    """Raise unless only explanation text and the explanation record differ."""
+    """Raise unless only explanation text and the explanation record differ.
+
+    The engine's caveat lines are compared by identity against ``before``: they
+    must all still be in ``after``'s contrary thesis, in the same order.
+    """
 
     if _engine_view(before) != _engine_view(after):
         raise ExplanationInvariantError(
             "AI explanation changed an engine-owned trade-call field"
+        )
+    remaining = iter(after.get("contrary_thesis") or ())
+    if not all(
+        any(line == kept for kept in remaining) for line in engine_caveats(before)
+    ):
+        raise ExplanationInvariantError(
+            "AI explanation removed or reordered an engine caveat line"
         )
     record = explanation_record(after)
     if record and _LABEL_ORDER.get(str(record.get("confidence")), 0) > _LABEL_ORDER.get(
@@ -753,12 +1006,6 @@ def _engine_view(payload: Mapping[str, Any]) -> dict[str, Any]:
         record
         for record in payload.get("agent_outputs") or ()
         if record.get("role") != EXPLANATION_ROLE
-    ]
-    view["contrary_preserved"] = [
-        line
-        for line in payload.get("contrary_thesis") or ()
-        if line.startswith(PRESERVED_CONTRARY_PREFIXES)
-        or line.endswith(DEMO_LABEL_PATTERN_END)
     ]
     view["has_thesis"] = bool(payload.get("trade_thesis"))
     return copy.deepcopy(view)
@@ -785,6 +1032,7 @@ def accepted_record(
     completed_at: str,
     prompt_source_sha: str,
 ) -> dict[str, Any]:
+    dropped = len(caveat_collisions(output))
     return _explanation_record(
         payload,
         "complete",
@@ -794,8 +1042,14 @@ def accepted_record(
             f"{len(output.thesis)} thesis, {len(output.contrary_thesis)} "
             f"contrary-thesis, and {len(output.risks)} risk statements. Levels, "
             "labels, and the call are unchanged."
+            + (
+                f" {dropped} statement{' was' if dropped == 1 else 's were'} "
+                "dropped for repeating engine caveat wording."
+                if dropped
+                else ""
+            )
         ),
-        [ACCEPTED],
+        [ACCEPTED, *([CAVEAT_LINE_DROPPED] if dropped else [])],
         ai_as_of=completed_at,
     )
 
@@ -854,34 +1108,49 @@ def not_configured_record(
     )
 
 
-def mark_explanation_pending(payload: dict[str, Any]) -> dict[str, Any]:
-    """Mark the explanation as pending when AI is enabled but not yet produced.
-    
-    Returns a modified copy with the explanation role status set to pending.
-    Call this before persisting a verified call when AI explanations are enabled,
-    so the user sees PENDING rather than NOT_CONFIGURED until the job runs.
-    """
-    updated = copy.deepcopy(payload)
-    records = [
-        dict(item)
-        for item in updated.get("agent_outputs") or ()
-        if item.get("role") != EXPLANATION_ROLE
-    ]
+def pending_record(payload: Mapping[str, Any]) -> dict[str, Any]:
     thesis = len(payload.get("trade_thesis") or ())
     contrary = len(payload.get("contrary_thesis") or ())
-    records.append(
-        _explanation_record(
-            payload,
-            "complete",
-            (
-                f"Rendered {thesis} thesis and {contrary} contrary-thesis statements "
-                "from deterministic engine outputs; AI explanation is pending."
-            ),
-            [TEMPLATE, PENDING],
-        )
+    return _explanation_record(
+        payload,
+        "complete",
+        (
+            f"Rendered {thesis} thesis and {contrary} contrary-thesis statements "
+            "from deterministic engine outputs; an AI explanation job is queued."
+        ),
+        [TEMPLATE, PENDING],
     )
-    updated["agent_outputs"] = records
-    return updated
+
+
+def failed_record(payload: Mapping[str, Any], *, reason_code: str) -> dict[str, Any]:
+    return _explanation_record(
+        payload,
+        "conditional",
+        (
+            f"The AI explanation was not produced ({reason_code}); the "
+            "deterministic template text is kept."
+        ),
+        [FAILED, reason_code, TEMPLATE],
+        missing_inputs=["ai_explanation"],
+    )
+
+
+def mark_explanation_pending(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Mark a call whose explanation job will be queued, before it is persisted.
+
+    Apply only when AI explanations are enabled and the payload can be explained
+    (``explanation_skip_reason`` is ``None``); the job's outcome replaces it.
+    """
+
+    return apply_explanation(payload, pending_record(payload))
+
+
+def mark_explanation_failed(
+    payload: Mapping[str, Any], reason_code: str
+) -> dict[str, Any]:
+    """Report an explanation that will not be produced, such as a failed enqueue."""
+
+    return apply_explanation(payload, failed_record(payload, reason_code=reason_code))
 
 
 def _explanation_record(

@@ -67,6 +67,16 @@ def default_explanation_queue_producer() -> ExplanationQueueProducer:
     )
 
 
+def explanation_enqueue_enabled(account_context: AccountContext | None) -> bool:
+    """Whether ``enqueue_trade_call_explanation`` will try to publish a job."""
+
+    return (
+        settings.ai.explanations_enabled
+        and not is_demo_mode_enabled()
+        and account_context is not None
+    )
+
+
 def enqueue_trade_call_explanation(
     *,
     platform_account_id: str,
@@ -76,9 +86,7 @@ def enqueue_trade_call_explanation(
 ) -> bool:
     """Publish one ``ai_generation`` job; returns whether it was published."""
 
-    if not settings.ai.explanations_enabled or is_demo_mode_enabled():
-        return False
-    if account_context is None:
+    if account_context is None or not explanation_enqueue_enabled(account_context):
         return False
     try:
         job = explanation_job(

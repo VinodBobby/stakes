@@ -23,6 +23,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from stakes_market_signals.explanation import (
+    CAVEAT_LINE_DROPPED,
     DILIGENCE_NOT_CONFIGURED,
     DILIGENCE_PROMPT_KIND,
     EXPLANATION_PROMPT_KIND,
@@ -30,6 +31,7 @@ from stakes_market_signals.explanation import (
     ValidationResult,
     accepted_record,
     apply_explanation,
+    caveat_collisions,
     diligence_gate,
     explanation_input,
     explanation_input_hash,
@@ -378,7 +380,7 @@ class AiGenerationHandler:
                 **base,
                 **provider_fields,
                 result="accepted",
-                reason=None,
+                reason=CAVEAT_LINE_DROPPED if caveat_collisions(output) else None,
                 update=lambda current: apply_explanation(current, record, output),
             )
         record = rejected_record(

@@ -15,6 +15,12 @@ import redis
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 from stakes_market_signals import DailyBar
+from stakes_market_signals.explanation import (
+    ENQUEUE_FAILED,
+    explanation_skip_reason,
+    mark_explanation_failed,
+    mark_explanation_pending,
+)
 from stakes_market_signals.regime import RegimeSnapshot
 from stakes_market_signals.setup_fixtures import (
     breakout_base_bars,
@@ -55,6 +61,7 @@ from app.account_context import (
 from app.ai_explanations import (
     ExplanationQueueProducer,
     enqueue_trade_call_explanation,
+    explanation_enqueue_enabled,
 )
 from app.audit_events import (
     AuditEventRepository,
@@ -128,6 +135,12 @@ class TradeCallRepository(Protocol):
         platform_account_id: str,
         run_id: str,
     ) -> TradeCallResponse | None: ...
+
+    def replace(
+        self,
+        expected: TradeCallResponse,
+        replacement: TradeCallResponse,
+    ) -> bool: ...
 
 
 class TradeCallQueueProducer(Protocol):
@@ -292,6 +305,16 @@ class MemoryTradeCallStore:
             return None
         return run
 
+    def replace(
+        self,
+        expected: TradeCallResponse,
+        replacement: TradeCallResponse,
+    ) -> bool:
+        if self.get(expected.platform_account_id, expected.run_id) != expected:
+            return False
+        self.runs[replacement.run_id] = replacement
+        return True
+
 
 class MemoryTradeCallQueueProducer:
     def __init__(self) -> None:
@@ -400,6 +423,32 @@ class PostgresTradeCallStore:
         if row is None:
             return None
         return _trade_call_from_decision_payload(row[0])
+
+    def replace(
+        self,
+        expected: TradeCallResponse,
+        replacement: TradeCallResponse,
+    ) -> bool:
+        """Swap the stored call only while it still equals ``expected``."""
+
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update decision_runs
+                    set decision_payload = %s
+                    where platform_account_id = %s
+                      and id = %s
+                      and decision_payload = %s
+                    """,
+                    (
+                        Jsonb(_decision_payload(replacement)),
+                        expected.platform_account_id,
+                        expected.run_id,
+                        Jsonb(_decision_payload(expected)),
+                    ),
+                )
+                return cursor.rowcount == 1
 
     def _connect(self):
         if self.pool is not None:
@@ -605,7 +654,15 @@ def create_trade_call(
             account_context, "connected_financial_account_id", None
         ),
     )
-    response = TradeCallResponse.model_validate(computation.payload)
+    explanation_pending = (
+        explanation_enqueue_enabled(account_context)
+        and explanation_skip_reason(computation.payload) is None
+    )
+    response = TradeCallResponse.model_validate(
+        mark_explanation_pending(computation.payload)
+        if explanation_pending
+        else computation.payload
+    )
     references = computation.input_references
     transaction_pool = _shared_trade_call_transaction_pool(
         active_store,
@@ -651,12 +708,33 @@ def create_trade_call(
         account_context=account_context,
         producer=notification_producer,
     )
-    enqueue_trade_call_explanation(
+    published = enqueue_trade_call_explanation(
         platform_account_id=response.platform_account_id,
         run_id=response.run_id,
         account_context=account_context,
         producer=explanation_producer,
     )
+    if explanation_pending and not published:
+        response = _record_explanation_enqueue_failure(active_store, response)
+    return response
+
+
+def _record_explanation_enqueue_failure(
+    store: TradeCallRepository,
+    response: TradeCallResponse,
+) -> TradeCallResponse:
+    """Report the failed enqueue unless a job already replaced the pending state."""
+
+    failed = TradeCallResponse.model_validate(
+        mark_explanation_failed(response.model_dump(mode="json"), ENQUEUE_FAILED)
+    )
+    try:
+        if store.replace(response, failed):
+            return failed
+    except Exception:
+        logger.exception(
+            "trade call explanation failure not recorded run_id=%s", response.run_id
+        )
     return response
 
 

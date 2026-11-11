@@ -2,6 +2,7 @@ import copy
 import io
 import json
 import unittest
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from urllib.error import HTTPError, URLError
 
@@ -34,8 +35,11 @@ from app.prompts import (
 from app.trade_calls import MemoryTradeCallResultStore
 from stakes_market_signals.explanation import (
     EXPLANATION_OUTPUT_SCHEMA,
+    apply_explanation,
     explanation_job,
     explanation_record,
+    mark_explanation_pending,
+    provider_unavailable_record,
 )
 from stakes_runtime.config import (
     AiRuntimeSettings,
@@ -243,9 +247,19 @@ class ExplanationHandlerTests(unittest.TestCase):
             updated["trade_thesis"],
             [json.loads(valid_output(self.original))["thesis"][0]["text"]],
         )
-        self.assertIn(
-            "Risk: Liquidity and spread are IEX-derived from Alpaca.",
+        caveats = [
+            line
+            for line in self.original["contrary_thesis"]
+            if "IEX-derived" in line or line.startswith("Confidence is capped")
+        ]
+        self.assertEqual(len(caveats), 2)
+        self.assertEqual(
             updated["contrary_thesis"],
+            [
+                *caveats,
+                f"A close below {self.original['stop_loss']['price']} ends the setup.",
+                "Risk: Liquidity and spread are IEX-derived from Alpaca.",
+            ],
         )
         record = explanation_record(updated)
         self.assertEqual(record["status"], "complete")
@@ -538,6 +552,74 @@ class ExplanationHandlerTests(unittest.TestCase):
                     explain(envelope)
                 self.assertEqual(raised.exception.error_code, code)
 
+    def test_caveat_like_ai_line_is_dropped_not_fatal(self) -> None:
+        output = json.loads(valid_output(self.original))
+        output["contrary_thesis"].append(
+            {
+                "text": "The spread check is IEX-derived from market data.",
+                "sources": ["market_data"],
+            }
+        )
+        provider = FakeAiProvider([json.dumps(output)])
+
+        result = handler(self.store, provider)(explanation_envelope())
+
+        self.assertEqual(result["status"], "accepted")
+        self.assertEqual(result["reason_code"], "AI_OUTPUT_CAVEAT_LINE_DROPPED")
+        updated = trade_call(self.store)
+        self.assertNotIn(
+            "The spread check is IEX-derived from market data.",
+            updated["contrary_thesis"],
+        )
+        self.assertIn(
+            "AI_OUTPUT_CAVEAT_LINE_DROPPED",
+            explanation_record(updated)["reason_codes"],
+        )
+        self.assertEqual(
+            self.artifact()["reason_codes"], ["AI_OUTPUT_CAVEAT_LINE_DROPPED"]
+        )
+        self.assertIsNone(self.artifact()["rejection_reason"])
+        self.assert_engine_fields_unchanged()
+
+    def test_pending_explanation_is_replaced_by_every_job_outcome(self) -> None:
+        outcomes = (
+            (FakeAiProvider([valid_output(self.original)]), ENABLED, "accepted"),
+            (
+                FakeAiProvider(
+                    [AiProviderError("AI_PROVIDER_TIMEOUT", retryable=True)]
+                ),
+                ENABLED,
+                "AI_PROVIDER_UNAVAILABLE",
+            ),
+            (
+                FakeAiProvider([valid_output(self.original)]),
+                AiRuntimeSettings(
+                    explanations_enabled=True,
+                    model="",
+                    request_timeout_seconds=5,
+                    openai_api_key=SECRET,
+                ),
+                "AI_MODEL_NOT_CONFIGURED",
+            ),
+        )
+        for provider, settings, expected in outcomes:
+            with self.subTest(expected=expected):
+                runs = persisted_runs()
+                row = runs[RUN_ID]["decision_payload"]
+                row["trade_call"] = mark_explanation_pending(row["trade_call"])
+                store = MemoryAiArtifactStore(runs)
+
+                handler(store, provider, settings=settings, max_attempts=1)(
+                    explanation_envelope()
+                )
+
+                codes = explanation_record(trade_call(store))["reason_codes"]
+                self.assertNotIn("AI_EXPLANATION_PENDING", codes)
+                if expected == "accepted":
+                    self.assertIn("AI_EXPLANATION_ACCEPTED", codes)
+                else:
+                    self.assertIn(expected, codes)
+
     def test_diligence_is_not_configured_without_a_filings_source(self) -> None:
         provider = FakeAiProvider([valid_output(self.original)])
 
@@ -599,6 +681,76 @@ class ExplanationTriggerTests(unittest.TestCase):
         self.assertIn("explanation enqueue failed", logs.output[0])
         self.assertEqual(result["final_call"], "BUY_CALL")
         self.assertIn(RUN_ID, store.runs)
+        record = explanation_record(
+            store.runs[RUN_ID]["decision_payload"]["trade_call"]
+        )
+        self.assertEqual(record["status"], "conditional")
+        self.assertEqual(
+            record["reason_codes"][:2],
+            ["AI_EXPLANATION_FAILED", "AI_EXPLANATION_ENQUEUE_FAILED"],
+        )
+        self.assertNotIn("AI_EXPLANATION_NOT_CONFIGURED", record["reason_codes"])
+        self.assertNotIn("AI_EXPLANATION_PENDING", record["reason_codes"])
+
+    def test_enabled_call_is_persisted_with_a_pending_explanation(self) -> None:
+        store = MemoryTradeCallResultStore()
+        trade_calls = _handler(_market_inputs("NVDA", breakout_bars()), store)
+        seen: list[list[str]] = []
+
+        def enqueue(_envelope: object, payload: dict[str, object]) -> bool:
+            stored = store.runs[RUN_ID]["decision_payload"]["trade_call"]
+            seen.append(explanation_record(stored)["reason_codes"])
+            self.assertEqual(stored, payload)
+            return True
+
+        trade_calls.explanations = enqueue
+        trade_calls(_trade_call_envelope("NVDA"))
+
+        self.assertEqual(len(seen), 1)
+        self.assertIn("AI_EXPLANATION_PENDING", seen[0])
+        self.assertNotIn("AI_EXPLANATION_NOT_CONFIGURED", seen[0])
+        record = explanation_record(
+            store.runs[RUN_ID]["decision_payload"]["trade_call"]
+        )
+        self.assertIn("AI_EXPLANATION_PENDING", record["reason_codes"])
+
+    def test_enqueue_failure_never_overwrites_a_finished_explanation(self) -> None:
+        store = MemoryTradeCallResultStore()
+        trade_calls = _handler(_market_inputs("NVDA", breakout_bars()), store)
+
+        def finished_then_raised(_envelope: object, payload: dict[str, object]) -> bool:
+            row = store.runs[RUN_ID]["decision_payload"]
+            row["trade_call"] = apply_explanation(
+                row["trade_call"],
+                provider_unavailable_record(
+                    row["trade_call"], error_code="AI_PROVIDER_TIMEOUT"
+                ),
+            )
+            raise TimeoutError("reply lost after publish")
+
+        trade_calls.explanations = finished_then_raised
+        with self.assertLogs("app.trade_calls", level="ERROR"):
+            trade_calls(_trade_call_envelope("NVDA"))
+
+        codes = explanation_record(
+            store.runs[RUN_ID]["decision_payload"]["trade_call"]
+        )["reason_codes"]
+        self.assertIn("AI_PROVIDER_UNAVAILABLE", codes)
+        self.assertNotIn("AI_EXPLANATION_ENQUEUE_FAILED", codes)
+
+    def test_unexplainable_calls_are_not_marked_pending(self) -> None:
+        store = MemoryTradeCallResultStore()
+        trade_calls = _handler(_market_inputs("NVDA", breakout_bars()), store)
+        trade_calls.explanations = lambda _envelope, _payload: True
+        envelope = _trade_call_envelope("NVDA")
+        envelope = replace(envelope, payload={**envelope.payload, "demo": True})
+
+        trade_calls(envelope)
+
+        payload = store.runs[RUN_ID]["decision_payload"]["trade_call"]
+        self.assertEqual(payload["final_call"], "DATA_REJECTED")
+        codes = explanation_record(payload).get("reason_codes", [])
+        self.assertNotIn("AI_EXPLANATION_PENDING", codes)
 
     def test_without_an_enqueuer_no_job_is_published(self) -> None:
         trade_calls = _handler(

@@ -38,10 +38,22 @@ from app.schemas import (
     PaperOrderPreviewResponse,
     PaperOrderResponse,
     ProviderRequestMetadataResponse,
+    TradeCallResponse,
 )
-from app.trade_calls import RedisTradeCallQueueProducer, enqueue_trade_call
+from app.trade_calls import (
+    DemoTradeCallAdapter,
+    PostgresTradeCallStore,
+    RedisTradeCallQueueProducer,
+    compute_trade_call_for_request,
+    enqueue_trade_call,
+)
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
+from stakes_market_signals.explanation import (
+    ENQUEUE_FAILED,
+    mark_explanation_failed,
+    mark_explanation_pending,
+)
 
 RUN_INTEGRATION = os.getenv("STAKES_RUN_INTEGRATION") == "1"
 
@@ -176,6 +188,36 @@ class PostgresArchitectureIntegrationTests(unittest.TestCase):
         trade_call = decision_row[0]["trade_call"]
         self.assertEqual(trade_call["ticker"], "AAPL")
         self.assertEqual(trade_call["final_call"], "DATA_REJECTED")
+
+    def test_trade_call_replace_applies_only_to_the_expected_payload(self) -> None:
+        account_id = self.account_ids[0]
+        request = CreateTradeCallRequest(ticker="NVDA")
+        with (
+            patch("app.trade_calls.validate_asset"),
+            patch("app.trade_calls.get_risk_policy"),
+            patch(
+                "app.portfolio.default_portfolio_snapshot_store",
+                return_value=PostgresPortfolioSnapshotStore(self.database_url),
+            ),
+        ):
+            computation = compute_trade_call_for_request(
+                account_id, request, market=DemoTradeCallAdapter().sources()
+            )
+        template = TradeCallResponse.model_validate(computation.payload)
+        pending = TradeCallResponse.model_validate(
+            mark_explanation_pending(computation.payload)
+        )
+        failed = TradeCallResponse.model_validate(
+            mark_explanation_failed(pending.model_dump(mode="json"), ENQUEUE_FAILED)
+        )
+        store = PostgresTradeCallStore(self.database_url)
+        store.upsert(pending, request)
+
+        self.assertFalse(store.replace(template, failed))
+        self.assertEqual(store.get(account_id, pending.run_id), pending)
+        self.assertTrue(store.replace(pending, failed))
+        self.assertEqual(store.get(account_id, pending.run_id), failed)
+        self.assertFalse(store.replace(pending, template))
 
     def test_paper_order_submission_is_concurrent_and_idempotent(self) -> None:
         account_id = self.account_ids[0]

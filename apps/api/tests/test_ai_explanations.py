@@ -13,15 +13,26 @@ from app.audit_events import MemoryAuditEventStore, reset_audit_event_store
 from app.auth import AuthContext
 from app.config import settings
 from app.identity import resolve_account_context
-from app.schemas import CreateTradeCallRequest
+from app.schemas import CreateTradeCallRequest, TradeCallResponse
 from app.trade_calls import (
     MemoryTradeCallQueueProducer,
     MemoryTradeCallStore,
     create_trade_call,
 )
+from stakes_market_signals.explanation import (
+    apply_explanation,
+    provider_unavailable_record,
+)
 
 PLATFORM_ACCOUNT_ID = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
 RUN_ID = "tc-6c3d1f7b-nvda-20261110-ab12cd34"
+
+
+def explanation_codes(response: TradeCallResponse) -> list[str]:
+    for record in response.model_dump(mode="json")["agent_outputs"]:
+        if record["role"] == "explanation":
+            return list(record["reason_codes"])
+    raise AssertionError("no explanation record")
 
 
 class RecordingNotifications:
@@ -167,6 +178,93 @@ class TradeCallExplanationEnqueueTests(unittest.TestCase):
 
         self.assertEqual(response.final_call, "BUY_CALL")
         self.assertIn(response.run_id, store.runs)
+        for stored in (response, store.runs[response.run_id]):
+            codes = explanation_codes(stored)
+            self.assertEqual(
+                codes[:2], ["AI_EXPLANATION_FAILED", "AI_EXPLANATION_ENQUEUE_FAILED"]
+            )
+            self.assertNotIn("AI_EXPLANATION_NOT_CONFIGURED", codes)
+            self.assertNotIn("AI_EXPLANATION_PENDING", codes)
+
+    def test_enabled_sync_call_is_persisted_pending_before_publishing(self) -> None:
+        store = MemoryTradeCallStore()
+        seen: list[list[str]] = []
+
+        class CheckingProducer:
+            def enqueue(self, queue_name: str, envelope: dict[str, object]) -> None:
+                run_id = envelope["payload"]["input"]["run_id"]  # type: ignore[index]
+                seen.append(explanation_codes(store.runs[run_id]))
+
+        with (
+            patch.object(settings, "ai", self.enabled),
+            patch("app.ai_explanations.is_demo_mode_enabled", return_value=False),
+        ):
+            response = create_trade_call(
+                PLATFORM_ACCOUNT_ID,
+                CreateTradeCallRequest(ticker="NVDA"),
+                store=store,
+                audit_store=MemoryAuditEventStore(),
+                account_context=self.account_context,
+                notification_producer=RecordingNotifications(),
+                explanation_producer=CheckingProducer(),
+            )
+
+        self.assertEqual(len(seen), 1)
+        self.assertIn("AI_EXPLANATION_PENDING", seen[0])
+        self.assertNotIn("AI_EXPLANATION_NOT_CONFIGURED", seen[0])
+        self.assertIn("AI_EXPLANATION_PENDING", explanation_codes(response))
+
+    def test_publish_failure_never_overwrites_a_finished_explanation(self) -> None:
+        store = MemoryTradeCallStore()
+
+        class FinishedThenFailing:
+            def enqueue(self, queue_name: str, envelope: dict[str, object]) -> None:
+                run_id = envelope["payload"]["input"]["run_id"]  # type: ignore[index]
+                current = store.runs[run_id].model_dump(mode="json")
+                finished = apply_explanation(
+                    current,
+                    provider_unavailable_record(
+                        current, error_code="AI_PROVIDER_TIMEOUT"
+                    ),
+                )
+                store.runs[run_id] = TradeCallResponse.model_validate(finished)
+                raise TimeoutError("reply lost after publish")
+
+        with (
+            patch.object(settings, "ai", self.enabled),
+            patch("app.ai_explanations.is_demo_mode_enabled", return_value=False),
+            self.assertLogs("app.ai_explanations", level="ERROR"),
+        ):
+            response = create_trade_call(
+                PLATFORM_ACCOUNT_ID,
+                CreateTradeCallRequest(ticker="NVDA"),
+                store=store,
+                audit_store=MemoryAuditEventStore(),
+                account_context=self.account_context,
+                notification_producer=RecordingNotifications(),
+                explanation_producer=FinishedThenFailing(),
+            )
+
+        codes = explanation_codes(store.runs[response.run_id])
+        self.assertIn("AI_PROVIDER_UNAVAILABLE", codes)
+        self.assertNotIn("AI_EXPLANATION_ENQUEUE_FAILED", codes)
+
+    def test_disabled_sync_call_still_reports_not_configured(self) -> None:
+        store = MemoryTradeCallStore()
+
+        response = create_trade_call(
+            PLATFORM_ACCOUNT_ID,
+            CreateTradeCallRequest(ticker="NVDA"),
+            store=store,
+            audit_store=MemoryAuditEventStore(),
+            account_context=self.account_context,
+            notification_producer=RecordingNotifications(),
+            explanation_producer=MemoryTradeCallQueueProducer(),
+        )
+
+        codes = explanation_codes(response)
+        self.assertIn("AI_EXPLANATION_NOT_CONFIGURED", codes)
+        self.assertNotIn("AI_EXPLANATION_PENDING", codes)
 
     def assert_worker_parses(self, envelope: dict[str, object]) -> None:
         repo_root = Path(__file__).resolve().parents[3]

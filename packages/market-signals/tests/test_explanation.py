@@ -10,12 +10,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stakes_market_signals.explanation import (  # noqa: E402
     ACCEPTED,
     CALL_MISMATCH,
+    CAVEAT_LINE_DROPPED,
     CONFIDENCE_MISMATCH,
     DILIGENCE_LOWERED_CONFIDENCE,
     DILIGENCE_NOT_CONFIGURED,
     DILIGENCE_UNCITED_CLAIMS_DROPPED,
+    ENQUEUE_FAILED,
+    FAILED,
+    NOT_CONFIGURED,
     NOT_JSON,
+    NUMBER_MISATTRIBUTED,
     NUMBER_NOT_IN_PAYLOAD,
+    PENDING,
     PROHIBITED_LANGUAGE,
     REJECTED,
     RISK_PREFIX,
@@ -29,6 +35,7 @@ from stakes_market_signals.explanation import (  # noqa: E402
     apply_diligence,
     apply_explanation,
     assert_engine_fields_unchanged,
+    caveat_collisions,
     diligence_gate,
     explanation_input,
     explanation_input_hash,
@@ -36,6 +43,8 @@ from stakes_market_signals.explanation import (  # noqa: E402
     explanation_record,
     explanation_request_key,
     explanation_skip_reason,
+    mark_explanation_failed,
+    mark_explanation_pending,
     not_configured_record,
     rejected_record,
     validate_explanation_output,
@@ -103,9 +112,40 @@ def valid_output(payload: dict[str, object]) -> dict[str, object]:
     }
 
 
+IEX_NOTE = (
+    "Liquidity and spread checks are IEX-derived, so confidence is capped at medium."
+)
+CAP_LINE = "Confidence is capped at lower: EVENT_CHECK_NOT_CONFIGURED."
+LONG_ONLY = (
+    "Short exposure is not enabled; this call only supports moving long exposure "
+    "to cash."
+)
+DEMO_NOTE = "Local demo data: fixture bars and quote, not live market data."
+
+
 def validate(payload: dict[str, object], output: object):
     text = output if isinstance(output, str) else json.dumps(output)
     return validate_explanation_output(text, explanation_input(payload))
+
+
+def explain(payload: dict[str, object], output: object) -> dict[str, object]:
+    validation = validate(payload, output)
+    assert validation.output is not None, validation.detail
+    record = accepted_record(
+        payload,
+        validation.output,
+        model="fixture-model",
+        completed_at="2026-11-10T14:05:00Z",
+        prompt_source_sha="a" * 40,
+    )
+    return apply_explanation(payload, record, validation.output)
+
+
+def ai_lines(output: dict[str, object]) -> list[str]:
+    return [
+        *(item["text"] for item in output["contrary_thesis"]),
+        *(RISK_PREFIX + item["text"] for item in output["risks"]),
+    ]
 
 
 def with_text(output: dict[str, object], section: str, text: str, **extra):
@@ -248,6 +288,81 @@ class ExplanationValidationTests(unittest.TestCase):
 
         self.assertTrue(validate(self.payload, output).accepted)
 
+    def test_levels_attributed_to_the_wrong_field_are_rejected(self) -> None:
+        stop = self.payload["stop_loss"]["price"]
+        entry = self.payload["entry_zone"]["high"]
+        target = self.payload["targets"][0]["price"]
+        cases = (
+            f"Stop at {target}.",
+            f"The stop-loss sits at {entry}.",
+            f"T1 at {stop} is the first target.",
+            f"Entry near {target} is the plan.",
+            f"Invalidation is {entry}.",
+            f"The target is {stop}.",
+            f"Reward/risk is {stop}.",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                validation = validate(
+                    self.payload, with_text(valid_output(self.payload), "risks", text)
+                )
+                self.assertFalse(validation.accepted)
+                self.assertEqual(validation.reason_code, NUMBER_MISATTRIBUTED)
+                self.assertIn("risks[0]", validation.detail)
+
+    def test_sign_flips_are_rejected(self) -> None:
+        target = self.payload["targets"][0]["price"]
+        stop = self.payload["stop_loss"]["price"]
+        for text in (
+            f"Price fell -{target} today.",
+            f"The stop is at -{stop}.",
+            f"Return was \u2212{self.payload['current_price']}.",
+        ):
+            with self.subTest(text=text):
+                validation = validate(
+                    self.payload, with_text(valid_output(self.payload), "risks", text)
+                )
+                self.assertFalse(validation.accepted)
+                self.assertIn(
+                    validation.reason_code,
+                    (NUMBER_NOT_IN_PAYLOAD, NUMBER_MISATTRIBUTED),
+                )
+
+    def test_negative_payload_values_may_be_written_signed_or_unsigned(self) -> None:
+        payload = copy.deepcopy(self.payload)
+        payload["ranking_columns"]["atr_pct"] = -1.06
+        for text in ("The ATR change is -1.06%.", "ATR fell 1.06%."):
+            with self.subTest(text=text):
+                output = with_text(valid_output(payload), "risks", text)
+                validation = validate(payload, output)
+                self.assertTrue(validation.accepted, validation.detail)
+        positive = with_text(valid_output(self.payload), "risks", "ATR is -1.06%.")
+        self.assertEqual(
+            validate(self.payload, positive).reason_code, NUMBER_NOT_IN_PAYLOAD
+        )
+
+    def test_correctly_attributed_levels_are_accepted(self) -> None:
+        zone = self.payload["entry_zone"]
+        stop = self.payload["stop_loss"]
+        target = self.payload["targets"][0]
+        rr = self.payload["risk_reward"]
+        texts = (
+            f"Entry {zone['low']} to {zone['high']}, stop {stop['price']}, "
+            f"T1 {target['price']} ({rr['rr_to_t1']}R).",
+            f"Entry zone {zone['low']} - {zone['high']} with the stop at "
+            f"${stop['price']}.",
+            f"The stop is {stop['max_loss_pct_from_entry']}% below entry at "
+            f"{zone['high']}.",
+            f"R:R to T1 is {rr['rr_to_t1']} against a minimum reward/risk of 2.0.",
+            f"Targets {target['price']} carry {target['expected_gain_pct']}% upside.",
+            f"A close below {stop['price']} invalidates the setup.",
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                output = with_text(valid_output(self.payload), "risks", text)
+                validation = validate(self.payload, output)
+                self.assertTrue(validation.accepted, validation.detail)
+
 
 class ExplanationApplicationTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -274,15 +389,8 @@ class ExplanationApplicationTests(unittest.TestCase):
             [item["text"] for item in valid_output(self.payload)["thesis"]],
         )
         self.assertEqual(
-            updated["contrary_thesis"][:2],
-            [
-                valid_output(self.payload)["contrary_thesis"][0]["text"],
-                RISK_PREFIX + valid_output(self.payload)["risks"][0]["text"],
-            ],
-        )
-        self.assertEqual(
-            updated["contrary_thesis"][-1],
-            "Confidence is capped at lower: EVENT_CHECK_NOT_CONFIGURED.",
+            updated["contrary_thesis"],
+            [IEX_NOTE, CAP_LINE, *ai_lines(valid_output(self.payload))],
         )
         explanation = explanation_record(updated)
         self.assertEqual(explanation["status"], "complete")
@@ -360,39 +468,41 @@ class ExplanationApplicationTests(unittest.TestCase):
         self.assertIn("AI_EXPLANATION_NOT_CONFIGURED", codes)
         self.assertIn(DILIGENCE_NOT_CONFIGURED, codes)
 
-    def test_iex_feed_confidence_note_is_preserved(self) -> None:
-        iex_payload = copy.deepcopy(self.payload)
-        iex_note = (
-            "Liquidity and spread checks are IEX-derived, so confidence is capped "
-            "at medium."
-        )
-        iex_payload["contrary_thesis"].append(iex_note)
-        validation = validate(iex_payload, valid_output(iex_payload))
-        assert validation.output is not None
-        record = accepted_record(
-            iex_payload,
-            validation.output,
-            model="fixture-model",
-            completed_at="2026-11-10T14:05:00Z",
-            prompt_source_sha="a" * 40,
-        )
+    def test_engine_caveats_come_first_in_engine_order(self) -> None:
+        self.assertEqual(self.payload["contrary_thesis"][-2:], [IEX_NOTE, CAP_LINE])
+        output = valid_output(self.payload)
 
-        updated = apply_explanation(iex_payload, record, validation.output)
+        updated = explain(self.payload, output)
 
-        self.assertIn(iex_note, updated["contrary_thesis"])
-        cap_line = "Confidence is capped at lower: EVENT_CHECK_NOT_CONFIGURED."
-        self.assertIn(cap_line, updated["contrary_thesis"])
+        self.assertEqual(updated["contrary_thesis"][:2], [IEX_NOTE, CAP_LINE])
+        self.assertEqual(updated["contrary_thesis"][2:], ai_lines(output))
+
+    def test_single_feed_iex_notes_are_preserved_first(self) -> None:
+        for note in (
+            "The liquidity check is IEX-derived (feature row feed iex), so "
+            "confidence is capped at medium.",
+            "The spread check is IEX-derived (latest quote feed iex), so "
+            "confidence is capped at medium.",
+        ):
+            with self.subTest(note=note):
+                payload = copy.deepcopy(self.payload)
+                payload["contrary_thesis"][-2] = note
+                output = valid_output(payload)
+
+                updated = explain(payload, output)
+
+                self.assertEqual(
+                    updated["contrary_thesis"], [note, CAP_LINE, *ai_lines(output)]
+                )
 
     def test_sell_call_long_only_note_is_preserved(self) -> None:
         sell_payload = copy.deepcopy(self.payload)
         sell_payload["final_call"] = "SELL_CALL"
-        long_only = (
-            "Short exposure is not enabled; this call only supports moving "
-            "long exposure to cash."
-        )
+        long_only = LONG_ONLY
         sell_payload["contrary_thesis"] = [
             "A reclaim of broken support would invalidate the exit signal.",
             long_only,
+            IEX_NOTE,
         ]
         stop = sell_payload["stop_loss"]["price"]
         entry_low = sell_payload["entry_zone"]["low"]
@@ -428,25 +538,111 @@ class ExplanationApplicationTests(unittest.TestCase):
 
         updated = apply_explanation(sell_payload, record, validation.output)
 
-        self.assertIn(long_only, updated["contrary_thesis"])
-
-    def test_demo_label_note_is_preserved(self) -> None:
-        demo_payload = copy.deepcopy(self.payload)
-        demo_note = "DEMO: fixture bars and quote, not live market data."
-        demo_payload["contrary_thesis"].append(demo_note)
-        validation = validate(demo_payload, valid_output(demo_payload))
-        assert validation.output is not None
-        record = accepted_record(
-            demo_payload,
-            validation.output,
-            model="fixture-model",
-            completed_at="2026-11-10T14:05:00Z",
-            prompt_source_sha="a" * 40,
+        self.assertEqual(
+            updated["contrary_thesis"], [long_only, IEX_NOTE, *ai_lines(output)]
         )
 
-        updated = apply_explanation(demo_payload, record, validation.output)
+    def test_demo_label_and_block_lines_are_preserved_first(self) -> None:
+        demo_payload = copy.deepcopy(self.payload)
+        demo_payload["contrary_thesis"] = [
+            "Blocked by SPREAD_EXCEEDS_LIMIT.",
+            DEMO_NOTE,
+            *demo_payload["contrary_thesis"],
+        ]
+        output = valid_output(demo_payload)
 
-        self.assertIn(demo_note, updated["contrary_thesis"])
+        updated = explain(demo_payload, output)
+
+        self.assertEqual(
+            updated["contrary_thesis"],
+            [
+                "Blocked by SPREAD_EXCEEDS_LIMIT.",
+                DEMO_NOTE,
+                IEX_NOTE,
+                CAP_LINE,
+                *ai_lines(output),
+            ],
+        )
+
+    def test_ai_lines_that_look_like_engine_caveats_are_dropped_with_a_reason(
+        self,
+    ) -> None:
+        output = valid_output(self.payload)
+        output["contrary_thesis"].append(
+            {
+                "text": "The spread check is IEX-derived from market data.",
+                "sources": ["market_data"],
+            }
+        )
+        output["contrary_thesis"].append({"text": IEX_NOTE, "sources": ["risk"]})
+        output["risks"].append(
+            {
+                "text": "Local demo data: fixture bars and quote, not live market "
+                "data.",
+                "sources": ["market_data"],
+            }
+        )
+        validation = validate(self.payload, output)
+        self.assertTrue(validation.accepted, validation.detail)
+        assert validation.output is not None
+        self.assertEqual(
+            caveat_collisions(validation.output),
+            ("contrary_thesis[1]", "contrary_thesis[2]", "risks[1]"),
+        )
+
+        updated = explain(self.payload, output)
+
+        self.assertEqual(
+            updated["contrary_thesis"],
+            [
+                IEX_NOTE,
+                CAP_LINE,
+                output["contrary_thesis"][0]["text"],
+                RISK_PREFIX + output["risks"][0]["text"],
+            ],
+        )
+        record = explanation_record(updated)
+        self.assertEqual(record["status"], "complete")
+        self.assertEqual(record["reason_codes"][:2], [ACCEPTED, CAVEAT_LINE_DROPPED])
+        self.assertIn("3 statements", record["summary"])
+        assert_engine_fields_unchanged(self.payload, updated)
+
+    def test_removing_or_reordering_an_engine_caveat_is_refused(self) -> None:
+        dropped = copy.deepcopy(self.payload)
+        dropped["contrary_thesis"].remove(IEX_NOTE)
+        with self.assertRaises(ExplanationInvariantError):
+            assert_engine_fields_unchanged(self.payload, dropped)
+
+        reordered = copy.deepcopy(self.payload)
+        reordered["contrary_thesis"][-2:] = [CAP_LINE, IEX_NOTE]
+        with self.assertRaises(ExplanationInvariantError):
+            assert_engine_fields_unchanged(self.payload, reordered)
+
+    def test_pending_then_failed_records_never_report_not_configured(self) -> None:
+        pending = mark_explanation_pending(self.payload)
+
+        record = explanation_record(pending)
+        self.assertEqual(record["status"], "complete")
+        self.assertIn(PENDING, record["reason_codes"])
+        self.assertNotIn(NOT_CONFIGURED, record["reason_codes"])
+        self.assertEqual(
+            [item["role"] for item in pending["agent_outputs"]],
+            [item["role"] for item in self.payload["agent_outputs"]],
+        )
+        self.assertEqual(pending["contrary_thesis"], self.payload["contrary_thesis"])
+        self.assertIsNone(explanation_skip_reason(pending))
+
+        failed = mark_explanation_failed(pending, ENQUEUE_FAILED)
+
+        record = explanation_record(failed)
+        self.assertEqual(record["status"], "conditional")
+        self.assertEqual(record["reason_codes"][:3], [FAILED, ENQUEUE_FAILED, TEMPLATE])
+        self.assertEqual(record["missing_inputs"], ["ai_explanation"])
+        self.assertNotIn(PENDING, record["reason_codes"])
+        self.assertNotIn(NOT_CONFIGURED, record["reason_codes"])
+        self.assertEqual(failed["trade_thesis"], self.payload["trade_thesis"])
+        for name in ENGINE_FIELDS:
+            self.assertEqual(failed[name], self.payload[name])
 
 
 class ExplanationInputTests(unittest.TestCase):
@@ -466,6 +662,33 @@ class ExplanationInputTests(unittest.TestCase):
             for name in ("account_equity", "risk_budget", "position_value"):
                 self.assertNotIn(name, verified["size_hint"])
         self.assertEqual(len(explanation_input_hash(payload)), 64)
+
+    def test_input_carries_no_account_derived_size_values(self) -> None:
+        payload = buy_payload()
+        size = payload["size_hint"]
+        self.assertGreater(size["account_equity"], 0)
+        self.assertGreater(size["shares"], 0)
+
+        sent = explanation_input(payload)["size_hint"]
+
+        for name in (
+            "account_equity",
+            "risk_budget",
+            "position_value",
+            "shares",
+            "risk_based_shares",
+            "position_pct_of_equity",
+        ):
+            self.assertNotIn(name, sent)
+        self.assertTrue(sent["caps"])
+        for cap in sent["caps"]:
+            self.assertNotIn("max_shares", cap)
+        self.assertEqual(sent["risk_per_share"], size["risk_per_share"])
+        self.assertEqual(sent["risk_per_trade_pct"], size["risk_per_trade_pct"])
+        self.assertEqual(size["caps"][0]["max_shares"], payload["size_hint"]["shares"])
+        sent_text = json.dumps(explanation_input(payload))
+        for value in (size["account_equity"], size["risk_budget"]):
+            self.assertNotIn(str(value), sent_text)
 
     def test_unverified_payloads_are_skipped(self) -> None:
         payload = buy_payload()
