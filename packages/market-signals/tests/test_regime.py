@@ -2,6 +2,7 @@ import math
 import statistics
 import sys
 import unittest
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -23,6 +24,10 @@ from stakes_market_signals.regime import (  # noqa: E402
     regime_snapshot_from_mapping,
     volatility_percentile,
 )
+from stakes_market_signals.role_records import (  # noqa: E402
+    ConfidenceFacts,
+    confidence_label,
+)
 from stakes_market_signals.setup_fixtures import (  # noqa: E402
     breakout_base_bars,
     regime_snapshot_fixture,
@@ -34,9 +39,11 @@ from stakes_market_signals.setups import (  # noqa: E402
     propose_call,
 )
 from stakes_market_signals.trade_call import (  # noqa: E402
+    FEATURE_VALUE_FIELDS,
     AccountInputs,
     LatestQuote,
     SessionClock,
+    StoredFeatureRow,
     TradeCallInputs,
     TradeCallParameters,
     build_stored_inputs,
@@ -97,8 +104,22 @@ def synthesis_record(payload: dict) -> dict:
     )
 
 
-def trade_call_payload(regime: RegimeSnapshot | None) -> dict:
+def trade_call_payload(
+    regime: RegimeSnapshot | None,
+    *,
+    feed: str = "iex",
+    earnings_dates: tuple[str, ...] | None = None,
+) -> dict:
     row, snapshots = stored_inputs()
+    if feed != row.feed:
+        row = replace(row, feed=feed)
+    quote = LatestQuote(
+        bid=row.close - 0.02,
+        ask=row.close + 0.02,
+        timestamp=NOW.isoformat(),
+        request_id="quote-req",
+        feed=feed,
+    )
     return compute_trade_call(
         TradeCallInputs(
             platform_account_id="acct",
@@ -119,15 +140,25 @@ def trade_call_payload(regime: RegimeSnapshot | None) -> dict:
             session=SessionClock(row.session_date, None, True),
             feature_row=row,
             snapshots=snapshots,
-            quote=LatestQuote(
-                bid=row.close - 0.02,
-                ask=row.close + 0.02,
-                timestamp=NOW.isoformat(),
-                request_id="quote-req",
-            ),
+            quote=quote,
+            earnings_dates=earnings_dates,
             regime=regime,
         )
     ).payload
+
+
+def cohort_rows(row: StoredFeatureRow) -> tuple[StoredFeatureRow, ...]:
+    def cohort_row(symbol: str) -> StoredFeatureRow:
+        values = {name: row.value(name) for name in FEATURE_VALUE_FIELDS}
+        close = values["close"] or 100.0
+        values.update(
+            atr_pct=1.0,
+            avg_dollar_volume_20=50_000_000.0,
+            swing_low=close * 0.95,
+        )
+        return replace(row, symbol=symbol, values=values)
+
+    return tuple(cohort_row(f"P{index:02d}") for index in range(12))
 
 
 class ClassificationBoundaryTests(unittest.TestCase):
@@ -471,9 +502,10 @@ class MissingRegimeTests(unittest.TestCase):
         synthesis = synthesis_record(payload)
 
         self.assertEqual(payload["regime"], "risk_on")
-        self.assertEqual(payload["missing_inputs"], ["earnings_calendar"])
+        self.assertNotIn("market_regime", payload["missing_inputs"])
         self.assertEqual(synthesis["missing_inputs"], [])
-        self.assertIn("CONFIDENCE_REGIME_UNCHECKED", synthesis["reason_codes"])
+        self.assertNotIn("CONFIDENCE_REGIME_UNCHECKED", synthesis["reason_codes"])
+        self.assertIn("setup and regime agree", synthesis["summary"])
         self.assertEqual(
             payload["confidence_cap"]["reason_codes"], ["EVENT_CHECK_NOT_CONFIGURED"]
         )
@@ -508,6 +540,253 @@ class MissingRegimeTests(unittest.TestCase):
             ["market_regime"],
         )
         self.assertEqual(regime_missing_inputs(None, "2026-11-09"), ["market_regime"])
+
+
+class RegimeAgreementConfidenceTests(unittest.TestCase):
+    """Setup and regime agreement gates ``higher`` only on BUY_CALL entries."""
+
+    def test_buy_call_risk_on_can_reach_higher_without_other_gaps(self) -> None:
+        row, snapshots = stored_inputs()
+        row = replace(row, feed="sip")
+        payload = compute_trade_call(
+            TradeCallInputs(
+                platform_account_id="acct",
+                run_id="tc-regime-higher",
+                now=NOW,
+                parameters=TradeCallParameters(ticker="AAA", minimum_dollar_volume=0),
+                account=AccountInputs(
+                    paper_only=True,
+                    no_shorting=True,
+                    no_options=True,
+                    max_single_position_pct=10.0,
+                    data_freshness_tolerance_minutes=15,
+                    position_quantity=0.0,
+                    position_as_of=None,
+                    asset_validated_at="2026-11-10T13:59:00Z",
+                    asset_request_id="asset-req",
+                ),
+                session=SessionClock(row.session_date, None, True),
+                feature_row=row,
+                snapshots=snapshots,
+                quote=LatestQuote(
+                    bid=row.close - 0.02,
+                    ask=row.close + 0.02,
+                    timestamp=NOW.isoformat(),
+                    request_id="quote-req",
+                    feed="sip",
+                ),
+                cohort=(*cohort_rows(row), row),
+                earnings_dates=(),
+                regime=regime_snapshot_fixture(row.session_date, feed="sip"),
+            )
+        ).payload
+        synthesis = synthesis_record(payload)
+
+        self.assertEqual(payload["final_call"], "BUY_CALL")
+        self.assertEqual(payload["regime"], "risk_on")
+        self.assertEqual(payload["confidence_label"], "higher")
+        self.assertIn("setup and regime agree", synthesis["summary"])
+        self.assertIn("CONFIDENCE_ALL_CHECKS_AGREE", synthesis["reason_codes"])
+
+    def test_neutral_regime_caps_buy_call_confidence_at_medium(self) -> None:
+        row, snapshots = stored_inputs()
+        payload = compute_trade_call(
+            TradeCallInputs(
+                platform_account_id="acct",
+                run_id="tc-regime-neutral",
+                now=NOW,
+                parameters=TradeCallParameters(
+                    ticker="AAA", minimum_dollar_volume=0, minimum_rr=1.0
+                ),
+                account=AccountInputs(
+                    paper_only=True,
+                    no_shorting=True,
+                    no_options=True,
+                    max_single_position_pct=10.0,
+                    data_freshness_tolerance_minutes=15,
+                    position_quantity=0.0,
+                    position_as_of=None,
+                    asset_validated_at="2026-11-10T13:59:00Z",
+                    asset_request_id="asset-req",
+                ),
+                session=SessionClock(row.session_date, None, True),
+                feature_row=row,
+                snapshots=snapshots,
+                quote=LatestQuote(
+                    bid=row.close - 0.02,
+                    ask=row.close + 0.02,
+                    timestamp=NOW.isoformat(),
+                    request_id="quote-req",
+                ),
+                earnings_dates=(),
+                regime=regime_snapshot_fixture(
+                    row.session_date, regime="neutral"
+                ),
+            )
+        ).payload
+        synthesis = synthesis_record(payload)
+
+        self.assertEqual(payload["final_call"], "BUY_CALL")
+        self.assertEqual(payload["regime"], "neutral")
+        self.assertEqual(payload["confidence_label"], "medium")
+        self.assertIn("setup and regime do not agree", synthesis["summary"])
+        self.assertIn("CONFIDENCE_MIXED_SIGNALS", synthesis["reason_codes"])
+
+    def test_not_configured_caps_at_medium_and_lists_market_regime(self) -> None:
+        payload = trade_call_payload(None)
+        synthesis = synthesis_record(payload)
+        label, codes = confidence_label(
+            ConfidenceFacts(
+                verification_passed=True,
+                stale_data=False,
+                liquidity_feed="sip",
+                spread_feed="sip",
+                event_check="PASS",
+                thin_liquidity=False,
+                liquidity_unavailable=False,
+                targets_r_multiple_only=False,
+                unverified_assumptions=(),
+                gaps=("market_regime",),
+                regime_agrees=False,
+                mixed_signals=False,
+            )
+        )
+
+        self.assertEqual(label, "medium")
+        self.assertIn("CONFIDENCE_ONE_GAP", codes)
+        self.assertIn("CONFIDENCE_MIXED_SIGNALS", codes)
+        self.assertNotEqual(payload["confidence_label"], "higher")
+        self.assertIn("market_regime", payload["missing_inputs"])
+        self.assertIn("market_regime", synthesis["missing_inputs"])
+        self.assertIn("market regime agreement was not checked", synthesis["summary"])
+
+    def test_no_trade_confidence_unchanged_by_regime(self) -> None:
+        row, snapshots = build_stored_inputs(
+            symbol="AAA",
+            bars=breakout_base_bars(sessions(60)),
+            provider="ALPACA",
+            feed="iex",
+            provider_request_ids=["bars-req"],
+            request_fingerprint="fp",
+            computed_at=NOW,
+        )
+        base = {
+            "platform_account_id": "acct",
+            "now": NOW,
+            "parameters": TradeCallParameters(
+                ticker="AAA", minimum_dollar_volume=0, minimum_rr=3.0
+            ),
+            "account": AccountInputs(
+                paper_only=True,
+                no_shorting=True,
+                no_options=True,
+                max_single_position_pct=10.0,
+                data_freshness_tolerance_minutes=15,
+                position_quantity=0.0,
+                position_as_of=None,
+                asset_validated_at="2026-11-10T13:59:00Z",
+                asset_request_id="asset-req",
+            ),
+            "session": SessionClock(row.session_date, None, True),
+            "feature_row": row,
+            "snapshots": snapshots,
+            "quote": LatestQuote(
+                bid=row.close - 0.02,
+                ask=row.close + 0.02,
+                timestamp=NOW.isoformat(),
+                request_id="quote-req",
+            ),
+            "earnings_dates": (),
+        }
+        risk_on = compute_trade_call(
+            TradeCallInputs(
+                **base,
+                run_id="tc-neutral-blocked-risk-on",
+                regime=regime_snapshot_fixture(row.session_date, regime="risk_on"),
+            )
+        ).payload
+        neutral = compute_trade_call(
+            TradeCallInputs(
+                **base,
+                run_id="tc-neutral-blocked-neutral",
+                regime=regime_snapshot_fixture(row.session_date, regime="neutral"),
+            )
+        ).payload
+
+        self.assertEqual(risk_on["final_call"], "NO_TRADE")
+        self.assertEqual(neutral["final_call"], "NO_TRADE")
+        self.assertEqual(risk_on["confidence_label"], neutral["confidence_label"])
+
+    def test_sell_call_confidence_unchanged_by_regime(self) -> None:
+        sell_bars = []
+        for index, day in enumerate(sessions(260)[:-1]):
+            close = 300 - 0.4 * index
+            sell_bars.append(
+                DailyBar(day, close, close + 0.5, close - 0.5, close, 1_000_000)
+            )
+        previous = sell_bars[-1].close
+        sell_bars.append(
+            DailyBar(
+                SESSION.isoformat(),
+                previous,
+                previous + 0.5,
+                previous - 6.5,
+                previous - 6,
+                3_000_000,
+            )
+        )
+        row, snapshots = build_stored_inputs(
+            symbol="AAA",
+            bars=sell_bars,
+            provider="ALPACA",
+            feed="iex",
+            provider_request_ids=["bars-req"],
+            request_fingerprint="fp",
+            computed_at=NOW,
+        )
+        base_kwargs = {
+            "platform_account_id": "acct",
+            "now": NOW,
+            "parameters": TradeCallParameters(ticker="AAA", minimum_dollar_volume=0),
+            "account": AccountInputs(
+                paper_only=True,
+                no_shorting=True,
+                no_options=True,
+                max_single_position_pct=10.0,
+                data_freshness_tolerance_minutes=15,
+                position_quantity=10.0,
+                position_as_of=NOW.isoformat(),
+                asset_validated_at="2026-11-10T13:59:00Z",
+                asset_request_id="asset-req",
+            ),
+            "session": SessionClock(row.session_date, None, True),
+            "feature_row": row,
+            "snapshots": snapshots,
+            "quote": LatestQuote(
+                bid=row.close - 0.02,
+                ask=row.close + 0.02,
+                timestamp=NOW.isoformat(),
+                request_id="quote-req",
+            ),
+        }
+        risk_on = compute_trade_call(
+            TradeCallInputs(
+                **base_kwargs,
+                run_id="tc-sell-risk-on",
+                regime=regime_snapshot_fixture(row.session_date, regime="risk_on"),
+            )
+        ).payload
+        neutral = compute_trade_call(
+            TradeCallInputs(
+                **base_kwargs,
+                run_id="tc-sell-neutral",
+                regime=regime_snapshot_fixture(row.session_date, regime="neutral"),
+            )
+        ).payload
+
+        self.assertEqual(risk_on["final_call"], "SELL_CALL")
+        self.assertEqual(neutral["final_call"], "SELL_CALL")
+        self.assertEqual(risk_on["confidence_label"], neutral["confidence_label"])
 
 
 if __name__ == "__main__":
