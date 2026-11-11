@@ -68,6 +68,8 @@ EVIDENCE_ROLES = frozenset(
 )
 # Counted by their own confidence rule rather than as a generic gap.
 NON_GAP_INPUTS = frozenset({"earnings_calendar"})
+# Roles that explain a call; a blocked advisory role never changes the call.
+ADVISORY_ROLES = frozenset({"explanation"})
 
 _LABEL_ORDER: Mapping[str, int] = {"lower": 0, "medium": 1, "higher": 2}
 _RISK_ORDER: Mapping[str, int] = {"lower": 0, "moderate": 1, "higher": 2}
@@ -529,7 +531,9 @@ def enforce_blocked_roles(payload: dict[str, Any]) -> None:
     """A blocked role forces a non-actionable call carrying its reason codes."""
 
     blocked = [
-        record for record in payload["agent_outputs"] if record["status"] == "blocked"
+        record
+        for record in payload["agent_outputs"]
+        if record["status"] == "blocked" and record["role"] not in ADVISORY_ROLES
     ]
     if not blocked:
         return
@@ -1119,7 +1123,32 @@ def _explanation(
         reason_codes=[
             "EXPLANATION_DETERMINISTIC_TEMPLATE",
             "AI_EXPLANATION_NOT_CONFIGURED",
+            "DILIGENCE_NOT_CONFIGURED",
         ],
+    )
+
+
+def explanation_role_record(
+    *,
+    status: RoleStatus,
+    confidence: ConfidenceLabel,
+    data_as_of: Mapping[str, str],
+    summary: str,
+    missing_inputs: Iterable[str] = (),
+    open_questions: Sequence[str] = (),
+    reason_codes: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Explanation role record for an AI explanation result."""
+
+    return _record(
+        "explanation",
+        status,
+        confidence,
+        data_as_of,
+        summary,
+        missing_inputs=missing_inputs,
+        open_questions=open_questions,
+        reason_codes=reason_codes,
     )
 
 

@@ -329,6 +329,9 @@ class DeploymentScriptTests(unittest.TestCase):
                 "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
                 "ALPACA_MARKET_DATA_FEED": "sip",
                 "STAKES_MARKET_DATA_PLATFORM_ACCOUNT_ID": "acct-market-data",
+                "OPENAI_API_KEY": "openai-secret",
+                "STAKES_AI_EXPLANATIONS_ENABLED": "true",
+                "STAKES_AI_MODEL": "fixture-model",
             }
         )
         result = subprocess.run(
@@ -385,9 +388,17 @@ class DeploymentScriptTests(unittest.TestCase):
             ("STAKES_MARKET_DATA_PLATFORM_ACCOUNT_ID", "acct-market-data"),
             ("STAKES_MARKET_DATA_UNIVERSE_ID", "platform_default"),
             ("STAKES_MARKET_DATA_INGESTION_DELAY_MINUTES", "30"),
+            ("OPENAI_API_KEY", "openai-secret"),
+            ("STAKES_AI_EXPLANATIONS_ENABLED", "true"),
+            ("STAKES_AI_MODEL", "fixture-model"),
         ):
             with self.subTest(name=name):
                 self.assertEqual(worker_environment[name], expected)
+        self.assertEqual(
+            services["api"]["environment"]["STAKES_AI_EXPLANATIONS_ENABLED"],
+            "true",
+        )
+        self.assertNotIn("OPENAI_API_KEY", services["api"]["environment"])
         self.assertEqual(
             services["api"]["environment"]["DATABASE_URL"],
             "postgresql://stakes-app:app-secret@postgres:5432/stakes",

@@ -99,6 +99,9 @@ REGIME_AND_SCAN_RUNS_MIGRATION = (
 PLAN_OUTCOMES_MIGRATION = (
     REPO_ROOT / "apps/api/migrations/versions/202611140001_add_plan_outcomes.py"
 )
+AI_ARTIFACTS_MIGRATION = (
+    REPO_ROOT / "apps/api/migrations/versions/202611150001_add_ai_artifacts.py"
+)
 PRODUCTION_PROVISION_SCRIPT = REPO_ROOT / "infra/postgres/provision-production.sh"
 POSTGRES_RESTORE_SCRIPT = REPO_ROOT / "infra/scripts/restore-postgres.sh"
 RISK_LIMIT_OVERRIDES_MIGRATION = (
@@ -549,6 +552,41 @@ class PersistenceSchemaTests(unittest.TestCase):
             'sa.Column("sma_200", PRICE, nullable=True)',
             migration,
         )
+
+    def test_ai_artifacts_migration_links_account_scoped_artifacts(self) -> None:
+        migration = AI_ARTIFACTS_MIGRATION.read_text()
+
+        for expected in (
+            'revision: str = "202611150001"',
+            'down_revision: str | Sequence[str] | None = "202611140001"',
+            '"ai_artifacts"',
+            '"platform_account_id", sa.String(length=64), nullable=False',
+            'sa.ForeignKey("decision_runs.id")',
+            "kind in ('trade_call_explanation', 'finalist_diligence')",
+            "validation_result <> 'rejected' or rejection_reason is not null",
+            '"ai_artifacts_account_run_idx"',
+            'op.drop_table("ai_artifacts")',
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, migration)
+        for column in (
+            "prompt_hash",
+            "prompt_source_sha",
+            "model",
+            "input_hash",
+            "output",
+            "output_hash",
+            "validation_result",
+            "rejection_reason",
+            "started_at",
+            "completed_at",
+            "duration_ms",
+            "requested_by_user_id",
+        ):
+            with self.subTest(column=column):
+                self.assertIn(f'"{column}"', migration)
+        for secret in ("api_key", "OPENAI", "authorization"):
+            self.assertNotIn(secret, migration)
 
     def test_trade_plans_migration_scopes_plans_and_appends_events(self) -> None:
         migration = TRADE_PLANS_MIGRATION.read_text()

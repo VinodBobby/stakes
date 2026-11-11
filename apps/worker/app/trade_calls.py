@@ -6,7 +6,7 @@ import logging
 import math
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
@@ -15,6 +15,12 @@ from urllib.request import Request, urlopen
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from stakes_market_signals.explanation import (
+    ENQUEUE_FAILED,
+    explanation_skip_reason,
+    mark_explanation_failed,
+    mark_explanation_pending,
+)
 from stakes_market_signals.regime import (
     REGIME_SNAPSHOT_SQL,
     RegimeSnapshot,
@@ -261,6 +267,13 @@ class TradeCallResultStore(Protocol):
         payload: dict[str, Any],
     ) -> bool: ...
 
+    def replace_trade_call(
+        self,
+        envelope: WorkerJobEnvelope,
+        expected: dict[str, Any],
+        replacement: dict[str, Any],
+    ) -> bool: ...
+
 
 @dataclass
 class MemoryTradeCallMarketInputs:
@@ -434,6 +447,23 @@ class MemoryTradeCallResultStore:
         self.events.append(f"notify:{payload['run_id']}")
         return True
 
+    def replace_trade_call(
+        self,
+        envelope: WorkerJobEnvelope,
+        expected: dict[str, Any],
+        replacement: dict[str, Any],
+    ) -> bool:
+        row = self.runs.get(expected["run_id"])
+        if row is None or row["platform_account_id"] != envelope.platform_account_id:
+            return False
+        if row["decision_payload"]["trade_call"] != expected:
+            return False
+        row["decision_payload"] = {
+            **row["decision_payload"],
+            "trade_call": replacement,
+        }
+        return True
+
 
 class PostgresTradeCallResultStore:
     """Write ``decision_runs`` and the audit event together, as the API does."""
@@ -596,6 +626,34 @@ class PostgresTradeCallResultStore:
                 )
         return True
 
+    def replace_trade_call(
+        self,
+        envelope: WorkerJobEnvelope,
+        expected: dict[str, Any],
+        replacement: dict[str, Any],
+    ) -> bool:
+        """Swap the stored payload only while it still equals ``expected``."""
+
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update decision_runs
+                    set decision_payload = jsonb_set(
+                      decision_payload, '{trade_call}', %s
+                    )
+                    where platform_account_id = %s and id = %s
+                      and decision_payload->'trade_call' = %s
+                    """,
+                    (
+                        Jsonb(replacement),
+                        envelope.platform_account_id,
+                        expected["run_id"],
+                        Jsonb(expected),
+                    ),
+                )
+                return cursor.rowcount == 1
+
     def _connect(self):
         if self.pool is not None:
             return self.pool.connection()
@@ -616,6 +674,9 @@ class VerifiedTradeCallHandler:
         now: Callable[[], datetime] | None = None,
         post_close_delay: timedelta = timedelta(minutes=30),
         regimes: RegimeReader | None = None,
+        explanations: (
+            Callable[[WorkerJobEnvelope, dict[str, Any]], bool] | None
+        ) = None,
     ) -> None:
         self.inputs = inputs
         self.quotes = quotes
@@ -625,6 +686,7 @@ class VerifiedTradeCallHandler:
         self.now = now or (lambda: datetime.now(UTC))
         self.post_close_delay = post_close_delay
         self.regimes = regimes
+        self.explanations = explanations
 
     def __call__(self, envelope: WorkerJobEnvelope) -> dict[str, Any]:
         _require_trade_call_envelope(envelope)
@@ -689,6 +751,14 @@ class VerifiedTradeCallHandler:
         envelope: WorkerJobEnvelope,
         computation: TradeCallComputation,
     ) -> None:
+        pending = (
+            self.explanations is not None
+            and explanation_skip_reason(computation.payload) is None
+        )
+        if pending:
+            computation = replace(
+                computation, payload=mark_explanation_pending(computation.payload)
+            )
         self.store.persist(envelope, computation)
         try:
             self.store.notify_ready(envelope, computation.payload)
@@ -696,6 +766,33 @@ class VerifiedTradeCallHandler:
             logger.exception(
                 "trade call ready notification failed run_id=%s",
                 computation.payload["run_id"],
+            )
+        if self.explanations is not None:
+            try:
+                self.explanations(envelope, computation.payload)
+            except Exception:
+                logger.exception(
+                    "trade call explanation enqueue failed run_id=%s",
+                    computation.payload["run_id"],
+                )
+                if pending:
+                    self._mark_explanation_failed(envelope, computation.payload)
+
+    def _mark_explanation_failed(
+        self,
+        envelope: WorkerJobEnvelope,
+        payload: dict[str, Any],
+    ) -> None:
+        """Report the failed enqueue unless a job already replaced the pending state."""
+
+        try:
+            self.store.replace_trade_call(
+                envelope, payload, mark_explanation_failed(payload, ENQUEUE_FAILED)
+            )
+        except Exception:
+            logger.exception(
+                "trade call explanation failure not recorded run_id=%s",
+                payload["run_id"],
             )
 
     def compute(

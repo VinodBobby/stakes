@@ -1,7 +1,9 @@
 from stakes_runtime.config import (
+    AiRuntimeSettings,
     AuthMode,
     Environment,
     EnvReader,
+    read_ai_settings,
     read_broker_settings,
     read_execution_settings,
     read_notification_settings,
@@ -114,6 +116,7 @@ class Settings:
             self.broker_settings.schwab_api_timeout_seconds
         )
         self.alpaca: AlpacaSettings = load_alpaca_settings(self.broker_settings)
+        self.ai: AiRuntimeSettings = read_ai_settings(env)
 
     def validate_startup(self) -> None:
         validate_runtime_startup(
