@@ -652,6 +652,7 @@ def _register_domain_routers() -> None:
     from app.routes.scans import router as scans_router
     from app.routes.strategies import router as strategies_router
     from app.routes.subscriptions import router as subscriptions_router
+    from app.routes.trade_plans import router as trade_plans_router
 
     for domain_router in (
         identity_router,
@@ -663,6 +664,7 @@ def _register_domain_routers() -> None:
         backtests_router,
         execution_router,
         scans_router,
+        trade_plans_router,
         operations_router,
         prediction_markets_router,
         release_controls_router,

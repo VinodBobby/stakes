@@ -2583,6 +2583,45 @@ export const TradeCallSchema = z.object({
 }).strict();
 export type TradeCall = z.infer<typeof TradeCallSchema>;
 
+export const TradePlanSchema = z
+  .object({
+    id: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    decisionRunId: z.string().min(1),
+    scanRunId: z.string().min(1).nullable(),
+    symbol: z.string().min(1),
+    setupType: TradeSetupTypeSchema,
+    trigger: z.record(z.union([z.number(), z.string(), z.boolean(), z.null()])),
+    entryLow: z.number().positive(),
+    entryHigh: z.number().positive(),
+    invalidationPrice: z.number().positive(),
+    invalidationBasis: z.string().min(1),
+    targets: z.array(z.record(z.unknown())),
+    sizeHint: z.record(z.unknown()),
+    eventCheck: z.enum(["PASS", "BLOCKED", "NOT_CONFIGURED"]),
+    state: TradePlanStateSchema,
+    validUntil: z.string().date(),
+    parametersVersion: z.number().int().positive(),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+export type TradePlan = z.infer<typeof TradePlanSchema>;
+
+export const TradePlanEventSchema = z
+  .object({
+    id: z.string().min(1),
+    planId: z.string().min(1),
+    platformAccountId: z.string().min(1),
+    fromState: TradePlanStateSchema.nullable(),
+    toState: TradePlanStateSchema,
+    reasonCode: z.string().min(1),
+    observedPrice: z.number().positive().nullable(),
+    observedAt: z.string().datetime(),
+  })
+  .strict();
+export type TradePlanEvent = z.infer<typeof TradePlanEventSchema>;
+
 export const TradeCallQueuedSchema = z.object({
   runId: z.string().min(1),
   platformAccountId: z.string().min(1),

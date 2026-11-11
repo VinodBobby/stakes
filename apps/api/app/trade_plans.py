@@ -87,6 +87,14 @@ class TradePlanRepository(Protocol):
         self, platform_account_id: str, plan_id: str
     ) -> TradePlanResponse | None: ...
 
+    def list(
+        self,
+        platform_account_id: str,
+        *,
+        state: str | None = None,
+        scan_run_id: str | None = None,
+    ) -> list[TradePlanResponse]: ...
+
     def events(
         self, platform_account_id: str, plan_id: str
     ) -> list[TradePlanEventResponse]: ...
@@ -123,6 +131,24 @@ class MemoryTradePlanStore:
         if plan is None or plan.platform_account_id != platform_account_id:
             return None
         return plan
+
+    def list(
+        self,
+        platform_account_id: str,
+        *,
+        state: str | None = None,
+        scan_run_id: str | None = None,
+    ) -> list[TradePlanResponse]:
+        plans = [
+            plan
+            for plan in self.plans.values()
+            if plan.platform_account_id == platform_account_id
+        ]
+        if state is not None:
+            plans = [plan for plan in plans if plan.state == state]
+        if scan_run_id is not None:
+            plans = [plan for plan in plans if plan.scan_run_id == scan_run_id]
+        return sorted(plans, key=lambda plan: (plan.created_at, plan.id))
 
     def events(
         self, platform_account_id: str, plan_id: str
@@ -199,6 +225,35 @@ class PostgresTradePlanStore:
                 )
                 row = cursor.fetchone()
         return _plan_from_row(row) if row is not None else None
+
+    def list(
+        self,
+        platform_account_id: str,
+        *,
+        state: str | None = None,
+        scan_run_id: str | None = None,
+    ) -> list[TradePlanResponse]:
+        with self._connect() as connection:
+            with connection.cursor(row_factory=dict_row) as cursor:
+                conditions = ["platform_account_id = %s"]
+                params: list[object] = [platform_account_id]
+                if state is not None:
+                    conditions.append("state = %s")
+                    params.append(state)
+                if scan_run_id is not None:
+                    conditions.append("scan_run_id = %s")
+                    params.append(scan_run_id)
+                cursor.execute(
+                    f"""
+                    select {", ".join(TRADE_PLAN_COLUMNS)}
+                    from trade_plans
+                    where {" and ".join(conditions)}
+                    order by created_at desc, id
+                    """,
+                    tuple(params),
+                )
+                rows = cursor.fetchall()
+        return [_plan_from_row(row) for row in rows]
 
     def events(
         self, platform_account_id: str, plan_id: str
@@ -279,6 +334,43 @@ def default_trade_plan_store() -> TradePlanRepository:
 
 def reset_trade_plan_store() -> None:
     _memory_trade_plan_store.clear()
+
+
+def get_trade_plan(
+    platform_account_id: str, plan_id: str
+) -> TradePlanResponse:
+    """Read a single trade plan by ID."""
+    store = default_trade_plan_store()
+    plan = store.get(platform_account_id, plan_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Plan not found")
+    return plan
+
+
+def list_trade_plans(
+    platform_account_id: str,
+    *,
+    state: str | None = None,
+    scan_run_id: str | None = None,
+) -> list[TradePlanResponse]:
+    """List trade plans, optionally filtered by state or scan run."""
+    store = default_trade_plan_store()
+    return store.list(
+        platform_account_id,
+        state=state,
+        scan_run_id=scan_run_id,
+    )
+
+
+def get_trade_plan_events(
+    platform_account_id: str, plan_id: str
+) -> list[TradePlanEventResponse]:
+    """Get state history for a trade plan."""
+    store = default_trade_plan_store()
+    plan = store.get(platform_account_id, plan_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Plan not found")
+    return store.events(platform_account_id, plan_id)
 
 
 def record_trade_plan(
