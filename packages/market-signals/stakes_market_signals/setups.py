@@ -76,8 +76,9 @@ PRE_OPEN_ENTERED_ENTRY_ZONE = "PRE_OPEN_ENTERED_ENTRY_ZONE"
 PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE = "PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE"
 PRE_OPEN_BELOW_INVALIDATION = "PRE_OPEN_BELOW_INVALIDATION"
 PRE_OPEN_PLAN_EXPIRED = "PRE_OPEN_PLAN_EXPIRED"
-# Written only by the pre-open check; outcome tracking places these events on
-# the session of their own ET date instead of the previous session.
+# Written only by the pre-open check. When the event's ET date is a trading day,
+# outcome tracking places it on that session instead of the previous one, and
+# an activation observed before that session's open enters at the open.
 PRE_OPEN_REASON_CODES = frozenset(
     {
         PRE_OPEN_ENTERED_ENTRY_ZONE,

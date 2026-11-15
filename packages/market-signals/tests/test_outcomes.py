@@ -347,6 +347,86 @@ class PreEntryOutcomeTests(unittest.TestCase):
 
         self.assertIsNone(outcome)
 
+    def test_saturday_pre_open_entry_mapped_to_friday_skips_fridays_bar(
+        self,
+    ) -> None:
+        sessions = weekdays(HISTORY_SESSIONS + 6)[HISTORY_SESSIONS:]
+        friday_index = next(
+            index
+            for index, day in enumerate(sessions)
+            if date.fromisoformat(day).weekday() == 4
+        )
+        friday = sessions[friday_index]
+        saturday = (date.fromisoformat(friday) + timedelta(days=1)).isoformat()
+        outcome = evaluate(
+            self.waiting(valid_until=weekdays(HISTORY_SESSIONS + 10)[-1]),
+            with_sessions(*[QUIET] * friday_index, (98.0, 98.5, 95.0, 95.5)),
+            transitions=(
+                RecordedTransition(
+                    "ARMED",
+                    friday,
+                    PRE_OPEN_ENTERED_ENTRY_ZONE,
+                    f"{saturday}T13:00:00Z",
+                ),
+            ),
+        )
+
+        self.assertIsNone(outcome)
+
+    def test_pre_open_coded_entry_after_the_open_skips_its_session_bar(
+        self,
+    ) -> None:
+        session = weekdays(HISTORY_SESSIONS + 1)[-1]
+        outcome = evaluate(
+            self.waiting(),
+            with_sessions((98.0, 98.5, 95.0, 95.5)),
+            transitions=(
+                RecordedTransition(
+                    "ARMED",
+                    session,
+                    PRE_OPEN_ENTERED_ENTRY_ZONE,
+                    f"{session}T21:00:00Z",
+                ),
+            ),
+        )
+
+        self.assertIsNone(outcome)
+
+    def test_pre_open_entry_opening_exactly_at_the_stop_is_gapped(self) -> None:
+        session = weekdays(HISTORY_SESSIONS + 1)[-1]
+        outcome = evaluate(
+            self.waiting(),
+            with_sessions((96.0, 97.0, 95.5, 96.5)),
+            transitions=(
+                RecordedTransition(
+                    "ARMED",
+                    session,
+                    PRE_OPEN_ENTERED_ENTRY_ZONE,
+                    f"{session}T13:00:00Z",
+                ),
+            ),
+        )
+
+        self.assertEqual(outcome.outcome, "stopped")
+        self.assertEqual(outcome.exit_reason, STOP_GAPPED)
+        self.assertEqual(outcome.sessions_held, 1)
+
+    def test_naive_pre_open_timestamp_is_rejected(self) -> None:
+        session = weekdays(HISTORY_SESSIONS + 1)[-1]
+        with self.assertRaisesRegex(ValueError, "PLAN_OUTCOMES_NAIVE_TIMESTAMP"):
+            evaluate(
+                self.waiting(),
+                with_sessions(QUIET),
+                transitions=(
+                    RecordedTransition(
+                        "ARMED",
+                        session,
+                        PRE_OPEN_ENTERED_ENTRY_ZONE,
+                        f"{session}T09:00:00",
+                    ),
+                ),
+            )
+
 
 class OutcomeContextTests(unittest.TestCase):
     def test_regime_defaults_to_not_configured(self) -> None:
