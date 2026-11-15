@@ -73,7 +73,17 @@ from app.notifications.imports import (
 )
 from app.notifications.relay import NotificationOutboxRelay, NotificationRelayRepository
 from app.notifications.senders import ConsoleEmailSender, SmtpEmailSender
+from app.plan_notifications import FanoutPublisher, PostgresPlanNotificationStore
 from app.plan_outcomes import PlanOutcomeHandler, PostgresPlanOutcomeRepository
+from app.post_ingestion_scheduler import (
+    PostgresDailyAccountSource,
+    PostIngestionScheduler,
+)
+from app.pre_open_check import (
+    PostgresPreOpenRepository,
+    PreOpenCheckHandler,
+    PreOpenCheckScheduler,
+)
 from app.strategy_execution_guard import PostgresStrategyExecutionGuard
 from app.trade_calls import (
     PostgresRegimeReader,
@@ -183,6 +193,18 @@ def main() -> None:
         universe_id=settings.market_data_universe_id,
         stream_maxlen=settings.worker_stream_maxlen,
     )
+    plan_notification_store = PostgresPlanNotificationStore(
+        settings.database_url, pool=database_pool
+    )
+    plan_notification_publisher = FanoutPublisher(
+        client, stream_maxlen=settings.worker_stream_maxlen
+    )
+    post_ingestion_scheduler = PostIngestionScheduler(
+        queue_client=client,
+        scans=market_scan_scheduler,
+        accounts=PostgresDailyAccountSource(settings.database_url, pool=database_pool),
+        stream_maxlen=settings.worker_stream_maxlen,
+    )
     data_ingestion_handler = DataIngestionHandler(
         repository=market_feature_repository,
         gateway=default_alpaca_historical_bars_gateway(),
@@ -192,7 +214,7 @@ def main() -> None:
         regime_repository=PostgresMarketRegimeRepository(
             settings.database_url, pool=database_pool
         ),
-        post_ingestion=market_scan_scheduler.enqueue_for_session,
+        post_ingestion=post_ingestion_scheduler.enqueue_for_session,
     )
     market_scan_handler = MarketScanHandler(
         market=PostgresScanMarketInputs(settings.database_url, pool=database_pool),
@@ -214,6 +236,8 @@ def main() -> None:
         ),
         calendar=market_calendar,
         post_close_delay=market_data_delay,
+        notification_store=plan_notification_store,
+        notification_publisher=plan_notification_publisher,
     )
     verified_trade_call_handler = VerifiedTradeCallHandler(
         inputs=PostgresTradeCallMarketInputs(settings.database_url, pool=database_pool),
@@ -235,6 +259,14 @@ def main() -> None:
         repository=PostgresPlanOutcomeRepository(
             settings.database_url, pool=database_pool
         ),
+    )
+    pre_open_check_handler = PreOpenCheckHandler(
+        repository=PostgresPreOpenRepository(settings.database_url, pool=database_pool),
+        quotes=default_latest_quote_gateway(),
+        calendar=market_calendar,
+        notifications=plan_notification_store,
+        publisher=plan_notification_publisher,
+        max_quote_age=timedelta(minutes=settings.pre_open_max_quote_age_minutes),
     )
     ai_generation_handler = AiGenerationHandler(
         store=PostgresAiArtifactStore(settings.database_url, pool=database_pool),
@@ -260,6 +292,7 @@ def main() -> None:
         market_scan_handler=market_scan_handler,
         plan_outcomes_handler=plan_outcomes_handler,
         ai_generation_handler=ai_generation_handler,
+        pre_open_check_handler=pre_open_check_handler,
     )
     queue_classes = queue_classes_for_profile(settings.execution.worker_profile)
     concurrency_by_class = {
@@ -363,6 +396,19 @@ def main() -> None:
             "market data ingestion scheduler disabled; "
             "set STAKES_MARKET_DATA_PLATFORM_ACCOUNT_ID to enable"
         )
+    pre_open_check_scheduler = (
+        PreOpenCheckScheduler(
+            queue_client=client,
+            calendar=market_calendar,
+            platform_account_id=settings.market_data_platform_account_id,
+            stream_maxlen=settings.worker_stream_maxlen,
+            queue_backpressure_limit=(
+                settings.execution.worker_queue_backpressure_limit
+            ),
+        )
+        if market_data_scheduler is not None
+        else None
+    )
     notification_relay = NotificationOutboxRelay(
         repository=NotificationRelayRepository(
             settings.database_url,
@@ -434,6 +480,11 @@ def main() -> None:
                                 market_data_scheduler.enqueue_due_sessions()
                             except Exception:
                                 logger.exception("market data scheduler scan failed")
+                        if pre_open_check_scheduler is not None:
+                            try:
+                                pre_open_check_scheduler.enqueue_due_session()
+                            except Exception:
+                                logger.exception("pre-open check scheduler failed")
 
                     if (
                         now - last_notification_relay_scan

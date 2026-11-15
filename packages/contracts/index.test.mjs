@@ -1221,3 +1221,30 @@ test("market scan job, fan-out trade calls, and scan runs share contracts", () =
   });
   assert.equal(run.exclusions[0].reasonCode, "REGIME_RISK_OFF");
 });
+
+test("pre-open check jobs require one session date", () => {
+  assert.equal(WorkerJobNameSchema.safeParse("pre_open_check").success, true);
+  const envelope = (payload) => ({
+    schema_version: 1,
+    job_id: "job-0123456789abcdef",
+    job_name: "pre_open_check",
+    queue_name: "stakes:pre_open_check",
+    platform_account_id: "platform-market-data",
+    requested_by_user_id: "system",
+    trace_id: "pre-open-check-2026-11-10",
+    request_key: "pre-open:2026-11-10",
+    payload,
+  });
+  assert.equal(
+    WorkerJobEnvelopeSchema.safeParse(envelope({ session_date: "2026-11-10" }))
+      .success,
+    true,
+  );
+  assert.equal(WorkerJobEnvelopeSchema.safeParse(envelope({})).success, false);
+  assert.equal(
+    WorkerJobEnvelopeSchema.safeParse(
+      envelope({ session_date: "2026-11-10", symbol: "NVDA" }),
+    ).success,
+    false,
+  );
+});

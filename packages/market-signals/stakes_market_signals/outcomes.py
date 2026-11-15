@@ -4,8 +4,12 @@ Every function is pure, so the worker's outcome tracker and the LEAN setup
 backtest (which vendors this module) score plans with identical rules:
 
 - Entry is the top of the entry zone, the same conservative endpoint used for
-  reward/risk, at the close of the activation session. The activation bar is
-  excluded from excursions because the order of prices inside it is unknown.
+  reward/risk. A close-based activation enters at the close of its session,
+  and that bar is excluded from excursions because the order of prices inside
+  it is unknown. A pre-open activation (``PRE_OPEN_REASON_CODES``) observed on
+  its session's ET date enters before that session trades, so its bar is
+  evaluated like any later bar. The zone-top fill is optimistic when the
+  session opens above the zone within the allowed gap.
 - Before entry the STAKES-56 session rule (gap, invalidation, expiry, zone
   entry) is replayed over the bars; a recorded plan event wins when it is
   earlier or on the same session.
@@ -36,6 +40,7 @@ from stakes_market_signals import (
 from stakes_market_signals.sessions import MARKET_TIMEZONE, REGULAR_CLOSE
 from stakes_market_signals.setups import (
     DEFAULT_SETUP_PARAMETERS,
+    PRE_OPEN_REASON_CODES,
     REGIME_NOT_CONFIGURED,
     ExitInputs,
     SetupInputs,
@@ -194,7 +199,13 @@ def evaluate_plan_outcome(
         return None
     state, session_date, reason, observed_at = pre_entry
     if state in ACTIVATION_STATES:
-        outcome = _post_entry(plan, ordered, session_date, parameters)
+        outcome = _post_entry(
+            plan,
+            ordered,
+            session_date,
+            parameters,
+            entry_at_open=_enters_at_open(reason, session_date, observed_at),
+        )
     else:
         outcome = PlanOutcome(
             plan_id=plan.plan_id,
@@ -481,6 +492,22 @@ def propose_backtest_plan(
     )
 
 
+def _enters_at_open(
+    reason: str, session_date: str, observed_at: str | None
+) -> bool:
+    """A pre-open activation enters before ``session_date`` trades.
+
+    A pre-open event observed on another ET date (a weekend or holiday mapped
+    back to the prior session) entered after that session's bar, so it is
+    scored like a close-based entry.
+    """
+
+    if reason not in PRE_OPEN_REASON_CODES or observed_at is None:
+        return False
+    observed = datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
+    return observed.astimezone(MARKET_TIMEZONE).date().isoformat() == session_date
+
+
 def _pre_entry(
     plan: PlanLevels,
     bars: Sequence[DailyBar],
@@ -550,6 +577,8 @@ def _post_entry(
     bars: Sequence[DailyBar],
     entry_session: str,
     parameters: SetupParameters,
+    *,
+    entry_at_open: bool = False,
 ) -> PlanOutcome | None:
     entry = plan.entry_high
     stop = plan.invalidation_price
@@ -588,7 +617,9 @@ def _post_entry(
 
     held = 0
     for bar in bars:
-        if bar.session_date <= entry_session:
+        if bar.session_date < entry_session or (
+            bar.session_date == entry_session and not entry_at_open
+        ):
             continue
         held += 1
         stopped_outcome: OutcomeType = "t1_hit" if t1_hit else "stopped"

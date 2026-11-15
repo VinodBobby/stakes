@@ -72,6 +72,20 @@ PRICE_ENTERED_ENTRY_ZONE = "PRICE_ENTERED_ENTRY_ZONE"
 PRICE_ABOVE_ENTRY_ZONE = "PRICE_ABOVE_ENTRY_ZONE"
 PRICE_BELOW_ENTRY_ZONE = "PRICE_BELOW_ENTRY_ZONE"
 CLOSE_BELOW_INVALIDATION = "CLOSE_BELOW_INVALIDATION"
+PRE_OPEN_ENTERED_ENTRY_ZONE = "PRE_OPEN_ENTERED_ENTRY_ZONE"
+PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE = "PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE"
+PRE_OPEN_BELOW_INVALIDATION = "PRE_OPEN_BELOW_INVALIDATION"
+PRE_OPEN_PLAN_EXPIRED = "PRE_OPEN_PLAN_EXPIRED"
+# Written only by the pre-open check; outcome tracking places these events on
+# the session of their own ET date instead of the previous session.
+PRE_OPEN_REASON_CODES = frozenset(
+    {
+        PRE_OPEN_ENTERED_ENTRY_ZONE,
+        PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE,
+        PRE_OPEN_BELOW_INVALIDATION,
+        PRE_OPEN_PLAN_EXPIRED,
+    }
+)
 PLAN_EXPIRED = "PLAN_EXPIRED"
 TRADE_PLAN_TRANSITION_INVALID = "TRADE_PLAN_TRANSITION_INVALID"
 
@@ -724,6 +738,47 @@ def evaluate_plan_session(
         return "WAITING", PRICE_ABOVE_ENTRY_ZONE
     if state == "ARMED" and session_close < entry_low:
         return "WAITING", PRICE_BELOW_ENTRY_ZONE
+    return None
+
+
+def pre_open_transition(
+    *,
+    state: str,
+    session_date: str,
+    entry_low: float,
+    entry_high: float,
+    invalidation_price: float,
+    valid_until: str,
+    price: float | None,
+    atr: float | None,
+    parameters: SetupParameters = DEFAULT_SETUP_PARAMETERS,
+) -> tuple[PlanState, str] | None:
+    """Pre-open state change for an open plan, or ``None`` if unchanged.
+
+    ``price`` is the latest pre-market quote standing in for the open. Rules run
+    in the order of :func:`evaluate_plan_session`. Expiry needs no price; the
+    gap rule needs ``atr`` and is skipped without it. An ``ARMED`` plan is not
+    moved back to ``WAITING`` here because that decision is close-based.
+    """
+
+    if state not in OPEN_PLAN_STATES:
+        return None
+    if price is not None:
+        if atr is not None and atr > 0:
+            gap = gap_abandon_reason(
+                session_open=price,
+                entry_high=entry_high,
+                atr=atr,
+                parameters=parameters,
+            )
+            if gap is not None:
+                return "GAPPED_ABANDON", PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE
+        if price < invalidation_price:
+            return "INVALIDATED", PRE_OPEN_BELOW_INVALIDATION
+    if session_date > valid_until:
+        return "EXPIRED", PRE_OPEN_PLAN_EXPIRED
+    if price is not None and state == "WAITING" and entry_low <= price <= entry_high:
+        return "ARMED", PRE_OPEN_ENTERED_ENTRY_ZONE
     return None
 
 

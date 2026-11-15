@@ -2241,6 +2241,7 @@ def _job_payload(
             "automation_deployment_id": "deployment-1",
             "strategy_version_id": "version-1",
         },
+        "pre_open_check": {"session_date": "2026-11-10"},
         "reconciliation": {"paper_order_id": "order-1"},
         "strategy_validation": {"kind": "verified_trade_call"},
     }

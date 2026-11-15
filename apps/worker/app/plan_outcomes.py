@@ -46,6 +46,7 @@ from stakes_market_signals.sessions import (
     static_session_rows,
     us_equity_trading_dates,
 )
+from stakes_market_signals.setups import PRE_OPEN_REASON_CODES
 from stakes_market_signals.trade_call import (
     INPUT_SNAPSHOTS_SQL,
     LATEST_FEATURE_ROW_SQL,
@@ -721,7 +722,7 @@ def plan_levels(plan: TrackedPlan) -> tuple[PlanLevels, list[RecordedTransition]
     transitions = [
         RecordedTransition(
             to_state=event.to_state,
-            session_date=event_session(event.observed_at),
+            session_date=event_session(event.observed_at, event.reason_code),
             reason_code=event.reason_code,
             observed_at=event.observed_at,
         )
@@ -744,16 +745,20 @@ def plan_levels(plan: TrackedPlan) -> tuple[PlanLevels, list[RecordedTransition]
     return levels, transitions
 
 
-def event_session(observed_at: str) -> str:
+def event_session(observed_at: str, reason_code: str | None = None) -> str:
     """The latest session whose close is at or before ``observed_at``'s open.
 
     An event during or after a session's regular hours belongs to that
-    session; one before the open belongs to the previous session.
+    session; one before the open belongs to the previous session. A pre-open
+    check event belongs to the session of its own date when that date is a
+    trading day, because the check decides the plan for that session.
     """
 
     local = _parse_timestamp(observed_at).astimezone(MARKET_TIMEZONE)
     day = local.date()
     if local.time() < REGULAR_OPEN:
+        if reason_code in PRE_OPEN_REASON_CODES and us_equity_trading_dates(day, day):
+            return day.isoformat()
         day -= timedelta(days=1)
     trading = us_equity_trading_dates(day - timedelta(days=10), day)
     return max(session for session in trading if session <= day).isoformat()
