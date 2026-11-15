@@ -608,6 +608,11 @@ const screenTemplates: ScreenTemplate[] = [
     group: "Portfolio",
   },
   {
+    id: "holdings-review",
+    label: "Holdings Review",
+    group: "Portfolio",
+  },
+  {
     id: "research-management",
     label: "Research Management",
     group: "Research",
@@ -675,11 +680,6 @@ const screenTemplates: ScreenTemplate[] = [
   {
     id: "plan-detail",
     label: "Trade Plan Detail",
-    group: "Research",
-  },
-  {
-    id: "holdings-review",
-    label: "Holdings Review",
     group: "Research",
   },
   {

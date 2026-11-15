@@ -14,6 +14,7 @@ import {
   formatSessionDate,
   formatTimestamp,
   humanizeCode,
+  planEventReasonLabel,
   proposalCanPreview,
   requestErrorMessage,
   riskLabelText,
@@ -63,6 +64,16 @@ test("codes and filter keys read as plain words", () => {
   assert.equal(humanizeCode("PRICE_BELOW_MIN"), "price below min");
   assert.equal(humanizeCode("minAvgDollarVolume20"), "min avg dollar volume 20");
   assert.equal(formatFilterValue(20000000), "20,000,000");
+});
+
+test("plan event reasons name the pre-open check and fall back to plain words", () => {
+  assert.equal(
+    planEventReasonLabel("PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE"),
+    "pre-open quote gapped above the entry zone",
+  );
+  assert.equal(planEventReasonLabel("PRE_OPEN_PLAN_EXPIRED"), "plan expired before the open");
+  assert.equal(planEventReasonLabel("CLOSE_BELOW_INVALIDATION"), "close below invalidation");
+  assert.equal(planEventReasonLabel(null), humanizeCode(null));
 });
 
 test("feed labels flag IEX, demo fixtures, and unreported feeds", () => {

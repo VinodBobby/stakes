@@ -17,6 +17,7 @@ import {
   formatSessionDate,
   formatTimestamp,
   humanizeCode,
+  planEventReasonLabel,
   isDemoSource,
   riskLabelText,
   sourceLabel,
@@ -326,7 +327,7 @@ export function PlanDetailScreen({ plan, detail }: { plan: TradePlan; detail: Pl
                 <span>
                   <StatusChip label={event.toState} tone={stateTone(event.toState)} />
                 </span>
-                <span>{humanizeCode(event.reasonCode)}</span>
+                <span>{planEventReasonLabel(event.reasonCode)}</span>
                 <span>{formatMoney(event.observedPrice)}</span>
                 <span>{formatTimestamp(event.observedAt)}</span>
               </div>

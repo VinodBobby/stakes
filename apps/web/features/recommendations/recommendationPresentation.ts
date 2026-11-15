@@ -107,6 +107,17 @@ export function humanizeCode(code: string | null | undefined): string {
     .toLowerCase();
 }
 
+const PLAN_EVENT_REASON_LABELS: Record<string, string> = {
+  PRE_OPEN_ENTERED_ENTRY_ZONE: "pre-open quote inside the entry zone",
+  PRE_OPEN_GAPPED_ABOVE_ENTRY_ZONE: "pre-open quote gapped above the entry zone",
+  PRE_OPEN_BELOW_INVALIDATION: "pre-open quote below invalidation",
+  PRE_OPEN_PLAN_EXPIRED: "plan expired before the open",
+};
+
+export function planEventReasonLabel(code: string | null | undefined): string {
+  return (code && PLAN_EVENT_REASON_LABELS[code]) || humanizeCode(code);
+}
+
 export function formatFilterValue(value: unknown): string {
   if (isFiniteNumber(value)) {
     return formatNumber(value);
