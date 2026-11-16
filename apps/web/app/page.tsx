@@ -124,6 +124,7 @@ import {
   pendingRequestState,
   type RequestState,
 } from "../features/shared/requestState";
+import { getWorkflowReadinessSummary } from "../features/shared/workflowReadiness";
 import {
   getAllocationPct,
   getTradeDeskAllocationBySymbol,
@@ -5486,38 +5487,45 @@ export default function Home() {
                   profile={profile}
                 />
               )}
-              {activeScreenId === "account-dashboard" && (
-                <PortfolioManagementScreen
-                  account={activeAccount}
-                  canManageBrokerCredentials={canManageBrokerCredentialLifecycle(
-                    profile.profileType,
-                  )}
-                  backtest={latestBacktest}
-                  brokerCredentials={accountBrokerCredentials}
-                  brokerIntegrationSetups={brokerIntegrationSetups}
-                  connectedAccounts={accountConnectedAccounts}
-                  deployments={accountDeployments}
-                  alerts={accountAlerts}
-                  jobs={accountJobs}
-                  performanceAttribution={accountPerformanceAttribution}
-                  snapshots={accountPortfolioSnapshots}
-                  strategies={accountStrategies}
-                  onConnectAlpaca={connectAlpacaBrokerCredential}
-                  onConnectDiscoveredSchwab={connectDiscoveredSchwabAccounts}
-                  onConnectDiscoveredRobinhood={connectDiscoveredRobinhoodAccounts}
-                  onConnectRobinhood={connectRobinhoodBrokerCredential}
-                  onDiscoverRobinhoodCrypto={discoverRobinhoodCryptoAccounts}
-                  onDiscoverSchwabOAuth={discoverSchwabOAuthAccounts}
-                  onStartSchwabOAuth={startSchwabOAuth}
-                  onValidateBrokerCredential={validateStoredBrokerCredential}
-                  onSyncBrokerCredential={syncStoredBrokerCredential}
-                  onUpdateBrokerCredential={updateStoredBrokerCredential}
-                  onRemoveBrokerCredential={removeStoredBrokerCredential}
-                  onNavigate={handleNavigate}
-                  brokerCredentialValidationStates={brokerCredentialValidationStates}
-                  brokerCredentialSyncStates={brokerCredentialSyncStates}
-                />
-              )}
+              {activeScreenId === "account-dashboard" &&
+                (isAccountDataLoading && activeAccountId && !activeAccount ? (
+                  <AccountDashboardLoadingState />
+                ) : (
+                  <PortfolioManagementScreen
+                    account={activeAccount}
+                    canManageBrokerCredentials={canManageBrokerCredentialLifecycle(
+                      profile.profileType,
+                    )}
+                    backtest={latestBacktest}
+                    brokerCredentials={accountBrokerCredentials}
+                    brokerIntegrationSetups={brokerIntegrationSetups}
+                    connectedAccounts={accountConnectedAccounts}
+                    deployments={accountDeployments}
+                    alerts={accountAlerts}
+                    jobs={accountJobs}
+                    performanceAttribution={accountPerformanceAttribution}
+                    snapshots={accountPortfolioSnapshots}
+                    strategies={accountStrategies}
+                    onConnectAlpaca={connectAlpacaBrokerCredential}
+                    onConnectDiscoveredSchwab={connectDiscoveredSchwabAccounts}
+                    onConnectDiscoveredRobinhood={
+                      connectDiscoveredRobinhoodAccounts
+                    }
+                    onConnectRobinhood={connectRobinhoodBrokerCredential}
+                    onDiscoverRobinhoodCrypto={discoverRobinhoodCryptoAccounts}
+                    onDiscoverSchwabOAuth={discoverSchwabOAuthAccounts}
+                    onStartSchwabOAuth={startSchwabOAuth}
+                    onValidateBrokerCredential={validateStoredBrokerCredential}
+                    onSyncBrokerCredential={syncStoredBrokerCredential}
+                    onUpdateBrokerCredential={updateStoredBrokerCredential}
+                    onRemoveBrokerCredential={removeStoredBrokerCredential}
+                    onNavigate={handleNavigate}
+                    brokerCredentialValidationStates={
+                      brokerCredentialValidationStates
+                    }
+                    brokerCredentialSyncStates={brokerCredentialSyncStates}
+                  />
+                ))}
               {activeScreenId === "connected-accounts" && (
                 <ConnectedAccountsScreen
                   accounts={accountConnectedAccounts}
@@ -5830,6 +5838,35 @@ function EmptyState({ label }: { label: string }) {
   return <div className="empty-state">{label}</div>;
 }
 
+function AccountDashboardLoadingState() {
+  return (
+    <div
+      aria-label="Loading portfolio management data"
+      className="account-dashboard-loading"
+      role="status"
+    >
+      <div className="account-dashboard-loading-heading">
+        <span className="loading-placeholder loading-placeholder-label" />
+        <span className="loading-placeholder loading-placeholder-title" />
+        <span className="loading-placeholder loading-placeholder-copy" />
+      </div>
+      <div className="account-dashboard-loading-metrics">
+        {Array.from({ length: 4 }, (_, index) => (
+          <span
+            className="loading-placeholder loading-placeholder-metric"
+            key={index}
+          />
+        ))}
+      </div>
+      <div className="account-dashboard-loading-panels">
+        <span className="loading-placeholder loading-placeholder-panel" />
+        <span className="loading-placeholder loading-placeholder-panel" />
+      </div>
+      <span className="sr-only">Loading account data.</span>
+    </div>
+  );
+}
+
 function getReadinessTone(status: WorkflowReadinessItem["status"]) {
   if (status === "complete") {
     return "good";
@@ -5901,28 +5938,40 @@ function WorkflowReadinessPanel({
   items: WorkflowReadinessItem[];
   onNavigate: (screen: ScreenId) => void;
 }) {
-  const completedCount = items.filter((item) => item.status === "complete").length;
-  const blockedCount = items.filter((item) => item.status === "blocked").length;
+  const { completedCount, blockedCount } = getWorkflowReadinessSummary(
+    items,
+    isLoading,
+  );
   const blockerLabel = `${blockedCount} ${
     blockedCount === 1 ? "blocker" : "blockers"
   }`;
 
   return (
-    <section className="readiness-panel" aria-label="Workflow readiness">
+    <section
+      aria-busy={isLoading}
+      aria-label="Workflow readiness"
+      className="readiness-panel"
+    >
       <div className="readiness-panel-header">
         <div>
           <div className="eyebrow">Workflow Readiness</div>
           <h3>Execution path</h3>
         </div>
         <div className="status-stack">
-          <StatusChip
-            label={`${completedCount}/${items.length} ready`}
-            tone={completedCount === items.length ? "good" : "neutral"}
-          />
-          <StatusChip
-            label={blockerLabel}
-            tone={blockedCount > 0 ? "warn" : "good"}
-          />
+          {isLoading ? (
+            <StatusChip label="Loading account state" tone="neutral" />
+          ) : (
+            <>
+              <StatusChip
+                label={`${completedCount}/${items.length} ready`}
+                tone={completedCount === items.length ? "good" : "neutral"}
+              />
+              <StatusChip
+                label={blockerLabel}
+                tone={blockedCount > 0 ? "warn" : "good"}
+              />
+            </>
+          )}
         </div>
       </div>
       <WorkflowReadinessStepper
@@ -6605,7 +6654,7 @@ function UnifiedStockTradeDesk({
       </div>
 
       <div className="trade-desk-grid">
-        <section className="trade-desk-card">
+        <section className="trade-desk-card trade-desk-portfolio-card">
           <div className="panel-heading">
             <div>
               <h4>Portfolio state</h4>
@@ -6660,7 +6709,7 @@ function UnifiedStockTradeDesk({
           </div>
         </section>
 
-        <section className="trade-desk-card">
+        <section className="trade-desk-card trade-desk-attribution-card">
           <div className="panel-heading">
             <div>
               <h4>Performance attribution</h4>
@@ -6850,7 +6899,7 @@ function UnifiedStockTradeDesk({
           )}
         </section>
 
-        <section className="trade-desk-card">
+        <section className="trade-desk-card trade-desk-routes-card">
           <div className="panel-heading">
             <div>
               <h4>Account routes</h4>

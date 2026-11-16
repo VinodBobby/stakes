@@ -11,7 +11,7 @@
     "dev": "next dev",
     "lint": "tsc -p tsconfig.json --noEmit",
     "start": "next start",
-    "test": "tsc -p tsconfig.json --noEmit && node --experimental-strip-types --test lib/tradeDesk.test.ts lib/backtestPresentation.test.ts lib/tradeCallPresentation.test.ts lib/automationCycleHistory.test.ts lib/pilotEnrollmentState.test.ts lib/activeAccountContext.test.ts lib/api.test.ts features/shared/requestState.test.ts features/portfolio/portfolioService.test.ts features/accounts/accountOnboarding.test.ts features/notifications/notificationApi.test.ts features/recommendations/recommendationsService.test.ts features/recommendations/recommendationPresentation.test.ts",
+    "test": "tsc -p tsconfig.json --noEmit && node --experimental-strip-types --test lib/tradeDesk.test.ts lib/backtestPresentation.test.ts lib/tradeCallPresentation.test.ts lib/automationCycleHistory.test.ts lib/pilotEnrollmentState.test.ts lib/activeAccountContext.test.ts lib/api.test.ts features/shared/requestState.test.ts features/shared/workflowReadiness.test.ts features/portfolio/portfolioService.test.ts features/accounts/accountOnboarding.test.ts features/notifications/notificationApi.test.ts features/recommendations/recommendationsService.test.ts features/recommendations/recommendationPresentation.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

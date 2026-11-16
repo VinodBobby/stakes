@@ -22,18 +22,15 @@ type WorkflowStepperStyle = CSSProperties & {
   "--workflow-step-count": number;
 };
 
-type WorkflowStepStyle = CSSProperties & {
-  "--workflow-step-delay": string;
-  "--workflow-step-index": number;
-};
-
 export function WorkflowReadinessStepper<TTarget extends string>({
   items,
   onNavigate,
   isLoading = false,
 }: WorkflowReadinessStepperProps<TTarget>) {
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
-  const selectedItem = items.find((item) => item.id === selectedItemId);
+  const selectedItem = isLoading
+    ? undefined
+    : items.find((item) => item.id === selectedItemId);
   const stepperStyle = useMemo<WorkflowStepperStyle>(
     () => ({ "--workflow-step-count": Math.max(items.length, 1) }),
     [items.length],
@@ -42,44 +39,50 @@ export function WorkflowReadinessStepper<TTarget extends string>({
   return (
     <>
       <ol
+        aria-busy={isLoading}
         className={`workflow-stepper${isLoading ? " is-loading" : ""}`}
         style={stepperStyle}
       >
-        {items.map((item, index) => {
-          const stepStyle: WorkflowStepStyle = {
-            "--workflow-step-delay": `${index * 180}ms`,
-            "--workflow-step-index": index,
-          };
-
-          return (
-            <li
-              className={`workflow-step ${item.status}${
-                item.id === selectedItemId ? " is-selected" : ""
-              }`}
-              key={item.id}
-              style={stepStyle}
+        {items.map((item) => (
+          <li
+            className={`workflow-step ${item.status}${
+              item.id === selectedItemId ? " is-selected" : ""
+            }`}
+            key={item.id}
+          >
+            <button
+              aria-label={
+                isLoading
+                  ? `${item.label}: loading.`
+                  : `${item.label}: ${item.statusLabel}. ${item.description}`
+              }
+              aria-expanded={!isLoading && item.id === selectedItemId}
+              disabled={isLoading}
+              onClick={() =>
+                setSelectedItemId((currentId) =>
+                  currentId === item.id ? null : item.id,
+                )
+              }
+              title={
+                isLoading
+                  ? `${item.label}: loading`
+                  : `${item.label}: ${item.statusLabel}`
+              }
+              type="button"
             >
-              <button
-                aria-label={`${item.label}: ${item.statusLabel}. ${item.description}`}
-                aria-expanded={item.id === selectedItemId}
-                onClick={() =>
-                  setSelectedItemId((currentId) =>
-                    currentId === item.id ? null : item.id,
-                  )
-                }
-                title={`${item.label}: ${item.statusLabel}`}
-                type="button"
-              >
-                <span className="workflow-step-icon" aria-hidden="true">
+              <span className="workflow-step-icon" aria-hidden="true">
+                {isLoading ? (
+                  <span className="workflow-step-loading-dot" />
+                ) : (
                   <WorkflowStepIcon id={item.id} status={item.status} />
-                </span>
-                <span className="workflow-step-copy">
-                  <strong>{getWorkflowStepDisplayLabel(item)}</strong>
-                </span>
-              </button>
-            </li>
-          );
-        })}
+                )}
+              </span>
+              <span className="workflow-step-copy">
+                <strong>{getWorkflowStepDisplayLabel(item)}</strong>
+              </span>
+            </button>
+          </li>
+        ))}
       </ol>
       {selectedItem && (
         <div className={`workflow-step-detail ${selectedItem.status}`}>
