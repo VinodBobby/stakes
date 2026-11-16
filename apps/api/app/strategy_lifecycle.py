@@ -824,7 +824,7 @@ def register_strategy_policy(
                 status_code=409,
                 detail="STRATEGY_ID_ALREADY_EXISTS_WITH_DIFFERENT_POLICY",
             )
-        return existing
+        raise HTTPException(status_code=409, detail="STRATEGY_ALREADY_EXISTS")
     event = _record_event(
         policy=policy,
         event_type="created",

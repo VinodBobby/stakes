@@ -484,6 +484,46 @@ class StrategyLifecycleTests(unittest.TestCase):
             "STRATEGY_ID_ALREADY_EXISTS_WITH_DIFFERENT_POLICY",
         )
 
+    def test_duplicate_strategy_request_is_rejected(self) -> None:
+        strategy = self._create_strategy()
+
+        response = self.client.post(
+            f"/accounts/{ACCOUNT_ID}/strategies",
+            json={
+                "name": "AAPL Core Thesis",
+                "symbol": "AAPL",
+                "cash_buffer_pct": 5,
+                "max_stock_allocation_pct": 80,
+                "thesis": "Hold the core position while the trend remains intact.",
+                "cadence": "long_term",
+                "review_date": "2026-12-31",
+                "target_range_min": 180,
+                "target_range_max": 220,
+                "entry_moving_average_days": 21,
+                "exit_moving_average_days": 34,
+                "rebalance_drift_threshold_pct": 7,
+                "sentiment_triggers": ["thesis_invalidated"],
+                "condition_triggers": ["price_below_exit_average"],
+                "position_size_pct": 8,
+                "exit_plan": ["price_below_moving_average"],
+            },
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"], "STRATEGY_ALREADY_EXISTS")
+        self.assertEqual(
+            len(
+                [
+                    item
+                    for item in self.client.get(
+                        f"/accounts/{ACCOUNT_ID}/strategies"
+                    ).json()
+                    if item["strategy_id"] == strategy["strategy_id"]
+                ]
+            ),
+            1,
+        )
+
     def test_running_deployment_requires_exact_policy_version(self) -> None:
         strategy = self._create_strategy()
         strategy_id = strategy["strategy_id"]

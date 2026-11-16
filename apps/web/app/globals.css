@@ -3532,8 +3532,84 @@ code {
 }
 
 .strategy-table .table-row {
-  grid-template-columns: 1.25fr 1fr 0.45fr 0.65fr 0.5fr 0.8fr 0.75fr;
-  min-width: 0;
+  grid-template-columns: 1.25fr 1fr 0.45fr 0.65fr 0.5fr 0.8fr 0.75fr 1fr;
+  min-width: 960px;
+}
+
+.strategy-table .table-row.is-selected {
+  background: var(--panel-soft);
+}
+
+.strategy-name-button {
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: var(--foreground);
+  min-height: 30px;
+  padding: 2px 4px;
+  text-align: left;
+}
+
+.strategy-name-button:hover {
+  background: #ffffff;
+  box-shadow: none;
+}
+
+.strategy-row-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.strategy-row-actions button {
+  font-size: var(--theme-font-size-sm);
+  min-height: 30px;
+  padding: 4px 9px;
+}
+
+.danger-action {
+  background: transparent;
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.danger-action:hover {
+  background: var(--danger-bg);
+  box-shadow: none;
+}
+
+.strategy-delete-confirmation,
+.strategy-policy-editor {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+  padding: 14px;
+}
+
+.strategy-delete-confirmation {
+  align-items: center;
+  border-color: var(--danger-border);
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.strategy-delete-confirmation p,
+.strategy-policy-editor p {
+  margin: 4px 0 0;
+}
+
+.strategy-policy-editor h4 {
+  margin: 0;
+}
+
+.form-grid.strategy-policy-editor-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.strategy-policy-editor-grid .strategy-policy-reason {
+  grid-column: span 2;
 }
 
 .comparison-table .table-row {
@@ -3751,6 +3827,38 @@ code {
   display: grid;
   gap: 12px;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.release-signoff-form {
+  align-items: end;
+  grid-template-columns: minmax(280px, 1fr) minmax(260px, 1fr) auto;
+}
+
+.form-grid .release-signoff-confirmation {
+  align-items: center;
+  align-self: end;
+  display: flex;
+  gap: 8px;
+  min-height: 38px;
+}
+
+.release-signoff-confirmation input[type="checkbox"] {
+  accent-color: var(--foreground);
+  flex: 0 0 auto;
+  height: 18px;
+  margin: 0;
+  min-height: 0;
+  padding: 0;
+  width: 18px;
+}
+
+.release-signoff-confirmation span {
+  line-height: 1.35;
+}
+
+.release-signoff-submit {
+  align-self: end;
+  white-space: nowrap;
 }
 
 .form-grid.strategy-builder-grid {
@@ -5537,6 +5645,17 @@ code {
 
   .main:has(.portfolio-screen) .workflow-step:nth-child(4n)::after {
     display: none;
+  }
+}
+
+@media (max-width: 840px) {
+  .form-grid.strategy-policy-editor-grid,
+  .strategy-delete-confirmation {
+    grid-template-columns: 1fr;
+  }
+
+  .strategy-policy-editor-grid .strategy-policy-reason {
+    grid-column: auto;
   }
 }
 
