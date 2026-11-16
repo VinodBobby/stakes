@@ -89,6 +89,7 @@ import type {
   StrategyPolicy,
   StrategyPolicyRevisionRequest,
   StrategyVersion,
+  StrategyEvidenceAssessment,
   TradeCall,
   UpdatePredictionMarketWatchlistItemRequest,
   JobSummary as ContractJobSummary,
@@ -165,6 +166,7 @@ import {
   StrategyComparisonItemSchema,
   StrategyPolicySchema,
   StrategyVersionSchema,
+  StrategyEvidenceAssessmentSchema,
   SupportedStrategySymbolsSchema,
   TradeCallSchema,
   RetentionPolicySchema,
@@ -625,7 +627,10 @@ export const stakesApi = {
   predictionMarketIntegrations: (token?: string | null) =>
     apiFetch<PredictionMarketIntegrationSetup[]>(
       "/prediction-market-integrations",
-      { token, responseSchema: z.array(PredictionMarketIntegrationSetupSchema) },
+      {
+        token,
+        responseSchema: z.array(PredictionMarketIntegrationSetupSchema),
+      },
     ),
   predictionMarketSearch: (
     accountId: string,
@@ -688,7 +693,11 @@ export const stakesApi = {
       `/accounts/${accountId}/prediction-markets/markets/${encodeURIComponent(
         marketId,
       )}/sync`,
-      { method: "POST", token, responseSchema: PredictionMarketMetadataSyncGateResponseSchema },
+      {
+        method: "POST",
+        token,
+        responseSchema: PredictionMarketMetadataSyncGateResponseSchema,
+      },
     ),
   predictionMarketOrderbook: (
     accountId: string,
@@ -710,7 +719,11 @@ export const stakesApi = {
       `/accounts/${accountId}/prediction-markets/markets/${encodeURIComponent(
         marketId,
       )}/orderbook/sync`,
-      { method: "POST", token, responseSchema: PredictionMarketOrderbookSyncGateResponseSchema },
+      {
+        method: "POST",
+        token,
+        responseSchema: PredictionMarketOrderbookSyncGateResponseSchema,
+      },
     ),
   predictionMarketCredentialReadiness: (
     accountId: string,
@@ -718,20 +731,17 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketCredentialReadinessResponse>(
       `/accounts/${accountId}/prediction-markets/credential-readiness`,
-      { token, responseSchema: PredictionMarketCredentialReadinessResponseSchema },
+      {
+        token,
+        responseSchema: PredictionMarketCredentialReadinessResponseSchema,
+      },
     ),
-  predictionMarketComplianceGate: (
-    accountId: string,
-    token?: string | null,
-  ) =>
+  predictionMarketComplianceGate: (accountId: string, token?: string | null) =>
     apiFetch<PredictionMarketComplianceGateResponse>(
       `/accounts/${accountId}/prediction-markets/compliance-gate`,
       { token, responseSchema: PredictionMarketComplianceGateResponseSchema },
     ),
-  predictionMarketRedemptionGate: (
-    accountId: string,
-    token?: string | null,
-  ) =>
+  predictionMarketRedemptionGate: (accountId: string, token?: string | null) =>
     apiFetch<PredictionMarketRedemptionGateResponse>(
       `/accounts/${accountId}/prediction-markets/redemption-gate`,
       { token, responseSchema: PredictionMarketRedemptionGateResponseSchema },
@@ -742,20 +752,18 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketResolutionSyncGateResponse>(
       `/accounts/${accountId}/prediction-markets/resolutions/sync`,
-      { method: "POST", token, responseSchema: PredictionMarketResolutionSyncGateResponseSchema },
+      {
+        method: "POST",
+        token,
+        responseSchema: PredictionMarketResolutionSyncGateResponseSchema,
+      },
     ),
-  predictionMarketRiskPolicy: (
-    accountId: string,
-    token?: string | null,
-  ) =>
+  predictionMarketRiskPolicy: (accountId: string, token?: string | null) =>
     apiFetch<PredictionMarketRiskPolicyResponse>(
       `/accounts/${accountId}/prediction-markets/risk-policy`,
       { token, responseSchema: PredictionMarketRiskPolicyResponseSchema },
     ),
-  predictionMarketStrategyIdeas: (
-    accountId: string,
-    token?: string | null,
-  ) =>
+  predictionMarketStrategyIdeas: (accountId: string, token?: string | null) =>
     apiFetch<PredictionMarketStrategyIdeasResponse>(
       `/accounts/${accountId}/prediction-markets/strategy-ideas`,
       { token, responseSchema: PredictionMarketStrategyIdeasResponseSchema },
@@ -766,7 +774,10 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketOperationsReadinessResponse>(
       `/accounts/${accountId}/prediction-markets/operations-readiness`,
-      { token, responseSchema: PredictionMarketOperationsReadinessResponseSchema },
+      {
+        token,
+        responseSchema: PredictionMarketOperationsReadinessResponseSchema,
+      },
     ),
   createPredictionMarketRiskEvaluation: (
     accountId: string,
@@ -775,7 +786,12 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketRiskEvaluationResponse>(
       `/accounts/${accountId}/prediction-markets/risk-checks`,
-      { method: "POST", token, body, responseSchema: PredictionMarketRiskEvaluationResponseSchema },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: PredictionMarketRiskEvaluationResponseSchema,
+      },
     ),
   createPredictionMarketRealOrderPreviewGate: (
     accountId: string,
@@ -784,7 +800,12 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketRealOrderPreviewGateResponse>(
       `/accounts/${accountId}/prediction-markets/real-order-previews`,
-      { method: "POST", token, body, responseSchema: PredictionMarketRealOrderPreviewGateResponseSchema },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: PredictionMarketRealOrderPreviewGateResponseSchema,
+      },
     ),
   createPredictionMarketRealOrderSubmitGate: (
     accountId: string,
@@ -793,7 +814,12 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketRealOrderSubmitGateResponse>(
       `/accounts/${accountId}/prediction-markets/real-orders`,
-      { method: "POST", token, body, responseSchema: PredictionMarketRealOrderSubmitGateResponseSchema },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: PredictionMarketRealOrderSubmitGateResponseSchema,
+      },
     ),
   createPredictionMarketRealOrderCancelGate: (
     accountId: string,
@@ -804,7 +830,11 @@ export const stakesApi = {
       `/accounts/${accountId}/prediction-markets/real-orders/${encodeURIComponent(
         orderId,
       )}/cancel`,
-      { method: "POST", token, responseSchema: PredictionMarketRealOrderCancelGateResponseSchema },
+      {
+        method: "POST",
+        token,
+        responseSchema: PredictionMarketRealOrderCancelGateResponseSchema,
+      },
     ),
   createPredictionMarketRealOrderReconciliationGate: (
     accountId: string,
@@ -812,7 +842,12 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketRealOrderReconciliationGateResponse>(
       `/accounts/${accountId}/prediction-markets/real-orders/reconcile`,
-      { method: "POST", token, responseSchema: PredictionMarketRealOrderReconciliationGateResponseSchema },
+      {
+        method: "POST",
+        token,
+        responseSchema:
+          PredictionMarketRealOrderReconciliationGateResponseSchema,
+      },
     ),
   predictionMarketRealOrders: (
     accountId: string,
@@ -862,7 +897,11 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketPositionSyncGateResponse>(
       `/accounts/${accountId}/prediction-markets/positions/sync`,
-      { method: "POST", token, responseSchema: PredictionMarketPositionSyncGateResponseSchema },
+      {
+        method: "POST",
+        token,
+        responseSchema: PredictionMarketPositionSyncGateResponseSchema,
+      },
     ),
   predictionMarketSimulatedOrderPreviews: (
     accountId: string,
@@ -870,7 +909,10 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketSimulatedOrderPreviewsResponse>(
       `/accounts/${accountId}/prediction-markets/simulated-order-previews`,
-      { token, responseSchema: PredictionMarketSimulatedOrderPreviewsResponseSchema },
+      {
+        token,
+        responseSchema: PredictionMarketSimulatedOrderPreviewsResponseSchema,
+      },
     ),
   createPredictionMarketSimulatedOrderPreview: (
     accountId: string,
@@ -879,7 +921,12 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketSimulatedOrderPreviewsResponse>(
       `/accounts/${accountId}/prediction-markets/simulated-order-previews`,
-      { method: "POST", token, body, responseSchema: PredictionMarketSimulatedOrderPreviewsResponseSchema },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: PredictionMarketSimulatedOrderPreviewsResponseSchema,
+      },
     ),
   predictionMarketWatchlist: (accountId: string, token?: string | null) =>
     apiFetch<PredictionMarketWatchlistResponse>(
@@ -893,7 +940,12 @@ export const stakesApi = {
   ) =>
     apiFetch<PredictionMarketWatchlistResponse>(
       `/accounts/${accountId}/prediction-markets/watchlist`,
-      { method: "POST", token, body, responseSchema: PredictionMarketWatchlistResponseSchema },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: PredictionMarketWatchlistResponseSchema,
+      },
     ),
   removePredictionMarketWatchlistItem: (
     accountId: string,
@@ -904,7 +956,11 @@ export const stakesApi = {
       `/accounts/${accountId}/prediction-markets/watchlist/${encodeURIComponent(
         marketId,
       )}`,
-      { method: "DELETE", token, responseSchema: PredictionMarketWatchlistResponseSchema },
+      {
+        method: "DELETE",
+        token,
+        responseSchema: PredictionMarketWatchlistResponseSchema,
+      },
     ),
   updatePredictionMarketWatchlistItem: (
     accountId: string,
@@ -916,13 +972,18 @@ export const stakesApi = {
       `/accounts/${accountId}/prediction-markets/watchlist/${encodeURIComponent(
         marketId,
       )}`,
-      { method: "PATCH", token, body, responseSchema: PredictionMarketWatchlistResponseSchema },
+      {
+        method: "PATCH",
+        token,
+        body,
+        responseSchema: PredictionMarketWatchlistResponseSchema,
+      },
     ),
   brokerCredentials: (accountId: string, token?: string | null) =>
-    apiFetch<BrokerCredential[]>(
-      `/accounts/${accountId}/broker-credentials`,
-      { token, responseSchema: z.array(BrokerCredentialSchema) },
-    ),
+    apiFetch<BrokerCredential[]>(`/accounts/${accountId}/broker-credentials`, {
+      token,
+      responseSchema: z.array(BrokerCredentialSchema),
+    }),
   updateBrokerCredential: (
     accountId: string,
     brokerCredentialId: string,
@@ -967,7 +1028,12 @@ export const stakesApi = {
   ) =>
     apiFetch<BrokerFallbackPolicy>(
       `/accounts/${accountId}/broker-fallback-policy`,
-      { method: "PATCH", token, body, responseSchema: BrokerFallbackPolicySchema },
+      {
+        method: "PATCH",
+        token,
+        body,
+        responseSchema: BrokerFallbackPolicySchema,
+      },
     ),
   resolveBrokerCredential: (
     accountId: string,
@@ -976,7 +1042,12 @@ export const stakesApi = {
   ) =>
     apiFetch<BrokerCredentialResolution>(
       `/accounts/${accountId}/broker-credential-resolution`,
-      { method: "POST", token, body, responseSchema: BrokerCredentialResolutionSchema },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: BrokerCredentialResolutionSchema,
+      },
     ),
   validateAlpacaBrokerCredential: (
     accountId: string,
@@ -985,7 +1056,12 @@ export const stakesApi = {
   ) =>
     apiFetch<BrokerCredentialValidation>(
       `/accounts/${accountId}/connected-accounts/alpaca/validate`,
-      { method: "POST", token, body, responseSchema: BrokerCredentialValidationSchema },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: BrokerCredentialValidationSchema,
+      },
     ),
   validateBrokerCredential: (
     accountId: string,
@@ -994,7 +1070,11 @@ export const stakesApi = {
   ) =>
     apiFetch<BrokerCredentialValidation>(
       `/accounts/${accountId}/broker-credentials/${brokerCredentialId}/validate`,
-      { method: "POST", token, responseSchema: BrokerCredentialValidationSchema },
+      {
+        method: "POST",
+        token,
+        responseSchema: BrokerCredentialValidationSchema,
+      },
     ),
   connectAlpacaBrokerCredential: (
     accountId: string,
@@ -1021,7 +1101,12 @@ export const stakesApi = {
   ) =>
     apiFetch<BrokerCredential[]>(
       `/accounts/${accountId}/connected-accounts/schwab/connect-batch`,
-      { method: "POST", token, body, responseSchema: z.array(BrokerCredentialSchema) },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: z.array(BrokerCredentialSchema),
+      },
     ),
   startSchwabOAuth: (
     accountId: string,
@@ -1030,7 +1115,12 @@ export const stakesApi = {
   ) =>
     apiFetch<SchwabOAuthStartResponse>(
       `/accounts/${accountId}/connected-accounts/schwab/oauth/start`,
-      { method: "POST", token, body, responseSchema: SchwabOAuthStartResponseSchema },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: SchwabOAuthStartResponseSchema,
+      },
     ),
   connectSchwabOAuthAccounts: (
     accountId: string,
@@ -1039,7 +1129,12 @@ export const stakesApi = {
   ) =>
     apiFetch<BrokerCredential[]>(
       `/accounts/${accountId}/connected-accounts/schwab/oauth/connect`,
-      { method: "POST", token, body, responseSchema: z.array(BrokerCredentialSchema) },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: z.array(BrokerCredentialSchema),
+      },
     ),
   discoverSchwabOAuthAccounts: (
     accountId: string,
@@ -1048,7 +1143,12 @@ export const stakesApi = {
   ) =>
     apiFetch<SchwabOAuthAccountDiscoveryResponse>(
       `/accounts/${accountId}/connected-accounts/schwab/oauth/discover`,
-      { method: "POST", token, body, responseSchema: SchwabOAuthAccountDiscoveryResponseSchema },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: SchwabOAuthAccountDiscoveryResponseSchema,
+      },
     ),
   connectDiscoveredSchwabOAuthAccounts: (
     accountId: string,
@@ -1057,7 +1157,12 @@ export const stakesApi = {
   ) =>
     apiFetch<BrokerCredential[]>(
       `/accounts/${accountId}/connected-accounts/schwab/oauth/connect-discovered`,
-      { method: "POST", token, body, responseSchema: z.array(BrokerCredentialSchema) },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: z.array(BrokerCredentialSchema),
+      },
     ),
   connectRobinhoodBrokerCredential: (
     accountId: string,
@@ -1075,7 +1180,12 @@ export const stakesApi = {
   ) =>
     apiFetch<BrokerCredential[]>(
       `/accounts/${accountId}/connected-accounts/robinhood/connect-batch`,
-      { method: "POST", token, body, responseSchema: z.array(BrokerCredentialSchema) },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: z.array(BrokerCredentialSchema),
+      },
     ),
   discoverRobinhoodCryptoAccounts: (
     accountId: string,
@@ -1084,7 +1194,12 @@ export const stakesApi = {
   ) =>
     apiFetch<RobinhoodCryptoAccountDiscoveryResponse>(
       `/accounts/${accountId}/connected-accounts/robinhood/discover`,
-      { method: "POST", token, body, responseSchema: RobinhoodCryptoAccountDiscoveryResponseSchema },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: RobinhoodCryptoAccountDiscoveryResponseSchema,
+      },
     ),
   currentPortfolio: (
     accountId: string,
@@ -1111,10 +1226,13 @@ export const stakesApi = {
       { token, responseSchema: PriceHistorySchema },
     ),
   portfolioSnapshots: (accountId: string, token?: string | null) =>
-    apiFetch<PortfolioSnapshot[]>(`/accounts/${accountId}/portfolio/snapshots`, {
-      token,
-      responseSchema: z.array(PortfolioSnapshotSchema),
-    }),
+    apiFetch<PortfolioSnapshot[]>(
+      `/accounts/${accountId}/portfolio/snapshots`,
+      {
+        token,
+        responseSchema: z.array(PortfolioSnapshotSchema),
+      },
+    ),
   scans: (accountId: string, token?: string | null) =>
     apiFetch<ScanRun[]>(`/accounts/${accountId}/scans`, {
       token,
@@ -1150,12 +1268,18 @@ export const stakesApi = {
     }),
   repositionProposals: (
     accountId: string,
-    params: { connectedFinancialAccountId?: string; status?: "open" | "superseded" | "converted" } = {},
+    params: {
+      connectedFinancialAccountId?: string;
+      status?: "open" | "superseded" | "converted";
+    } = {},
     token?: string | null,
   ) => {
     const searchParams = new URLSearchParams();
     if (params.connectedFinancialAccountId) {
-      searchParams.set("connected_financial_account_id", params.connectedFinancialAccountId);
+      searchParams.set(
+        "connected_financial_account_id",
+        params.connectedFinancialAccountId,
+      );
     }
     if (params.status) {
       searchParams.set("status", params.status);
@@ -1325,25 +1449,39 @@ export const stakesApi = {
   ) =>
     apiFetch<ReleaseGateReadiness>(
       `/accounts/${accountId}/release-gates/sign-off`,
-      { method: "POST", token, body, responseSchema: ReleaseGateReadinessResponseSchema },
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: ReleaseGateReadinessResponseSchema,
+      },
     ),
   strategies: (accountId: string, token?: string | null) =>
     apiFetch<StrategyVersion[]>(`/accounts/${accountId}/strategies`, {
       token,
       responseSchema: z.array(StrategyVersionSchema),
     }),
-  createStrategy: (
+  strategyConfidenceHistory: (
     accountId: string,
-    body: JsonValue,
+    strategyId: string,
     token?: string | null,
   ) =>
+    apiFetch<StrategyEvidenceAssessment[]>(
+      `/accounts/${encodeURIComponent(accountId)}/strategies/${encodeURIComponent(strategyId)}/confidence-history`,
+      { token, responseSchema: z.array(StrategyEvidenceAssessmentSchema) },
+    ),
+  createStrategy: (accountId: string, body: JsonValue, token?: string | null) =>
     apiFetch<StrategyVersion>(`/accounts/${accountId}/strategies`, {
       method: "POST",
       token,
       body,
       responseSchema: StrategyVersionSchema,
     }),
-  strategyPolicy: (accountId: string, strategyId: string, token?: string | null) =>
+  strategyPolicy: (
+    accountId: string,
+    strategyId: string,
+    token?: string | null,
+  ) =>
     apiFetch<StrategyPolicy>(
       `/accounts/${accountId}/strategies/${strategyId}/policy`,
       { token, responseSchema: StrategyPolicySchema },
@@ -1445,10 +1583,10 @@ export const stakesApi = {
       { token, responseSchema: z.array(PaperOrderRecoverySchema) },
     ),
   executionControls: (accountId: string, token?: string | null) =>
-    apiFetch<ExecutionControls>(
-      `/accounts/${accountId}/execution-controls`,
-      { token, responseSchema: ExecutionControlsSchema },
-    ),
+    apiFetch<ExecutionControls>(`/accounts/${accountId}/execution-controls`, {
+      token,
+      responseSchema: ExecutionControlsSchema,
+    }),
   manualPaperOrder: (
     accountId: string,
     body: ManualPaperOrderRequest,

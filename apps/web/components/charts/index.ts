@@ -1,7 +1,10 @@
 export { BaseChart, type BaseChartProps } from "./BaseChart";
 export { LineChart, type LineChartProps } from "./LineChart";
 export { AreaChart, type AreaChartProps } from "./AreaChart";
-export { CandlestickChart, type CandlestickChartProps } from "./CandlestickChart";
+export {
+  CandlestickChart,
+  type CandlestickChartProps,
+} from "./CandlestickChart";
 export {
   ChartSymbolSelector,
   type ChartSymbolSelectorProps,
@@ -13,7 +16,6 @@ export {
   generateAreaChartData,
   generateCandlestickData,
   generateHistogramData,
-  generateConfidenceHistory,
   generateDrawdownData,
 } from "./chartData";
 

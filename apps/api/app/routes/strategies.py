@@ -9,9 +9,7 @@ from app.audit_events import (
 from app.comparisons import (
     compare_strategies as _compare_strategies,
 )
-from app.confidence import (
-    sample_strategy_confidence_history as _sample_strategy_confidence_history,
-)
+from app.confidence import strategy_evidence_history as _strategy_evidence_history
 from app.decisions import (
     sample_strategy_decision as _sample_strategy_decision,
 )
@@ -58,7 +56,7 @@ from app.schemas import (
     PaperOrderResponse,
     PriceHistoryResponse,
     StrategyComparisonItemResponse,
-    StrategyConfidenceAssessmentResponse,
+    StrategyEvidenceAssessmentResponse,
     StrategyLifecycleEventResponse,
     StrategyLifecycleTransitionRequest,
     StrategyPolicyResponse,
@@ -127,8 +125,8 @@ roles_for_profile = _proxy("roles_for_profile", _roles_for_profile)
 sample_paper_order_preview = _proxy(
     "sample_paper_order_preview", _sample_paper_order_preview
 )
-sample_strategy_confidence_history = _proxy(
-    "sample_strategy_confidence_history", _sample_strategy_confidence_history
+strategy_evidence_history = _proxy(
+    "strategy_evidence_history", _strategy_evidence_history
 )
 sample_strategy_decision = _proxy("sample_strategy_decision", _sample_strategy_decision)
 submit_paper_order = _proxy("submit_paper_order", _submit_paper_order)
@@ -297,14 +295,14 @@ def strategy_comparisons(
 
 @router.get(
     "/accounts/{platform_account_id}/strategies/{strategy_id}/confidence-history",
-    response_model=list[StrategyConfidenceAssessmentResponse],
+    response_model=list[StrategyEvidenceAssessmentResponse],
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def strategy_confidence_history(
     platform_account_id: str,
     strategy_id: str,
-) -> list[StrategyConfidenceAssessmentResponse]:
-    return sample_strategy_confidence_history(platform_account_id, strategy_id)
+) -> list[StrategyEvidenceAssessmentResponse]:
+    return strategy_evidence_history(platform_account_id, strategy_id)
 
 
 @router.post(

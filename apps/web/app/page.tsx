@@ -88,6 +88,7 @@ import type {
   UpdatePredictionMarketWatchlistItemRequest,
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
+import { ConfidenceHistory } from "../features/research/ConfidenceHistory";
 import { DailyScanFeature } from "../features/recommendations/DailyScanFeature";
 import { PlanDetailFeature } from "../features/recommendations/PlanDetailFeature";
 import { HoldingsReviewFeature } from "../features/recommendations/HoldingsReviewFeature";
@@ -186,7 +187,6 @@ import {
   ChartSymbolSelector,
   HistogramChart,
   type Time,
-  generateConfidenceHistory,
 } from "../components/charts";
 
 type ScreenId =
@@ -4283,13 +4283,6 @@ export default function Home() {
   const hasCompletedBacktest = accountBacktests.some(
     (backtest) => backtest.status === "completed",
   );
-  const confidenceThreshold =
-    accountRiskPolicyState?.platformAccountId === activeAccount?.id
-      ? (accountRiskPolicyState?.confidenceThreshold ?? 40)
-      : 40;
-  const hasConfidenceThreshold = accountStrategies.some(
-    (strategy) => strategy.latestConfidence.score >= confidenceThreshold,
-  );
   const hasRiskChecks = accountRiskChecks.length > 0;
   const hasRiskGatePass = hasRiskChecks
     ? accountRiskChecks.every((riskCheck) => riskCheck.status === "passed")
@@ -4381,15 +4374,9 @@ export default function Home() {
     {
       id: "confidence",
       label: "Confidence threshold",
-      description: hasConfidenceThreshold
-        ? `At least one strategy meets ${confidenceThreshold}/100.`
-        : `No strategy meets the ${confidenceThreshold}/100 threshold.`,
-      status: hasConfidenceThreshold
-        ? "complete"
-        : hasCompletedBacktest
-          ? "blocked"
-          : "pending",
-      statusLabel: hasConfidenceThreshold ? "met" : "below threshold",
+      description: "A calibrated investment confidence score is not available.",
+      status: hasCompletedBacktest ? "blocked" : "pending",
+      statusLabel: "unavailable",
       targetScreen: "confidence-center",
       actionLabel: "Review confidence",
     },
@@ -5712,6 +5699,7 @@ export default function Home() {
                   progressLastUpdatedAt={progressLastUpdatedAt}
                   progressPollError={progressPollError}
                   strategies={accountStrategies}
+                  token={sessionToken}
                 />
               )}
               {activeScreenId === "prediction-markets" && (
@@ -5912,8 +5900,8 @@ export default function Home() {
               )}
               {activeScreenId === "confidence-center" && (
                 <ConfidenceCenterScreen
-                  onNavigate={handleNavigate}
                   strategy={accountStrategies[0]}
+                  token={sessionToken}
                 />
               )}
               {activeScreenId === "backtest-detail" && (
@@ -18426,6 +18414,7 @@ function ResearchManagementScreen({
   progressLastUpdatedAt,
   progressPollError,
   strategies,
+  token,
 }: {
   account?: PlatformAccountView;
   backtests: Backtest[];
@@ -18439,6 +18428,7 @@ function ResearchManagementScreen({
   progressLastUpdatedAt: string;
   progressPollError: string;
   strategies: Strategy[];
+  token?: string | null;
 }) {
   const [selectedStrategyVersionId, setSelectedStrategyVersionId] =
     useState("");
@@ -18512,26 +18502,6 @@ function ResearchManagementScreen({
   const selectedDecision = selectedStrategy
     ? buildDecisionSummary(selectedStrategy, connectedAccount)
     : undefined;
-  const confidenceHistory = useMemo(
-    () =>
-      selectedStrategy
-        ? generateConfidenceHistory(
-            60,
-            selectedStrategy.latestConfidence.score,
-            3,
-          )
-        : [],
-    [selectedStrategy],
-  );
-  const averageConfidence =
-    strategies.length === 0
-      ? 0
-      : Math.round(
-          strategies.reduce(
-            (total, strategy) => total + strategy.latestConfidence.score,
-            0,
-          ) / strategies.length,
-        );
   const validatedCount = strategies.filter(
     (strategy) => getStrategyValidationStatus(strategy) === "validated",
   ).length;
@@ -18857,7 +18827,7 @@ function ResearchManagementScreen({
           label="Validated"
           value={`${validatedCount}/${strategies.length}`}
         />
-        <Metric label="Avg confidence" value={`${averageConfidence}/100`} />
+        <Metric label="Investment confidence" value="Unavailable" />
         <Metric
           label="Backtests"
           value={`${completedBacktests}/${backtests.length || 0}`}
@@ -18920,14 +18890,6 @@ function ResearchManagementScreen({
           </p>
           <div className="status-stack">
             <StatusChip
-              label={selectedStrategy.latestConfidence.label}
-              tone={
-                selectedStrategy.latestConfidence.score >= 70
-                  ? "good"
-                  : "neutral"
-              }
-            />
-            <StatusChip
               label={getStrategyValidationStatus(selectedStrategy)}
               tone={
                 getStrategyValidationStatus(selectedStrategy) === "validated"
@@ -18939,7 +18901,13 @@ function ResearchManagementScreen({
           </div>
         </div>
         <div className="research-chart">
-          <LineChart data={confidenceHistory} height={210} />
+          <ConfidenceHistory
+            accountId={selectedStrategy.platformAccountId}
+            strategyId={selectedStrategy.strategyId}
+            strategyVersionId={selectedStrategy.strategyVersionId}
+            token={token}
+            compact
+          />
         </div>
       </section>
 
@@ -21466,213 +21434,26 @@ function TradeCallDashboardScreen({ tradeCalls }: { tradeCalls: TradeCall[] }) {
 
 // Confidence Center Screen
 function ConfidenceCenterScreen({
-  onNavigate,
   strategy,
+  token,
 }: {
-  onNavigate: (screen: ScreenId) => void;
   strategy?: Strategy;
+  token?: string | null;
 }) {
   if (!strategy) {
     return <EmptyState label="Select a strategy to view confidence." />;
   }
 
-  const confidence = strategy.latestConfidence;
-  const confidenceIsReady =
-    confidence.status === "validated" ||
-    confidence.status === "backtested" ||
-    confidence.status === "paper_observed";
-  const confidenceIsBlocked =
-    confidence.status === "degraded" || confidence.status === "expired";
-  const scoreIsStrong = confidence.score >= 70;
-  const hasEvidence = confidence.evidence.length > 0;
-  const hasBlockingLimitations = confidence.limitations.some((limitation) =>
-    /pending|expired|missing|degraded/i.test(limitation),
-  );
-  const confidenceInterpretationItems: WorkflowReadinessItem[] = [
-    {
-      id: "status",
-      label: "Assessment status",
-      description: confidenceIsReady
-        ? `${confidence.status} confidence can be used as supporting evidence.`
-        : "Confidence status needs review before it supports execution decisions.",
-      status: confidenceIsReady
-        ? "complete"
-        : confidenceIsBlocked
-          ? "blocked"
-          : "pending",
-      statusLabel: confidence.status,
-      targetScreen: "strategy-detail",
-      actionLabel: "Open strategy",
-    },
-    {
-      id: "score",
-      label: "Score strength",
-      description: scoreIsStrong
-        ? `${confidence.label} score at ${confidence.score}/100 is above the review threshold.`
-        : `${confidence.label} score at ${confidence.score}/100 needs more evidence before promotion.`,
-      status: scoreIsStrong ? "complete" : "pending",
-      statusLabel: `${confidence.score}/100`,
-      targetScreen: "leaderboard",
-      actionLabel: "Open leaderboard",
-    },
-    {
-      id: "evidence",
-      label: "Evidence coverage",
-      description: hasEvidence
-        ? `${confidence.evidence.length} evidence record${confidence.evidence.length === 1 ? "" : "s"} attached to this assessment.`
-        : "Attach validation or backtest evidence before using this confidence score.",
-      status: hasEvidence ? "complete" : "blocked",
-      statusLabel: hasEvidence
-        ? `${confidence.evidence.length} linked`
-        : "missing",
-      targetScreen: "backtest-lab",
-      actionLabel: "Open backtests",
-    },
-    {
-      id: "limitations",
-      label: "Limitations",
-      description: hasBlockingLimitations
-        ? confidence.limitations.join(", ")
-        : "No blocking confidence limitations are currently attached.",
-      status: hasBlockingLimitations ? "pending" : "complete",
-      statusLabel: hasBlockingLimitations
-        ? `${confidence.limitations.length} open`
-        : "clear",
-      targetScreen: "research-management",
-      actionLabel: "Open research",
-    },
-  ];
-  const confidenceReadyCount = confidenceInterpretationItems.filter(
-    (item) => item.status === "complete",
-  ).length;
-  const confidenceBlockerCount = confidenceInterpretationItems.filter(
-    (item) => item.status === "blocked",
-  ).length;
-  const nextConfidenceItem = confidenceInterpretationItems.find(
-    (item) => item.status !== "complete",
-  );
-
   return (
-    <div className="stack">
-      <div className="summary-grid">
-        <Metric label="Score" value={`${confidence.score}/100`} />
-        <Metric label="Label" value={confidence.label} />
-        <Metric label="Status" value={confidence.status} />
-        <Metric label="Source" value={confidence.source} />
-      </div>
-
-      <section className="surface">
-        <div className="panel-heading">
-          <div>
-            <h3>Confidence Interpretation</h3>
-            <p className="body-copy">
-              Translate score, status, evidence, and limitations into the next
-              research action for this strategy.
-            </p>
-          </div>
-          <div className="status-stack">
-            <StatusChip
-              label={`${confidenceReadyCount}/${confidenceInterpretationItems.length} ready`}
-              tone={
-                confidenceReadyCount === confidenceInterpretationItems.length
-                  ? "good"
-                  : "neutral"
-              }
-            />
-            <StatusChip
-              label={`${confidenceBlockerCount} blockers`}
-              tone={confidenceBlockerCount > 0 ? "warn" : "good"}
-            />
-          </div>
-        </div>
-        <CompactReadinessGrid
-          className="confidence-interpretation-grid"
-          items={confidenceInterpretationItems}
-          onNavigate={onNavigate}
-        />
-        <div className="confidence-interpretation-footer">
-          <span>
-            {nextConfidenceItem
-              ? `Next: ${nextConfidenceItem.label} - ${nextConfidenceItem.statusLabel}`
-              : "Confidence interpretation is clear for decision review."}
-          </span>
-          <button
-            onClick={() =>
-              onNavigate(
-                nextConfidenceItem?.targetScreen ?? "decision-workspace",
-              )
-            }
-            type="button"
-          >
-            {nextConfidenceItem?.actionLabel ?? "Open decisions"}
-          </button>
-        </div>
-      </section>
-
-      <section className="surface">
-        <h3>Confidence Trend</h3>
-        <p className="body-copy">
-          Confidence score trend over the past 60 days.
-        </p>
-        <LineChart
-          data={generateConfidenceHistory(60, confidence.score, 3)}
-          height={180}
-          color="#8a5a00"
-        />
-      </section>
-
-      <section className="surface">
-        <h3>Evidence</h3>
-        <div className="table compact">
-          <div className="table-row table-head">
-            <span>Type</span>
-            <span>Label</span>
-            <span>Created</span>
-          </div>
-          {confidence.evidence.map((ev) => (
-            <div className="table-row" key={ev.evidenceId}>
-              <span>{ev.evidenceType}</span>
-              <span>{ev.label}</span>
-              <span>{formatDate(ev.createdAt)}</span>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="surface">
-        <h3>Assessment Details</h3>
-        <dl className="definition-list">
-          <div>
-            <dt>Confidence ID</dt>
-            <dd>{confidence.confidenceId}</dd>
-          </div>
-          <div>
-            <dt>Assessed at</dt>
-            <dd>{formatDate(confidence.assessedAt)}</dd>
-          </div>
-          <div>
-            <dt>Reason codes</dt>
-            <dd className="status-stack">
-              {confidence.reasonCodes.map((code) => (
-                <StatusChip key={code} label={code} />
-              ))}
-            </dd>
-          </div>
-          <div>
-            <dt>Limitations</dt>
-            <dd className="status-stack">
-              {confidence.limitations.map((lim) => (
-                <StatusChip key={lim} label={lim} />
-              ))}
-            </dd>
-          </div>
-        </dl>
-        <p className="body-copy" style={{ marginTop: 12 }}>
-          Confidence is never described as a guarantee of return. AI_INITIAL
-          confidence cannot make a strategy paper-ready alone.
-        </p>
-      </section>
-    </div>
+    <section className="surface">
+      <h3>Confidence History</h3>
+      <ConfidenceHistory
+        accountId={strategy.platformAccountId}
+        strategyId={strategy.strategyId}
+        strategyVersionId={strategy.strategyVersionId}
+        token={token}
+      />
+    </section>
   );
 }
 

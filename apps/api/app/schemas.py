@@ -2205,6 +2205,32 @@ class StrategyConfidenceAssessmentResponse(BaseModel):
     assessed_at: str
 
 
+class StrategyEvidenceAssessmentResponse(BaseModel):
+    confidence_id: str
+    platform_account_id: str
+    strategy_id: str
+    strategy_version_id: str
+    score: None = None
+    label: None = None
+    status: Literal["backtested", "expired"]
+    source: Literal["BACKTEST"]
+    policy_version: str
+    reason_codes: list[str]
+    limitations: list[str]
+    missing_inputs: list[str]
+    evidence: list[ConfidenceEvidenceResponse]
+    sample_size: int
+    data_feed: str | None
+    data_adjustment: str
+    data_start_date: str
+    data_end_date: str
+    data_snapshot_hash: str
+    fees_pct: float
+    slippage_pct: float
+    missing_data_flags: list[str]
+    assessed_at: str
+
+
 class SingleStockStrategyVersionResponse(BaseModel):
     strategy_id: str
     strategy_version_id: str

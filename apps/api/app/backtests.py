@@ -33,6 +33,7 @@ from app.schemas import (
     BacktestResultResponse,
     BacktestTradeResponse,
     CreateBacktestRequest,
+    StrategyEvidenceAssessmentResponse,
 )
 
 SAMPLE_BACKTEST_STRATEGIES = {
@@ -59,6 +60,10 @@ class BacktestRepository(Protocol):
     def save(self, result: BacktestResultResponse) -> BacktestResultResponse: ...
 
     def prune_expired(self, platform_account_id: str) -> None: ...
+
+    def list_assessments(
+        self, platform_account_id: str, strategy_id: str
+    ) -> list[StrategyEvidenceAssessmentResponse]: ...
 
 
 def _benchmark_evaluation_period_matches(
@@ -106,6 +111,7 @@ class MemoryBacktestStore:
 
     def __init__(self) -> None:
         self._results: dict[str, BacktestResultResponse] = {}
+        self._assessments: dict[str, StrategyEvidenceAssessmentResponse] = {}
 
     def list(self, platform_account_id: str) -> list[BacktestResultResponse]:
         return [
@@ -133,8 +139,26 @@ class MemoryBacktestStore:
                     detail="BACKTEST_RESULT_IMMUTABLE_CONFLICT",
                 )
             return existing
+        from app.confidence import assess_backtest_evidence
+
+        assessment = assess_backtest_evidence(result)
         self._results[result.backtest_id] = result
+        if assessment is not None:
+            self._assessments.setdefault(assessment.confidence_id, assessment)
         return result
+
+    def list_assessments(
+        self, platform_account_id: str, strategy_id: str
+    ) -> list[StrategyEvidenceAssessmentResponse]:
+        return sorted(
+            (
+                assessment
+                for assessment in self._assessments.values()
+                if assessment.platform_account_id == platform_account_id
+                and assessment.strategy_id == strategy_id
+            ),
+            key=lambda assessment: (assessment.assessed_at, assessment.confidence_id),
+        )
 
     def prune_expired(self, platform_account_id: str) -> None:
         retention_days = _backtest_retention_days(platform_account_id)
@@ -192,6 +216,9 @@ class PostgresBacktestStore:
         return _stored_backtest_result(row[0], row[1]) if row else None
 
     def save(self, result: BacktestResultResponse) -> BacktestResultResponse:
+        from app.confidence import assess_backtest_evidence
+
+        assessment = assess_backtest_evidence(result)
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -253,8 +280,43 @@ class PostgresBacktestStore:
                             status_code=409,
                             detail="BACKTEST_RESULT_IMMUTABLE_CONFLICT",
                         )
-                    return existing
+                if assessment is not None:
+                    cursor.execute(
+                        """
+                        insert into strategy_confidence_assessments
+                          (id, platform_account_id, strategy_id, strategy_version_id,
+                           assessed_at, assessment)
+                        values (%s, %s, %s, %s, %s, %s)
+                        on conflict (id) do nothing
+                        """,
+                        (
+                            assessment.confidence_id,
+                            assessment.platform_account_id,
+                            assessment.strategy_id,
+                            assessment.strategy_version_id,
+                            assessment.assessed_at,
+                            Jsonb(assessment.model_dump(mode="json")),
+                        ),
+                    )
         return result
+
+    def list_assessments(
+        self, platform_account_id: str, strategy_id: str
+    ) -> list[StrategyEvidenceAssessmentResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select assessment from strategy_confidence_assessments
+                    where platform_account_id = %s and strategy_id = %s
+                    order by assessed_at, id
+                    """,
+                    (platform_account_id, strategy_id),
+                )
+                rows = cursor.fetchall()
+        return [
+            StrategyEvidenceAssessmentResponse.model_validate(row[0]) for row in rows
+        ]
 
     def prune_expired(self, platform_account_id: str) -> None:
         retention_days = _backtest_retention_days(platform_account_id)
@@ -313,6 +375,7 @@ def default_backtest_store() -> BacktestRepository:
 
 def reset_backtest_store() -> None:
     _memory_store._results.clear()
+    _memory_store._assessments.clear()
 
 
 def _timestamp() -> str:
@@ -532,8 +595,7 @@ def _validated_snapshot(
     required_symbols = {result.symbol, result.benchmark_symbol}
     if (
         snapshot.provider != result.request_metadata.provider
-        or snapshot.provider_environment
-        != result.request_metadata.provider_environment
+        or snapshot.provider_environment != result.request_metadata.provider_environment
         or snapshot.timeframe != result.timeframe
         or snapshot.adjustment != result.adjustment
         or snapshot.start_date != result.start_date
@@ -765,9 +827,7 @@ def _portfolio_equity_snapshots(
         elif index == resolved_exit_index:
             stock_market_value = 0
             cash_balance = round(
-                cash_balance
-                + quantity * bar.close
-                - quantity * bar.close * cost_rate,
+                cash_balance + quantity * bar.close - quantity * bar.close * cost_rate,
                 2,
             )
             cash_value = cash_balance
@@ -1116,11 +1176,9 @@ def run_single_stock_backtest(
         "PRIMARY_PRICES_INVALID" if _primary_prices_are_invalid(bars) else None
     )
     active_strategy_definition = strategy_definition or {}
-    if (
-        active_strategy_definition
-        and active_strategy_definition.get("strategy_version_id")
-        not in (None, request.strategy_version_id)
-    ):
+    if active_strategy_definition and active_strategy_definition.get(
+        "strategy_version_id"
+    ) not in (None, request.strategy_version_id):
         raise HTTPException(
             status_code=422,
             detail="BACKTEST_STRATEGY_DEFINITION_MISMATCH",
@@ -1154,16 +1212,16 @@ def run_single_stock_backtest(
         [bar.timestamp for bar in benchmark_bars],
     ):
         benchmark_failure = "BENCHMARK_EVALUATION_PERIOD_MISMATCH"
-    elif {bar.timestamp for bar in bars} - {
-        bar.timestamp for bar in benchmark_bars
-    }:
+    elif {bar.timestamp for bar in bars} - {bar.timestamp for bar in benchmark_bars}:
         benchmark_failure = "BENCHMARK_COVERAGE_INCOMPLETE"
     benchmark_return_pct = (
         None
         if benchmark_failure
         else round(
-            ((benchmark_bars[-1].close - benchmark_bars[0].close)
-             / benchmark_bars[0].close)
+            (
+                (benchmark_bars[-1].close - benchmark_bars[0].close)
+                / benchmark_bars[0].close
+            )
             * 100,
             2,
         )
@@ -1212,8 +1270,10 @@ def run_single_stock_backtest(
             equity for equity, _stock_value, _cash_value in portfolio_snapshots
         )
         total_return_pct = round(
-            ((portfolio_equity_values[-1] - request.initial_capital)
-             / request.initial_capital)
+            (
+                (portfolio_equity_values[-1] - request.initial_capital)
+                / request.initial_capital
+            )
             * 100,
             2,
         )
@@ -1376,7 +1436,7 @@ def sample_backtest_results(platform_account_id: str) -> list[BacktestResultResp
             ),
             asset_gateway=asset_gateway,
             gateway=historical_gateway,
-        )
+        ),
     ]
     return [
         result.model_copy(
