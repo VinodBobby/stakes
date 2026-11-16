@@ -423,6 +423,16 @@ jobs:
           export DEPLOY_SERVICES="${deploy_services# }"
           bash ./infra/scripts/deploy.sh
 
+      - name: Ensure Docker engine on Windows
+        if: runner.os == 'Windows'
+        shell: powershell -ExecutionPolicy Bypass -NoProfile -File {0}
+        run: |
+          $ensureScript = Join-Path $env:GITHUB_WORKSPACE 'infra\scripts\ensure-docker.ps1'
+          & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $ensureScript
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
       - name: Deploy locally on Windows
         if: runner.os == 'Windows'
         env:

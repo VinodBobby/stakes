@@ -309,6 +309,12 @@ if ([string]::IsNullOrWhiteSpace($env:IMAGE_TAG)) {
 if ([string]::IsNullOrWhiteSpace($env:IMAGE_PREFIX)) {
   throw "IMAGE_PREFIX is required, for example ghcr.io/owner/repo"
 }
+
+$ensureDockerScript = Join-Path $PSScriptRoot "ensure-docker.ps1"
+& powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $ensureDockerScript
+if ($LASTEXITCODE -ne 0) {
+  throw "Docker engine preflight failed with status $LASTEXITCODE"
+}
 if ($env:STAKES_ENVIRONMENT -eq "production" -and (Get-EnvOrDefault "MIGRATION_COMPATIBILITY_CHECK" "true") -ne "true") {
   throw "MIGRATION_COMPATIBILITY_CHECK must be true in production"
 }
