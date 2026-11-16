@@ -3038,7 +3038,12 @@ export default function Home() {
   const [accountBrokerCredentialsState, setAccountBrokerCredentialsState] =
     useState<BrokerCredential[]>([]);
   const accountLoadRequestRef = useRef(0);
-  const loadedAccountIdRef = useRef<string | null>(null);
+  const loadedAccountRef = useRef<PlatformAccountView | null>(null);
+  const accountLoadRef = useRef<{
+    accountId: string;
+    promise: Promise<void>;
+  } | null>(null);
+  const accountLoadErrorRef = useRef<string | null>(null);
   const authSessionGenerationRef = useRef(0);
   const authSessionTokenRef = useRef<string | null>(null);
   const hydratedAuthUserIdRef = useRef<string | null>(null);
@@ -3167,7 +3172,24 @@ export default function Home() {
   const [strategies, setStrategies] = useState<Strategy[]>([]);
   const [strategyPolicies, setStrategyPolicies] = useState<StrategyPolicy[]>([]);
 
-  async function loadAccountResources(accountId: string, token?: string | null) {
+  function loadAccountResources(accountId: string, token?: string | null) {
+    const promise = runAccountResourcesLoad(accountId, token);
+    const load = { accountId, promise };
+    accountLoadRef.current = load;
+    const clear = () => {
+      if (accountLoadRef.current === load) {
+        accountLoadRef.current = null;
+      }
+    };
+    promise.then(clear, clear);
+    return promise;
+  }
+
+  async function runAccountResourcesLoad(
+    accountId: string,
+    token?: string | null,
+  ) {
+    accountLoadErrorRef.current = null;
     const requestId = ++accountLoadRequestRef.current;
     const sessionGeneration = authSessionGenerationRef.current;
     const isCurrentRequest = () =>
@@ -3332,7 +3354,7 @@ export default function Home() {
       }
 
       setActiveAccountState(account);
-      loadedAccountIdRef.current = account.id;
+      loadedAccountRef.current = account;
       setAccountUsers(users);
       setAccountConnectedAccountsState(
         connectedAccountsFromApi(
@@ -3409,20 +3431,21 @@ export default function Home() {
       if (!isCurrentRequest()) {
         return;
       }
-      setDataError(
-        error instanceof Error ? error.message : "Unable to load account data.",
-      );
+      const message =
+        error instanceof Error ? error.message : "Unable to load account data.";
+      accountLoadErrorRef.current = message;
+      setDataError(message);
       if (
         shouldKeepLoadedAccountOnRefreshFailure(
           accountId,
-          loadedAccountIdRef.current,
+          loadedAccountRef.current?.id ?? null,
         )
       ) {
         setIsActiveAccountContextReady(true);
         return;
       }
       setActiveAccountState(null);
-      loadedAccountIdRef.current = null;
+      loadedAccountRef.current = null;
       setAccountUsers([]);
       setAccountConnectedAccountsState([]);
       setAccountPilotEnrollmentError("");
@@ -3693,7 +3716,7 @@ export default function Home() {
       setAccountRows(nextAccounts);
       setIsAccountDataLoading(true);
       setActiveAccountState(null);
-      loadedAccountIdRef.current = null;
+      loadedAccountRef.current = null;
       setIsLoggedIn(true);
       setActiveScreenId("account-dashboard");
       setExpandedNavigationGroup("Portfolio");
@@ -3848,7 +3871,7 @@ export default function Home() {
         authSessionGenerationRef.current += 1;
         authSessionTokenRef.current = null;
         hydratedAuthUserIdRef.current = null;
-        loadedAccountIdRef.current = null;
+        loadedAccountRef.current = null;
         authHydration.reset();
         setAuthError("");
         activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
@@ -3937,7 +3960,7 @@ export default function Home() {
       void loadAccountResources(accountId, authSessionTokenRef.current);
     } else {
       setActiveAccountState(null);
-      loadedAccountIdRef.current = null;
+      loadedAccountRef.current = null;
       setIsActiveAccountContextReady(false);
       setIsAccountDataLoading(false);
     }
@@ -4037,6 +4060,35 @@ export default function Home() {
       return null;
     }
     return activeAccountState.id === activeAccountId ? activeAccountState : null;
+  }
+
+  // Broker onboarding waits for (or retries) the account load instead of
+  // failing while the form is filled in before account data has settled.
+  async function resolveActiveAccountForOnboarding(): Promise<PlatformAccountView> {
+    const readyAccount = getActiveAccountForMutation();
+    if (readyAccount) {
+      return readyAccount;
+    }
+    if (!activeAccountId) {
+      throw new Error(
+        "No platform account is active for your user. Select an account in the sidebar, or ask an admin for access.",
+      );
+    }
+    const pendingLoad =
+      accountLoadRef.current?.accountId === activeAccountId
+        ? accountLoadRef.current.promise
+        : loadAccountResources(activeAccountId, authSessionTokenRef.current);
+    await pendingLoad;
+    const loadedAccount = loadedAccountRef.current;
+    if (loadedAccount?.id === activeAccountId) {
+      return loadedAccount;
+    }
+    const loadError = accountLoadErrorRef.current;
+    throw new Error(
+      loadError
+        ? `Account data could not be loaded, so nothing was stored: ${loadError}`
+        : "Account data is still loading. Try again in a moment.",
+    );
   }
 
   function getActiveAccountForBrokerMutation(
@@ -4369,7 +4421,7 @@ export default function Home() {
     const requestId = ++activeAccountSwitchRequestRef.current;
     const previousAccountId = profile?.activePlatformAccountId ?? null;
     setActiveAccountState(null);
-    loadedAccountIdRef.current = null;
+    loadedAccountRef.current = null;
     setIsActiveAccountContextReady(false);
     setIsAccountDataLoading(true);
     setDataError("");
@@ -4436,7 +4488,7 @@ export default function Home() {
     authSessionGenerationRef.current += 1;
     authSessionTokenRef.current = null;
     hydratedAuthUserIdRef.current = null;
-    loadedAccountIdRef.current = null;
+    loadedAccountRef.current = null;
     authHydration.reset();
     activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
       activeAccountSwitchRequestRef.current,
@@ -4776,10 +4828,7 @@ export default function Home() {
   async function connectAlpacaBrokerCredential(
     input: AlpacaBrokerCredentialInput,
   ): Promise<BrokerCredential> {
-    const mutationAccount = getActiveAccountForMutation();
-    if (!mutationAccount) {
-      throw new Error("No active account selected.");
-    }
+    const mutationAccount = await resolveActiveAccountForOnboarding();
     try {
       const credential = await stakesApi.connectAlpacaBrokerCredential(
         mutationAccount.id,
@@ -4810,10 +4859,7 @@ export default function Home() {
   async function startSchwabOAuth(
     input: SchwabOAuthStartInput,
   ): Promise<SchwabOAuthStartResponse> {
-    const mutationAccount = getActiveAccountForMutation();
-    if (!mutationAccount) {
-      throw new Error("No active account selected.");
-    }
+    const mutationAccount = await resolveActiveAccountForOnboarding();
     try {
       return await stakesApi.startSchwabOAuth(
         mutationAccount.id,
@@ -4837,10 +4883,7 @@ export default function Home() {
   async function discoverSchwabOAuthAccounts(
     input: SchwabOAuthDiscoveryInput,
   ): Promise<SchwabOAuthAccountDiscoveryResponse> {
-    const mutationAccount = getActiveAccountForMutation();
-    if (!mutationAccount) {
-      throw new Error("No active account selected.");
-    }
+    const mutationAccount = await resolveActiveAccountForOnboarding();
     try {
       return await stakesApi.discoverSchwabOAuthAccounts(
         mutationAccount.id,
@@ -4867,10 +4910,7 @@ export default function Home() {
   async function connectDiscoveredSchwabAccounts(
     input: SchwabOAuthConnectDiscoveredInput,
   ) {
-    const mutationAccount = getActiveAccountForMutation();
-    if (!mutationAccount) {
-      throw new Error("No active account selected.");
-    }
+    const mutationAccount = await resolveActiveAccountForOnboarding();
     try {
       const credentials = await stakesApi.connectDiscoveredSchwabOAuthAccounts(
         mutationAccount.id,
@@ -4904,10 +4944,7 @@ export default function Home() {
   async function discoverRobinhoodCryptoAccounts(
     input: RobinhoodCryptoDiscoveryInput,
   ): Promise<RobinhoodCryptoAccountDiscoveryResponse> {
-    const mutationAccount = getActiveAccountForMutation();
-    if (!mutationAccount) {
-      throw new Error("No active account selected.");
-    }
+    const mutationAccount = await resolveActiveAccountForOnboarding();
     try {
       return await stakesApi.discoverRobinhoodCryptoAccounts(
         mutationAccount.id,
@@ -4931,10 +4968,7 @@ export default function Home() {
   async function connectDiscoveredRobinhoodAccounts(
     input: RobinhoodCryptoConnectDiscoveredInput,
   ) {
-    const mutationAccount = getActiveAccountForMutation();
-    if (!mutationAccount) {
-      throw new Error("No active account selected.");
-    }
+    const mutationAccount = await resolveActiveAccountForOnboarding();
     try {
       const credentials = await stakesApi.connectRobinhoodBrokerCredentials(
         mutationAccount.id,
@@ -4970,8 +5004,7 @@ export default function Home() {
   async function connectRobinhoodBrokerCredential(
     input: RobinhoodBrokerCredentialInput,
   ) {
-    const mutationAccount = getActiveAccountForMutation();
-    if (!mutationAccount) return;
+    const mutationAccount = await resolveActiveAccountForOnboarding();
     try {
       const credential = await stakesApi.connectRobinhoodBrokerCredential(
         mutationAccount.id,
