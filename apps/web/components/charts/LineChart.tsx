@@ -1,8 +1,17 @@
 "use client";
 
 import { useEffect } from "react";
-import { BaseChart, type IChartApi, type Time } from "./BaseChart";
-import { LineSeries, type LineSeriesPartialOptions, type LineData } from "lightweight-charts";
+import {
+  BaseChart,
+  type BaseChartProps,
+  type IChartApi,
+  type Time,
+} from "./BaseChart";
+import {
+  LineSeries,
+  type LineSeriesPartialOptions,
+  type LineData,
+} from "lightweight-charts";
 import { getThemeForeground } from "./theme";
 
 export interface LineChartProps {
@@ -22,6 +31,7 @@ export interface LineChartProps {
     text?: string;
   }>;
   seriesOptions?: LineSeriesPartialOptions;
+  chartOptions?: BaseChartProps["options"];
 }
 
 const defaultLineOptions: LineSeriesPartialOptions = {
@@ -41,6 +51,7 @@ export function LineChart({
   lineWidth = 2,
   markers,
   seriesOptions,
+  chartOptions,
 }: LineChartProps) {
   const empty = !loading && !error && data.length === 0;
 
@@ -51,6 +62,7 @@ export function LineChart({
       error={error}
       empty={empty}
       emptyMessage={emptyMessage}
+      options={chartOptions}
     >
       {(chart) => (
         <LineChartSeries

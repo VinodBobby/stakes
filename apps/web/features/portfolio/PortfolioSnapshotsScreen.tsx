@@ -39,6 +39,14 @@ type ReadinessItem = {
   statusLabel: string;
 };
 
+const portfolioChartOptions = {
+  rightPriceScale: { visible: false },
+  timeScale: { timeVisible: false, secondsVisible: false },
+  grid: { vertLines: { visible: false } },
+};
+
+const portfolioTrendSeriesOptions = { lastValueVisible: false };
+
 export type PortfolioSnapshotsScreenProps = {
   connectedAccounts: SnapshotAccount[];
   snapshots: PortfolioSnapshot[];
@@ -168,21 +176,38 @@ function PortfolioSummary({
   return (
     <section className="portfolio-hero" aria-label="Portfolio overview">
       <div className="portfolio-hero-copy">
-        <span>Total equity</span>
-        <strong>{formatCurrency(totalEquity)}</strong>
-        <span>
-          {formatCurrency(totalStockMarketValue)} invested / {formatCurrency(totalCash)} cash
-        </span>
+        <span className="portfolio-hero-label">Total equity</span>
+        <strong className="portfolio-hero-value">
+          {formatCurrency(totalEquity)}
+        </strong>
+        <div className="portfolio-hero-breakdown">
+          <span className="portfolio-breakdown-item invested">
+            <span className="portfolio-breakdown-dot" aria-hidden="true" />
+            <span>Invested</span>
+            <strong>{formatCurrency(totalStockMarketValue)}</strong>
+          </span>
+          <span className="portfolio-breakdown-item cash">
+            <span className="portfolio-breakdown-dot" aria-hidden="true" />
+            <span>Cash</span>
+            <strong>{formatCurrency(totalCash)}</strong>
+          </span>
+        </div>
       </div>
-      <div
-        className="portfolio-chart"
-        aria-label="Historical portfolio equity"
-      >
-        <LineChart
-          data={trendData}
-          emptyMessage="No historical snapshot data available."
-          height={168}
-        />
+      <div className="portfolio-chart" aria-label="Historical portfolio equity">
+        {trendData.length > 1 ? (
+          <LineChart
+            data={trendData}
+            height={168}
+            chartOptions={portfolioChartOptions}
+            seriesOptions={portfolioTrendSeriesOptions}
+          />
+        ) : (
+          <p className="portfolio-chart-empty">
+            {trendData.length === 1
+              ? "Trend appears after another daily snapshot."
+              : "Historical trend will appear as snapshots are collected."}
+          </p>
+        )}
       </div>
       <div className="allocation-meter" aria-label="Allocation mix">
         <div
