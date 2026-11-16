@@ -1,6 +1,12 @@
 # Ensures the local Docker engine is reachable before Compose deploy steps.
 # On Windows self-hosted runners Docker Desktop can be installed but stopped
 # after a reboot or signed-out session; restart it and wait for the engine pipe.
+#
+# GitHub Actions kills process-tree children when a job ends. Starting Docker
+# Desktop with Start-Process leaves it in that tree, so the runner terminates
+# Docker (and WSL) during post-job cleanup and takes production offline with a
+# Cloudflare 502. Launch Desktop through a one-shot scheduled task instead so
+# it outlives the job.
 
 param(
   [int]$TimeoutSeconds = 180,
@@ -8,6 +14,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$script:DockerDesktopTaskName = "StakesEnsureDockerDesktop"
 
 function Test-DockerEngine {
   $nativeErrorActionPreference = $ErrorActionPreference
@@ -18,6 +25,46 @@ function Test-DockerEngine {
   } finally {
     $ErrorActionPreference = $nativeErrorActionPreference
   }
+}
+
+function Get-DockerDesktopPath {
+  $desktopCandidates = @(
+    (Join-Path $env:ProgramFiles "Docker\Docker\Docker Desktop.exe"),
+    (Join-Path ${env:ProgramFiles(x86)} "Docker\Docker\Docker Desktop.exe")
+  )
+  foreach ($path in $desktopCandidates) {
+    if (Test-Path -LiteralPath $path) {
+      return $path
+    }
+  }
+  return $null
+}
+
+function Start-DockerDesktopDetached {
+  param([Parameter(Mandatory = $true)][string]$Path)
+
+  $alreadyRunning = Get-Process -Name "Docker Desktop" -ErrorAction SilentlyContinue
+  if ($null -ne $alreadyRunning) {
+    return
+  }
+
+  Write-Host "Starting Docker Desktop via scheduled task (detached from Actions job tree)"
+  $action = New-ScheduledTaskAction -Execute $Path
+  $principal = New-ScheduledTaskPrincipal `
+    -UserId $env:USERNAME `
+    -LogonType Interactive `
+    -RunLevel Highest
+  $settings = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -ExecutionTimeLimit ([TimeSpan]::Zero)
+  Register-ScheduledTask `
+    -TaskName $script:DockerDesktopTaskName `
+    -Action $action `
+    -Principal $principal `
+    -Settings $settings `
+    -Force | Out-Null
+  Start-ScheduledTask -TaskName $script:DockerDesktopTaskName
 }
 
 function Start-DockerEngineAttempt {
@@ -37,20 +84,9 @@ function Start-DockerEngineAttempt {
     }
   }
 
-  $desktopCandidates = @(
-    (Join-Path $env:ProgramFiles "Docker\Docker\Docker Desktop.exe"),
-    (Join-Path ${env:ProgramFiles(x86)} "Docker\Docker\Docker Desktop.exe")
-  )
-  foreach ($path in $desktopCandidates) {
-    if (-not (Test-Path -LiteralPath $path)) {
-      continue
-    }
-    $alreadyRunning = Get-Process -Name "Docker Desktop" -ErrorAction SilentlyContinue
-    if ($null -eq $alreadyRunning) {
-      Write-Host "Starting Docker Desktop at $path"
-      Start-Process -FilePath $path | Out-Null
-    }
-    break
+  $desktopPath = Get-DockerDesktopPath
+  if ($null -ne $desktopPath) {
+    Start-DockerDesktopDetached -Path $desktopPath
   }
 }
 
@@ -106,4 +142,6 @@ Docker engine did not become reachable within ${TimeoutSeconds}s.
 Confirm Docker Desktop (or the Docker Engine service) is running on this host
 and that the GitHub Actions runner account can access npipe:////./pipe/docker_engine
 (typically membership in the local docker-users group).
+Do not start Docker Desktop under the Actions job process tree; post-job cleanup
+will terminate it and take production offline.
 "@
