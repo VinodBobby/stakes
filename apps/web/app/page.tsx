@@ -90,6 +90,7 @@ import { LoginScreen } from "../components/screens/LoginScreen";
 import { DailyScanFeature } from "../features/recommendations/DailyScanFeature";
 import { PlanDetailFeature } from "../features/recommendations/PlanDetailFeature";
 import { HoldingsReviewFeature } from "../features/recommendations/HoldingsReviewFeature";
+import { formatTimestamp } from "../features/recommendations/recommendationPresentation";
 import {
   formatRewardRiskMultiple,
   formatTradeCallRiskReward,
@@ -6379,6 +6380,211 @@ function getTradeDeskOrderTone(
   return "neutral";
 }
 
+type AttributionCells = [
+  ReactNode,
+  ReactNode,
+  ReactNode,
+  ReactNode,
+  ReactNode,
+  ReactNode,
+  ReactNode,
+  ReactNode,
+  ReactNode,
+  ReactNode,
+  ReactNode,
+];
+
+type AttributionDisplayRow = {
+  id: string;
+  label: string;
+  netPnl: string;
+  status: string;
+  limitations: string[];
+  cells: AttributionCells;
+};
+
+function PortfolioTableCell({
+  label,
+  children,
+  valueClassName,
+}: {
+  label: string;
+  children: ReactNode;
+  valueClassName?: string;
+}) {
+  return (
+    <div className="portfolio-table-cell">
+      <small className="portfolio-table-cell-label">{label}</small>
+      <div className={valueClassName}>{children}</div>
+    </div>
+  );
+}
+
+function TechnicalCodeDetails({
+  label,
+  codes,
+}: {
+  label: string;
+  codes: string[];
+}) {
+  if (codes.length === 0) return null;
+
+  return (
+    <details className="technical-details">
+      <summary>
+        {label} ({codes.length})
+      </summary>
+      <ul>
+        {codes.map((code, index) => (
+          <li key={`${code}-${index}`}>
+            <span>{formatTradeCallLabel(code)}</span>
+            <code>{code}</code>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function AttributionIdentity({ label, id }: { label: string; id: string }) {
+  if (label === id) return <span>{id}</span>;
+
+  return (
+    <details className="attribution-identity">
+      <summary>{label}</summary>
+      <code>{id}</code>
+    </details>
+  );
+}
+
+function AttributionStatus({
+  status,
+  limitations,
+}: {
+  status: string;
+  limitations: string[];
+}) {
+  return (
+    <div className="attribution-status">
+      <span>{status}</span>
+      <TechnicalCodeDetails label="Limitations" codes={limitations} />
+    </div>
+  );
+}
+
+function AttributionIdentifiers({
+  ids,
+  label,
+  names,
+}: {
+  ids: string[];
+  label: string;
+  names?: Map<string, string>;
+}) {
+  if (ids.length === 0) return <span>—</span>;
+  if (ids.length === 1 && names) {
+    return (
+      <AttributionIdentity id={ids[0]} label={names.get(ids[0]) ?? ids[0]} />
+    );
+  }
+
+  return (
+    <details className="attribution-identifiers">
+      <summary>
+        {ids.length} {label}
+        {ids.length === 1 ? "" : "s"}
+      </summary>
+      <ul>
+        {ids.map((id, index) => (
+          <li key={`${id}-${index}`}>
+            {names?.get(id) && <span>{names.get(id)}</span>}
+            <code>{id}</code>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function AttributionTable({
+  title,
+  columns,
+  rows,
+}: {
+  title: string;
+  columns: [
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
+  rows: AttributionDisplayRow[];
+}) {
+  return (
+    <section className="attribution-breakdown">
+      <h5>{title}</h5>
+      {rows.length === 0 ? (
+        <p className="attribution-empty">No records available.</p>
+      ) : (
+        <>
+          <div
+            className="table attribution-table"
+            role="table"
+            aria-label={title}
+          >
+            <div className="table-row table-head" role="row">
+              {columns.map((column) => (
+                <span key={column} role="columnheader">
+                  {column}
+                </span>
+              ))}
+            </div>
+            {rows.map((row) => (
+              <div className="table-row" key={row.id} role="row">
+                {row.cells.map((cell, index) => (
+                  <div key={columns[index]} role="cell">
+                    {cell}
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+          <div className="attribution-compact-list">
+            {rows.map((row) => (
+              <details className="attribution-compact-row" key={row.id}>
+                <summary>
+                  <strong>{row.label}</strong>
+                  <span>Net P&amp;L: {row.netPnl}</span>
+                  <span>
+                    {row.status}
+                    {row.limitations.length > 0 &&
+                      ` · ${row.limitations.length} limitation${row.limitations.length === 1 ? "" : "s"}`}
+                  </span>
+                </summary>
+                <dl>
+                  {columns.map((column, index) => (
+                    <div key={column}>
+                      <dt>{column}</dt>
+                      <dd>{row.cells[index]}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </details>
+            ))}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 function UnifiedStockTradeDesk({
   account,
   connectedAccounts,
@@ -6449,6 +6655,16 @@ function UnifiedStockTradeDesk({
       connectedAccount.nickname,
     ]),
   );
+  const strategyNameById = new Map<string, string>();
+  for (const strategy of strategies) {
+    const existingName = strategyNameById.get(strategy.strategyId);
+    strategyNameById.set(
+      strategy.strategyId,
+      existingName === undefined || existingName === strategy.name
+        ? strategy.name
+        : "",
+    );
+  }
 
   const allocationRows = strategies.flatMap((strategy) => {
     const allocations: Array<[string, number]> =
@@ -6705,9 +6921,12 @@ function UnifiedStockTradeDesk({
               <strong>
                 {dayPnl === null ? "Not available" : formatCurrency(dayPnl)}
               </strong>
-              <small>
-                Source: {dayPerformanceSource} · Period: {dayPerformancePeriod}
-                {dayPnlPct === null ? "" : ` · ${formatPercent(dayPnlPct)}`}
+              <small className="trade-desk-performance-meta">
+                <span>Source: {dayPerformanceSource}</span>
+                <span>
+                  Period: {dayPerformancePeriod}
+                  {dayPnlPct === null ? "" : ` · ${formatPercent(dayPnlPct)}`}
+                </span>
               </small>
             </div>
             <div className="trade-desk-performance-card">
@@ -6717,12 +6936,14 @@ function UnifiedStockTradeDesk({
                   ? "Not available"
                   : formatCurrency(periodPnl)}
               </strong>
-              <small>
-                Source: {periodPerformanceSource} · Period:{" "}
-                {periodPerformancePeriod}
-                {periodPnlPct === null
-                  ? ""
-                  : ` · ${formatPercent(periodPnlPct)}`}
+              <small className="trade-desk-performance-meta">
+                <span>Source: {periodPerformanceSource}</span>
+                <span>
+                  Period: {periodPerformancePeriod}
+                  {periodPnlPct === null
+                    ? ""
+                    : ` · ${formatPercent(periodPnlPct)}`}
+                </span>
               </small>
             </div>
           </div>
@@ -6737,14 +6958,26 @@ function UnifiedStockTradeDesk({
                 paper execution records.
               </p>
             </div>
-            <StatusChip
-              label={performanceAttribution?.freshnessStatus ?? "unavailable"}
-              tone={
-                performanceAttribution?.freshnessStatus === "fresh"
-                  ? "good"
-                  : "warn"
-              }
-            />
+            <div className="status-stack">
+              {performanceAttribution && (
+                <StatusChip
+                  label={`Attribution ${performanceAttribution.attributionStatus}`}
+                  tone={
+                    performanceAttribution.attributionStatus === "complete"
+                      ? "good"
+                      : "warn"
+                  }
+                />
+              )}
+              <StatusChip
+                label={performanceAttribution?.freshnessStatus ?? "unavailable"}
+                tone={
+                  performanceAttribution?.freshnessStatus === "fresh"
+                    ? "good"
+                    : "warn"
+                }
+              />
+            </div>
           </div>
           {!performanceAttribution ? (
             <EmptyState label="Performance attribution is not available." />
@@ -6792,128 +7025,189 @@ function UnifiedStockTradeDesk({
                   value={String(performanceAttribution.auditCoverage.eventCount)}
                 />
               </div>
-              <div className="table trade-desk-order-table">
-                <div className="table-row table-head">
-                  <span>Account</span>
-                  <span>Observed change</span>
-                  <span>Realized</span>
-                  <span>Unrealized</span>
-                  <span>Cash flows</span>
-                  <span>Fees</span>
-                  <span>Other adjustments</span>
-                  <span>Net P&L</span>
-                  <span>Activity</span>
-                  <span>Status</span>
-                  <span>Sources</span>
-                </div>
-                {performanceAttribution.accountAttributions.map((row) => (
-                  <div className="table-row" key={row.id}>
-                    <span>{row.label}</span>
-                    <span>
-                      {formatNullableCurrency(row.observedEquityChange)}
-                    </span>
-                    <span>{formatNullableCurrency(row.realizedPnl)}</span>
-                    <span>{formatNullableCurrency(row.unrealizedPnl)}</span>
-                    <span>{formatNullableCurrency(row.cashFlows)}</span>
-                    <span>{formatNullableCurrency(row.fees)}</span>
-                    <span>
-                      {formatNullableCurrency(row.otherAdjustments)}
-                    </span>
-                    <span>{formatNullableCurrency(row.netPnl)}</span>
-                    <span>
-                      {row.activityCount} · {formatCurrency(row.activityNotional)}
-                    </span>
-                    <span>
-                      {row.attributionStatus} · {row.limitations.join(", ")}
-                    </span>
-                    <span>{row.sourceIds.join(", ")}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="table trade-desk-order-table">
-                <div className="table-row table-head">
-                  <span>Strategy</span>
-                  <span>Accounts</span>
-                  <span>Realized</span>
-                  <span>Unrealized</span>
-                  <span>Cash flows</span>
-                  <span>Fees</span>
-                  <span>Other adjustments</span>
-                  <span>Net P&L</span>
-                  <span>Orders</span>
-                  <span>Notional</span>
-                  <span>Status</span>
-                </div>
-                {performanceAttribution.strategyAttributions.map((row) => (
-                  <div className="table-row" key={row.id}>
-                    <span>{row.label}</span>
-                    <span>{row.connectedFinancialAccountIds.join(", ")}</span>
-                    <span>{formatNullableCurrency(row.realizedPnl)}</span>
-                    <span>{formatNullableCurrency(row.unrealizedPnl)}</span>
-                    <span>{formatNullableCurrency(row.cashFlows)}</span>
-                    <span>{formatNullableCurrency(row.fees)}</span>
-                    <span>
-                      {formatNullableCurrency(row.otherAdjustments)}
-                    </span>
-                    <span>{formatNullableCurrency(row.netPnl)}</span>
-                    <span>{row.activityCount}</span>
-                    <span>{formatCurrency(row.activityNotional)}</span>
-                    <span>
-                      {row.attributionStatus} · {row.limitations.join(", ")}
-                    </span>
-                  </div>
-                ))}
-              </div>
-              <div className="table trade-desk-order-table">
-                <div className="table-row table-head">
-                  <span>Position</span>
-                  <span>Account</span>
-                  <span>Market value</span>
-                  <span>Realized P&L</span>
-                  <span>Unrealized P&L</span>
-                  <span>Cash flows</span>
-                  <span>Fees</span>
-                  <span>Other adjustments</span>
-                  <span>Net P&L</span>
-                  <span>Status</span>
-                  <span>Source time</span>
-                </div>
-                {performanceAttribution.positionAttributions.map((row) => (
-                  <div className="table-row" key={row.id}>
-                    <span>{row.symbol}</span>
-                    <span>{row.connectedFinancialAccountId}</span>
-                    <span>{formatNullableCurrency(row.marketValue)}</span>
-                    <span>{formatNullableCurrency(row.realizedPnl)}</span>
-                    <span>{formatNullableCurrency(row.unrealizedPnl)}</span>
-                    <span>{formatNullableCurrency(row.cashFlows)}</span>
-                    <span>{formatNullableCurrency(row.fees)}</span>
-                    <span>
-                      {formatNullableCurrency(row.otherAdjustments)}
-                    </span>
-                    <span>{formatNullableCurrency(row.netPnl)}</span>
-                    <span>
-                      {row.dataStatus} · {row.limitations.join(", ")}
-                    </span>
-                    <span>{row.sourceTimes[0] ?? "Unavailable"}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="data-list wide">
+              <AttributionTable
+                title="Account attribution"
+                columns={[
+                  "Account",
+                  "Observed change",
+                  "Realized",
+                  "Unrealized",
+                  "Cash flows",
+                  "Fees",
+                  "Other adjustments",
+                  "Net P&L",
+                  "Activity",
+                  "Status",
+                  "Sources",
+                ]}
+                rows={performanceAttribution.accountAttributions.map(
+                  (row): AttributionDisplayRow => {
+                    const accountName =
+                      connectedAccountNameById.get(row.label) ?? row.label;
+                    return {
+                      id: row.id,
+                      label: accountName,
+                      netPnl: formatNullableCurrency(row.netPnl),
+                      status: row.attributionStatus,
+                      limitations: row.limitations,
+                      cells: [
+                        <AttributionIdentity
+                          id={row.label}
+                          label={accountName}
+                        />,
+                        formatNullableCurrency(row.observedEquityChange),
+                        formatNullableCurrency(row.realizedPnl),
+                        formatNullableCurrency(row.unrealizedPnl),
+                        formatNullableCurrency(row.cashFlows),
+                        formatNullableCurrency(row.fees),
+                        formatNullableCurrency(row.otherAdjustments),
+                        formatNullableCurrency(row.netPnl),
+                        `${row.activityCount} · ${formatCurrency(row.activityNotional)}`,
+                        <AttributionStatus
+                          status={row.attributionStatus}
+                          limitations={row.limitations}
+                        />,
+                        <AttributionIdentifiers
+                          ids={row.sourceIds}
+                          label="source"
+                        />,
+                      ],
+                    };
+                  },
+                )}
+              />
+              <AttributionTable
+                title="Strategy attribution"
+                columns={[
+                  "Strategy",
+                  "Accounts",
+                  "Realized",
+                  "Unrealized",
+                  "Cash flows",
+                  "Fees",
+                  "Other adjustments",
+                  "Net P&L",
+                  "Orders",
+                  "Notional",
+                  "Status",
+                ]}
+                rows={performanceAttribution.strategyAttributions.map(
+                  (row): AttributionDisplayRow => {
+                    const strategyName =
+                      strategyNameById.get(row.label) || row.label;
+                    return {
+                      id: row.id,
+                      label: strategyName,
+                      netPnl: formatNullableCurrency(row.netPnl),
+                      status: row.attributionStatus,
+                      limitations: row.limitations,
+                      cells: [
+                        <AttributionIdentity
+                          id={row.label}
+                          label={strategyName}
+                        />,
+                        <AttributionIdentifiers
+                          ids={row.connectedFinancialAccountIds}
+                          label="account"
+                          names={connectedAccountNameById}
+                        />,
+                        formatNullableCurrency(row.realizedPnl),
+                        formatNullableCurrency(row.unrealizedPnl),
+                        formatNullableCurrency(row.cashFlows),
+                        formatNullableCurrency(row.fees),
+                        formatNullableCurrency(row.otherAdjustments),
+                        formatNullableCurrency(row.netPnl),
+                        String(row.activityCount),
+                        formatCurrency(row.activityNotional),
+                        <AttributionStatus
+                          status={row.attributionStatus}
+                          limitations={row.limitations}
+                        />,
+                      ],
+                    };
+                  },
+                )}
+              />
+              <AttributionTable
+                title="Position attribution"
+                columns={[
+                  "Position",
+                  "Account",
+                  "Market value",
+                  "Realized P&L",
+                  "Unrealized P&L",
+                  "Cash flows",
+                  "Fees",
+                  "Other adjustments",
+                  "Net P&L",
+                  "Status",
+                  "Source time",
+                ]}
+                rows={performanceAttribution.positionAttributions.map(
+                  (row): AttributionDisplayRow => {
+                    const accountId = row.connectedFinancialAccountId;
+                    const sourceTime = row.sourceTimes[0];
+                    return {
+                      id: row.id,
+                      label: row.symbol ?? row.label,
+                      netPnl: formatNullableCurrency(row.netPnl),
+                      status: row.dataStatus,
+                      limitations: row.limitations,
+                      cells: [
+                        row.symbol,
+                        accountId ? (
+                          <AttributionIdentity
+                            id={accountId}
+                            label={
+                              connectedAccountNameById.get(accountId) ??
+                              accountId
+                            }
+                          />
+                        ) : null,
+                        formatNullableCurrency(row.marketValue),
+                        formatNullableCurrency(row.realizedPnl),
+                        formatNullableCurrency(row.unrealizedPnl),
+                        formatNullableCurrency(row.cashFlows),
+                        formatNullableCurrency(row.fees),
+                        formatNullableCurrency(row.otherAdjustments),
+                        formatNullableCurrency(row.netPnl),
+                        <AttributionStatus
+                          status={row.dataStatus}
+                          limitations={row.limitations}
+                        />,
+                        sourceTime ? (
+                          <AttributionIdentity
+                            id={sourceTime}
+                            label={formatTimestamp(sourceTime)}
+                          />
+                        ) : (
+                          "Unavailable"
+                        ),
+                      ],
+                    };
+                  },
+                )}
+              />
+              <div className="attribution-coverage">
                 <span>
                   Provider evidence: {performanceAttribution.transactionEvidenceStatus}
                 </span>
-                {performanceAttribution.transactionEvidenceLimitations.map(
-                  (limitation) => (
-                    <span key={`provider-${limitation}`}>{limitation}</span>
-                  ),
-                )}
                 <span>
-                  Audit coverage: {performanceAttribution.auditCoverage.approvalCount} approvals, {performanceAttribution.auditCoverage.fillCount} fills, {performanceAttribution.auditCoverage.riskDecisionCount} risk decisions, {performanceAttribution.auditCoverage.operatorActionCount} operator actions.
+                  Audit coverage: {performanceAttribution.auditCoverage.approvalCount}{" "}
+                  approvals, {performanceAttribution.auditCoverage.fillCount} fills,{" "}
+                  {performanceAttribution.auditCoverage.riskDecisionCount} risk
+                  decisions, {performanceAttribution.auditCoverage.operatorActionCount}{" "}
+                  operator actions.
                 </span>
-                {performanceAttribution.limitations.map((limitation) => (
-                  <span key={limitation}>{limitation}</span>
-                ))}
               </div>
+              <TechnicalCodeDetails
+                label="Provider evidence limitations"
+                codes={performanceAttribution.transactionEvidenceLimitations}
+              />
+              <TechnicalCodeDetails
+                label="Attribution limitations"
+                codes={performanceAttribution.limitations}
+              />
             </>
           )}
         </section>
@@ -6981,7 +7275,7 @@ function UnifiedStockTradeDesk({
         {allocationRows.length === 0 ? (
           <EmptyState label="No strategy allocation targets are loaded." />
         ) : (
-          <div className="table trade-desk-strategy-table">
+          <div className="table trade-desk-strategy-table responsive-portfolio-table">
             <div className="table-row table-head">
               <span>Strategy</span>
               <span>Symbol</span>
@@ -6994,17 +7288,21 @@ function UnifiedStockTradeDesk({
                 className="table-row"
                 key={`${row.strategy}-${row.version}-${row.symbol}`}
               >
-                <span>
+                <PortfolioTableCell label="Strategy">
                   {row.strategy} {row.version}
-                </span>
-                <span>{row.symbol}</span>
-                        <span>
-                          {row.currentAllocation === null
-                            ? "Not available"
-                            : formatPercent(row.currentAllocation)}
-                        </span>
-                <span>{formatPercent(row.targetAllocation)}</span>
-                <span>
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Symbol">
+                  {row.symbol}
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Current">
+                  {row.currentAllocation === null
+                    ? "Not available"
+                    : formatPercent(row.currentAllocation)}
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Target">
+                  {formatPercent(row.targetAllocation)}
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Environment">
                   <StatusChip
                     label={
                       row.deployments.length > 0
@@ -7026,7 +7324,7 @@ function UnifiedStockTradeDesk({
                           : "neutral"
                     }
                   />
-                </span>
+                </PortfolioTableCell>
               </div>
             ))}
           </div>
@@ -7056,7 +7354,7 @@ function UnifiedStockTradeDesk({
         {orderRows.length === 0 ? (
           <EmptyState label="No open orders or fills are available." />
         ) : (
-          <div className="table trade-desk-order-table">
+          <div className="table trade-desk-order-table responsive-portfolio-table">
             <div className="table-row table-head">
               <span>Source</span>
               <span>Symbol</span>
@@ -7069,20 +7367,28 @@ function UnifiedStockTradeDesk({
             </div>
             {orderRows.map((order) => (
               <div className="table-row" key={order.id}>
-                <span>{order.source}</span>
-                <span>{order.symbol}</span>
-                <span>{order.side}</span>
-                <span>{order.notional}</span>
-                <span>
+                <PortfolioTableCell label="Source">
+                  {order.source}
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Symbol">
+                  {order.symbol}
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Side">
+                  {order.side}
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Notional">
+                  {order.notional}
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Status">
                   <StatusChip
-                    label={order.status}
+                    label={formatCredentialStatus(order.status)}
                     tone={getTradeDeskOrderTone(order.status)}
                   />
-                </span>
-                <span>
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Fill">
                   {order.filledQuantity} @ {order.averageFillPrice}
-                </span>
-                <span>
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Environment">
                   <StatusChip
                     label={getTradeDeskEnvironmentLabel(order.environment)}
                     tone={
@@ -7093,8 +7399,10 @@ function UnifiedStockTradeDesk({
                           : "warn"
                     }
                   />
-                </span>
-                <span>{formatDate(order.submittedAt)}</span>
+                </PortfolioTableCell>
+                <PortfolioTableCell label="As of">
+                  {formatDate(order.submittedAt)}
+                </PortfolioTableCell>
               </div>
             ))}
           </div>
@@ -7273,7 +7581,7 @@ function PortfolioManagementScreen({
   const snapshotHoldings = snapshots.flatMap((snapshot) => snapshot.holdings);
 
   return (
-    <div className="stack">
+    <div className="stack portfolio-screen">
       <PortfolioModeSummary accounts={connectedAccounts} />
       <UnifiedStockTradeDesk
         account={account}
@@ -7464,9 +7772,16 @@ function PortfolioManagementScreen({
                     }
                   />
                   {portfolioDecision.reasonCodes.map((reasonCode) => (
-                    <StatusChip key={reasonCode} label={reasonCode} />
+                    <StatusChip
+                      key={reasonCode}
+                      label={formatTradeCallLabel(reasonCode)}
+                    />
                   ))}
                 </div>
+                <TechnicalCodeDetails
+                  label="Decision reason codes"
+                  codes={portfolioDecision.reasonCodes}
+                />
                 <div className="action-row">
                   <button
                     className="secondary-action"
@@ -7625,7 +7940,7 @@ function PortfolioManagementScreen({
             </section>
           ))}
         </div>
-        <div className="table account-table">
+        <div className="table account-table responsive-portfolio-table">
           <div className="table-row table-head">
             <span>Name</span>
             <span>Type</span>
@@ -7634,50 +7949,71 @@ function PortfolioManagementScreen({
             <span>Latest request</span>
             <span>State</span>
           </div>
-          {sortAccountsByTradingMode(connectedAccounts).map((connectedAccount) => (
-            <div className="table-row" key={connectedAccount.id}>
-              <span>{connectedAccount.nickname}</span>
-              <span>
-                <ConnectedAccountModeBadge account={connectedAccount} />
-              </span>
-              <span>{formatCurrency(connectedAccount.equity)}</span>
-              <span>{formatCurrency(connectedAccount.cash)}</span>
-              <span>
-                {connectedAccount.requestMetadata.find(
-                  (metadata) => metadata.endpoint === "/v2/positions",
-                )?.requestId ?? "not synced"}
-              </span>
-              <span className="status-stack">
-                <StatusChip
-                  label={connectedAccount.freshness}
-                  tone={
-                    connectedAccount.freshness === "fresh" ? "good" : "warn"
-                  }
-                />
-                <StatusChip
-                  label={connectedAccount.reconciliationStatus}
-                  tone={
-                    connectedAccount.reconciliationStatus === "reconciled"
-                      ? "good"
-                      : "warn"
-                  }
-                />
-                <small>
-                  {connectedAccount.lastSuccessfulRefreshAt
-                    ? `last success ${formatDate(connectedAccount.lastSuccessfulRefreshAt)}`
-                    : "no successful refresh"}
-                </small>
-                <small>
-                  {connectedAccount.lastAttemptedRefreshAt
-                    ? `last attempt ${formatDate(connectedAccount.lastAttemptedRefreshAt)}`
-                    : "no refresh attempt"}
-                </small>
-                {connectedAccount.syncError && (
-                  <small>{connectedAccount.syncError}</small>
-                )}
-              </span>
-            </div>
-          ))}
+          {sortAccountsByTradingMode(connectedAccounts).map(
+            (connectedAccount) => {
+              const requestId = connectedAccount.requestMetadata.find(
+                (metadata) => metadata.endpoint === "/v2/positions",
+              )?.requestId;
+              return (
+                <div className="table-row" key={connectedAccount.id}>
+                  <PortfolioTableCell label="Name">
+                    {connectedAccount.nickname}
+                  </PortfolioTableCell>
+                  <PortfolioTableCell label="Type">
+                    <ConnectedAccountModeBadge account={connectedAccount} />
+                  </PortfolioTableCell>
+                  <PortfolioTableCell label="Equity">
+                    {formatCurrency(connectedAccount.equity)}
+                  </PortfolioTableCell>
+                  <PortfolioTableCell label="Cash">
+                    {formatCurrency(connectedAccount.cash)}
+                  </PortfolioTableCell>
+                  <PortfolioTableCell label="Latest request">
+                    {requestId === undefined ? (
+                      "not synced"
+                    ) : (
+                      <AttributionIdentifiers
+                        ids={[requestId]}
+                        label="request"
+                      />
+                    )}
+                  </PortfolioTableCell>
+                  <PortfolioTableCell
+                    label="State"
+                    valueClassName="status-stack"
+                  >
+                    <StatusChip
+                      label={connectedAccount.freshness}
+                      tone={
+                        connectedAccount.freshness === "fresh" ? "good" : "warn"
+                      }
+                    />
+                    <StatusChip
+                      label={connectedAccount.reconciliationStatus}
+                      tone={
+                        connectedAccount.reconciliationStatus === "reconciled"
+                          ? "good"
+                          : "warn"
+                      }
+                    />
+                    <small>
+                      {connectedAccount.lastSuccessfulRefreshAt
+                        ? `last success ${formatDate(connectedAccount.lastSuccessfulRefreshAt)}`
+                        : "no successful refresh"}
+                    </small>
+                    <small>
+                      {connectedAccount.lastAttemptedRefreshAt
+                        ? `last attempt ${formatDate(connectedAccount.lastAttemptedRefreshAt)}`
+                        : "no refresh attempt"}
+                    </small>
+                    {connectedAccount.syncError && (
+                      <small>{connectedAccount.syncError}</small>
+                    )}
+                  </PortfolioTableCell>
+                </div>
+              );
+            },
+          )}
         </div>
       </section>
         </>
@@ -7690,7 +8026,7 @@ function PortfolioManagementScreen({
           <span className="step-indicator">{snapshots.length} snapshots</span>
         </div>
         <HoldingAllocationList holdings={snapshotHoldings} />
-        <div className="table snapshot-table">
+        <div className="table snapshot-table responsive-portfolio-table">
           <div className="table-row table-head">
             <span>Account</span>
             <span>Equity</span>
@@ -7701,29 +8037,38 @@ function PortfolioManagementScreen({
           </div>
           {snapshots.map((snapshot) => (
             <div className="table-row" key={snapshot.id}>
-              <span className="account-name-cell">
+              <PortfolioTableCell
+                label="Account"
+                valueClassName="account-name-cell"
+              >
                 {snapshot.accountName}
                 {snapshot.account && (
                   <ConnectedAccountModeBadge account={snapshot.account} />
                 )}
-              </span>
-              <span>{formatCurrency(snapshot.totalEquity)}</span>
-              <span>{formatCurrency(snapshot.cash)}</span>
-              <span>{formatPercent(snapshot.cashAllocationPct)}</span>
-              <span>
+              </PortfolioTableCell>
+              <PortfolioTableCell label="Equity">
+                {formatCurrency(snapshot.totalEquity)}
+              </PortfolioTableCell>
+              <PortfolioTableCell label="Cash">
+                {formatCurrency(snapshot.cash)}
+              </PortfolioTableCell>
+              <PortfolioTableCell label="Cash %">
+                {formatPercent(snapshot.cashAllocationPct)}
+              </PortfolioTableCell>
+              <PortfolioTableCell label="Freshness">
                 <StatusChip
                   label={snapshot.freshness}
                   tone={snapshot.freshness === "fresh" ? "good" : "warn"}
                 />
-              </span>
-              <span>
+              </PortfolioTableCell>
+              <PortfolioTableCell label="Reconciled">
                 <StatusChip
                   label={snapshot.reconciliation}
                   tone={
                     snapshot.reconciliation === "reconciled" ? "good" : "warn"
                   }
                 />
-              </span>
+              </PortfolioTableCell>
             </div>
           ))}
         </div>
@@ -7752,7 +8097,7 @@ function PortfolioManagementScreen({
             </div>
           ))}
         </div>
-        <div className="table positions portfolio-table">
+        <div className="table positions portfolio-table responsive-portfolio-table">
           <div className="table-row table-head">
             <span>Account</span>
             <span>Symbol</span>
@@ -7767,17 +8112,27 @@ function PortfolioManagementScreen({
                 className="table-row"
                 key={`${snapshot.id}-${holding.symbol}`}
               >
-                <span>{snapshot.accountName}</span>
-                <span>{holding.symbol}</span>
-                <span>{holding.quantity ?? "-"}</span>
-                <span>{formatCurrency(holding.marketValue)}</span>
-                <span>{formatPercent(holding.allocationPct)}</span>
-                <span>
+                <PortfolioTableCell label="Account">
+                  {snapshot.accountName}
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Symbol">
+                  {holding.symbol}
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Qty">
+                  {holding.quantity ?? "-"}
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Value">
+                  {formatCurrency(holding.marketValue)}
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Alloc">
+                  {formatPercent(holding.allocationPct)}
+                </PortfolioTableCell>
+                <PortfolioTableCell label="Status">
                   <StatusChip
                     label={holding.dataStatus}
                     tone={holding.dataStatus === "fresh" ? "good" : "warn"}
                   />
-                </span>
+                </PortfolioTableCell>
               </div>
             )),
           )}
@@ -8339,7 +8694,7 @@ function BrokerConnectionPanel({
                   tone="neutral"
                 />
               </div>
-              <div className="table broker-credentials-table">
+              <div className="table broker-credentials-table responsive-portfolio-table">
                 <div className="table-row table-head">
                   <span>Provider</span>
                   <span>Environment</span>
@@ -8368,7 +8723,10 @@ function BrokerConnectionPanel({
                     credential,
                     setup,
                   );
-                  const canSync = brokerCredentialCanSyncWith(credential, setup);
+                  const canSync = brokerCredentialCanSyncWith(
+                    credential,
+                    setup,
+                  );
                   const validationHelp = getValidationActionHelpText(
                     credential,
                     setup,
@@ -8376,8 +8734,10 @@ function BrokerConnectionPanel({
                   const syncHelp = getSyncActionHelpText(credential, setup);
                   return (
                     <div className="table-row" key={credential.id}>
-                      <span>{getBrokerProviderLabel(credential.provider)}</span>
-                      <span>
+                      <PortfolioTableCell label="Provider">
+                        {getBrokerProviderLabel(credential.provider)}
+                      </PortfolioTableCell>
+                      <PortfolioTableCell label="Environment">
                         <AccountModeBadge
                           mode={credential.environment}
                           readOnly={
@@ -8385,9 +8745,14 @@ function BrokerConnectionPanel({
                             credential.executionStatus !== "ready"
                           }
                         />
-                      </span>
-                      <span>{getBrokerCredentialAccountLabel(credential)}</span>
-                      <span className="status-stack">
+                      </PortfolioTableCell>
+                      <PortfolioTableCell label="Account">
+                        {getBrokerCredentialAccountLabel(credential)}
+                      </PortfolioTableCell>
+                      <PortfolioTableCell
+                        label="Readiness"
+                        valueClassName="status-stack"
+                      >
                         <StatusChip
                           label={formatCredentialStatus(
                             credential.readinessStatus,
@@ -8404,8 +8769,11 @@ function BrokerConnectionPanel({
                             credential.validationStatus,
                           )}
                         />
-                      </span>
-                      <span className="status-stack">
+                      </PortfolioTableCell>
+                      <PortfolioTableCell
+                        label="Operations"
+                        valueClassName="status-stack"
+                      >
                         <StatusChip
                           label={`Sync ${formatCredentialStatus(
                             credential.syncStatus,
@@ -8420,13 +8788,20 @@ function BrokerConnectionPanel({
                             credential.executionStatus,
                           )}
                         />
-                      </span>
-                      <span>
+                      </PortfolioTableCell>
+                      <PortfolioTableCell label="Default">
                         {credential.isDefault ? "default" : "secondary"}
-                      </span>
-                      <span>{formatBrokerTimestamp(credential.lastValidatedAt)}</span>
-                      <span>{formatBrokerTimestamp(credential.lastUsedAt)}</span>
-                      <span className="broker-route-actions">
+                      </PortfolioTableCell>
+                      <PortfolioTableCell label="Last validated">
+                        {formatBrokerTimestamp(credential.lastValidatedAt)}
+                      </PortfolioTableCell>
+                      <PortfolioTableCell label="Last used">
+                        {formatBrokerTimestamp(credential.lastUsedAt)}
+                      </PortfolioTableCell>
+                      <PortfolioTableCell
+                        label="Actions"
+                        valueClassName="broker-route-actions"
+                      >
                         <span
                           className="broker-action-with-help"
                           title={validationHelp}
@@ -8505,7 +8880,7 @@ function BrokerConnectionPanel({
                             </button>
                           </>
                         )}
-                      </span>
+                      </PortfolioTableCell>
                     </div>
                   );
                 })}

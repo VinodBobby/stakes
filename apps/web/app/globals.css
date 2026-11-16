@@ -1221,7 +1221,7 @@ code {
   display: grid;
   gap: 16px;
   min-width: 0;
-  padding: 18px;
+  padding: 16px;
 }
 
 .portfolio-mode-paper {
@@ -1321,11 +1321,43 @@ code {
   align-items: stretch;
   display: grid;
   gap: 16px;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.portfolio-dashboard-grid > .surface {
+  align-content: start;
+}
+
+.portfolio-dashboard-grid > .surface:last-child {
+  grid-column: 1 / -1;
+}
+
+.portfolio-dashboard-grid .guardrail-list {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.portfolio-dashboard-grid .guardrail-list div:nth-child(-n + 4) {
+  border-top: 0;
+  padding-top: 0;
 }
 
 .trade-desk-panel {
   gap: 16px;
+}
+
+.portfolio-screen .surface {
+  gap: 16px;
+}
+
+.portfolio-screen .trade-desk-card,
+.portfolio-screen .portfolio-unified-section,
+.portfolio-screen .broker-connection-panel {
+  container-type: inline-size;
+}
+
+.portfolio-screen .panel-heading > div:first-child:not(.status-stack) {
+  display: grid;
+  gap: 4px;
 }
 
 .trade-desk-heading {
@@ -1345,7 +1377,7 @@ code {
   border: 1px solid var(--border);
   border-radius: 4px;
   display: grid;
-  gap: 14px;
+  gap: 16px;
   min-width: 0;
   padding: 16px;
 }
@@ -1400,6 +1432,11 @@ code {
   overflow-wrap: anywhere;
 }
 
+.trade-desk-performance-meta {
+  display: grid;
+  gap: 2px;
+}
+
 .trade-desk-route-list {
   display: grid;
   gap: 10px;
@@ -1436,14 +1473,133 @@ code {
   padding-top: 10px;
 }
 
-.trade-desk-strategy-table .table-row {
+.trade-desk-panel .table.trade-desk-strategy-table .table-row {
   grid-template-columns: 1.45fr 0.65fr 0.75fr 0.75fr 1fr;
   min-width: 700px;
 }
 
-.trade-desk-order-table .table-row {
+.trade-desk-panel .table.trade-desk-order-table .table-row {
   grid-template-columns: 1.3fr 0.55fr 0.45fr 0.75fr 0.85fr 1.2fr 0.85fr 0.8fr;
   min-width: 980px;
+}
+
+.trade-desk-panel .table.attribution-table .table-row {
+  align-items: start;
+  grid-template-columns:
+    minmax(150px, 1.25fr) repeat(8, minmax(95px, 1fr)) minmax(135px, 1fr)
+    minmax(135px, 1fr);
+  min-width: 1330px;
+}
+
+.trade-desk-panel .attribution-table .table-row > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.attribution-breakdown {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.attribution-breakdown h5 {
+  font-size: var(--theme-font-size-body);
+  margin: 0;
+}
+
+.attribution-empty,
+.attribution-coverage {
+  color: var(--muted);
+  font-size: var(--theme-font-size-sm);
+  line-height: 1.4;
+  margin: 0;
+}
+
+.attribution-coverage,
+.attribution-status {
+  display: grid;
+  gap: 4px;
+}
+
+.technical-details,
+.attribution-identity,
+.attribution-identifiers {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.technical-details summary,
+.attribution-identity summary,
+.attribution-identifiers summary {
+  cursor: pointer;
+  font-weight: var(--theme-font-weight-semibold);
+  line-height: 1.35;
+}
+
+.technical-details summary:focus-visible,
+.attribution-identity summary:focus-visible,
+.attribution-identifiers summary:focus-visible,
+.attribution-compact-row summary:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+.technical-details ul,
+.attribution-identifiers ul {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.technical-details li,
+.attribution-identifiers li {
+  display: grid;
+  gap: 2px;
+}
+
+.technical-details code,
+.attribution-identity code,
+.attribution-identifiers code {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font-family: var(--theme-font-family-mono);
+  font-size: var(--theme-font-size-xs);
+  overflow-wrap: anywhere;
+  padding: 0;
+}
+
+.attribution-compact-list {
+  display: none;
+}
+
+.portfolio-table-cell-label {
+  display: none;
+}
+
+.portfolio-table-cell {
+  font-size: var(--theme-font-size-body);
+  line-height: 1.3;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.portfolio-screen .table.account-table .table-row {
+  grid-template-columns: 1.35fr 0.7fr 0.75fr 0.75fr 1.25fr 1fr;
+}
+
+.portfolio-screen .table.snapshot-table .table-row {
+  grid-template-columns: 1.4fr 0.8fr 0.8fr 0.8fr 0.8fr 1fr;
+}
+
+.portfolio-screen .table.positions.portfolio-table .table-row {
+  grid-template-columns: 1.35fr 0.55fr 0.55fr 0.85fr 0.6fr 0.8fr;
+}
+
+.trade-desk-card > .empty-state {
+  min-height: 80px;
 }
 
 .trade-desk-freshness {
@@ -1473,19 +1629,10 @@ code {
   grid-column: 1 / -1;
 }
 
-.portfolio-decision-metrics {
-  margin-top: 12px;
-}
-
-.portfolio-decision-readiness {
-  margin-top: 12px;
-}
-
 .portfolio-decision-footer,
 .portfolio-decision-empty {
   display: grid;
   gap: 12px;
-  margin-top: 12px;
 }
 
 .holding-list,
@@ -3000,6 +3147,26 @@ code {
   padding: 4px;
 }
 
+.portfolio-screen > .task-view-tabs {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.portfolio-screen > .task-view-tabs button {
+  align-content: start;
+  gap: 4px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.portfolio-screen > .task-view-tabs strong {
+  grid-column: 1;
+}
+
+.portfolio-screen > .task-view-tabs em {
+  align-self: center;
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+
 .task-view-tabs button {
   background: transparent;
   border: 1px solid transparent;
@@ -4296,6 +4463,15 @@ code {
   gap: 8px;
 }
 
+.broker-credential-editor .checkbox-field input[type="checkbox"] {
+  accent-color: var(--foreground);
+  flex: 0 0 auto;
+  height: 18px;
+  margin: 0;
+  min-height: 0;
+  width: 18px;
+}
+
 .broker-action-feedback {
   align-items: flex-start;
   border: 1px solid var(--border);
@@ -4625,7 +4801,6 @@ code {
     grid-template-columns: 1fr;
   }
 
-  .portfolio-dashboard-grid,
   .trade-desk-grid,
   .account-card-grid,
   .balance-summary-grid,
@@ -4705,7 +4880,6 @@ code {
   .decision-readiness-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-
 }
 
 @media (max-width: 840px) {
@@ -4726,6 +4900,43 @@ code {
 
   .main {
     padding: 18px;
+  }
+
+  .main:has(.portfolio-screen) {
+    padding: 12px;
+  }
+
+  .screen-content:has(> .portfolio-screen) {
+    padding: 12px;
+  }
+
+  .main:has(.portfolio-screen) .readiness-panel {
+    padding: 12px;
+  }
+
+  .portfolio-screen .trade-desk-panel {
+    border: 0;
+    padding: 0;
+  }
+
+  .portfolio-screen .portfolio-mode-panel,
+  .portfolio-screen .trade-desk-card,
+  .portfolio-screen .surface:not(.trade-desk-panel),
+  .portfolio-screen .linked-balance-group,
+  .portfolio-screen .account-card,
+  .portfolio-screen .portfolio-position-card {
+    padding: 12px;
+  }
+
+  .portfolio-screen .trade-desk-freshness,
+  .portfolio-screen .trade-desk-route,
+  .portfolio-screen .linked-balance-group-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .portfolio-screen .balance-card-header {
+    align-items: flex-start;
   }
 
   .topbar-kill-switch {
@@ -4787,6 +4998,40 @@ code {
 
   .trade-desk-card .trade-desk-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .portfolio-screen .trade-desk-account-summary,
+  .portfolio-screen .trade-desk-card .trade-desk-metrics,
+  .portfolio-screen .balance-summary-grid,
+  .portfolio-screen .balance-card-values,
+  .portfolio-dashboard-grid .portfolio-stat-list,
+  .portfolio-dashboard-grid .guardrail-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .portfolio-dashboard-grid,
+  .portfolio-screen > .task-view-tabs {
+    grid-template-columns: 1fr;
+  }
+
+  .portfolio-dashboard-grid .guardrail-list div:nth-child(n + 3) {
+    border-top: 1px solid var(--panel-soft);
+    padding-top: 10px;
+  }
+
+  .portfolio-screen .holding-row {
+    gap: 8px;
+    grid-template-columns: minmax(70px, 0.85fr) minmax(40px, 1fr) auto;
+  }
+
+  .portfolio-screen .portfolio-position-card {
+    gap: 8px;
+    grid-template-columns: minmax(48px, 0.7fr) minmax(40px, 1fr) auto;
+    padding: 10px 0 0;
+  }
+
+  .portfolio-screen .portfolio-position-card > strong {
+    text-align: right;
   }
 
   .execution-preflight-header,
@@ -4876,6 +5121,31 @@ code {
 
   .workflow-step-copy {
     display: none;
+  }
+
+  .main:has(.portfolio-screen) .workflow-stepper {
+    --workflow-icon-size: 36px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .main:has(.portfolio-screen) .workflow-stepper::-webkit-scrollbar {
+    display: block;
+    height: 6px;
+  }
+
+  .main:has(.portfolio-screen) .workflow-step {
+    min-width: 72px;
+  }
+
+  .main:has(.portfolio-screen) .workflow-step button {
+    gap: 6px;
+    min-height: 76px;
+    padding: 0 4px 4px;
+  }
+
+  .main:has(.portfolio-screen) .workflow-step-copy {
+    display: grid;
   }
 
   .workflow-step-detail,
@@ -4973,6 +5243,318 @@ code {
 @media (max-width: 520px) {
   .account-dashboard-loading-metrics,
   .trade-desk-card .trade-desk-metrics {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (min-width: 720px) and (max-width: 840px) {
+  .main:has(.portfolio-screen) .workflow-stepper {
+    overflow: visible;
+  }
+
+  .main:has(.portfolio-screen) .workflow-step {
+    min-width: 0;
+  }
+
+  .main:has(.portfolio-screen) .workflow-step:not(:last-child)::after {
+    top: calc(var(--workflow-icon-gutter) - 1.5px);
+  }
+
+  .main:has(.portfolio-screen) .workflow-step button {
+    align-content: start;
+    min-height: 64px;
+    padding: 0 1px;
+  }
+
+  .main:has(.portfolio-screen) .workflow-step-copy strong {
+    font-size: var(--theme-font-size-xs);
+    max-width: 100%;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
+  }
+}
+
+@media (max-width: 719px) {
+  .main:has(.portfolio-screen) .workflow-stepper {
+    display: grid;
+    gap: 8px 0;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    overflow: visible;
+  }
+
+  .main:has(.portfolio-screen) .workflow-step {
+    min-width: 0;
+  }
+
+  .main:has(.portfolio-screen) .workflow-step:nth-child(5n)::after {
+    display: none;
+  }
+
+  .main:has(.portfolio-screen) .workflow-step:not(:last-child)::after {
+    top: calc(var(--workflow-icon-gutter) - 1.5px);
+  }
+
+  .main:has(.portfolio-screen) .workflow-step button {
+    align-content: start;
+    gap: 6px;
+    min-height: 64px;
+    padding: 0 1px;
+  }
+
+  .main:has(.portfolio-screen) .workflow-step-copy strong {
+    font-size: var(--theme-font-size-xs);
+    max-width: 100%;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
+  }
+}
+
+@media (max-width: 359px) {
+  .portfolio-screen .trade-desk-account-summary,
+  .portfolio-screen .trade-desk-card .trade-desk-metrics,
+  .portfolio-screen .balance-summary-grid,
+  .portfolio-screen .balance-card-values,
+  .portfolio-dashboard-grid .portfolio-stat-list,
+  .portfolio-dashboard-grid .guardrail-list {
+    grid-template-columns: 1fr;
+  }
+
+  .portfolio-dashboard-grid .portfolio-stat-list div:nth-child(2),
+  .portfolio-dashboard-grid .guardrail-list div:nth-child(2) {
+    border-top: 1px solid var(--panel-soft);
+    padding-top: 10px;
+  }
+}
+
+@media (max-width: 379px) {
+  .main:has(.portfolio-screen) .workflow-stepper {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .main:has(.portfolio-screen) .workflow-step:nth-child(5n)::after {
+    display: block;
+  }
+
+  .main:has(.portfolio-screen) .workflow-step:nth-child(4n)::after {
+    display: none;
+  }
+}
+
+@container (max-width: 1360px) {
+  .trade-desk-panel .attribution-table {
+    display: none;
+  }
+
+  .attribution-compact-list {
+    display: grid;
+    gap: 8px;
+  }
+
+  .attribution-compact-row {
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    min-width: 0;
+  }
+
+  .attribution-compact-row > summary {
+    align-items: start;
+    cursor: pointer;
+    display: grid;
+    gap: 4px 8px;
+    grid-template-columns: 12px minmax(0, 1fr) auto;
+    list-style: none;
+    padding: 12px;
+  }
+
+  .attribution-compact-row > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .attribution-compact-row > summary::before {
+    border-bottom: 4px solid transparent;
+    border-left: 6px solid currentColor;
+    border-top: 4px solid transparent;
+    content: "";
+    grid-row: 1 / span 2;
+    margin-top: 4px;
+  }
+
+  .attribution-compact-row[open] > summary::before {
+    transform: rotate(90deg);
+  }
+
+  .attribution-compact-row > summary strong {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .attribution-compact-row > summary span {
+    color: var(--muted);
+    font-size: var(--theme-font-size-sm);
+    line-height: 1.35;
+  }
+
+  .attribution-compact-row > summary span:first-of-type {
+    grid-column: 2;
+  }
+
+  .attribution-compact-row > summary span:last-of-type {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+    max-width: 110px;
+    text-align: right;
+  }
+
+  .attribution-compact-row dl {
+    border-top: 1px solid var(--border);
+    display: grid;
+    gap: 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 0;
+    padding: 12px;
+  }
+
+  .attribution-compact-row dl > div {
+    min-width: 0;
+  }
+
+  .attribution-compact-row dl > div:first-child,
+  .attribution-compact-row dl > div:nth-last-child(-n + 2) {
+    grid-column: 1 / -1;
+  }
+
+  .attribution-compact-row dt {
+    color: var(--muted);
+    font-size: var(--theme-font-size-sm);
+  }
+
+  .attribution-compact-row dd {
+    margin: 2px 0 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+@container (min-width: 600px) and (max-width: 1360px) {
+  .attribution-compact-list {
+    align-items: start;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .attribution-compact-row:only-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@container (min-width: 800px) and (max-width: 1360px) {
+  .attribution-compact-row:only-child dl {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 980px) {
+  .portfolio-screen .table.responsive-portfolio-table {
+    align-items: start;
+    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: visible;
+  }
+
+  .responsive-portfolio-table .table-head {
+    display: none;
+  }
+
+  .portfolio-screen
+    .table.responsive-portfolio-table
+    .table-row:not(.table-head) {
+    align-content: start;
+    align-items: start;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    gap: 10px 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    min-width: 0;
+    padding: 12px;
+  }
+
+  .portfolio-screen
+    .table.trade-desk-strategy-table
+    .table-row:not(.table-head) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .responsive-portfolio-table .portfolio-table-cell:first-child,
+  .responsive-portfolio-table .portfolio-table-cell:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .responsive-portfolio-table .portfolio-table-cell-label {
+    color: var(--muted);
+    display: block;
+    font-size: var(--theme-font-size-sm);
+    line-height: 1.3;
+    margin-bottom: 4px;
+  }
+}
+
+@container (min-width: 981px) and (max-width: 1200px) {
+  .portfolio-screen .table.broker-credentials-table {
+    align-items: start;
+    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: visible;
+  }
+
+  .broker-credentials-table.responsive-portfolio-table .table-head {
+    display: none;
+  }
+
+  .portfolio-screen
+    .table.broker-credentials-table
+    .table-row:not(.table-head) {
+    align-content: start;
+    align-items: start;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    gap: 10px 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    min-width: 0;
+    padding: 12px;
+  }
+
+  .broker-credentials-table .portfolio-table-cell:first-child,
+  .broker-credentials-table .portfolio-table-cell:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .broker-credentials-table .portfolio-table-cell-label {
+    color: var(--muted);
+    display: block;
+    font-size: var(--theme-font-size-sm);
+    line-height: 1.3;
+    margin-bottom: 4px;
+  }
+}
+
+@container (max-width: 1200px) {
+  .broker-credentials-table.responsive-portfolio-table
+    .portfolio-table-cell:nth-child(4),
+  .broker-credentials-table.responsive-portfolio-table
+    .portfolio-table-cell:nth-child(5) {
+    grid-column: 1 / -1;
+  }
+
+  .broker-credentials-table.responsive-portfolio-table .broker-route-actions {
+    align-items: start;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  }
+}
+
+@container (max-width: 600px) {
+  .portfolio-screen .table.responsive-portfolio-table {
     grid-template-columns: 1fr;
   }
 }
