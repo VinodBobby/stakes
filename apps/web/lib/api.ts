@@ -560,10 +560,14 @@ async function apiFetch<T>(
 
   const parsed = options.responseSchema.safeParse(value);
   if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0];
+    const issueSummary = firstIssue
+      ? ` at ${firstIssue.path.join(".") || "(root)"}: ${firstIssue.message}`
+      : "";
     throw new ApiRequestError({
       code: "API_CONTRACT_INVALID",
       category: "contract",
-      message: "The API returned data that does not match its contract.",
+      message: `The API returned data that does not match its contract (${path.split("?")[0]}${issueSummary}).`,
       retryable: false,
       details: {
         path,

@@ -6,6 +6,7 @@ import type {
   UpdateBrokerCredentialRequest,
 } from "@stakes/contracts";
 import {
+  ApiRequestError,
   stakesApi,
   type ConnectedAccountSummary,
 } from "../../lib/api.ts";
@@ -30,6 +31,13 @@ export function canManageBrokerCredentialLifecycle(
 
 export function getBrokerCredentialEditorKey(credentialId: string): string {
   return `broker-credential-editor-${credentialId}`;
+}
+
+function isPortfolioNotFoundError(error: unknown): boolean {
+  return (
+    error instanceof ApiRequestError &&
+    error.code === "CONNECTED_ACCOUNT_NOT_FOUND"
+  );
 }
 
 function isEligibleDefault(credential: BrokerCredential): boolean {
@@ -128,7 +136,15 @@ export function createPortfolioService(apiClient: PortfolioApiClient = stakesApi
     ) => {
       const [brokerCredentials, currentPortfolio, snapshots] = await Promise.all([
         apiClient.brokerCredentials(accountId, token).catch(() => [] as BrokerCredential[]),
-        apiClient.currentPortfolio(accountId, token, connectedFinancialAccountId),
+        apiClient
+          .currentPortfolio(accountId, token, connectedFinancialAccountId)
+          .catch((error: unknown): PortfolioSnapshot | undefined => {
+            // A new account has no portfolio until a broker route is synced.
+            if (isPortfolioNotFoundError(error)) {
+              return undefined;
+            }
+            throw error;
+          }),
         apiClient.portfolioSnapshots(accountId, token),
       ]);
 

@@ -57,6 +57,7 @@ from app.schemas import (
     DeploymentResponse,
     JobResponse,
     PaperOrderResponse,
+    PortfolioSnapshotResponse,
     ProviderRequestResponse,
     RetentionPolicyResponse,
     RetentionPolicyUpdateRequest,
@@ -1786,36 +1787,44 @@ def list_risk_checks(
 
 def list_provider_requests(platform_account_id: str) -> list[ProviderRequestResponse]:
     get_platform_account(platform_account_id)
-    snapshot = get_current_portfolio(platform_account_id)
+    snapshot: PortfolioSnapshotResponse | None
+    try:
+        snapshot = get_current_portfolio(platform_account_id)
+    except HTTPException as error:
+        # A new account has no portfolio until a broker route is synced.
+        if error.status_code != 404:
+            raise
+        snapshot = None
     backtests = list_backtest_results(platform_account_id)
     audits = list_audit_events(platform_account_id)
     requests: list[ProviderRequestResponse] = []
 
-    for metadata in snapshot.request_metadata:
-        requests.append(
-            ProviderRequestResponse(
-                id=metadata.request_id,
-                platform_account_id=platform_account_id,
-                provider=metadata.provider,
-                provider_environment=metadata.provider_environment,
-                endpoint_family="portfolio",
-                request_type=metadata.endpoint,
-                symbols=[holding.symbol for holding in snapshot.holdings],
-                timeframe=None,
-                feed=None,
-                adjustment=None,
-                request_hash=f"hash-{metadata.request_id}",
-                response_hash=f"response-{metadata.request_id}",
-                bar_count=None,
-                missing_data_flags=snapshot.warnings,
-                provider_request_id=metadata.request_id,
-                retrieved_at=metadata.requested_at,
-                expires_at=_expires_at(),
-                error=None,
-                raw_payload_stored=False,
-                source=metadata.source,
+    if snapshot is not None:
+        for metadata in snapshot.request_metadata:
+            requests.append(
+                ProviderRequestResponse(
+                    id=metadata.request_id,
+                    platform_account_id=platform_account_id,
+                    provider=metadata.provider,
+                    provider_environment=metadata.provider_environment,
+                    endpoint_family="portfolio",
+                    request_type=metadata.endpoint,
+                    symbols=[holding.symbol for holding in snapshot.holdings],
+                    timeframe=None,
+                    feed=None,
+                    adjustment=None,
+                    request_hash=f"hash-{metadata.request_id}",
+                    response_hash=f"response-{metadata.request_id}",
+                    bar_count=None,
+                    missing_data_flags=snapshot.warnings,
+                    provider_request_id=metadata.request_id,
+                    retrieved_at=metadata.requested_at,
+                    expires_at=_expires_at(),
+                    error=None,
+                    raw_payload_stored=False,
+                    source=metadata.source,
+                )
             )
-        )
 
     for backtest in backtests:
         metadata = backtest.request_metadata

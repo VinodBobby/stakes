@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { BrokerCredential } from "@stakes/contracts";
 
+import { ApiRequestError } from "../../lib/api.ts";
 import {
   canManageBrokerCredentialLifecycle,
   clearRemovedBrokerCredentialEditor,
@@ -75,6 +76,40 @@ test("portfolio service loads account resources behind one feature boundary", as
     "currentPortfolio:connected-1",
     "portfolioSnapshots",
   ]);
+});
+
+test("a new account without a portfolio still loads its resources", async () => {
+  const notFound = (code: string) =>
+    new ApiRequestError({
+      code,
+      category: "tenancy",
+      message: code,
+      retryable: false,
+    });
+  const apiClient = (currentPortfolioError: Error): PortfolioApiClient => ({
+    connectedAccounts: async () => [],
+    brokerCredentials: async () => [],
+    currentPortfolio: async () => {
+      throw currentPortfolioError;
+    },
+    portfolioSnapshots: async () => [],
+    validateBrokerCredential: async () => ({}) as never,
+    syncBrokerCredential: async () => snapshot,
+    updateBrokerCredential: async () => ({}) as never,
+    removeBrokerCredential: async () => ({}) as never,
+  });
+
+  const resources = await createPortfolioService(
+    apiClient(notFound("CONNECTED_ACCOUNT_NOT_FOUND")),
+  ).loadPortfolioResources("account-1", null);
+  assert.equal(resources.currentPortfolio, undefined);
+  assert.deepEqual(resources.snapshots, []);
+
+  await assert.rejects(
+    createPortfolioService(
+      apiClient(notFound("PLATFORM_ACCOUNT_NOT_ALLOWED")),
+    ).loadPortfolioResources("account-1", null),
+  );
 });
 
 test("portfolio service keeps broker mutations typed and feature-scoped", async () => {

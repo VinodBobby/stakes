@@ -414,6 +414,24 @@ class OperationsTests(unittest.TestCase):
         )
         self.assertEqual(backtest_request.source, "static_fixture")
 
+    def test_provider_requests_allow_account_without_portfolio(self) -> None:
+        with (
+            patch(
+                "app.operations.get_current_portfolio",
+                side_effect=HTTPException(
+                    status_code=404,
+                    detail="CONNECTED_ACCOUNT_NOT_FOUND",
+                ),
+            ),
+            patch("app.operations.list_backtest_results", return_value=[]),
+            patch("app.operations.list_audit_events", return_value=[]),
+        ):
+            requests = list_provider_requests(self.account_id)
+
+        self.assertFalse(
+            [request for request in requests if request.endpoint_family == "portfolio"]
+        )
+
     def test_risk_checks_block_incomplete_portfolio(self) -> None:
         portfolio = sample_current_portfolio(self.account_id).model_copy(
             update={

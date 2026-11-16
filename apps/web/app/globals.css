@@ -3920,6 +3920,27 @@ code {
   padding: 10px 12px;
 }
 
+.form-status.tone-good {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  border-left-color: var(--success);
+  color: var(--success);
+}
+
+.form-status.tone-warn {
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+  border-left-color: var(--warning);
+  color: var(--warning);
+}
+
+.form-status.tone-danger {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  border-left-color: var(--danger);
+  color: var(--danger);
+}
+
 .oauth-link {
   color: var(--foreground);
   font-size: var(--theme-font-size-control);

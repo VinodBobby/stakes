@@ -3201,16 +3201,39 @@ export default function Home() {
     setIsActiveAccountContextReady(false);
     setIsAccountDataLoading(true);
     setDataError("");
+    // Only the platform account itself is required; one failing panel request
+    // must not block the account context (and with it every mutation).
+    const partialFailures: string[] = [];
+    function optional<T, F>(
+      label: string,
+      request: Promise<T>,
+      fallback: F,
+    ): Promise<T | F> {
+      return request.catch((error: unknown) => {
+        partialFailures.push(
+          `${label}: ${error instanceof Error ? error.message : "request failed"}`,
+        );
+        return fallback;
+      });
+    }
     try {
       const connectedAccountRows = await portfolioService.loadConnectedAccounts(
         accountId,
         token,
       );
       const selectedConnectedAccountId = connectedAccountRows[0]?.id ?? null;
-      const portfolioResourcesRequest = portfolioService.loadPortfolioResources(
-        accountId,
-        selectedConnectedAccountId,
-        token,
+      const portfolioResourcesRequest = optional(
+        "portfolio",
+        portfolioService.loadPortfolioResources(
+          accountId,
+          selectedConnectedAccountId,
+          token,
+        ),
+        {
+          brokerCredentials: [] as BrokerCredential[],
+          currentPortfolio: undefined,
+          snapshots: [] as PortfolioSnapshot[],
+        },
       );
       const riskChecksRequest = Promise.all([
         stakesApi.riskChecks(accountId, token),
@@ -3313,7 +3336,11 @@ export default function Home() {
         releaseGateReadiness,
       ] = await Promise.all([
         stakesApi.platformAccount(accountId, token),
-        stakesApi.platformAccountUsers(accountId, token),
+        optional(
+          "account users",
+          stakesApi.platformAccountUsers(accountId, token),
+          [] as UserProfile[],
+        ),
         brokerIntegrationsRequest,
         predictionMarketIntegrationsRequest,
         predictionMarketSearchRequest,
@@ -3328,21 +3355,37 @@ export default function Home() {
         predictionMarketSimulationRequest,
         predictionMarketWatchlistRequest,
         portfolioResourcesRequest,
-        stakesApi.strategies(accountId, token),
-        stakesApi.backtests(accountId, token),
+        optional("strategies", stakesApi.strategies(accountId, token), []),
+        optional("backtests", stakesApi.backtests(accountId, token), []),
         tradeCallsRequest,
-        stakesApi.deployments(accountId, token),
-        stakesApi.automationCycles(accountId, {}, token),
-        stakesApi.jobs(accountId, token),
-        stakesApi.alerts(accountId, token),
-        stakesApi.riskPolicy(accountId, token),
+        optional("deployments", stakesApi.deployments(accountId, token), []),
+        optional(
+          "automation cycles",
+          stakesApi.automationCycles(accountId, {}, token),
+          { items: [], nextCursor: null, hasMore: false },
+        ),
+        optional("jobs", stakesApi.jobs(accountId, token), []),
+        optional("alerts", stakesApi.alerts(accountId, token), []),
+        optional("risk policy", stakesApi.riskPolicy(accountId, token), null),
         riskChecksRequest,
-        stakesApi.providerRequests(accountId, token),
-        stakesApi.settings(accountId, token),
-        stakesApi.supportedStrategySymbols(accountId, token),
-        stakesApi.retentionPolicy(accountId, token),
-        stakesApi.paperOrders(accountId, token),
-        stakesApi.auditEvents(accountId, token),
+        optional(
+          "provider requests",
+          stakesApi.providerRequests(accountId, token),
+          [],
+        ),
+        optional("settings", stakesApi.settings(accountId, token), null),
+        optional(
+          "supported strategy symbols",
+          stakesApi.supportedStrategySymbols(accountId, token),
+          null,
+        ),
+        optional(
+          "retention policy",
+          stakesApi.retentionPolicy(accountId, token),
+          null,
+        ),
+        optional("paper orders", stakesApi.paperOrders(accountId, token), []),
+        optional("audit events", stakesApi.auditEvents(accountId, token), []),
         pilotEnrollmentRequest,
         executionControlsRequest,
         performanceAttributionRequest,
@@ -3424,6 +3467,11 @@ export default function Home() {
       setAccountExecutionControlsState(executionControls);
       setAccountPerformanceAttributionState(performanceAttribution);
       setAccountReleaseGateState(releaseGateReadiness);
+      if (partialFailures.length > 0) {
+        setDataError(
+          `Some account data could not be loaded. ${partialFailures.join("; ")}`,
+        );
+      }
       setIsActiveAccountContextReady(
         isResolvedActiveAccountContext(account.id, account.id, false),
       );
@@ -8993,13 +9041,19 @@ function BrokerAccountOverlay({
                       )}
                     </div>
                     {isTabHidden && (
-                      <p className="form-status" role="status">
+                      <p className="form-status tone-warn" role="status">
                         {accountOnboardingVisibilityMessage()}
                       </p>
                     )}
                     {validationState.message && (
                       <div
-                        className="form-status"
+                        className={`form-status ${
+                          validationState.status === "error"
+                            ? "tone-danger"
+                            : validationState.status === "success"
+                              ? "tone-good"
+                              : ""
+                        }`}
                         role={
                           validationState.status === "error" ? "alert" : "status"
                         }
@@ -9244,6 +9298,25 @@ function OnboardingStepper({
   );
 }
 
+type FormStatusMessage = {
+  tone: "good" | "warn" | "danger";
+  message: string;
+} | null;
+
+function FormStatus({ status }: { status: FormStatusMessage }) {
+  if (!status) {
+    return null;
+  }
+  return (
+    <div
+      className={`form-status tone-${status.tone}`}
+      role={status.tone === "danger" ? "alert" : "status"}
+    >
+      {status.message}
+    </div>
+  );
+}
+
 function AlpacaBrokerCredentialForm({
   onSaved,
   onSubmit,
@@ -9258,20 +9331,20 @@ function AlpacaBrokerCredentialForm({
     apiSecret: "",
     isDefault: true,
   });
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<FormStatusMessage>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   async function submitForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setIsSubmitting(true);
-    setStatus("");
+    setStatus(null);
     try {
       const credential = await onSubmit(form);
-      setStatus("Credential saved.");
+      setStatus({ tone: "good", message: "Credential saved." });
       setForm((current) => ({ ...current, apiKey: "", apiSecret: "" }));
       onSaved?.(credential);
     } catch (error) {
-      setStatus(safeAccountOnboardingError(error));
+      setStatus({ tone: "danger", message: safeAccountOnboardingError(error) });
     } finally {
       setIsSubmitting(false);
     }
@@ -9345,7 +9418,7 @@ function AlpacaBrokerCredentialForm({
           {isSubmitting ? "Saving" : "Store Alpaca details"}
         </button>
       </div>
-      {status && <div className="form-status">{status}</div>}
+      <FormStatus status={status} />
     </form>
   );
 }
@@ -9407,7 +9480,7 @@ function SchwabBrokerCredentialForm({
     SchwabDiscoveredAccountSelection[]
   >([]);
   const [defaultAccountHash, setDefaultAccountHash] = useState("");
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<FormStatusMessage>(null);
   const [isStarting, setIsStarting] = useState(false);
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
@@ -9451,11 +9524,14 @@ function SchwabBrokerCredentialForm({
 
   async function startOAuth() {
     if (!form.appKey.trim() || !form.redirectUri.trim()) {
-      setStatus("App key and callback URL are required.");
+      setStatus({
+        tone: "danger",
+        message: "App key and callback URL are required.",
+      });
       return;
     }
     setIsStarting(true);
-    setStatus("");
+    setStatus(null);
     try {
       const response = await onStartOAuth({
         appKey: form.appKey.trim(),
@@ -9474,9 +9550,13 @@ function SchwabBrokerCredentialForm({
         );
         window.open(response.authorizationUrl, "_blank", "noopener,noreferrer");
       }
-      setStatus("Schwab authorization opened.");
+      setStatus({ tone: "good", message: "Schwab authorization opened." });
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Unable to start OAuth.");
+      setStatus({
+        tone: "danger",
+        message:
+          error instanceof Error ? error.message : "Unable to start OAuth.",
+      });
     } finally {
       setIsStarting(false);
     }
@@ -9485,7 +9565,7 @@ function SchwabBrokerCredentialForm({
   async function discoverAccounts(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setIsDiscovering(true);
-    setStatus("");
+    setStatus(null);
     try {
       const response = await onDiscoverAccounts({
         appKey: form.appKey.trim(),
@@ -9512,13 +9592,22 @@ function SchwabBrokerCredentialForm({
       );
       setStatus(
         duplicateHashes.length > 0
-          ? "Duplicate Schwab account hashes were returned. Restart OAuth before saving."
-          : `${response.accounts.length} Schwab account routes found.`,
+          ? {
+              tone: "danger",
+              message:
+                "Duplicate Schwab account hashes were returned. Restart OAuth before saving.",
+            }
+          : {
+              tone: "good",
+              message: `${response.accounts.length} Schwab account routes found.`,
+            },
       );
     } catch (error) {
-      setStatus(
-        error instanceof Error ? error.message : "Unable to discover accounts.",
-      );
+      setStatus({
+        tone: "danger",
+        message:
+          error instanceof Error ? error.message : "Unable to discover accounts.",
+      });
     } finally {
       setIsDiscovering(false);
     }
@@ -9528,23 +9617,32 @@ function SchwabBrokerCredentialForm({
     if (!discovery) return;
     const selectedAccounts = accountSelections.filter((account) => account.selected);
     if (selectedAccounts.length === 0) {
-      setStatus("Select at least one Schwab account.");
+      setStatus({
+        tone: "danger",
+        message: "Select at least one Schwab account.",
+      });
       return;
     }
     const duplicateHashes = duplicateSchwabAccountHashes(selectedAccounts);
     if (duplicateHashes.length > 0) {
-      setStatus("Duplicate Schwab account hashes cannot be saved.");
+      setStatus({
+        tone: "danger",
+        message: "Duplicate Schwab account hashes cannot be saved.",
+      });
       return;
     }
     const defaultIsSelected = selectedAccounts.some(
       (account) => account.accountHash === defaultAccountHash,
     );
     if (!defaultAccountHash || !defaultIsSelected) {
-      setStatus("Choose one selected Schwab account as the default route.");
+      setStatus({
+        tone: "danger",
+        message: "Choose one selected Schwab account as the default route.",
+      });
       return;
     }
     setIsConnecting(true);
-    setStatus("");
+    setStatus(null);
     try {
       await onConnectDiscovered({
         nickname: form.nickname.trim() || "Charles Schwab",
@@ -9555,7 +9653,10 @@ function SchwabBrokerCredentialForm({
         })),
         defaultAccountHash,
       });
-      setStatus("Schwab accounts saved for validation.");
+      setStatus({
+        tone: "good",
+        message: "Schwab accounts saved for validation.",
+      });
       setForm((current) => ({
         ...current,
         appSecret: "",
@@ -9571,9 +9672,11 @@ function SchwabBrokerCredentialForm({
       }
       onSaved?.();
     } catch (error) {
-      setStatus(
-        error instanceof Error ? error.message : "Unable to connect accounts.",
-      );
+      setStatus({
+        tone: "danger",
+        message:
+          error instanceof Error ? error.message : "Unable to connect accounts.",
+      });
     } finally {
       setIsConnecting(false);
     }
@@ -9891,7 +9994,7 @@ function SchwabBrokerCredentialForm({
           )}
         </div>
       )}
-      {status && <div className="form-status">{status}</div>}
+      <FormStatus status={status} />
     </form>
   );
 }
@@ -9963,7 +10066,7 @@ function RobinhoodBrokerCredentialForm({
     RobinhoodCryptoAccountSelection[]
   >([]);
   const [defaultAccountNumber, setDefaultAccountNumber] = useState("");
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<FormStatusMessage>(null);
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [isSubmittingManual, setIsSubmittingManual] = useState(false);
@@ -9974,11 +10077,14 @@ function RobinhoodBrokerCredentialForm({
   async function discoverAccounts(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!form.apiKey.trim() || !form.base64PrivateKey.trim()) {
-      setStatus("API key and private key are required.");
+      setStatus({
+        tone: "danger",
+        message: "API key and private key are required.",
+      });
       return;
     }
     setIsDiscovering(true);
-    setStatus("");
+    setStatus(null);
     try {
       const response = await onDiscoverAccounts({
         apiKey: form.apiKey.trim(),
@@ -9997,13 +10103,22 @@ function RobinhoodBrokerCredentialForm({
       setActiveStep("accounts");
       setStatus(
         duplicateAccountNumbers.length > 0
-          ? "Duplicate Robinhood account numbers were returned. Refresh discovery before saving."
-          : `${response.accounts.length} Robinhood account routes found.`,
+          ? {
+              tone: "danger",
+              message:
+                "Duplicate Robinhood account numbers were returned. Refresh discovery before saving.",
+            }
+          : {
+              tone: "good",
+              message: `${response.accounts.length} Robinhood account routes found.`,
+            },
       );
     } catch (error) {
-      setStatus(
-        error instanceof Error ? error.message : "Unable to discover accounts.",
-      );
+      setStatus({
+        tone: "danger",
+        message:
+          error instanceof Error ? error.message : "Unable to discover accounts.",
+      });
     } finally {
       setIsDiscovering(false);
     }
@@ -10013,24 +10128,34 @@ function RobinhoodBrokerCredentialForm({
     if (!discovery) return;
     const selectedAccounts = accountSelections.filter((account) => account.selected);
     if (selectedAccounts.length === 0) {
-      setStatus("Select at least one Robinhood account.");
+      setStatus({
+        tone: "danger",
+        message: "Select at least one Robinhood account.",
+      });
       return;
     }
     const duplicateAccountNumbers =
       duplicateRobinhoodAccountNumbers(selectedAccounts);
     if (duplicateAccountNumbers.length > 0) {
-      setStatus("Duplicate Robinhood account numbers cannot be saved.");
+      setStatus({
+        tone: "danger",
+        message: "Duplicate Robinhood account numbers cannot be saved.",
+      });
       return;
     }
     const defaultIsSelected = selectedAccounts.some(
       (account) => account.accountNumber === defaultAccountNumber,
     );
     if (!defaultAccountNumber || !defaultIsSelected) {
-      setStatus("Choose one selected Robinhood account as the default route.");
+      setStatus({
+        tone: "danger",
+        message:
+          "Choose one selected Robinhood account as the default route.",
+      });
       return;
     }
     setIsConnecting(true);
-    setStatus("");
+    setStatus(null);
     try {
       await onConnectDiscovered({
         nickname: form.nickname.trim() || "Robinhood Crypto",
@@ -10042,7 +10167,10 @@ function RobinhoodBrokerCredentialForm({
         })),
         defaultAccountNumber,
       });
-      setStatus("Robinhood accounts saved for validation.");
+      setStatus({
+        tone: "good",
+        message: "Robinhood accounts saved for validation.",
+      });
       setForm((current) => ({
         ...current,
         apiKey: "",
@@ -10055,9 +10183,11 @@ function RobinhoodBrokerCredentialForm({
       setActiveStep("credentials");
       onSaved?.();
     } catch (error) {
-      setStatus(
-        error instanceof Error ? error.message : "Unable to connect accounts.",
-      );
+      setStatus({
+        tone: "danger",
+        message:
+          error instanceof Error ? error.message : "Unable to connect accounts.",
+      });
     } finally {
       setIsConnecting(false);
     }
@@ -10065,15 +10195,21 @@ function RobinhoodBrokerCredentialForm({
 
   async function submitManualRoute() {
     if (!form.apiKey.trim() || !form.base64PrivateKey.trim()) {
-      setStatus("API key and private key are required.");
+      setStatus({
+        tone: "danger",
+        message: "API key and private key are required.",
+      });
       return;
     }
     if (!form.accountNumber.trim()) {
-      setStatus("Enter a Robinhood account number or discover accounts.");
+      setStatus({
+        tone: "danger",
+        message: "Enter a Robinhood account number or discover accounts.",
+      });
       return;
     }
     setIsSubmittingManual(true);
-    setStatus("");
+    setStatus(null);
     try {
       await onSubmit({
         ...form,
@@ -10081,7 +10217,10 @@ function RobinhoodBrokerCredentialForm({
         apiKey: form.apiKey.trim(),
         accountNumber: form.accountNumber.trim(),
       });
-      setStatus("Robinhood route saved for validation.");
+      setStatus({
+        tone: "good",
+        message: "Robinhood route saved for validation.",
+      });
       setForm((current) => ({
         ...current,
         apiKey: "",
@@ -10094,7 +10233,10 @@ function RobinhoodBrokerCredentialForm({
       setActiveStep("credentials");
       onSaved?.();
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Unable to save.");
+      setStatus({
+        tone: "danger",
+        message: error instanceof Error ? error.message : "Unable to save.",
+      });
     } finally {
       setIsSubmittingManual(false);
     }
@@ -10361,7 +10503,7 @@ function RobinhoodBrokerCredentialForm({
           )}
         </div>
       )}
-      {status && <div className="form-status">{status}</div>}
+      <FormStatus status={status} />
     </form>
   );
 }
@@ -14837,7 +14979,7 @@ function PredictionMarketsScreen({
           </button>
         </div>
         {resolutionSyncGateError && (
-          <div className="form-status">
+          <div className="form-status tone-danger">
             Resolution sync gate failed: {resolutionSyncGateError}
           </div>
         )}
@@ -15313,10 +15455,10 @@ function PredictionMarketsScreen({
           </div>
         </form>
         {simulationError && (
-          <div className="form-status">Simulation failed: {simulationError}</div>
+          <div className="form-status tone-danger">Simulation failed: {simulationError}</div>
         )}
         {riskEvaluationError && (
-          <div className="form-status">
+          <div className="form-status tone-danger">
             Risk check failed: {riskEvaluationError}
           </div>
         )}
@@ -15389,7 +15531,7 @@ function PredictionMarketsScreen({
           </div>
         )}
         {realPreviewGateError && (
-          <div className="form-status">
+          <div className="form-status tone-danger">
             Real preview gate failed: {realPreviewGateError}
           </div>
         )}
@@ -15448,7 +15590,7 @@ function PredictionMarketsScreen({
           </div>
         )}
         {realSubmitGateError && (
-          <div className="form-status">
+          <div className="form-status tone-danger">
             Real submit gate failed: {realSubmitGateError}
           </div>
         )}
@@ -15577,7 +15719,7 @@ function PredictionMarketsScreen({
           </button>
         </div>
         {positionSyncGateError && (
-          <div className="form-status">
+          <div className="form-status tone-danger">
             Position sync gate failed: {positionSyncGateError}
           </div>
         )}
@@ -15812,7 +15954,7 @@ function PredictionMarketsScreen({
           </button>
         </div>
         {realCancelGateError && (
-          <div className="form-status">
+          <div className="form-status tone-danger">
             Real order cancel gate failed: {realCancelGateError}
           </div>
         )}
@@ -15872,7 +16014,7 @@ function PredictionMarketsScreen({
           </button>
         </div>
         {realReconciliationGateError && (
-          <div className="form-status">
+          <div className="form-status tone-danger">
             Real order reconciliation gate failed:{" "}
             {realReconciliationGateError}
           </div>
@@ -16040,10 +16182,10 @@ function PredictionMarketsScreen({
           </div>
         </form>
         {searchError && (
-          <div className="form-status">Search failed: {searchError}</div>
+          <div className="form-status tone-danger">Search failed: {searchError}</div>
         )}
         {watchlistError && (
-          <div className="form-status">Watchlist failed: {watchlistError}</div>
+          <div className="form-status tone-danger">Watchlist failed: {watchlistError}</div>
         )}
         {markets.length === 0 ? (
           <EmptyState label="No prediction markets matched the current filters." />
@@ -16327,10 +16469,10 @@ function PredictionMarketsScreen({
           </div>
         </div>
         {detailError && (
-          <div className="form-status">Detail failed: {detailError}</div>
+          <div className="form-status tone-danger">Detail failed: {detailError}</div>
         )}
         {metadataSyncGateError && (
-          <div className="form-status">
+          <div className="form-status tone-danger">
             Metadata sync gate failed: {metadataSyncGateError}
           </div>
         )}
@@ -16513,12 +16655,12 @@ function PredictionMarketsScreen({
               </div>
             </div>
             {orderbookError && (
-              <div className="form-status">
+              <div className="form-status tone-danger">
                 Orderbook failed: {orderbookError}
               </div>
             )}
             {orderbookSyncGateError && (
-              <div className="form-status">
+              <div className="form-status tone-danger">
                 Orderbook sync gate failed: {orderbookSyncGateError}
               </div>
             )}
