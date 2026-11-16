@@ -3095,6 +3095,10 @@ export default function Home() {
     useState<PredictionMarketWatchlistResponse | null>(null);
   const [accountPortfolioSnapshotsState, setAccountPortfolioSnapshotsState] =
     useState<PortfolioSnapshot[]>([]);
+  const [
+    accountPortfolioSnapshotHistoryState,
+    setAccountPortfolioSnapshotHistoryState,
+  ] = useState<PortfolioSnapshot[]>([]);
   const [accountPerformanceAttributionState, setAccountPerformanceAttributionState] =
     useState<PerformanceAttribution | null>(null);
   const [accountBacktestsState, setAccountBacktestsState] = useState<Backtest[]>(
@@ -3212,11 +3216,13 @@ export default function Home() {
           accountId,
           selectedConnectedAccountId,
           token,
+          connectedAccountRows.map((connectedAccount) => connectedAccount.id),
         ),
         {
           brokerCredentials: [] as BrokerCredential[],
           currentPortfolio: undefined,
           snapshots: [] as PortfolioSnapshot[],
+          snapshotHistory: [] as PortfolioSnapshot[],
         },
       );
       const riskChecksRequest = Promise.all([
@@ -3411,6 +3417,7 @@ export default function Home() {
       setPredictionMarketWatchlistState(predictionMarketWatchlistRows);
       setAccountBrokerCredentialsState(portfolioResources.brokerCredentials);
       setAccountPortfolioSnapshotsState(portfolioResources.snapshots);
+      setAccountPortfolioSnapshotHistoryState(portfolioResources.snapshotHistory);
       setStrategies(strategyRows as Strategy[]);
       const policyRows = await Promise.all(
         strategyRows.map((strategy) =>
@@ -3497,6 +3504,7 @@ export default function Home() {
       setPredictionMarketWatchlistState(null);
       setAccountBrokerCredentialsState([]);
       setAccountPortfolioSnapshotsState([]);
+      setAccountPortfolioSnapshotHistoryState([]);
       setStrategies([]);
       setStrategyPolicies([]);
       setAccountBacktestsState([]);
@@ -4179,6 +4187,10 @@ export default function Home() {
   const accountPortfolioSnapshots = accountPortfolioSnapshotsState.filter(
     (snapshot) => snapshot.platformAccountId === activeAccount?.id,
   );
+  const accountPortfolioSnapshotHistory =
+    accountPortfolioSnapshotHistoryState.filter(
+      (snapshot) => snapshot.platformAccountId === activeAccount?.id,
+    );
   const accountPerformanceAttribution =
     accountPerformanceAttributionState?.platformAccountId === activeAccount?.id
       ? accountPerformanceAttributionState
@@ -5157,6 +5169,12 @@ export default function Home() {
           (currentSnapshot) => currentSnapshot.id !== snapshot.id,
         ),
       ]);
+      setAccountPortfolioSnapshotHistoryState((currentHistory) => [
+        snapshot,
+        ...currentHistory.filter(
+          (currentSnapshot) => currentSnapshot.id !== snapshot.id,
+        ),
+      ]);
       setBrokerCredentialSyncStates((currentStates) => ({
         ...currentStates,
         [credential.id]: {
@@ -5721,6 +5739,7 @@ export default function Home() {
                 <PortfolioSnapshotsFeature
                   connectedAccounts={accountConnectedAccounts}
                   snapshots={accountPortfolioSnapshots}
+                  snapshotHistory={accountPortfolioSnapshotHistory}
                 />
               )}
               {activeScreenId === "strategy-builder" && (

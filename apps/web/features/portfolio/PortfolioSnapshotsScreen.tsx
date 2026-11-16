@@ -1,7 +1,8 @@
 import { useMemo } from "react";
 import type { PortfolioHolding, PortfolioSnapshot } from "@stakes/contracts";
-import { AreaChart } from "../../components/charts";
+import { LineChart } from "../../components/charts";
 import { getAllocationPct } from "../../lib/tradeDesk";
+import { buildPortfolioTrendData } from "./portfolioPresentation";
 
 type SnapshotAccount = {
   id: string;
@@ -41,6 +42,7 @@ type ReadinessItem = {
 export type PortfolioSnapshotsScreenProps = {
   connectedAccounts: SnapshotAccount[];
   snapshots: PortfolioSnapshot[];
+  snapshotHistory: PortfolioSnapshot[];
 };
 
 const formatCurrency = (value: number) =>
@@ -96,23 +98,6 @@ const getNormalizedHoldings = (account: SnapshotAccount): PortfolioHolding[] => 
   },
 ];
 
-const getPortfolioTrendData = (totalEquity: number) => {
-  if (totalEquity <= 0) {
-    return [];
-  }
-
-  const startDate = new Date(Date.UTC(2026, 3, 18));
-  return Array.from({ length: 30 }, (_, index) => {
-    const date = new Date(startDate);
-    date.setUTCDate(startDate.getUTCDate() + index);
-    const progress = index / 29;
-    const value =
-      totalEquity *
-      (0.965 + progress * 0.055 + Math.sin(index / 2.7) * 0.006);
-    return { time: date.toISOString().slice(0, 10), value: Math.round(value) };
-  });
-};
-
 function StatusChip({
   label,
   tone = "neutral",
@@ -166,12 +151,17 @@ function PortfolioSummary({
   totalCash,
   totalEquity,
   totalStockMarketValue,
+  snapshotHistory,
 }: {
   totalCash: number;
   totalEquity: number;
   totalStockMarketValue: number;
+  snapshotHistory: PortfolioSnapshot[];
 }) {
-  const trendData = useMemo(() => getPortfolioTrendData(totalEquity), [totalEquity]);
+  const trendData = useMemo(
+    () => buildPortfolioTrendData(snapshotHistory),
+    [snapshotHistory],
+  );
   const stockAllocation = getAllocationPct(totalStockMarketValue, totalEquity);
   const cashAllocation = getAllocationPct(totalCash, totalEquity);
 
@@ -184,8 +174,15 @@ function PortfolioSummary({
           {formatCurrency(totalStockMarketValue)} invested / {formatCurrency(totalCash)} cash
         </span>
       </div>
-      <div className="portfolio-chart" aria-label="Equity trend">
-        <AreaChart data={trendData} height={168} />
+      <div
+        className="portfolio-chart"
+        aria-label="Historical portfolio equity"
+      >
+        <LineChart
+          data={trendData}
+          emptyMessage="No historical snapshot data available."
+          height={168}
+        />
       </div>
       <div className="allocation-meter" aria-label="Allocation mix">
         <div
@@ -236,6 +233,7 @@ function HoldingAllocationList({ holdings }: { holdings: PortfolioHolding[] }) {
 export function PortfolioSnapshotsScreen({
   connectedAccounts,
   snapshots: apiSnapshots,
+  snapshotHistory,
 }: PortfolioSnapshotsScreenProps) {
   const hasPersistedSnapshots = apiSnapshots.length > 0;
   const snapshots: SnapshotRow[] = hasPersistedSnapshots
@@ -331,6 +329,7 @@ export function PortfolioSnapshotsScreen({
         totalCash={totalCash}
         totalEquity={totalEquity}
         totalStockMarketValue={totalStockMarketValue}
+        snapshotHistory={snapshotHistory}
       />
       <div className="summary-grid portfolio-metrics">
         <Metric label="Equity" value={formatCurrency(totalEquity)} />

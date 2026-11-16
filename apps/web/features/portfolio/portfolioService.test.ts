@@ -48,6 +48,12 @@ test("portfolio service loads account resources behind one feature boundary", as
       calls.push("portfolioSnapshots");
       return [snapshot];
     },
+    portfolioSnapshotHistory: async (_accountId, params) => {
+      calls.push(
+        `portfolioSnapshotHistory:${params?.connectedFinancialAccountId}`,
+      );
+      return { items: [snapshot], nextCursor: null, hasMore: false } as never;
+    },
     validateBrokerCredential: async () => {
       calls.push("validateBrokerCredential");
       return {} as never;
@@ -65,13 +71,17 @@ test("portfolio service loads account resources behind one feature boundary", as
   const resources = await service.loadPortfolioResources(
     "account-1",
     connectedAccounts[0]?.id ?? null,
+    undefined,
+    [connectedAccounts[0].id],
   );
 
   assert.deepEqual(connectedAccounts, [{ id: "connected-1" }]);
   assert.equal(resources.currentPortfolio, snapshot);
   assert.deepEqual(resources.snapshots, [snapshot]);
+  assert.deepEqual(resources.snapshotHistory, [snapshot]);
   assert.deepEqual(calls, [
     "connectedAccounts",
+    "portfolioSnapshotHistory:connected-1",
     "brokerCredentials",
     "currentPortfolio:connected-1",
     "portfolioSnapshots",
@@ -93,6 +103,11 @@ test("a new account without a portfolio still loads its resources", async () => 
       throw currentPortfolioError;
     },
     portfolioSnapshots: async () => [],
+    portfolioSnapshotHistory: async () => ({
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+    }),
     validateBrokerCredential: async () => ({}) as never,
     syncBrokerCredential: async () => snapshot,
     updateBrokerCredential: async () => ({}) as never,
@@ -119,6 +134,11 @@ test("portfolio service keeps broker mutations typed and feature-scoped", async 
     brokerCredentials: async () => [],
     currentPortfolio: async () => snapshot,
     portfolioSnapshots: async () => [],
+    portfolioSnapshotHistory: async () => ({
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+    }),
     validateBrokerCredential: async (accountId, credentialId, token) => {
       calls.push(`${accountId}:${credentialId}:${token}`);
       return { outcome: "validated" } as never;
@@ -158,6 +178,11 @@ test("portfolio service refreshes broker credentials after a mutation", async ()
     brokerCredentials: async () => credentials,
     currentPortfolio: async () => snapshot,
     portfolioSnapshots: async () => [],
+    portfolioSnapshotHistory: async () => ({
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+    }),
     validateBrokerCredential: async () => ({}) as never,
     syncBrokerCredential: async () => snapshot,
     updateBrokerCredential: async () => ({}) as never,
@@ -180,6 +205,11 @@ test("portfolio service leaves refresh failures available to UI recovery", async
     },
     currentPortfolio: async () => snapshot,
     portfolioSnapshots: async () => [],
+    portfolioSnapshotHistory: async () => ({
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+    }),
     validateBrokerCredential: async () => ({}) as never,
     syncBrokerCredential: async () => snapshot,
     updateBrokerCredential: async () => ({}) as never,
@@ -199,6 +229,11 @@ test("portfolio service surfaces mutation failures for UI recovery", async () =>
     brokerCredentials: async () => [],
     currentPortfolio: async () => snapshot,
     portfolioSnapshots: async () => [],
+    portfolioSnapshotHistory: async () => ({
+      items: [],
+      nextCursor: null,
+      hasMore: false,
+    }),
     validateBrokerCredential: async () => ({}) as never,
     syncBrokerCredential: async () => snapshot,
     updateBrokerCredential: async () => {

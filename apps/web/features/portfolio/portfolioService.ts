@@ -17,6 +17,7 @@ export type PortfolioApiClient = Pick<
   | "brokerCredentials"
   | "currentPortfolio"
   | "portfolioSnapshots"
+  | "portfolioSnapshotHistory"
   | "validateBrokerCredential"
   | "syncBrokerCredential"
   | "updateBrokerCredential"
@@ -133,8 +134,26 @@ export function createPortfolioService(apiClient: PortfolioApiClient = stakesApi
       accountId: string,
       connectedFinancialAccountId: string | null,
       token?: string | null,
+      connectedFinancialAccountIds: string[] = [],
     ) => {
-      const [brokerCredentials, currentPortfolio, snapshots] = await Promise.all([
+      const snapshotHistoryRequest = Promise.all(
+        connectedFinancialAccountIds.map((historyAccountId) =>
+          apiClient.portfolioSnapshotHistory(
+            accountId,
+            { connectedFinancialAccountId: historyAccountId, limit: 500 },
+            token,
+          ),
+        ),
+      )
+        .then((pages) => pages.flatMap((page) => page.items))
+        .catch(() => [] as PortfolioSnapshot[]);
+
+      const [
+        brokerCredentials,
+        currentPortfolio,
+        snapshots,
+        snapshotHistory,
+      ] = await Promise.all([
         apiClient.brokerCredentials(accountId, token).catch(() => [] as BrokerCredential[]),
         apiClient
           .currentPortfolio(accountId, token, connectedFinancialAccountId)
@@ -146,9 +165,10 @@ export function createPortfolioService(apiClient: PortfolioApiClient = stakesApi
             throw error;
           }),
         apiClient.portfolioSnapshots(accountId, token),
+        snapshotHistoryRequest,
       ]);
 
-      return { brokerCredentials, currentPortfolio, snapshots };
+      return { brokerCredentials, currentPortfolio, snapshots, snapshotHistory };
     },
 
     refreshBrokerCredentials: (
