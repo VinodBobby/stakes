@@ -5,8 +5,10 @@
 # GitHub Actions kills process-tree children when a job ends. Starting Docker
 # Desktop with Start-Process leaves it in that tree, so the runner terminates
 # Docker (and WSL) during post-job cleanup and takes production offline with a
-# Cloudflare 502. Launch Desktop through a one-shot scheduled task instead so
-# it outlives the job.
+# Cloudflare 502. Launch Desktop through Win32_Process.Create (WMI) so the
+# process is owned by WmiPrvSE outside the Actions job object and outlives the
+# job. Scheduled-task registration is unreliable on this runner (USERNAME/SID
+# mapping failures).
 
 param(
   [int]$TimeoutSeconds = 180,
@@ -14,7 +16,6 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$script:DockerDesktopTaskName = "StakesEnsureDockerDesktop"
 
 function Test-DockerEngine {
   $nativeErrorActionPreference = $ErrorActionPreference
@@ -48,23 +49,15 @@ function Start-DockerDesktopDetached {
     return
   }
 
-  Write-Host "Starting Docker Desktop via scheduled task (detached from Actions job tree)"
-  $action = New-ScheduledTaskAction -Execute $Path
-  $principal = New-ScheduledTaskPrincipal `
-    -UserId $env:USERNAME `
-    -LogonType Interactive `
-    -RunLevel Highest
-  $settings = New-ScheduledTaskSettingsSet `
-    -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries `
-    -ExecutionTimeLimit ([TimeSpan]::Zero)
-  Register-ScheduledTask `
-    -TaskName $script:DockerDesktopTaskName `
-    -Action $action `
-    -Principal $principal `
-    -Settings $settings `
-    -Force | Out-Null
-  Start-ScheduledTask -TaskName $script:DockerDesktopTaskName
+  Write-Host "Starting Docker Desktop via WMI Win32_Process.Create (detached from Actions job tree)"
+  $commandLine = '"' + $Path + '"'
+  $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+    CommandLine = $commandLine
+  }
+  if ($null -eq $result -or [int]$result.ReturnValue -ne 0) {
+    $code = if ($null -eq $result) { "null" } else { $result.ReturnValue }
+    throw "Win32_Process.Create failed for Docker Desktop (ReturnValue=$code)"
+  }
 }
 
 function Start-DockerEngineAttempt {
