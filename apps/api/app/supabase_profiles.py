@@ -13,6 +13,7 @@ from app.schemas import (
     PlatformAccountResponse,
     UserProfileResponse,
 )
+from app.supabase_timestamps import utc_timestamp
 
 PROFILE_COLUMNS = (
     "supabase_user_id,email,display_name,profile_type,status,"
@@ -86,7 +87,7 @@ def list_account_context_audit_events(
             reason_codes=["ACTIVE_PLATFORM_ACCOUNT_SELECTED"],
             request_metadata=None,
             idempotency_key=f"audit:account-context-{row['id']}",
-            occurred_at=row["created_at"],
+            occurred_at=utc_timestamp(row["created_at"]),
         )
         for row in response.json()
     ]
@@ -306,7 +307,9 @@ def _profile_from_row(
         accessible_platform_account_ids=accessible_account_ids,
         allowed_actions=allowed_actions,
         restricted_actions=_restricted_actions(allowed_actions),
-        last_login_at=row.get("updated_at") or row.get("created_at") or _now_iso(),
+        last_login_at=utc_timestamp(
+            row.get("updated_at") or row.get("created_at") or _now_iso()
+        ),
         active_platform_account_id=row.get("active_platform_account_id"),
     )
 
@@ -373,7 +376,7 @@ def _platform_account_from_row(
         name=row["name"],
         status=row["status"],
         default_currency=row["default_currency"],
-        created_at=row["created_at"],
+        created_at=utc_timestamp(row["created_at"]),
         allowed_asset_classes=list(row["allowed_asset_classes"]),
         feature_flags=list(row["feature_flags"]),
         risk_limits=dict(row["risk_limits"]),

@@ -17,6 +17,7 @@ from app.schemas import (
     UpdateBrokerFallbackPolicyRequest,
     UserProfileResponse,
 )
+from app.supabase_timestamps import utc_timestamp
 
 POLICY_COLUMNS = (
     "id,platform_account_id,provider,environment,fallback_source,"
@@ -366,8 +367,8 @@ def _policy_from_row(row: dict[str, Any]) -> BrokerFallbackPolicyResponse:
         reason=row.get("reason"),
         display_label=_display_label(environment),
         raw_credentials_exposed=False,
-        last_used_at=row.get("last_used_at"),
-        updated_at=row.get("updated_at"),
+        last_used_at=utc_timestamp(row.get("last_used_at")),
+        updated_at=utc_timestamp(row.get("updated_at")),
     )
 
 

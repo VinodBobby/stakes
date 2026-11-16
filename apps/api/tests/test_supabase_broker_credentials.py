@@ -22,6 +22,7 @@ from app.schemas import (
 from app.supabase_broker_credentials import (
     BrokerCredentialSecretMaterial,
     _build_update_material,
+    _credential_from_row,
     _local_broker_credential_audit_events,
     _local_broker_credential_store,
     _record_lifecycle_event,
@@ -126,6 +127,18 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         settings.auth_mode = self.original_auth_mode
         settings.supabase_url = self.original_supabase_url
         settings.supabase_service_role_key = self.original_supabase_service_role_key
+
+    def test_postgrest_timestamps_use_the_contract_utc_form(self) -> None:
+        row = _credential_row() | {
+            "last_validated_at": "2026-11-16T07:55:00.123456+00:00",
+            "created_at": "2026-11-16T01:55:00-06:00",
+        }
+
+        credential = _credential_from_row(row)
+
+        self.assertEqual(credential.last_validated_at, "2026-11-16T07:55:00.123456Z")
+        self.assertEqual(credential.created_at, "2026-11-16T07:55:00Z")
+        self.assertIsNone(credential.last_used_at)
 
     def test_local_alpaca_credentials_are_available_to_the_local_ui(self) -> None:
         settings.auth_mode = "local"

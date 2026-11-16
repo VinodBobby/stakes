@@ -36,6 +36,7 @@ from app.schemas import (
     UserProfileResponse,
     ValidateAlpacaBrokerCredentialRequest,
 )
+from app.supabase_timestamps import utc_timestamp
 
 BROKER_CREDENTIAL_COLUMNS = (
     "id,connected_broker_account_id,platform_account_id,provider,environment,"
@@ -1469,9 +1470,9 @@ def _credential_from_row(
             status,
         ),
         is_default=row["is_default"],
-        last_validated_at=row.get("last_validated_at"),
-        last_used_at=row.get("last_used_at"),
-        created_at=row["created_at"],
+        last_validated_at=utc_timestamp(row.get("last_validated_at")),
+        last_used_at=utc_timestamp(row.get("last_used_at")),
+        created_at=utc_timestamp(row["created_at"]),
     )
 
 
@@ -1540,7 +1541,7 @@ def _validation_from_row(row: dict[str, Any]) -> BrokerCredentialValidationRespo
         provider_status_code=row.get("provider_status_code"),
         error_category=row.get("error_category"),
         request_metadata=ProviderRequestMetadataResponse(**row["request_metadata"]),
-        created_at=row["created_at"],
+        created_at=utc_timestamp(row["created_at"]),
     )
 
 
