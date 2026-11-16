@@ -37,7 +37,7 @@ from stakes_market_signals import (
     select_feature_inputs,
     wilder_atr,
 )
-from stakes_market_signals.sessions import MARKET_TIMEZONE, REGULAR_CLOSE
+from stakes_market_signals.sessions import MARKET_TIMEZONE, REGULAR_CLOSE, REGULAR_OPEN
 from stakes_market_signals.setups import (
     DEFAULT_SETUP_PARAMETERS,
     PRE_OPEN_REASON_CODES,
@@ -498,14 +498,17 @@ def _enters_at_open(
     """A pre-open activation enters before ``session_date`` trades.
 
     A pre-open event observed on another ET date (a weekend or holiday mapped
-    back to the prior session) entered after that session's bar, so it is
-    scored like a close-based entry.
+    back to the prior session) or after the open entered after that session's
+    bar began, so it is scored like a close-based entry.
     """
 
     if reason not in PRE_OPEN_REASON_CODES or observed_at is None:
         return False
     observed = datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
-    return observed.astimezone(MARKET_TIMEZONE).date().isoformat() == session_date
+    if observed.tzinfo is None:
+        raise ValueError("PLAN_OUTCOMES_NAIVE_TIMESTAMP")
+    local = observed.astimezone(MARKET_TIMEZONE)
+    return local.date().isoformat() == session_date and local.time() < REGULAR_OPEN
 
 
 def _pre_entry(
