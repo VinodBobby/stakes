@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from threading import RLock
@@ -9,6 +10,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
+from stakes_runtime.errors import sanitize_details
 
 from app.alpaca import (
     AlpacaRequestError,
@@ -37,6 +39,8 @@ from app.schemas import (
     ValidateAlpacaBrokerCredentialRequest,
 )
 from app.supabase_timestamps import utc_timestamp
+
+logger = logging.getLogger(__name__)
 
 BROKER_CREDENTIAL_COLUMNS = (
     "id,connected_broker_account_id,platform_account_id,provider,environment,"
@@ -1611,7 +1615,39 @@ def _require_profile_store() -> None:
 def _raise_credential_store_error(response: httpx.Response) -> None:
     if response.is_success:
         return
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        body = {}
+    supabase_code = str(body.get("code") or f"HTTP_{response.status_code}")
+    supabase_message = str(sanitize_details(str(body.get("message") or "")))[:300]
+    try:
+        supabase_path = response.request.url.path.removeprefix("/rest/v1/")
+    except RuntimeError:
+        supabase_path = "unknown"
+    logger.warning(
+        "supabase credential store request failed path=%s status=%s code=%s "
+        "message=%s",
+        supabase_path,
+        response.status_code,
+        supabase_code,
+        supabase_message,
+    )
     raise HTTPException(
         status_code=503,
-        detail="SUPABASE_CREDENTIAL_STORE_UNAVAILABLE",
+        detail={
+            "code": "SUPABASE_CREDENTIAL_STORE_UNAVAILABLE",
+            "category": "persistence",
+            "message": (
+                f"Supabase credential store request {supabase_path} failed "
+                f"({supabase_code}"
+                + (f": {supabase_message}" if supabase_message else "")
+                + ")."
+            ),
+            "supabase_path": supabase_path,
+            "supabase_status": response.status_code,
+            "supabase_code": supabase_code,
+        },
     )

@@ -25,6 +25,7 @@ from app.supabase_broker_credentials import (
     _credential_from_row,
     _local_broker_credential_audit_events,
     _local_broker_credential_store,
+    _raise_credential_store_error,
     _record_lifecycle_event,
     create_alpaca_broker_credential,
     create_robinhood_broker_credential,
@@ -127,6 +128,34 @@ class SupabaseBrokerCredentialTests(unittest.TestCase):
         settings.auth_mode = self.original_auth_mode
         settings.supabase_url = self.original_supabase_url
         settings.supabase_service_role_key = self.original_supabase_service_role_key
+
+    def test_credential_store_errors_name_the_failing_supabase_call(self) -> None:
+        response = httpx.Response(
+            404,
+            json={
+                "code": "PGRST202",
+                "message": (
+                    "Could not find the function public.create_broker_credential"
+                ),
+                "details": None,
+                "hint": None,
+            },
+            request=httpx.Request(
+                "POST",
+                "https://project-ref.supabase.co/rest/v1/rpc/create_broker_credential",
+            ),
+        )
+
+        with self.assertRaises(HTTPException) as raised:
+            _raise_credential_store_error(response)
+
+        detail = raised.exception.detail
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertEqual(detail["code"], "SUPABASE_CREDENTIAL_STORE_UNAVAILABLE")
+        self.assertEqual(detail["supabase_path"], "rpc/create_broker_credential")
+        self.assertEqual(detail["supabase_code"], "PGRST202")
+        self.assertIn("PGRST202", detail["message"])
+        self.assertIn("create_broker_credential", detail["message"])
 
     def test_postgrest_timestamps_use_the_contract_utc_form(self) -> None:
         row = _credential_row() | {
