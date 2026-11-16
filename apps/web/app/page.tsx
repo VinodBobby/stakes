@@ -6390,16 +6390,13 @@ type AttributionCells = [
   ReactNode,
   ReactNode,
   ReactNode,
-  ReactNode,
-  ReactNode,
+  ...ReactNode[],
 ];
 
 type AttributionDisplayRow = {
   id: string;
   label: string;
   netPnl: string;
-  status: string;
-  limitations: string[];
   cells: AttributionCells;
 };
 
@@ -6457,21 +6454,6 @@ function AttributionIdentity({ label, id }: { label: string; id: string }) {
   );
 }
 
-function AttributionStatus({
-  status,
-  limitations,
-}: {
-  status: string;
-  limitations: string[];
-}) {
-  return (
-    <div className="attribution-status">
-      <span>{status}</span>
-      <TechnicalCodeDetails label="Limitations" codes={limitations} />
-    </div>
-  );
-}
-
 function AttributionIdentifiers({
   ids,
   label,
@@ -6512,21 +6494,14 @@ function AttributionTable({
   rows,
 }: {
   title: string;
-  columns: [
-    string,
-    string,
-    string,
-    string,
-    string,
-    string,
-    string,
-    string,
-    string,
-    string,
-    string,
-  ];
+  columns: string[];
   rows: AttributionDisplayRow[];
 }) {
+  const tableRowStyle = {
+    gridTemplateColumns: `minmax(150px, 1.25fr) repeat(${columns.length - 1}, minmax(95px, 1fr))`,
+    minWidth: `${Math.max(760, 150 + (columns.length - 1) * 105)}px`,
+  };
+
   return (
     <section className="attribution-breakdown">
       <h5>{title}</h5>
@@ -6539,7 +6514,11 @@ function AttributionTable({
             role="table"
             aria-label={title}
           >
-            <div className="table-row table-head" role="row">
+            <div
+              className="table-row table-head"
+              role="row"
+              style={tableRowStyle}
+            >
               {columns.map((column) => (
                 <span key={column} role="columnheader">
                   {column}
@@ -6547,7 +6526,12 @@ function AttributionTable({
               ))}
             </div>
             {rows.map((row) => (
-              <div className="table-row" key={row.id} role="row">
+              <div
+                className="table-row"
+                key={row.id}
+                role="row"
+                style={tableRowStyle}
+              >
                 {row.cells.map((cell, index) => (
                   <div key={columns[index]} role="cell">
                     {cell}
@@ -6562,11 +6546,6 @@ function AttributionTable({
                 <summary>
                   <strong>{row.label}</strong>
                   <span>Net P&amp;L: {row.netPnl}</span>
-                  <span>
-                    {row.status}
-                    {row.limitations.length > 0 &&
-                      ` · ${row.limitations.length} limitation${row.limitations.length === 1 ? "" : "s"}`}
-                  </span>
                 </summary>
                 <dl>
                   {columns.map((column, index) => (
@@ -6581,6 +6560,224 @@ function AttributionTable({
           </div>
         </>
       )}
+    </section>
+  );
+}
+
+type EvidenceSummaryTone = "verified" | "neutral" | "warning";
+
+const getEvidenceStatusPresentation = (
+  status: string,
+): { label: string; tone: EvidenceSummaryTone } => {
+  switch (status.toLowerCase()) {
+    case "complete":
+    case "recorded":
+    case "verified":
+      return {
+        label: status.toLowerCase() === "recorded" ? "Recorded" : "Complete",
+        tone: "verified",
+      };
+    case "not_recorded":
+    case "not recorded":
+      return { label: "Not recorded", tone: "neutral" };
+    case "not_applicable":
+    case "not applicable":
+      return { label: "Not applicable", tone: "neutral" };
+    case "unavailable":
+      return { label: "Unavailable", tone: "warning" };
+    case "partial":
+      return { label: "Partial", tone: "warning" };
+    default:
+      return { label: formatTradeCallLabel(status), tone: "neutral" };
+  }
+};
+
+const formatEvidenceLimitation = (code: string) => {
+  const suffixLabels = [
+    ["_NOT_APPLICABLE", "Not applicable"],
+    ["_NOT_RECORDED", "Not recorded"],
+    ["_UNAVAILABLE", "Unavailable"],
+  ] as const;
+  const matchingSuffix = suffixLabels.find(([suffix]) => code.endsWith(suffix));
+
+  if (!matchingSuffix) return formatTradeCallLabel(code);
+
+  const [suffix, status] = matchingSuffix;
+  const subject = formatTradeCallLabel(code.slice(0, -suffix.length));
+  return `${subject}: ${status}`;
+};
+
+function EvidenceAuditSummary({
+  attribution,
+  getAccountName,
+}: {
+  attribution: PerformanceAttribution;
+  getAccountName: (accountId: string) => string;
+}) {
+  const providerStatus = getEvidenceStatusPresentation(
+    attribution.transactionEvidenceStatus,
+  );
+  const auditStatus = getEvidenceStatusPresentation(
+    attribution.auditCoverage.eventCount > 0 ? "recorded" : "not_recorded",
+  );
+  const strategyStatusValue =
+    attribution.strategyAttributions.length === 0
+      ? "unavailable"
+      : attribution.strategyAttributions.every(
+            (row) => row.attributionStatus === "complete",
+          )
+        ? "complete"
+        : "partial";
+  const strategyStatus = getEvidenceStatusPresentation(strategyStatusValue);
+  const auditCounts = attribution.auditCoverage;
+  const limitations = Array.from(
+    new Set([
+      ...attribution.transactionEvidenceLimitations,
+      ...attribution.limitations,
+    ]),
+  );
+
+  return (
+    <section
+      className="evidence-audit-summary"
+      aria-labelledby="evidence-audit-summary-title"
+    >
+      <div className="evidence-audit-summary-heading">
+        <div>
+          <h5 id="evidence-audit-summary-title">Evidence &amp; audit summary</h5>
+          <p>
+            Evidence availability and audit activity for this attribution
+            period.
+          </p>
+        </div>
+        <span>
+          Generated{" "}
+          <time dateTime={attribution.generatedAt}>
+            {formatTimestamp(attribution.generatedAt)}
+          </time>
+        </span>
+      </div>
+
+      <div className="evidence-audit-summary-grid">
+        <article className="evidence-audit-item" data-tone={providerStatus.tone}>
+          <div className="evidence-audit-item-heading">
+            <h6>Provider evidence</h6>
+            <span className="evidence-audit-status">
+              <span aria-hidden="true" />
+              {providerStatus.label}
+            </span>
+          </div>
+          <p>
+            {attribution.transactionEvidenceStatus === "complete"
+              ? "Provider transaction evidence is available for the selected period."
+              : attribution.transactionEvidenceStatus === "partial"
+                ? "Some provider transaction evidence is missing or incomplete."
+                : "Provider transaction evidence was not provided."}
+          </p>
+        </article>
+
+        <article className="evidence-audit-item" data-tone={auditStatus.tone}>
+          <div className="evidence-audit-item-heading">
+            <h6>Audit activity</h6>
+            <span className="evidence-audit-status">
+              <span aria-hidden="true" />
+              {auditCounts.eventCount > 0
+                ? `${auditCounts.eventCount} event${auditCounts.eventCount === 1 ? "" : "s"} recorded`
+                : "No events recorded"}
+            </span>
+          </div>
+          <p className="evidence-audit-counts">
+            Recommendations {auditCounts.recommendationCount} · Approvals{" "}
+            {auditCounts.approvalCount} · Fills {auditCounts.fillCount} · Risk
+            decisions {auditCounts.riskDecisionCount} · Operator actions{" "}
+            {auditCounts.operatorActionCount}
+          </p>
+        </article>
+
+        <article className="evidence-audit-item" data-tone={strategyStatus.tone}>
+          <div className="evidence-audit-item-heading">
+            <h6>Strategy attribution</h6>
+            <span className="evidence-audit-status">
+              <span aria-hidden="true" />
+              {strategyStatus.label}
+            </span>
+          </div>
+          <p>
+            {strategyStatusValue === "unavailable"
+              ? "No strategy attribution data was provided."
+              : strategyStatusValue === "complete"
+                ? "Strategy results are linked to the available account evidence."
+                : "Some strategy results could not be linked to complete evidence."}
+          </p>
+        </article>
+      </div>
+
+      <details className="evidence-audit-details">
+        <summary>View audit details</summary>
+        <div className="evidence-audit-detail-grid">
+          <section>
+            <h6>Evidence sources</h6>
+            {attribution.sourceData.length === 0 ? (
+              <p>No evidence sources were provided.</p>
+            ) : (
+              <ul className="evidence-audit-source-list">
+                {attribution.sourceData.map((source) => (
+                  <li key={`${source.sourceType}-${source.sourceId}`}>
+                    <div>
+                      <strong>{formatTradeCallLabel(source.sourceType)}</strong>
+                      <span>
+                        {source.connectedFinancialAccountId
+                          ? getAccountName(source.connectedFinancialAccountId)
+                          : "Account not applicable"}
+                        {" · "}
+                        {getEvidenceStatusPresentation(source.dataStatus).label}
+                      </span>
+                    </div>
+                    <time dateTime={source.recordedAt}>
+                      {formatTimestamp(source.recordedAt)}
+                    </time>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section>
+            <h6>Audit events</h6>
+            {attribution.auditEvents.length === 0 ? (
+              <p>No audit events recorded.</p>
+            ) : (
+              <ul className="evidence-audit-source-list">
+                {attribution.auditEvents.map((event) => (
+                  <li key={event.auditEventId}>
+                    <div>
+                      <strong>{formatTradeCallLabel(event.action)}</strong>
+                      <span>
+                        {formatTradeCallLabel(event.actorType)} ·{" "}
+                        {formatTradeCallLabel(event.outcome)}
+                      </span>
+                    </div>
+                    <time dateTime={event.occurredAt}>
+                      {formatTimestamp(event.occurredAt)}
+                    </time>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+
+        {limitations.length > 0 && (
+          <section className="evidence-audit-limitations">
+            <h6>Availability notes</h6>
+            <ul>
+              {limitations.map((limitation) => (
+                <li key={limitation}>{formatEvidenceLimitation(limitation)}</li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </details>
     </section>
   );
 }
@@ -6655,6 +6852,20 @@ function UnifiedStockTradeDesk({
       connectedAccount.nickname,
     ]),
   );
+  const getConnectedAccountName = (accountId: string) => {
+    const knownName = connectedAccountNameById.get(accountId);
+    if (knownName) return knownName;
+
+    const accountIndex =
+      performanceAttribution?.accountAttributions.findIndex(
+        (row) =>
+          row.connectedFinancialAccountId === accountId ||
+          row.label === accountId,
+      ) ?? -1;
+    return accountIndex >= 0
+      ? `Connected account ${accountIndex + 1}`
+      : "Connected account";
+  };
   const strategyNameById = new Map<string, string>();
   for (const strategy of strategies) {
     const existingName = strategyNameById.get(strategy.strategyId);
@@ -7037,22 +7248,19 @@ function UnifiedStockTradeDesk({
                   "Other adjustments",
                   "Net P&L",
                   "Activity",
-                  "Status",
-                  "Sources",
                 ]}
                 rows={performanceAttribution.accountAttributions.map(
                   (row): AttributionDisplayRow => {
-                    const accountName =
-                      connectedAccountNameById.get(row.label) ?? row.label;
+                    const accountId =
+                      row.connectedFinancialAccountId ?? row.label;
+                    const accountName = getConnectedAccountName(accountId);
                     return {
                       id: row.id,
                       label: accountName,
                       netPnl: formatNullableCurrency(row.netPnl),
-                      status: row.attributionStatus,
-                      limitations: row.limitations,
                       cells: [
                         <AttributionIdentity
-                          id={row.label}
+                          id={accountId}
                           label={accountName}
                         />,
                         formatNullableCurrency(row.observedEquityChange),
@@ -7063,14 +7271,6 @@ function UnifiedStockTradeDesk({
                         formatNullableCurrency(row.otherAdjustments),
                         formatNullableCurrency(row.netPnl),
                         `${row.activityCount} · ${formatCurrency(row.activityNotional)}`,
-                        <AttributionStatus
-                          status={row.attributionStatus}
-                          limitations={row.limitations}
-                        />,
-                        <AttributionIdentifiers
-                          ids={row.sourceIds}
-                          label="source"
-                        />,
                       ],
                     };
                   },
@@ -7089,7 +7289,6 @@ function UnifiedStockTradeDesk({
                   "Net P&L",
                   "Orders",
                   "Notional",
-                  "Status",
                 ]}
                 rows={performanceAttribution.strategyAttributions.map(
                   (row): AttributionDisplayRow => {
@@ -7099,8 +7298,6 @@ function UnifiedStockTradeDesk({
                       id: row.id,
                       label: strategyName,
                       netPnl: formatNullableCurrency(row.netPnl),
-                      status: row.attributionStatus,
-                      limitations: row.limitations,
                       cells: [
                         <AttributionIdentity
                           id={row.label}
@@ -7119,10 +7316,6 @@ function UnifiedStockTradeDesk({
                         formatNullableCurrency(row.netPnl),
                         String(row.activityCount),
                         formatCurrency(row.activityNotional),
-                        <AttributionStatus
-                          status={row.attributionStatus}
-                          limitations={row.limitations}
-                        />,
                       ],
                     };
                   },
@@ -7140,28 +7333,20 @@ function UnifiedStockTradeDesk({
                   "Fees",
                   "Other adjustments",
                   "Net P&L",
-                  "Status",
-                  "Source time",
                 ]}
                 rows={performanceAttribution.positionAttributions.map(
                   (row): AttributionDisplayRow => {
                     const accountId = row.connectedFinancialAccountId;
-                    const sourceTime = row.sourceTimes[0];
                     return {
                       id: row.id,
                       label: row.symbol ?? row.label,
                       netPnl: formatNullableCurrency(row.netPnl),
-                      status: row.dataStatus,
-                      limitations: row.limitations,
                       cells: [
                         row.symbol,
                         accountId ? (
                           <AttributionIdentity
                             id={accountId}
-                            label={
-                              connectedAccountNameById.get(accountId) ??
-                              accountId
-                            }
+                            label={getConnectedAccountName(accountId)}
                           />
                         ) : null,
                         formatNullableCurrency(row.marketValue),
@@ -7171,42 +7356,14 @@ function UnifiedStockTradeDesk({
                         formatNullableCurrency(row.fees),
                         formatNullableCurrency(row.otherAdjustments),
                         formatNullableCurrency(row.netPnl),
-                        <AttributionStatus
-                          status={row.dataStatus}
-                          limitations={row.limitations}
-                        />,
-                        sourceTime ? (
-                          <AttributionIdentity
-                            id={sourceTime}
-                            label={formatTimestamp(sourceTime)}
-                          />
-                        ) : (
-                          "Unavailable"
-                        ),
                       ],
                     };
                   },
                 )}
               />
-              <div className="attribution-coverage">
-                <span>
-                  Provider evidence: {performanceAttribution.transactionEvidenceStatus}
-                </span>
-                <span>
-                  Audit coverage: {performanceAttribution.auditCoverage.approvalCount}{" "}
-                  approvals, {performanceAttribution.auditCoverage.fillCount} fills,{" "}
-                  {performanceAttribution.auditCoverage.riskDecisionCount} risk
-                  decisions, {performanceAttribution.auditCoverage.operatorActionCount}{" "}
-                  operator actions.
-                </span>
-              </div>
-              <TechnicalCodeDetails
-                label="Provider evidence limitations"
-                codes={performanceAttribution.transactionEvidenceLimitations}
-              />
-              <TechnicalCodeDetails
-                label="Attribution limitations"
-                codes={performanceAttribution.limitations}
+              <EvidenceAuditSummary
+                attribution={performanceAttribution}
+                getAccountName={getConnectedAccountName}
               />
             </>
           )}
