@@ -13,6 +13,8 @@ from app.alpaca import (
     AlpacaSettings,
 )
 from app.config import settings
+from app.portfolio import paper_trading_connected_account_id
+from app.schemas import ConnectedAccountResponse
 from app.supabase_broker_credentials import BrokerCredentialSecretMaterial
 from fastapi import HTTPException
 
@@ -216,6 +218,56 @@ class AccountAlpacaGatewayTests(unittest.TestCase):
 
         self.assertIsInstance(gateway, AlpacaPaperTradingGateway)
         self.assertEqual(gateway.credentials.api_key, "PLATFORM-PAPER-KEY")
+
+
+def _connected_account(
+    account_id: str,
+    provider: str,
+    kind: str,
+) -> ConnectedAccountResponse:
+    return ConnectedAccountResponse(
+        id=account_id,
+        platform_account_id=ACCOUNT_ID,
+        provider=provider,
+        nickname=account_id,
+        kind=kind,
+        equity=0,
+        cash=0,
+        buying_power=0,
+        freshness="fresh",
+        reconciliation_status="reconciled",
+        sync_status="synced",
+        request_metadata=[],
+    )
+
+
+class PaperTradingConnectedAccountTests(unittest.TestCase):
+    def test_paper_flows_skip_read_only_brokers(self) -> None:
+        accounts = [
+            _connected_account("schwab-1", "Charles Schwab", "live_read_only"),
+            _connected_account("alpaca-1", "Alpaca", "paper"),
+        ]
+        with patch(
+            "app.portfolio.list_connected_account_summaries",
+            return_value=accounts,
+        ):
+            self.assertEqual(
+                paper_trading_connected_account_id(ACCOUNT_ID),
+                "alpaca-1",
+            )
+            self.assertEqual(
+                paper_trading_connected_account_id(ACCOUNT_ID, "schwab-1"),
+                "schwab-1",
+            )
+
+    def test_no_alpaca_paper_account_leaves_the_choice_open(self) -> None:
+        with patch(
+            "app.portfolio.list_connected_account_summaries",
+            return_value=[
+                _connected_account("schwab-1", "Charles Schwab", "live_read_only")
+            ],
+        ):
+            self.assertIsNone(paper_trading_connected_account_id(ACCOUNT_ID))
 
 
 if __name__ == "__main__":

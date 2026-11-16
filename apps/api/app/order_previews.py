@@ -15,7 +15,11 @@ from app.decisions import build_single_stock_decision, single_stock_decision_sig
 from app.demo import is_demo_mode_enabled
 from app.identity import get_platform_account
 from app.kill_switch import kill_switch_reason_codes
-from app.portfolio import get_current_portfolio, list_portfolio_snapshots
+from app.portfolio import (
+    get_current_portfolio,
+    list_portfolio_snapshots,
+    paper_trading_connected_account_id,
+)
 from app.risk import evaluate_strategy_limits, live_strategy_drawdown_pct
 from app.schemas import (
     OrderPreviewAllocationResponse,
@@ -56,7 +60,10 @@ def evaluate_order_preview_precondition_policy(
     try:
         portfolio = get_current_portfolio(
             platform_account_id,
-            connected_financial_account_id,
+            paper_trading_connected_account_id(
+                platform_account_id,
+                connected_financial_account_id,
+            ),
         )
     except Exception:
         portfolio = None
@@ -635,7 +642,10 @@ def sample_paper_order_preview(
         raise HTTPException(status_code=422, detail="SINGLE_STOCK_STRATEGY_REQUIRED")
     portfolio = get_current_portfolio(
         platform_account_id,
-        connected_financial_account_id,
+        paper_trading_connected_account_id(
+            platform_account_id,
+            connected_financial_account_id,
+        ),
     )
     strategy = _apply_policy_target(strategy, policy, portfolio)
     decision = build_single_stock_decision(

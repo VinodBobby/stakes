@@ -91,7 +91,7 @@ from app.order_previews import (
     evaluate_order_preview_precondition_policy,
     record_order_preview_policy_audit,
 )
-from app.portfolio import get_current_portfolio
+from app.portfolio import get_current_portfolio, paper_trading_connected_account_id
 from app.schemas import (
     CreateTradeCallRequest,
     PaperOrderPreviewResponse,
@@ -961,7 +961,10 @@ def create_trade_call_paper_preview(
 
         portfolio = get_current_portfolio(
             platform_account_id,
-            connected_financial_account_id,
+            paper_trading_connected_account_id(
+                platform_account_id,
+                connected_financial_account_id,
+            ),
         )
         decision = build_single_stock_decision(
             platform_account_id=platform_account_id,
@@ -1280,7 +1283,10 @@ def _portfolio_state(
     try:
         portfolio = get_current_portfolio(
             platform_account_id,
-            connected_financial_account_id,
+            paper_trading_connected_account_id(
+                platform_account_id,
+                connected_financial_account_id,
+            ),
         )
     except HTTPException:
         return None

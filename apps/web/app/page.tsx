@@ -2334,26 +2334,6 @@ const getNormalizedHoldings = (
   ];
 };
 
-const getPortfolioTrendData = (totalEquity: number) => {
-  if (totalEquity <= 0) {
-    return [];
-  }
-
-  const startDate = new Date(Date.UTC(2026, 3, 18));
-  return Array.from({ length: 30 }, (_, index) => {
-    const date = new Date(startDate);
-    date.setUTCDate(startDate.getUTCDate() + index);
-    const progress = index / 29;
-    const value =
-      totalEquity *
-      (0.965 + progress * 0.055 + Math.sin(index / 2.7) * 0.006);
-    return {
-      time: date.toISOString().slice(0, 10) as Time,
-      value: Math.round(value),
-    };
-  });
-};
-
 const getTopHoldings = (holdings: PortfolioHolding[], limit = 4) =>
   [...holdings]
     .sort((left, right) => right.marketValue - left.marketValue)
@@ -4156,6 +4136,11 @@ export default function Home() {
   const accountConnectedAccounts = accountConnectedAccountsState.filter(
     (account) => account.platformAccountId === activeAccount?.id,
   );
+  // Strategy, decision, and execution screens act on the paper trading account;
+  // Schwab and Robinhood routes are read-only and cannot take paper orders.
+  const paperTradingConnectedAccount = accountConnectedAccounts.find(
+    (account) => account.provider === "Alpaca" && account.kind === "paper",
+  );
   const accountBrokerCredentials = accountBrokerCredentialsState.filter(
     (credential) => credential.platformAccountId === activeAccount?.id,
   );
@@ -4203,18 +4188,6 @@ export default function Home() {
     screenTemplates.find((screen) => screen.id === activeScreenId) ??
     screenTemplates[0];
 
-  const totalEquity = accountConnectedAccounts.reduce(
-    (total, account) => total + account.equity,
-    0,
-  );
-  const totalCash = accountConnectedAccounts.reduce(
-    (total, account) => total + account.cash,
-    0,
-  );
-  const totalStockMarketValue = accountConnectedAccounts.reduce(
-    (total, account) => total + getStockMarketValue(account),
-    0,
-  );
   const latestBacktest = accountBacktests[0];
   const profileScreenId: ScreenId =
     profileType === "admin" ? "admin-profile" : "regular-profile";
@@ -4980,7 +4953,11 @@ export default function Home() {
           (currentCredential) => !credentialIds.has(currentCredential.id),
         ),
       ]);
-      void loadAccountResources(mutationAccount.id, sessionToken);
+      // OAuth discovery already proved these routes; pull balances right away
+      // so the accounts show up in portfolio totals.
+      void Promise.allSettled(credentials.map(syncStoredBrokerCredential)).then(
+        () => loadAccountResources(mutationAccount.id, sessionToken),
+      );
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -5040,7 +5017,9 @@ export default function Home() {
           (currentCredential) => !credentialIds.has(currentCredential.id),
         ),
       ]);
-      void loadAccountResources(mutationAccount.id, sessionToken);
+      void Promise.allSettled(
+        credentials.map(validateStoredBrokerCredential),
+      ).then(() => loadAccountResources(mutationAccount.id, sessionToken));
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -5075,7 +5054,9 @@ export default function Home() {
           (currentCredential) => currentCredential.id !== credential.id,
         ),
       ]);
-      void loadAccountResources(mutationAccount.id, sessionToken);
+      void validateStoredBrokerCredential(credential)
+        .catch(() => null)
+        .then(() => loadAccountResources(mutationAccount.id, sessionToken));
     } catch (error) {
       setDataError(
         error instanceof Error
@@ -5520,9 +5501,6 @@ export default function Home() {
                   performanceAttribution={accountPerformanceAttribution}
                   snapshots={accountPortfolioSnapshots}
                   strategies={accountStrategies}
-                  totalCash={totalCash}
-                  totalEquity={totalEquity}
-                  totalStockMarketValue={totalStockMarketValue}
                   onConnectAlpaca={connectAlpacaBrokerCredential}
                   onConnectDiscoveredSchwab={connectDiscoveredSchwabAccounts}
                   onConnectDiscoveredRobinhood={connectDiscoveredRobinhoodAccounts}
@@ -5566,7 +5544,7 @@ export default function Home() {
                 <ResearchManagementScreen
                   account={activeAccount}
                   backtests={accountBacktests}
-                  connectedAccount={accountConnectedAccounts[0]}
+                  connectedAccount={paperTradingConnectedAccount}
                   isPollingProgress={isPollingProgress}
                   jobs={accountJobs}
                   onCreateSingleStockStrategy={createSingleStockStrategy}
@@ -5633,7 +5611,7 @@ export default function Home() {
               )}
               {activeScreenId === "strategy-registry" && (
                 <StrategyRegistryScreen
-                  connectedAccount={accountConnectedAccounts[0]}
+                  connectedAccount={paperTradingConnectedAccount}
                   onCreateSingleStockStrategy={createSingleStockStrategy}
                   onCreateTwoStockStrategy={createTwoStockStrategy}
                   onNavigate={handleNavigate}
@@ -5680,7 +5658,7 @@ export default function Home() {
               )}
               {activeScreenId === "execution-management" && (
                 <ExecutionManagementScreen
-                  connectedAccount={accountConnectedAccounts[0]}
+                  connectedAccount={paperTradingConnectedAccount}
                   deployments={accountDeployments}
                   executionControls={accountExecutionControlsState}
                   onCancelPaperOrder={handleCancelPaperOrder}
@@ -5738,7 +5716,7 @@ export default function Home() {
               )}
               {activeScreenId === "strategy-builder" && (
                 <StrategyBuilderScreen
-                  connectedAccount={accountConnectedAccounts[0]}
+                  connectedAccount={paperTradingConnectedAccount}
                   onCreateSingleStockStrategy={createSingleStockStrategy}
                   onCreateTwoStockStrategy={createTwoStockStrategy}
                 />
@@ -5746,20 +5724,20 @@ export default function Home() {
               {activeScreenId === "strategy-detail" && (
                 <StrategyDetailScreen
                   strategy={accountStrategies[0]}
-                  connectedAccount={accountConnectedAccounts[0]}
+                  connectedAccount={paperTradingConnectedAccount}
                   onNavigate={handleNavigate}
                 />
               )}
               {activeScreenId === "decision-workspace" && (
                 <DecisionWorkspaceScreen
                   strategies={accountStrategies}
-                  connectedAccount={accountConnectedAccounts[0]}
+                  connectedAccount={paperTradingConnectedAccount}
                 />
               )}
               {activeScreenId === "decision-detail" && (
                 <DecisionDetailScreen
                   strategy={accountStrategies[0]}
-                  connectedAccount={accountConnectedAccounts[0]}
+                  connectedAccount={paperTradingConnectedAccount}
                   onNavigate={handleNavigate}
                   strategies={accountStrategies}
                   token={sessionToken}
@@ -5786,7 +5764,7 @@ export default function Home() {
               {activeScreenId === "order-preview" && (
                 <OrderPreviewScreen
                   strategy={accountStrategies[0]}
-                  connectedAccount={accountConnectedAccounts[0]}
+                  connectedAccount={paperTradingConnectedAccount}
                   onNavigate={handleNavigate}
                 />
               )}
@@ -5955,39 +5933,125 @@ function WorkflowReadinessPanel({
   );
 }
 
-function PortfolioVisualSummary({
-  totalCash,
-  totalEquity,
-  totalStockMarketValue,
-}: {
-  totalCash: number;
-  totalEquity: number;
-  totalStockMarketValue: number;
-}) {
-  const trendData = useMemo(
-    () => getPortfolioTrendData(totalEquity),
-    [totalEquity],
+type TradingMode = "paper" | "live";
+
+type TradingModeGroup = {
+  mode: TradingMode;
+  accounts: ConnectedAccount[];
+  equity: number;
+  cash: number;
+  invested: number;
+};
+
+const getTradingMode = (kind: ConnectedFinancialAccountKind): TradingMode =>
+  kind === "paper" ? "paper" : "live";
+
+const tradingModeOrder: Record<TradingMode, number> = { paper: 0, live: 1 };
+
+const sortAccountsByTradingMode = <T extends { kind: ConnectedFinancialAccountKind }>(
+  accounts: T[],
+) =>
+  [...accounts].sort(
+    (left, right) =>
+      tradingModeOrder[getTradingMode(left.kind)] -
+      tradingModeOrder[getTradingMode(right.kind)],
   );
-  const stockAllocation = getAllocationPct(totalStockMarketValue, totalEquity);
-  const cashAllocation = getAllocationPct(totalCash, totalEquity);
+
+// Paper balances are simulated and live balances are real money, so they are
+// summarized separately and never added together.
+function groupAccountsByTradingMode(
+  accounts: ConnectedAccount[],
+): TradingModeGroup[] {
+  return (["paper", "live"] as const)
+    .map((mode) => {
+      const modeAccounts = accounts.filter(
+        (account) => getTradingMode(account.kind) === mode,
+      );
+      return {
+        mode,
+        accounts: modeAccounts,
+        equity: modeAccounts.reduce((total, account) => total + account.equity, 0),
+        cash: modeAccounts.reduce((total, account) => total + account.cash, 0),
+        invested: modeAccounts.reduce(
+          (total, account) => total + getStockMarketValue(account),
+          0,
+        ),
+      };
+    })
+    .filter((group) => group.accounts.length > 0);
+}
+
+function AccountModeBadge({
+  mode,
+  readOnly = false,
+}: {
+  mode: TradingMode;
+  readOnly?: boolean;
+}) {
+  const label =
+    mode === "paper" ? "Paper" : readOnly ? "Live · read-only" : "Live";
+  return (
+    <span
+      className={`mode-badge mode-badge-${mode}`}
+      title={
+        mode === "paper"
+          ? "Paper trading: simulated funds, no real money"
+          : "Live account: real money"
+      }
+    >
+      <span aria-hidden="true" className="mode-badge-dot" />
+      {label}
+    </span>
+  );
+}
+
+function ConnectedAccountModeBadge({ account }: { account: ConnectedAccount }) {
+  return (
+    <AccountModeBadge
+      mode={getTradingMode(account.kind)}
+      readOnly={account.kind === "live_read_only"}
+    />
+  );
+}
+
+function TradingModePanel({ group }: { group: TradingModeGroup }) {
+  const titleId = `portfolio-mode-${group.mode}-title`;
+  const allReadOnly = group.accounts.every(
+    (account) => account.kind === "live_read_only",
+  );
+  const stockAllocation = getAllocationPct(group.invested, group.equity);
+  const cashAllocation = getAllocationPct(group.cash, group.equity);
+  const note =
+    group.mode === "paper"
+      ? "Simulated funds. Strategies, backtests, and paper orders run against this balance."
+      : allReadOnly
+        ? "Real money, synced read-only. Stakes does not place orders in these accounts."
+        : "Real money. Orders in these accounts change real positions.";
 
   return (
-    <section className="portfolio-hero" aria-label="Portfolio overview">
-      <div className="portfolio-hero-copy">
-        <span>Total equity</span>
-        <strong>{formatCurrency(totalEquity)}</strong>
-        <span>
-          {formatCurrency(totalStockMarketValue)} invested /{" "}
-          {formatCurrency(totalCash)} cash
-        </span>
-      </div>
-      <div className="portfolio-chart" aria-label="Equity trend">
-        <AreaChart
-          data={trendData}
-          height={168}
+    <section
+      aria-labelledby={titleId}
+      className={`portfolio-mode-panel portfolio-mode-${group.mode}`}
+    >
+      <div className="portfolio-mode-header">
+        <h3 id={titleId}>
+          {group.mode === "paper" ? "Paper trading" : "Live accounts"}
+        </h3>
+        <AccountModeBadge
+          mode={group.mode}
+          readOnly={group.mode === "live" && allReadOnly}
         />
       </div>
-      <div className="allocation-meter" aria-label="Allocation mix">
+      <div className="portfolio-mode-value">
+        <span>{group.mode === "paper" ? "Paper equity" : "Live equity"}</span>
+        <strong>{formatCurrency(group.equity)}</strong>
+        <span>
+          {formatCurrency(group.invested)} invested / {formatCurrency(group.cash)}{" "}
+          cash · {group.accounts.length}{" "}
+          {group.accounts.length === 1 ? "account" : "accounts"}
+        </span>
+      </div>
+      <div className="allocation-meter" aria-label={`${group.mode} allocation mix`}>
         <div
           className="allocation-meter-bar"
           style={{
@@ -6005,29 +6069,39 @@ function PortfolioVisualSummary({
           <span>Cash {formatPercent(cashAllocation)}</span>
         </div>
       </div>
+      <p className="portfolio-mode-note">{note}</p>
     </section>
   );
 }
 
-function PortfolioMetricStrip({
-  totalCash,
-  totalEquity,
-  totalStockMarketValue,
-}: {
-  totalCash: number;
-  totalEquity: number;
-  totalStockMarketValue: number;
-}) {
+function PortfolioModeSummary({ accounts }: { accounts: ConnectedAccount[] }) {
+  const groups = groupAccountsByTradingMode(accounts);
+
+  if (groups.length === 0) {
+    return (
+      <section className="portfolio-mode-empty" aria-label="Balances by account type">
+        <strong>No accounts connected yet</strong>
+        <span>
+          Add an Alpaca paper route to start paper trading. Live broker accounts
+          appear in a separate section once synced.
+        </span>
+      </section>
+    );
+  }
+
   return (
-    <div className="summary-grid portfolio-metrics">
-      <Metric label="Equity" value={formatCurrency(totalEquity)} />
-      <Metric label="Invested" value={formatCurrency(totalStockMarketValue)} />
-      <Metric label="Cash" value={formatCurrency(totalCash)} />
-      <Metric
-        label="Cash allocation"
-        value={formatPercent(getAllocationPct(totalCash, totalEquity))}
-      />
-    </div>
+    <section className="portfolio-mode-summary" aria-label="Balances by account type">
+      {groups.length > 1 && (
+        <p className="portfolio-mode-caption">
+          Paper and live balances are shown separately and never combined.
+        </p>
+      )}
+      <div className="portfolio-mode-grid">
+        {groups.map((group) => (
+          <TradingModePanel group={group} key={group.mode} />
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -7006,9 +7080,6 @@ function PortfolioManagementScreen({
   performanceAttribution,
   snapshots: apiSnapshots,
   strategies,
-  totalCash,
-  totalEquity,
-  totalStockMarketValue,
   brokerCredentialValidationStates,
   brokerCredentialSyncStates,
 }: {
@@ -7055,9 +7126,6 @@ function PortfolioManagementScreen({
   performanceAttribution: PerformanceAttribution | null;
   snapshots: PortfolioSnapshot[];
   strategies: Strategy[];
-  totalCash: number;
-  totalEquity: number;
-  totalStockMarketValue: number;
   brokerCredentialValidationStates: Readonly<
     Record<string, RequestState<BrokerCredentialValidation>>
   >;
@@ -7076,7 +7144,7 @@ function PortfolioManagementScreen({
 
   const failedJobs = jobs.filter((job) => job.status === "failed").length;
   const latestConfidence = strategies[0]?.latestConfidence;
-  const normalizedHoldings = connectedAccounts.flatMap(getNormalizedHoldings);
+  const tradingModeGroups = groupAccountsByTradingMode(connectedAccounts);
   const selectedStrategy =
     strategies.find(
       (strategy) => strategy.strategyType === "single_stock_vs_cash",
@@ -7106,6 +7174,10 @@ function PortfolioManagementScreen({
               (connectedAccount) =>
                 connectedAccount.id === snapshot.connectedFinancialAccountId,
             )?.nickname ?? snapshot.connectedFinancialAccountId,
+          account: connectedAccounts.find(
+            (connectedAccount) =>
+              connectedAccount.id === snapshot.connectedFinancialAccountId,
+          ),
           totalEquity: snapshot.totalEquity,
           cash: snapshot.cashBalance,
           stockMarketValue: snapshot.stockMarketValue,
@@ -7117,6 +7189,7 @@ function PortfolioManagementScreen({
       : connectedAccounts.map((connectedAccount) => ({
           id: `snap-${connectedAccount.id}`,
           accountName: connectedAccount.nickname,
+          account: connectedAccount as ConnectedAccount | undefined,
           totalEquity: connectedAccount.equity,
           cash: connectedAccount.cash,
           stockMarketValue: getStockMarketValue(connectedAccount),
@@ -7132,16 +7205,7 @@ function PortfolioManagementScreen({
 
   return (
     <div className="stack">
-      <PortfolioVisualSummary
-        totalCash={totalCash}
-        totalEquity={totalEquity}
-        totalStockMarketValue={totalStockMarketValue}
-      />
-      <PortfolioMetricStrip
-        totalCash={totalCash}
-        totalEquity={totalEquity}
-        totalStockMarketValue={totalStockMarketValue}
-      />
+      <PortfolioModeSummary accounts={connectedAccounts} />
       <UnifiedStockTradeDesk
         account={account}
         connectedAccounts={connectedAccounts}
@@ -7185,7 +7249,27 @@ function PortfolioManagementScreen({
               tone={account.killSwitch === "inactive" ? "good" : "warn"}
             />
           </div>
-          <HoldingAllocationList holdings={normalizedHoldings} />
+          {tradingModeGroups.length === 0 ? (
+            <HoldingAllocationList holdings={[]} />
+          ) : (
+            tradingModeGroups.map((group) => (
+              <div className="allocation-mode-group" key={group.mode}>
+                <AccountModeBadge
+                  mode={group.mode}
+                  readOnly={
+                    group.mode === "live" &&
+                    group.accounts.every(
+                      (connectedAccount) =>
+                        connectedAccount.kind === "live_read_only",
+                    )
+                  }
+                />
+                <HoldingAllocationList
+                  holdings={group.accounts.flatMap(getNormalizedHoldings)}
+                />
+              </div>
+            ))
+          )}
         </section>
         <section className="surface">
           <div className="panel-heading">
@@ -7418,12 +7502,16 @@ function PortfolioManagementScreen({
           </span>
         </div>
         <div className="account-card-grid">
-          {connectedAccounts.map((connectedAccount) => (
-            <section className="account-card" key={connectedAccount.id}>
+          {sortAccountsByTradingMode(connectedAccounts).map((connectedAccount) => (
+            <section
+              className={`account-card account-card-${getTradingMode(connectedAccount.kind)}`}
+              key={connectedAccount.id}
+            >
               <div className="account-card-header">
                 <div>
                   <span>{connectedAccount.provider}</span>
                   <strong>{connectedAccount.nickname}</strong>
+                  <ConnectedAccountModeBadge account={connectedAccount} />
                 </div>
                 <StatusChip
                   label={connectedAccount.freshness}
@@ -7471,16 +7559,18 @@ function PortfolioManagementScreen({
         <div className="table account-table">
           <div className="table-row table-head">
             <span>Name</span>
-            <span>Kind</span>
+            <span>Type</span>
             <span>Equity</span>
             <span>Cash</span>
             <span>Latest request</span>
             <span>State</span>
           </div>
-          {connectedAccounts.map((connectedAccount) => (
+          {sortAccountsByTradingMode(connectedAccounts).map((connectedAccount) => (
             <div className="table-row" key={connectedAccount.id}>
               <span>{connectedAccount.nickname}</span>
-              <span>{connectedAccount.kind}</span>
+              <span>
+                <ConnectedAccountModeBadge account={connectedAccount} />
+              </span>
               <span>{formatCurrency(connectedAccount.equity)}</span>
               <span>{formatCurrency(connectedAccount.cash)}</span>
               <span>
@@ -7542,7 +7632,12 @@ function PortfolioManagementScreen({
           </div>
           {snapshots.map((snapshot) => (
             <div className="table-row" key={snapshot.id}>
-              <span>{snapshot.accountName}</span>
+              <span className="account-name-cell">
+                {snapshot.accountName}
+                {snapshot.account && (
+                  <ConnectedAccountModeBadge account={snapshot.account} />
+                )}
+              </span>
               <span>{formatCurrency(snapshot.totalEquity)}</span>
               <span>{formatCurrency(snapshot.cash)}</span>
               <span>{formatPercent(snapshot.cashAllocationPct)}</span>
@@ -7705,18 +7800,6 @@ function ConnectedAccountsScreen({
     "mapped" | "routing" | "evidence"
   >("mapped");
   const [isAddOverlayOpen, setIsAddOverlayOpen] = useState(false);
-  const totalEquity = accounts.reduce(
-    (total, account) => total + account.equity,
-    0,
-  );
-  const totalCash = accounts.reduce(
-    (total, account) => total + account.cash,
-    0,
-  );
-  const totalStockMarketValue = accounts.reduce(
-    (total, account) => total + getStockMarketValue(account),
-    0,
-  );
   const normalizedHoldings = accounts.flatMap((account) =>
     getNormalizedHoldings(account).map((holding) => ({
       ...holding,
@@ -7727,16 +7810,7 @@ function ConnectedAccountsScreen({
 
   return (
     <div className="stack">
-      <PortfolioVisualSummary
-        totalCash={totalCash}
-        totalEquity={totalEquity}
-        totalStockMarketValue={totalStockMarketValue}
-      />
-      <PortfolioMetricStrip
-        totalCash={totalCash}
-        totalEquity={totalEquity}
-        totalStockMarketValue={totalStockMarketValue}
-      />
+      <PortfolioModeSummary accounts={accounts} />
       <TaskViewTabs
         activeId={activeAccountsView}
         onChange={(view) =>
@@ -7780,12 +7854,16 @@ function ConnectedAccountsScreen({
       {activeAccountsView === "mapped" && (
         <>
       <div className="account-card-grid">
-        {accounts.map((account) => (
-          <section className="account-card" key={account.id}>
+        {sortAccountsByTradingMode(accounts).map((account) => (
+          <section
+            className={`account-card account-card-${getTradingMode(account.kind)}`}
+            key={account.id}
+          >
             <div className="account-card-header">
               <div>
                 <span>{account.provider}</span>
                 <strong>{account.nickname}</strong>
+                <ConnectedAccountModeBadge account={account} />
               </div>
               <StatusChip
                 label={account.freshness}
@@ -7828,16 +7906,18 @@ function ConnectedAccountsScreen({
         <div className="table account-table">
           <div className="table-row table-head">
             <span>Name</span>
-            <span>Kind</span>
+            <span>Type</span>
             <span>Equity</span>
             <span>Cash</span>
             <span>Latest request</span>
             <span>State</span>
           </div>
-          {accounts.map((account) => (
+          {sortAccountsByTradingMode(accounts).map((account) => (
             <div className="table-row" key={account.id}>
               <span>{account.nickname}</span>
-              <span>{account.kind}</span>
+              <span>
+                <ConnectedAccountModeBadge account={account} />
+              </span>
               <span>{formatCurrency(account.equity)}</span>
               <span>{formatCurrency(account.cash)}</span>
               <span>
@@ -8228,7 +8308,15 @@ function BrokerConnectionPanel({
                   return (
                     <div className="table-row" key={credential.id}>
                       <span>{getBrokerProviderLabel(credential.provider)}</span>
-                      <span>{credential.environment}</span>
+                      <span>
+                        <AccountModeBadge
+                          mode={credential.environment}
+                          readOnly={
+                            credential.environment === "live" &&
+                            credential.executionStatus !== "ready"
+                          }
+                        />
+                      </span>
                       <span>{getBrokerCredentialAccountLabel(credential)}</span>
                       <span className="status-stack">
                         <StatusChip
@@ -12385,10 +12473,16 @@ function ExecutionControlsPanel({
   async function submitManualAction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!confirmed || !reason.trim()) return;
+    if (!connectedAccount) {
+      setMessage(
+        "No Alpaca paper account is connected. Add, validate, and sync an Alpaca paper route before placing paper orders.",
+      );
+      return;
+    }
     setMessage("");
     const succeeded = await onManualPaperOrder({
       environment: "paper",
-      connectedFinancialAccountId: connectedAccount?.id ?? "cfa-paper-lab",
+      connectedFinancialAccountId: connectedAccount.id,
       symbol,
       side,
       notional: Number(notional),

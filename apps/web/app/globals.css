@@ -20,6 +20,7 @@
   --danger: #e40014;
   --danger-bg: #ffeaec;
   --danger-border: #ffbdc3;
+  --paper-mode-accent: color-mix(in srgb, var(--warning) 45%, #ffb800);
   --shadow: none;
   --radius: 4px;
   --radius-pill: 999px;
@@ -1152,44 +1153,6 @@ code {
   overflow-wrap: anywhere;
 }
 
-.portfolio-hero {
-  align-items: stretch;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  display: grid;
-  gap: 18px;
-  grid-template-columns: minmax(160px, 0.75fr) minmax(220px, 1.25fr);
-  min-height: 228px;
-  padding: 18px;
-}
-
-.portfolio-hero-copy {
-  align-content: center;
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-}
-
-.portfolio-hero-copy span {
-  color: var(--muted);
-  font-size: var(--theme-font-size-control);
-  line-height: 1.35;
-}
-
-.portfolio-hero-copy strong {
-  font-size: var(--theme-font-size-hero-large);
-  font-weight: var(--theme-font-weight-semibold);
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-  overflow-wrap: anywhere;
-}
-
-.portfolio-chart {
-  min-height: 168px;
-  min-width: 0;
-  overflow: hidden;
-}
-
 .allocation-meter {
   align-content: center;
   display: grid;
@@ -1237,12 +1200,174 @@ code {
   line-height: 1.35;
 }
 
-.portfolio-metrics .metric {
-  min-height: 68px;
+.mode-badge {
+  align-items: center;
+  border: 1px solid;
+  border-radius: 999px;
+  display: inline-flex;
+  font-size: var(--theme-font-size-sm);
+  font-weight: var(--theme-font-weight-semibold);
+  gap: 6px;
+  line-height: 1.2;
+  padding: 4px 10px;
+  white-space: nowrap;
+  width: fit-content;
 }
 
-.portfolio-metrics {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+/* Two classes so table and card span rules cannot restyle the badge. */
+.mode-badge.mode-badge-paper,
+.mode-badge.mode-badge-live {
+  font-size: var(--theme-font-size-sm);
+  line-height: 1.2;
+}
+
+.mode-badge-dot {
+  border-radius: 999px;
+  flex-shrink: 0;
+  height: 7px;
+  width: 7px;
+}
+
+.mode-badge.mode-badge-paper {
+  background: var(--warning-bg);
+  border-color: var(--warning);
+  border-style: dashed;
+  color: var(--warning);
+}
+
+.mode-badge.mode-badge-paper .mode-badge-dot {
+  border: 1.5px solid var(--warning);
+}
+
+.mode-badge.mode-badge-live {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: color-mix(in srgb, var(--danger) 78%, black);
+}
+
+.mode-badge.mode-badge-live .mode-badge-dot {
+  background: var(--danger);
+}
+
+.portfolio-mode-summary {
+  display: grid;
+  gap: 10px;
+}
+
+.portfolio-mode-caption {
+  color: var(--muted);
+  font-size: var(--theme-font-size-sm);
+  margin: 0;
+}
+
+.portfolio-mode-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+}
+
+.portfolio-mode-panel {
+  align-content: start;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  border-top-width: 4px;
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  padding: 18px;
+}
+
+.portfolio-mode-paper {
+  border-top-color: var(--paper-mode-accent);
+}
+
+.portfolio-mode-live {
+  border-top-color: var(--danger);
+}
+
+.portfolio-mode-header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  justify-content: space-between;
+}
+
+.portfolio-mode-header h3 {
+  margin: 0;
+}
+
+.portfolio-mode-value {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.portfolio-mode-value span {
+  color: var(--muted);
+  font-size: var(--theme-font-size-control);
+  line-height: 1.35;
+}
+
+.portfolio-mode-value strong {
+  font-size: var(--theme-font-size-hero-large);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--theme-font-weight-semibold);
+  line-height: 1;
+  overflow-wrap: anywhere;
+}
+
+.portfolio-mode-note {
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: var(--theme-font-size-sm);
+  line-height: 1.45;
+  margin: 0;
+  padding-top: 12px;
+}
+
+.portfolio-mode-empty {
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  display: grid;
+  gap: 6px;
+  padding: 18px;
+}
+
+.portfolio-mode-empty span {
+  color: var(--muted);
+  font-size: var(--theme-font-size-control);
+  line-height: 1.45;
+}
+
+.account-card.account-card-paper {
+  border-top: 3px solid var(--paper-mode-accent);
+}
+
+.account-card.account-card-live {
+  border-top: 3px solid var(--danger);
+}
+
+.account-card-header .mode-badge {
+  justify-self: start;
+  margin-top: 4px;
+}
+
+.account-name-cell {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.allocation-mode-group {
+  display: grid;
+  gap: 10px;
+}
+
+.allocation-mode-group + .allocation-mode-group {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
 }
 
 .portfolio-dashboard-grid {
@@ -4456,7 +4581,6 @@ code {
     grid-template-columns: 1fr;
   }
 
-  .portfolio-hero,
   .portfolio-dashboard-grid,
   .trade-desk-grid,
   .account-card-grid,
@@ -4713,7 +4837,7 @@ code {
     gap: 8px;
   }
 
-  .portfolio-hero-copy strong,
+  .portfolio-mode-value strong,
   .research-hero-copy strong,
   .workspace-hero-copy strong {
     font-size: var(--theme-font-size-hero-compact);

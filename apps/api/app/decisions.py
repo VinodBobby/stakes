@@ -13,7 +13,7 @@ from stakes_runtime.database import PostgresConnectionPool
 
 from app.config import settings
 from app.demo import is_demo_mode_enabled
-from app.portfolio import get_current_portfolio
+from app.portfolio import get_current_portfolio, paper_trading_connected_account_id
 from app.schemas import (
     DecisionAllocationResponse,
     DecisionResponse,
@@ -590,7 +590,10 @@ def sample_single_stock_decision(
         strategy=strategy,
         portfolio=get_current_portfolio(
             platform_account_id,
-            connected_financial_account_id,
+            paper_trading_connected_account_id(
+                platform_account_id,
+                connected_financial_account_id,
+            ),
         ),
         signal=single_stock_decision_signal(strategy),
     )
@@ -612,7 +615,10 @@ def sample_strategy_decision(
 
     portfolio = get_current_portfolio(
         platform_account_id,
-        connected_financial_account_id,
+        paper_trading_connected_account_id(
+            platform_account_id,
+            connected_financial_account_id,
+        ),
     )
     if strategy.strategy_type == "single_stock_vs_cash":
         return build_single_stock_decision(

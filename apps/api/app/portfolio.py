@@ -2704,6 +2704,29 @@ def list_connected_account_summaries(
     return accounts
 
 
+def paper_trading_connected_account_id(
+    platform_account_id: str,
+    connected_financial_account_id: str | None = None,
+) -> str | None:
+    """The connected account paper-trading flows act on.
+
+    Without an explicit account, the newest snapshot of any provider would be
+    used, which can be a read-only Schwab or Robinhood account. Paper decisions,
+    previews, and orders must target the account's Alpaca paper account.
+    """
+
+    if connected_financial_account_id is not None:
+        return connected_financial_account_id
+    return next(
+        (
+            account.id
+            for account in list_connected_account_summaries(platform_account_id)
+            if account.provider == "Alpaca" and account.kind == "paper"
+        ),
+        None,
+    )
+
+
 def sample_current_portfolio(
     platform_account_id: str,
     connected_financial_account_id: str = "cfa-paper-lab",
