@@ -513,19 +513,59 @@ async def handle_request_validation_error(
     )
 
 
-@app.exception_handler(Exception)
-async def handle_unexpected_error(_request: Request, _error: Exception) -> JSONResponse:
+def _unexpected_error_response(
+    error: Exception,
+    request_id: str | None,
+) -> JSONResponse:
+    reference = f"{type(error).__name__}"
+    if request_id:
+        reference = f"{reference}, request {request_id}"
     payload = {
         "code": "INTERNAL_SERVER_ERROR",
         "category": "internal",
-        "message": "The server could not complete the request.",
+        "message": f"The server could not complete the request ({reference}).",
         "retryable": True,
-        "details": {},
+        "details": {
+            "exception_type": type(error).__name__,
+            "request_id": request_id,
+        },
     }
-    return JSONResponse(
+    response = JSONResponse(
         status_code=500,
         content={"error": payload, "detail": payload},
     )
+    if request_id:
+        response.headers["x-request-id"] = request_id
+    return response
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected_error(request: Request, error: Exception) -> JSONResponse:
+    return _unexpected_error_response(
+        error,
+        getattr(request.state, "request_id", None),
+    )
+
+
+# Registered before CORSMiddleware so it runs inside it: Starlette's
+# Exception handler runs in the outermost ServerErrorMiddleware, whose 500s
+# carry no CORS headers and reach browsers as opaque "Failed to fetch" errors.
+@app.middleware("http")
+async def convert_unexpected_errors(
+    request: Request,
+    call_next: Callable[[Request], Awaitable[Response]],
+) -> Response:
+    try:
+        return await call_next(request)
+    except Exception as error:
+        request_id = getattr(request.state, "request_id", None)
+        logger.exception(
+            "api request raised method=%s path=%s request_id=%s",
+            request.method,
+            request.url.path,
+            request_id,
+        )
+        return _unexpected_error_response(error, request_id)
 
 
 app.add_middleware(

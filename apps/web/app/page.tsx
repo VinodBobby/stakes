@@ -102,6 +102,7 @@ import {
   idleAccountOnboardingValidation,
   pendingAccountOnboardingValidation,
   safeAccountOnboardingError,
+  safeBrokerSyncError,
   accountOnboardingVisibilityState,
   syncedAccountOnboardingValidation,
   unsyncedAccountOnboardingValidation,
@@ -5168,7 +5169,7 @@ export default function Home() {
       void loadAccountResources(mutationAccount.id, sessionToken);
       return snapshot;
     } catch (error) {
-      const message = safeAccountOnboardingError(error);
+      const message = safeBrokerSyncError(error);
       if (brokerCredentialLatestSyncRequestRef.current[credential.id] !== requestId) {
         return null;
       }

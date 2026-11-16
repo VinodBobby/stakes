@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Protocol
 from urllib.error import HTTPError, URLError
@@ -34,7 +35,11 @@ from stakes_market_signals.universes import (
 from stakes_runtime.config import EnvReader, read_broker_settings
 from stakes_runtime.database import PostgresConnectionPool
 
-from app.alpaca import is_allowed_alpaca_market_data_url, load_alpaca_settings
+from app.alpaca import (
+    alpaca_base_url,
+    is_allowed_alpaca_market_data_url,
+    load_alpaca_settings,
+)
 from app.config import settings
 
 INGESTION_DELAY_ENV = "STAKES_MARKET_DATA_INGESTION_DELAY_MINUTES"
@@ -186,7 +191,11 @@ class AlpacaTradeCallQuoteGateway:
 
     def fetch_latest_quote(self, symbol: str) -> LatestQuote:
         broker = read_broker_settings(EnvReader())
-        credentials = load_alpaca_settings(broker).market_data
+        settings_credentials = load_alpaca_settings(broker).market_data
+        credentials = replace(
+            settings_credentials,
+            api_url=alpaca_base_url(settings_credentials.api_url),
+        )
         if not is_allowed_alpaca_market_data_url(credentials.api_url):
             raise ValueError("ALPACA_MARKET_DATA_ENDPOINT_INVALID")
         if not credentials.is_configured():

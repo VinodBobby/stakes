@@ -107,6 +107,17 @@ def load_alpaca_settings(
     )
 
 
+def alpaca_base_url(api_url: str) -> str:
+    """Base URL without the ``/v2`` suffix Alpaca's dashboard shows.
+
+    Request paths already start with ``/v2``; a configured
+    ``https://paper-api.alpaca.markets/v2`` would otherwise produce ``/v2/v2``.
+    """
+
+    base_url = api_url.rstrip("/")
+    return base_url.removesuffix("/v2")
+
+
 def is_allowed_alpaca_market_data_url(api_url: str) -> bool:
     """Return whether a market-data URL is safe to use with trading credentials."""
 
@@ -334,8 +345,7 @@ def _alpaca_http_json(
     query: dict[str, str] | None = None,
     environment: Literal["paper", "live"] | None = None,
 ) -> Any:
-    base_url = credentials.api_url.rstrip("/")
-    url = f"{base_url}{path}"
+    url = f"{alpaca_base_url(credentials.api_url)}{path}"
     if query:
         url = f"{url}?{urlencode(query)}"
 
@@ -1455,13 +1465,20 @@ class AlpacaPaperTradingGateway:
             mode,
             requested_at=requested_at,
         )
-        market_data_api_url = load_alpaca_settings().market_data_api_url
+        market_data_api_url = alpaca_base_url(
+            load_alpaca_settings().market_data_api_url
+        )
         if not is_allowed_alpaca_market_data_url(market_data_api_url):
             raise HTTPException(
                 status_code=503,
                 detail={"code": "ALPACA_MARKET_DATA_ENDPOINT_INVALID"},
             )
-        market_data_credentials = self._market_data_credentials()
+        # Paper or trading keys also authenticate against the data API, but the
+        # request must go to the market-data host, not the credentials' host.
+        market_data_credentials = replace(
+            self._market_data_credentials(),
+            api_url=market_data_api_url,
+        )
         bars: list[AlpacaBarRecord] = []
         page_token: str | None = None
         seen_page_tokens: set[str] = set()
@@ -1585,13 +1602,20 @@ class AlpacaPaperTradingGateway:
             mode,
             requested_at=requested_at,
         )
-        market_data_api_url = load_alpaca_settings().market_data_api_url
+        market_data_api_url = alpaca_base_url(
+            load_alpaca_settings().market_data_api_url
+        )
         if not is_allowed_alpaca_market_data_url(market_data_api_url):
             raise HTTPException(
                 status_code=503,
                 detail={"code": "ALPACA_MARKET_DATA_ENDPOINT_INVALID"},
             )
-        market_data_credentials = self._market_data_credentials()
+        # Paper or trading keys also authenticate against the data API, but the
+        # request must go to the market-data host, not the credentials' host.
+        market_data_credentials = replace(
+            self._market_data_credentials(),
+            api_url=market_data_api_url,
+        )
         try:
             payload = _alpaca_http_json_with_context(
                 market_data_credentials,

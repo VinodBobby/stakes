@@ -41,7 +41,7 @@ export function unsyncedAccountOnboardingValidation(
 ): AccountOnboardingValidationState {
   return {
     status: "success",
-    message: `${accountLabel} was validated, but the balance sync failed: ${safeAccountOnboardingError(error)} Use Sync in the saved routes table to retry.`,
+    message: `${accountLabel} was validated, but the balance sync failed: ${safeBrokerSyncError(error)} Use Sync in the saved routes table to retry.`,
   };
 }
 
@@ -88,6 +88,15 @@ export function accountOnboardingVisibilityState(
   visibilityState: DocumentVisibilityState,
 ): "hidden" | "visible" {
   return visibilityState === "hidden" ? "hidden" : "visible";
+}
+
+// A sync failure must not reuse the validation copy; the route is already
+// validated and only the balance pull failed.
+export function safeBrokerSyncError(error: unknown): string {
+  if (isNetworkAccountOnboardingError(error)) {
+    return "The Stakes API did not return a readable response while syncing balances.";
+  }
+  return safeAccountOnboardingError(error);
 }
 
 export function safeAccountOnboardingError(error: unknown): string {

@@ -107,6 +107,12 @@ class AlpacaBarRecord:
         return self.close if self.low is None else self.low
 
 
+def _alpaca_base_url(api_url: str) -> str:
+    """Drop the ``/v2`` suffix Alpaca's dashboard shows; paths already add it."""
+
+    return api_url.rstrip("/").removesuffix("/v2")
+
+
 def load_alpaca_settings(
     broker_settings: BrokerRuntimeSettings | None = None,
 ) -> AlpacaSettings:
@@ -115,19 +121,19 @@ def load_alpaca_settings(
         paper=AlpacaCredentials(
             api_key=broker.alpaca_paper_api_key,
             api_secret=broker.alpaca_paper_api_secret,
-            api_url=broker.alpaca_paper_api_url,
+            api_url=_alpaca_base_url(broker.alpaca_paper_api_url),
             request_timeout_seconds=broker.alpaca_request_timeout_seconds,
         ),
         real=AlpacaCredentials(
             api_key=broker.alpaca_real_api_key,
             api_secret=broker.alpaca_real_api_secret,
-            api_url=broker.alpaca_real_api_url,
+            api_url=_alpaca_base_url(broker.alpaca_real_api_url),
             request_timeout_seconds=broker.alpaca_request_timeout_seconds,
         ),
         market_data=AlpacaCredentials(
             api_key=broker.alpaca_market_data_api_key,
             api_secret=broker.alpaca_market_data_api_secret,
-            api_url=broker.alpaca_market_data_api_url,
+            api_url=_alpaca_base_url(broker.alpaca_market_data_api_url),
             request_timeout_seconds=broker.alpaca_request_timeout_seconds,
         ),
         market_data_feed=broker.alpaca_market_data_feed.value,
