@@ -413,3 +413,69 @@ test("trade calls carry role records and labels without a numeric score", async 
     globalThis.fetch = originalFetch;
   }
 });
+
+test("scan candidate keys with numeric suffixes camelize to the contract", async () => {
+  const originalFetch = globalThis.fetch;
+  const scanRun = {
+    scan_run_id: "scan-1",
+    platform_account_id: "account-1",
+    session_date: "2026-11-10",
+    universe_id: "platform_default",
+    universe_size: 412,
+    universe_sources: { platform_default: 412 },
+    feed: "iex",
+    regime: "risk_on",
+    regime_inputs_hash: "a".repeat(64),
+    max_finalists: 10,
+    filter_overrides: {},
+    filters: { min_avg_dollar_volume_20: 20000000 },
+    match_count: 1,
+    exclusions: [],
+    candidates: [
+      {
+        rank: 1,
+        symbol: "NVDA",
+        setup_present: true,
+        setup_type: "breakout_base",
+        rs_spy_60: 1.18,
+        rs_spy_60_percentile: 94,
+        reward_risk_to_t1: 2.4,
+        atr_pct: 3.1,
+        avg_dollar_volume_20: 3.2e10,
+        event_flag: "NONE",
+        close: 131.2,
+        entry_low: 130.5,
+        entry_high: 132,
+        invalidation_price: 124.8,
+        feed: "iex",
+        liquidity_basis: "iex_share_scaled",
+      },
+    ],
+    finalists: ["NVDA"],
+    fan_out: [],
+    status: "completed",
+    error_code: null,
+    started_at: "2026-11-10T21:45:00Z",
+    completed_at: "2026-11-10T21:45:02Z",
+    created_at: "2026-11-10T21:45:00Z",
+  };
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify([scanRun]), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Stakes-Contract-Version": String(API_CONTRACT_VERSION),
+      },
+    });
+
+  try {
+    const [run] = await stakesApi.scans("account-1");
+    assert.equal(run.candidates[0].rsSpy60, 1.18);
+    assert.equal(run.candidates[0].rsSpy60Percentile, 94);
+    assert.equal(run.candidates[0].avgDollarVolume20, 3.2e10);
+    assert.equal(run.candidates[0].rewardRiskToT1, 2.4);
+    assert.deepEqual(Object.keys(run.filters), ["minAvgDollarVolume20"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

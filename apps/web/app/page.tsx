@@ -87,6 +87,9 @@ import type {
   UpdatePredictionMarketWatchlistItemRequest,
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
+import { DailyScanFeature } from "../features/recommendations/DailyScanFeature";
+import { PlanDetailFeature } from "../features/recommendations/PlanDetailFeature";
+import { HoldingsReviewFeature } from "../features/recommendations/HoldingsReviewFeature";
 import {
   formatRewardRiskMultiple,
   formatTradeCallRiskReward,
@@ -200,6 +203,9 @@ type ScreenId =
   | "backtest-lab"
   | "backtest-detail"
   | "leaderboard"
+  | "daily-scan"
+  | "plan-detail"
+  | "holdings-review"
   | "paper-deployments"
   | "order-preview"
   | "order-approval"
@@ -602,6 +608,11 @@ const screenTemplates: ScreenTemplate[] = [
     group: "Portfolio",
   },
   {
+    id: "holdings-review",
+    label: "Holdings Review",
+    group: "Portfolio",
+  },
+  {
     id: "research-management",
     label: "Research Management",
     group: "Research",
@@ -659,6 +670,16 @@ const screenTemplates: ScreenTemplate[] = [
   {
     id: "leaderboard",
     label: "Leaderboard",
+    group: "Research",
+  },
+  {
+    id: "daily-scan",
+    label: "Daily Scan",
+    group: "Research",
+  },
+  {
+    id: "plan-detail",
+    label: "Trade Plan Detail",
     group: "Research",
   },
   {
@@ -5509,6 +5530,24 @@ export default function Home() {
                   backtests={accountBacktests}
                   onNavigate={handleNavigate}
                   strategies={accountStrategies}
+                />
+              )}
+              {activeScreenId === "daily-scan" && (
+                <DailyScanFeature
+                  accountId={activeAccountState?.id ?? ""}
+                  token={sessionToken}
+                />
+              )}
+              {activeScreenId === "plan-detail" && (
+                <PlanDetailFeature
+                  accountId={activeAccountState?.id ?? ""}
+                  token={sessionToken}
+                />
+              )}
+              {activeScreenId === "holdings-review" && (
+                <HoldingsReviewFeature
+                  accountId={activeAccountState?.id ?? ""}
+                  token={sessionToken}
                 />
               )}
               {activeScreenId === "execution-management" && (

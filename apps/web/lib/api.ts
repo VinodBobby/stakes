@@ -11,6 +11,12 @@ import type {
   BrokerCredentialResolutionRequest,
   BrokerCredentialValidation,
   BrokerFallbackPolicy,
+  RepositionProposal,
+  RepositionPaperPreview,
+  ScanRun,
+  TradePlan,
+  TradePlanEvent,
+  TradePlanState,
   CreateAlpacaBrokerCredentialRequest,
   CreatePredictionMarketRealOrderPreviewRequest,
   CreatePredictionMarketRealOrderSubmitRequest,
@@ -115,6 +121,11 @@ import {
   PlatformAccountViewSchema,
   PortfolioSnapshotHistoryPageSchema,
   PortfolioSnapshotSchema,
+  RepositionProposalSchema,
+  RepositionPaperPreviewSchema,
+  ScanRunSchema,
+  TradePlanEventSchema,
+  TradePlanSchema,
   PaperOrderPreviewSchema,
   PaperOrderRecoverySchema,
   PaperOrderSchema,
@@ -357,7 +368,7 @@ export type BacktestEquityCurvePoint = {
 };
 
 function camelizeKey(key: string) {
-  return key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
+  return key.replace(/_([a-z0-9])/g, (_, letter: string) => letter.toUpperCase());
 }
 
 function snakifyKey(key: string) {
@@ -1100,6 +1111,66 @@ export const stakesApi = {
       token,
       responseSchema: z.array(PortfolioSnapshotSchema),
     }),
+  scans: (accountId: string, token?: string | null) =>
+    apiFetch<ScanRun[]>(`/accounts/${accountId}/scans`, {
+      token,
+      responseSchema: z.array(ScanRunSchema),
+    }),
+  tradePlans: (
+    accountId: string,
+    params: { state?: TradePlanState; scanRunId?: string } = {},
+    token?: string | null,
+  ) => {
+    const searchParams = new URLSearchParams();
+    if (params.state) {
+      searchParams.set("state", params.state);
+    }
+    if (params.scanRunId) {
+      searchParams.set("scan_run_id", params.scanRunId);
+    }
+    const query = searchParams.toString();
+    return apiFetch<TradePlan[]>(
+      `/accounts/${accountId}/trade-plans${query ? `?${query}` : ""}`,
+      { token, responseSchema: z.array(TradePlanSchema) },
+    );
+  },
+  tradePlanEvents: (accountId: string, planId: string, token?: string | null) =>
+    apiFetch<TradePlanEvent[]>(
+      `/accounts/${accountId}/trade-plans/${planId}/events`,
+      { token, responseSchema: z.array(TradePlanEventSchema) },
+    ),
+  tradeCall: (accountId: string, runId: string, token?: string | null) =>
+    apiFetch<TradeCall>(`/accounts/${accountId}/trade-calls/${runId}`, {
+      token,
+      responseSchema: TradeCallSchema,
+    }),
+  repositionProposals: (
+    accountId: string,
+    params: { connectedFinancialAccountId?: string; status?: "open" | "superseded" | "converted" } = {},
+    token?: string | null,
+  ) => {
+    const searchParams = new URLSearchParams();
+    if (params.connectedFinancialAccountId) {
+      searchParams.set("connected_financial_account_id", params.connectedFinancialAccountId);
+    }
+    if (params.status) {
+      searchParams.set("status", params.status);
+    }
+    const query = searchParams.toString();
+    return apiFetch<RepositionProposal[]>(
+      `/accounts/${accountId}/reposition-proposals${query ? `?${query}` : ""}`,
+      { token, responseSchema: z.array(RepositionProposalSchema) },
+    );
+  },
+  repositionProposalPaperPreview: (
+    accountId: string,
+    proposalId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<RepositionPaperPreview>(
+      `/accounts/${accountId}/reposition-proposals/${proposalId}/paper-preview`,
+      { method: "POST", token, responseSchema: RepositionPaperPreviewSchema },
+    ),
   portfolioSnapshotHistory: (
     accountId: string,
     params: {

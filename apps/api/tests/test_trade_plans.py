@@ -9,7 +9,13 @@ from app.audit_events import (
     PostgresAuditEventStore,
     list_audit_events,
 )
-from app.schemas import CreateTradeCallRequest, RiskPolicyResponse
+from app.main import app
+from app.schemas import (
+    CreateTradeCallRequest,
+    RiskPolicyResponse,
+    TradePlanEventResponse,
+    TradePlanResponse,
+)
 from app.trade_calls import (
     MemoryTradeCallStore,
     TradeCallMarketSources,
@@ -18,6 +24,7 @@ from app.trade_calls import (
     resolve_trade_call_account_inputs,
 )
 from app.trade_plans import (
+    TRADE_PLAN_LIST_LIMIT,
     MemoryTradePlanStore,
     PostgresTradePlanStore,
     convert_trade_plan_for_call,
@@ -25,6 +32,7 @@ from app.trade_plans import (
     transition_trade_plan,
 )
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from stakes_market_signals.setup_fixtures import breakout_base_bars, reclaim_bars
 from stakes_runtime.database import DatabasePoolSettings, PostgresConnectionPool
 from tests.test_trade_calls import (
@@ -35,6 +43,7 @@ from tests.test_trade_calls import (
     sessions,
 )
 
+CLIENT_HEADERS = {"Authorization": "Bearer local-test-token"}
 
 def _policy(**overrides: object) -> RiskPolicyResponse:
     values: dict[str, object] = {
@@ -488,6 +497,101 @@ class AccountSizingInputTests(unittest.TestCase):
 
         self.assertIsNone(inputs.equity)
         self.assertIsNone(inputs.strategy_remaining_budget_value)
+
+
+def _stored_plan(plan_id: str, created_at: str, state: str = "WAITING"):
+    return TradePlanResponse.model_validate(
+        {
+            "id": plan_id,
+            "platform_account_id": PLATFORM_ACCOUNT_ID,
+            "decision_run_id": f"run-{plan_id}",
+            "scan_run_id": None,
+            "symbol": "NVDA",
+            "setup_type": "breakout_base",
+            "trigger": {"condition": "close_above", "level": 130.0, "met": False},
+            "entry_low": 128.0,
+            "entry_high": 131.0,
+            "invalidation_price": 122.0,
+            "invalidation_basis": "base_low",
+            "targets": [],
+            "size_hint": {},
+            "event_check": "NOT_CONFIGURED",
+            "state": state,
+            "valid_until": "2026-11-20",
+            "parameters_version": 1,
+            "created_at": created_at,
+            "updated_at": created_at,
+        }
+    )
+
+
+class TradePlanReadRouteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.store = MemoryTradePlanStore()
+        for plan_id, created_at, state in (
+            ("tp-old", "2026-11-09T14:00:00Z", "WAITING"),
+            ("tp-new", "2026-11-10T14:00:00Z", "ARMED"),
+        ):
+            plan = _stored_plan(plan_id, created_at, state)
+            self.store.plans[plan.id] = plan
+        self.store.plan_events["ev-1"] = TradePlanEventResponse.model_validate(
+            {
+                "id": "ev-1",
+                "plan_id": "tp-new",
+                "platform_account_id": PLATFORM_ACCOUNT_ID,
+                "from_state": None,
+                "to_state": "ARMED",
+                "reason_code": "PLAN_CREATED",
+                "observed_price": 130.5,
+                "observed_at": "2026-11-10T14:00:00Z",
+            }
+        )
+        patcher = patch(
+            "app.trade_plans.default_trade_plan_store", return_value=self.store
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.client = TestClient(app, headers=CLIENT_HEADERS)
+        self.base = f"/accounts/{PLATFORM_ACCOUNT_ID}/trade-plans"
+
+    def test_list_returns_newest_first_and_filters_by_state(self) -> None:
+        listed = self.client.get(self.base)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual([plan["id"] for plan in listed.json()], ["tp-new", "tp-old"])
+
+        armed = self.client.get(self.base, params={"state": "ARMED"})
+        self.assertEqual([plan["id"] for plan in armed.json()], ["tp-new"])
+
+    def test_detail_and_events_are_account_scoped(self) -> None:
+        detail = self.client.get(f"{self.base}/tp-new")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["state"], "ARMED")
+        self.assertNotIn("risk_label", detail.json())
+
+        events = self.client.get(f"{self.base}/tp-new/events")
+        self.assertEqual([event["id"] for event in events.json()], ["ev-1"])
+
+        for path in ("tp-missing", "tp-missing/events"):
+            missing = self.client.get(f"{self.base}/{path}")
+            self.assertEqual(missing.status_code, 404)
+            self.assertEqual(missing.json()["detail"], "TRADE_PLAN_NOT_FOUND")
+
+    def test_postgres_list_is_bounded_and_newest_first(self) -> None:
+        cursor = MagicMock()
+        cursor.__enter__.return_value = cursor
+        cursor.fetchall.return_value = []
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        connection.cursor.return_value = cursor
+        store = PostgresTradePlanStore("postgresql://db/stakes")
+
+        with patch("app.trade_plans.psycopg.connect", return_value=connection):
+            store.list(PLATFORM_ACCOUNT_ID, state="ARMED")
+
+        query, params = cursor.execute.call_args.args
+        self.assertIn("order by created_at desc, id", query)
+        self.assertIn("limit %s", query)
+        self.assertEqual(params, (PLATFORM_ACCOUNT_ID, "ARMED", TRADE_PLAN_LIST_LIMIT))
 
 
 class PostgresTradePlanStoreTests(unittest.TestCase):
