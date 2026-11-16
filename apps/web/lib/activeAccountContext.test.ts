@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   invalidateActiveAccountSwitches,
   isCurrentAuthSessionGeneration,
+  isHydratedAuthUser,
   isSameAuthSessionToken,
   isResolvedActiveAccountContext,
   createAuthSessionHydrationCoordinator,
@@ -12,6 +13,7 @@ import {
   shouldHydrateAuthSessionEvent,
   shouldEndAuthSessionRestore,
   shouldApplyActiveAccountSwitchResponse,
+  shouldKeepLoadedAccountOnRefreshFailure,
 } from "./activeAccountContext.ts";
 
 test("active account resolution uses the API effective account only", () => {
@@ -160,6 +162,29 @@ test("token refresh restarts hydration only when one is pending", async () => {
     false,
   );
   assert.equal(shouldHydrateAuthSessionEvent("SIGNED_IN", false), true);
+});
+
+test("a repeated SIGNED_IN for the hydrated user does not rehydrate", () => {
+  assert.equal(isHydratedAuthUser("user-a", "user-a"), true);
+  assert.equal(isHydratedAuthUser("user-b", "user-a"), false);
+  assert.equal(isHydratedAuthUser("user-a", null), false);
+  assert.equal(isHydratedAuthUser(null, null), false);
+
+  assert.equal(shouldHydrateAuthSessionEvent("SIGNED_IN", false, true), false);
+  assert.equal(shouldHydrateAuthSessionEvent("SIGNED_IN", false, false), true);
+  assert.equal(shouldHydrateAuthSessionEvent("SIGNED_IN", true, true), true);
+});
+
+test("only a failed refresh of the loaded account keeps its data", () => {
+  assert.equal(
+    shouldKeepLoadedAccountOnRefreshFailure("account-1", "account-1"),
+    true,
+  );
+  assert.equal(
+    shouldKeepLoadedAccountOnRefreshFailure("account-2", "account-1"),
+    false,
+  );
+  assert.equal(shouldKeepLoadedAccountOnRefreshFailure("account-1", null), false);
 });
 
 test("only the current refreshed token may finish session restore", () => {

@@ -141,12 +141,14 @@ import {
   createAuthSessionHydrationCoordinator,
   invalidateActiveAccountSwitches,
   isCurrentAuthSessionGeneration,
+  isHydratedAuthUser,
   isResolvedActiveAccountContext,
   mayStartAuthSessionHydration,
   resolveActiveAccountId,
   shouldEndAuthSessionRestore,
   shouldHydrateAuthSessionEvent,
   shouldApplyActiveAccountSwitchResponse,
+  shouldKeepLoadedAccountOnRefreshFailure,
   type AuthSessionHydrationCoordinator,
 } from "../lib/activeAccountContext";
 import {
@@ -3036,8 +3038,10 @@ export default function Home() {
   const [accountBrokerCredentialsState, setAccountBrokerCredentialsState] =
     useState<BrokerCredential[]>([]);
   const accountLoadRequestRef = useRef(0);
+  const loadedAccountIdRef = useRef<string | null>(null);
   const authSessionGenerationRef = useRef(0);
   const authSessionTokenRef = useRef<string | null>(null);
+  const hydratedAuthUserIdRef = useRef<string | null>(null);
   const authHydrationRef = useRef<AuthSessionHydrationCoordinator<void> | null>(
     null,
   );
@@ -3328,6 +3332,7 @@ export default function Home() {
       }
 
       setActiveAccountState(account);
+      loadedAccountIdRef.current = account.id;
       setAccountUsers(users);
       setAccountConnectedAccountsState(
         connectedAccountsFromApi(
@@ -3407,7 +3412,17 @@ export default function Home() {
       setDataError(
         error instanceof Error ? error.message : "Unable to load account data.",
       );
+      if (
+        shouldKeepLoadedAccountOnRefreshFailure(
+          accountId,
+          loadedAccountIdRef.current,
+        )
+      ) {
+        setIsActiveAccountContextReady(true);
+        return;
+      }
       setActiveAccountState(null);
+      loadedAccountIdRef.current = null;
       setAccountUsers([]);
       setAccountConnectedAccountsState([]);
       setAccountPilotEnrollmentError("");
@@ -3646,7 +3661,10 @@ export default function Home() {
     }
   }
 
-  function loadAuthenticatedUser(token: string | null): Promise<void> {
+  function loadAuthenticatedUser(
+    token: string | null,
+    authUserId: string | null = null,
+  ): Promise<void> {
     return authHydration.run(token, async () => {
       const sessionGeneration = ++authSessionGenerationRef.current;
       activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
@@ -3675,9 +3693,11 @@ export default function Home() {
       setAccountRows(nextAccounts);
       setIsAccountDataLoading(true);
       setActiveAccountState(null);
+      loadedAccountIdRef.current = null;
       setIsLoggedIn(true);
       setActiveScreenId("account-dashboard");
       setExpandedNavigationGroup("Portfolio");
+      hydratedAuthUserIdRef.current = authUserId;
     });
   }
 
@@ -3685,6 +3705,7 @@ export default function Home() {
     setAuthError("");
     const supabase = getSupabaseClient();
     let token: string | null = null;
+    let authUserId: string | null = null;
 
     if (supabase) {
       const { data, error } = await supabase.auth.signInWithPassword({
@@ -3695,6 +3716,7 @@ export default function Home() {
         throw new Error(error.message);
       }
       token = data.session?.access_token ?? null;
+      authUserId = data.session?.user.id ?? null;
     } else {
       token = process.env.NEXT_PUBLIC_LOCAL_API_AUTH_TOKEN ?? null;
       if (!token) {
@@ -3703,7 +3725,7 @@ export default function Home() {
     }
 
     authSessionTokenRef.current = token;
-    await loadAuthenticatedUser(token);
+    await loadAuthenticatedUser(token, authUserId);
   }
 
   async function handleCreateAccount(email: string, password: string) {
@@ -3727,7 +3749,7 @@ export default function Home() {
     const token = data.session?.access_token ?? null;
     if (token) {
       authSessionTokenRef.current = token;
-      await loadAuthenticatedUser(token);
+      await loadAuthenticatedUser(token, data.session?.user.id ?? null);
       return undefined;
     }
 
@@ -3798,7 +3820,7 @@ export default function Home() {
             return;
           }
           authSessionTokenRef.current = token;
-          await loadAuthenticatedUser(token);
+          await loadAuthenticatedUser(token, data.session?.user.id ?? null);
         }
         if (isCurrent) {
           setIsRestoringSession(false);
@@ -3825,6 +3847,8 @@ export default function Home() {
       if (event === "SIGNED_OUT") {
         authSessionGenerationRef.current += 1;
         authSessionTokenRef.current = null;
+        hydratedAuthUserIdRef.current = null;
+        loadedAccountIdRef.current = null;
         authHydration.reset();
         setAuthError("");
         activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
@@ -3844,13 +3868,14 @@ export default function Home() {
       }
 
       const token = session?.access_token ?? null;
+      const authUserId = session?.user.id ?? null;
       if (event === "TOKEN_REFRESHED" && token) {
         authSessionTokenRef.current = token;
         setSessionToken(token);
         if (
           shouldHydrateAuthSessionEvent(event, authHydration.hasInFlight())
         ) {
-          void loadAuthenticatedUser(token).catch((error) => {
+          void loadAuthenticatedUser(token, authUserId).catch((error) => {
             if (
               isCurrent &&
               shouldEndAuthSessionRestore(token, authSessionTokenRef.current)
@@ -3869,7 +3894,17 @@ export default function Home() {
 
       if (event === "SIGNED_IN" && token) {
         authSessionTokenRef.current = token;
-        void loadAuthenticatedUser(token).catch((error) => {
+        if (
+          !shouldHydrateAuthSessionEvent(
+            event,
+            authHydration.hasInFlight(),
+            isHydratedAuthUser(authUserId, hydratedAuthUserIdRef.current),
+          )
+        ) {
+          setSessionToken(token);
+          return;
+        }
+        void loadAuthenticatedUser(token, authUserId).catch((error) => {
           if (isCurrent && authSessionTokenRef.current === token) {
             setAuthError(
               error instanceof Error
@@ -3896,14 +3931,17 @@ export default function Home() {
 
     const accountId = resolveActiveAccountId(profile.activePlatformAccountId);
 
+    // Token refreshes must not reload or unmount screens, so the latest token is
+    // read from the ref instead of being an effect dependency.
     if (accountId) {
-      void loadAccountResources(accountId, sessionToken);
+      void loadAccountResources(accountId, authSessionTokenRef.current);
     } else {
       setActiveAccountState(null);
+      loadedAccountIdRef.current = null;
       setIsActiveAccountContextReady(false);
       setIsAccountDataLoading(false);
     }
-  }, [isLoggedIn, profile, sessionToken]);
+  }, [isLoggedIn, profile]);
 
   useEffect(() => {
     if (!isLoggedIn || !profile) {
@@ -3923,9 +3961,10 @@ export default function Home() {
     async function pollProgress() {
       setIsPollingProgress(true);
       try {
+        const token = authSessionTokenRef.current;
         const [jobRows, backtestRows] = await Promise.all([
-          stakesApi.jobs(resolvedAccountId, sessionToken),
-          stakesApi.backtests(resolvedAccountId, sessionToken),
+          stakesApi.jobs(resolvedAccountId, token),
+          stakesApi.backtests(resolvedAccountId, token),
         ]);
         if (!isCurrent) {
           return;
@@ -3955,7 +3994,7 @@ export default function Home() {
       isCurrent = false;
       window.clearInterval(intervalId);
     };
-  }, [isLoggedIn, profile, sessionToken]);
+  }, [isLoggedIn, profile]);
 
   // Show login screen if not logged in
   if (isRestoringSession) {
@@ -4330,6 +4369,7 @@ export default function Home() {
     const requestId = ++activeAccountSwitchRequestRef.current;
     const previousAccountId = profile?.activePlatformAccountId ?? null;
     setActiveAccountState(null);
+    loadedAccountIdRef.current = null;
     setIsActiveAccountContextReady(false);
     setIsAccountDataLoading(true);
     setDataError("");
@@ -4395,6 +4435,8 @@ export default function Home() {
   async function handleSignOut() {
     authSessionGenerationRef.current += 1;
     authSessionTokenRef.current = null;
+    hydratedAuthUserIdRef.current = null;
+    loadedAccountIdRef.current = null;
     authHydration.reset();
     activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
       activeAccountSwitchRequestRef.current,
@@ -13895,7 +13937,9 @@ function PredictionMarketsScreen({
         : `${Math.round(selectedResearchItem.probabilityEstimate * 100)}`,
     );
     setResearchConfidence(selectedResearchItem.confidence ?? "");
-  }, [selectedResearchItem]);
+    // Keyed on the market id: account reloads recreate watchlist items and
+    // must not overwrite an in-progress draft.
+  }, [selectedResearchItem?.marketId]);
 
   async function submitSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -19884,7 +19928,9 @@ function BacktestDetailScreen({
     return () => {
       isCancelled = true;
     };
-  }, [backtest, token]);
+    // Progress polling recreates backtest objects every tick; refetch detail
+    // only when the selected backtest or its status changes.
+  }, [backtest?.platformAccountId, backtest?.id, backtest?.status]);
 
   const equityChartData = equityCurve.map((point) => ({
     time: chartTime(point.timestamp),

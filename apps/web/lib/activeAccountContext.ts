@@ -47,11 +47,32 @@ export function isSameAuthSessionToken(
 export function shouldHydrateAuthSessionEvent(
   event: string,
   hasInFlightHydration: boolean,
+  isHydratedAuthUser = false,
+): boolean {
+  if (hasInFlightHydration) {
+    return event === "SIGNED_IN" || event === "TOKEN_REFRESHED";
+  }
+  return event === "SIGNED_IN" && !isHydratedAuthUser;
+}
+
+// Supabase re-emits SIGNED_IN for the existing session whenever the tab
+// becomes visible again; that must not be treated as a fresh sign-in.
+export function isHydratedAuthUser(
+  candidateAuthUserId: string | null | undefined,
+  hydratedAuthUserId: string | null,
 ): boolean {
   return (
-    event === "SIGNED_IN" ||
-    (event === "TOKEN_REFRESHED" && hasInFlightHydration)
+    hydratedAuthUserId !== null && candidateAuthUserId === hydratedAuthUserId
   );
+}
+
+// A failed background refresh of the account already on screen keeps the
+// loaded data; clearing it would unmount open screens, overlays, and forms.
+export function shouldKeepLoadedAccountOnRefreshFailure(
+  requestedAccountId: string,
+  loadedAccountId: string | null,
+): boolean {
+  return loadedAccountId !== null && requestedAccountId === loadedAccountId;
 }
 
 export function shouldEndAuthSessionRestore(
