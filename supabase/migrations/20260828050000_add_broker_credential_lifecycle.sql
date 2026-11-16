@@ -21,7 +21,23 @@ alter table public.credential_audit_events
   alter column provider drop not null,
   alter column environment drop not null;
 
-grant execute on function vault.update_secret(uuid, text, text, text) to service_role;
+-- vault.update_secret takes 4 arguments on newer Vault releases and 5 (with
+-- new_key_id) on older ones, so grant whichever signature this project has.
+do $$
+declare
+  v_signature regprocedure;
+begin
+  for v_signature in
+    select p.oid::regprocedure
+    from pg_proc as p
+    join pg_namespace as n on n.oid = p.pronamespace
+    where n.nspname = 'vault'
+      and p.proname = 'update_secret'
+  loop
+    execute format('grant execute on function %s to service_role', v_signature);
+  end loop;
+end
+$$;
 
 create or replace function public.update_broker_credential(
   p_supabase_user_id uuid,
