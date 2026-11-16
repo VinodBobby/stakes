@@ -13,6 +13,8 @@ import {
   pendingAccountOnboardingValidation,
   safeAccountOnboardingError,
   successfulAccountOnboardingValidation,
+  syncedAccountOnboardingValidation,
+  unsyncedAccountOnboardingValidation,
   validateAccountOnboardingRoute,
 } from "./accountOnboarding.ts";
 
@@ -61,6 +63,23 @@ test("account onboarding keeps the flow open until validation succeeds", () => {
     ),
     true,
   );
+});
+
+test("validated routes report the synced balances or the sync failure", () => {
+  const synced = syncedAccountOnboardingValidation("Alpaca Paper", {
+    totalEquity: "$100,000",
+    cashBalance: "$100,000",
+  });
+  assert.equal(canCloseAccountOnboarding(synced), true);
+  assert.match(synced.message ?? "", /\$100,000 equity, \$100,000 cash/);
+
+  const unsynced = unsyncedAccountOnboardingValidation(
+    "Alpaca Paper",
+    new Error("BROKER_CREDENTIAL_SYNC_NOT_SUPPORTED"),
+  );
+  assert.equal(canCloseAccountOnboarding(unsynced), true);
+  assert.match(unsynced.message ?? "", /BROKER_CREDENTIAL_SYNC_NOT_SUPPORTED/);
+  assert.match(unsynced.message ?? "", /Sync in the saved routes table/);
 });
 
 test("provider and network failures remain retryable", () => {

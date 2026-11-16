@@ -103,6 +103,8 @@ import {
   pendingAccountOnboardingValidation,
   safeAccountOnboardingError,
   accountOnboardingVisibilityState,
+  syncedAccountOnboardingValidation,
+  unsyncedAccountOnboardingValidation,
   validateAccountOnboardingRoute,
   type AccountOnboardingValidationState,
 } from "../features/accounts/accountOnboarding";
@@ -5180,6 +5182,9 @@ export default function Home() {
           completedAt: new Date().toISOString(),
         },
       }));
+      // The first sync creates the connected account that portfolio totals
+      // are summed from, so reload it rather than only adding the snapshot.
+      void loadAccountResources(mutationAccount.id, sessionToken);
       return snapshot;
     } catch (error) {
       const message = safeAccountOnboardingError(error);
@@ -7628,6 +7633,7 @@ function PortfolioManagementScreen({
           onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
           onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
           onStartSchwabOAuth={onStartSchwabOAuth}
+          onSyncBrokerCredential={onSyncBrokerCredential}
           onValidateBrokerCredential={onValidateBrokerCredential}
         />
       )}
@@ -7951,6 +7957,7 @@ function ConnectedAccountsScreen({
           onDiscoverRobinhoodCrypto={onDiscoverRobinhoodCrypto}
           onDiscoverSchwabOAuth={onDiscoverSchwabOAuth}
           onStartSchwabOAuth={onStartSchwabOAuth}
+          onSyncBrokerCredential={onSyncBrokerCredential}
           onValidateBrokerCredential={onValidateBrokerCredential}
         />
       )}
@@ -8487,11 +8494,15 @@ function BrokerAccountOverlay({
   onDiscoverRobinhoodCrypto,
   onDiscoverSchwabOAuth,
   onStartSchwabOAuth,
+  onSyncBrokerCredential,
   onValidateBrokerCredential,
 }: {
   brokerCredentials: BrokerCredential[];
   brokerIntegrationSetups: BrokerIntegrationSetup[];
   onClose: () => void;
+  onSyncBrokerCredential: (
+    credential: BrokerCredential,
+  ) => Promise<PortfolioSnapshot | null>;
   onConnectAlpaca: (input: AlpacaBrokerCredentialInput) => Promise<BrokerCredential>;
   onConnectDiscoveredSchwab: (
     input: SchwabOAuthConnectDiscoveredInput,
@@ -8603,12 +8614,38 @@ function BrokerAccountOverlay({
     }
 
     setValidationState(pendingAccountOnboardingValidation());
+    const accountLabel = getBrokerCredentialAccountLabel(savedCredential);
     const result = await validateAccountOnboardingRoute(
-      getBrokerCredentialAccountLabel(savedCredential),
+      accountLabel,
       () => onValidateBrokerCredential(savedCredential),
       describeValidationFailure,
     );
-    setValidationState(result);
+    if (
+      result.status !== "success" ||
+      !selectedSetup ||
+      !brokerHasCapability(selectedSetup, "portfolio_sync")
+    ) {
+      setValidationState(result);
+      return;
+    }
+
+    setValidationState({
+      status: "pending",
+      message: `${accountLabel} was validated. Syncing balances...`,
+    });
+    try {
+      const snapshot = await onSyncBrokerCredential(savedCredential);
+      setValidationState(
+        snapshot
+          ? syncedAccountOnboardingValidation(accountLabel, {
+              totalEquity: formatCurrency(snapshot.totalEquity),
+              cashBalance: formatCurrency(snapshot.cashBalance),
+            })
+          : result,
+      );
+    } catch (error) {
+      setValidationState(unsyncedAccountOnboardingValidation(accountLabel, error));
+    }
   }
 
   return (
@@ -8981,9 +9018,9 @@ function BrokerAccountOverlay({
                     <div className="onboarding-step-intro">
                       <strong>Step 4 - Validate and sync the route</strong>
                       <p className="body-copy">
-                        The route was saved. Close this setup flow, validate the
-                        saved route, then sync balances before using it for
-                        allocation or execution decisions.
+                        The route was saved. Validating it also syncs balances
+                        when the provider supports it, so holdings and cash
+                        appear in the portfolio views.
                       </p>
                     </div>
                     <div className="broker-activation-grid">
@@ -9032,7 +9069,9 @@ function BrokerAccountOverlay({
                             ? "Validating route"
                             : validationState.status === "error"
                               ? "Retry validation"
-                              : "Close and validate route"}
+                              : brokerHasCapability(selectedSetup, "portfolio_sync")
+                                ? "Validate and sync route"
+                                : "Validate route"}
                         </button>
                       ) : (
                         <button onClick={onClose} type="button">

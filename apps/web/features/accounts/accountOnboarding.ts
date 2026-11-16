@@ -25,6 +25,26 @@ export function successfulAccountOnboardingValidation(
   };
 }
 
+export function syncedAccountOnboardingValidation(
+  accountLabel: string,
+  balances: { totalEquity: string; cashBalance: string },
+): AccountOnboardingValidationState {
+  return {
+    status: "success",
+    message: `${accountLabel} was validated and balances were synced: ${balances.totalEquity} equity, ${balances.cashBalance} cash.`,
+  };
+}
+
+export function unsyncedAccountOnboardingValidation(
+  accountLabel: string,
+  error: unknown,
+): AccountOnboardingValidationState {
+  return {
+    status: "success",
+    message: `${accountLabel} was validated, but the balance sync failed: ${safeAccountOnboardingError(error)} Use Sync in the saved routes table to retry.`,
+  };
+}
+
 export function failedAccountOnboardingValidation(
   message: string,
 ): AccountOnboardingValidationState {

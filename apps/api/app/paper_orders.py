@@ -16,10 +16,10 @@ from stakes_execution_policy import (
 )
 from stakes_runtime.database import PostgresConnectionPool
 
+from app.account_alpaca_gateways import AccountPaperOrdersGateway
 from app.alpaca import (
     AlpacaPaperTradingGateway,
     StaticAlpacaPaperOrdersGateway,
-    default_alpaca_paper_orders_gateway,
 )
 from app.audit_events import AuditEventRepository, record_audit_event
 from app.config import settings
@@ -663,9 +663,6 @@ _memory_store = PaperOrderStore()
 _postgres_store: PostgresPaperOrderStore | None = None
 _memory_recovery_store = MemoryPaperOrderRecoveryStore()
 _postgres_recovery_store: PostgresPaperOrderRecoveryStore | None = None
-_default_gateway = default_alpaca_paper_orders_gateway()
-
-
 def default_paper_order_store() -> PaperOrderRepository:
     if settings.paper_order_store == "memory":
         return _memory_store
@@ -986,7 +983,6 @@ def _submit_paper_order_unlocked(
     builder = preview_builder or sample_paper_order_preview
     active_store = _active_store(store)
     active_recovery_store = _active_recovery_store(recovery_store)
-    active_gateway = gateway or _default_gateway
 
     preview = (
         builder(platform_account_id, strategy_id)
@@ -1003,6 +999,10 @@ def _submit_paper_order_unlocked(
             status_code=409,
             detail={"code": "PREVIEW_STALE_OR_MISMATCHED"},
         )
+    active_gateway = gateway or AccountPaperOrdersGateway(
+        platform_account_id,
+        preview.connected_financial_account_id,
+    )
 
     strategy_policy = ensure_strategy_can_execute(
         platform_account_id,
@@ -1252,7 +1252,6 @@ def reconcile_paper_order(
 ) -> PaperOrderResponse:
     active_store = _active_store(store)
     active_recovery_store = _active_recovery_store(recovery_store)
-    active_gateway = gateway or _default_gateway
 
     order = active_store.get_by_paper_order_id(
         platform_account_id,
@@ -1260,6 +1259,10 @@ def reconcile_paper_order(
     )
     if order is None or order.platform_account_id != platform_account_id:
         raise HTTPException(status_code=404, detail="PAPER_ORDER_NOT_FOUND")
+    active_gateway = gateway or AccountPaperOrdersGateway(
+        platform_account_id,
+        order.connected_financial_account_id,
+    )
 
     reconciliation_policy = evaluate_execution_policy(
         ExecutionPolicyContext(
@@ -1566,7 +1569,6 @@ def retry_paper_order_recovery(
 ) -> PaperOrderRecoveryResponse:
     active_store = _active_store(store)
     active_recovery_store = _active_recovery_store(recovery_store)
-    active_gateway = gateway or _default_gateway
     with _account_lock(active_store, platform_account_id):
         recovery = _get_recovery_for_account(
             platform_account_id,
@@ -1626,6 +1628,10 @@ def retry_paper_order_recovery(
                 audit_store=audit_store,
             )
             return failed
+        active_gateway = gateway or AccountPaperOrdersGateway(
+            platform_account_id,
+            order.connected_financial_account_id,
+        )
         try:
             provider_order, metadata = active_gateway.fetch_order(
                 order.client_order_id,
@@ -1817,7 +1823,6 @@ def cancel_paper_order_recovery(
 ) -> PaperOrderRecoveryResponse:
     active_store = _active_store(store)
     active_recovery_store = _active_recovery_store(recovery_store)
-    active_gateway = gateway or _default_gateway
     with _account_lock(active_store, platform_account_id):
         recovery = _get_recovery_for_account(
             platform_account_id,
@@ -1877,6 +1882,10 @@ def cancel_paper_order_recovery(
                 audit_store=audit_store,
             )
             return failed
+        active_gateway = gateway or AccountPaperOrdersGateway(
+            platform_account_id,
+            order.connected_financial_account_id,
+        )
         try:
             provider_order, fetch_metadata = active_gateway.fetch_order(
                 order.client_order_id,

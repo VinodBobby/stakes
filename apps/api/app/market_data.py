@@ -5,10 +5,10 @@ from typing import Literal
 
 from fastapi import HTTPException
 
+from app.account_alpaca_gateways import resolve_account_historical_bars_gateway
 from app.alpaca import (
     AlpacaBarRecord,
     StaticAlpacaHistoricalBarsGateway,
-    default_alpaca_historical_bars_gateway,
     normalize_alpaca_symbol,
 )
 from app.schemas import PriceHistoryBarResponse, PriceHistoryResponse
@@ -53,7 +53,7 @@ def get_price_history(
     if end < start:
         raise HTTPException(status_code=422, detail="MARKET_DATA_DATE_RANGE_INVALID")
 
-    gateway = default_alpaca_historical_bars_gateway()
+    gateway = resolve_account_historical_bars_gateway(platform_account_id)
     bars, request_metadata = gateway.fetch_bars(
         symbol=normalized_symbol,
         start_date=start_date,

@@ -15,10 +15,10 @@ from stakes_execution_policy import (
     evaluate_execution_policy,
 )
 
+from app.account_alpaca_gateways import AccountPaperOrdersGateway
 from app.alpaca import (
     AlpacaPaperTradingGateway,
     StaticAlpacaPaperOrdersGateway,
-    default_alpaca_paper_orders_gateway,
     normalize_alpaca_symbol,
     validate_tradable_alpaca_asset,
 )
@@ -1019,7 +1019,10 @@ def create_manual_paper_order(
             connected_financial_account_id=request.connected_financial_account_id,
             store=active_store,
         )
-        active_gateway = gateway or default_alpaca_paper_orders_gateway()
+        active_gateway = gateway or AccountPaperOrdersGateway(
+            platform_account_id,
+            request.connected_financial_account_id,
+        )
         _enforce_manual_kill_switch(
             platform_account_id,
             idempotency_key=request.idempotency_key,
@@ -1170,7 +1173,10 @@ def cancel_paper_order(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={"code": "PAPER_ORDER_NOT_CANCELLABLE", "status": order.status},
             )
-        active_gateway = gateway or default_alpaca_paper_orders_gateway()
+        active_gateway = gateway or AccountPaperOrdersGateway(
+            platform_account_id,
+            order.connected_financial_account_id,
+        )
         action_record = _action_record(
             order,
             action="cancel",
@@ -1378,7 +1384,10 @@ def replace_paper_order(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={"code": "PAPER_ORDER_ACTION_CONTEXT_MISSING"},
             )
-        active_gateway = gateway or default_alpaca_paper_orders_gateway()
+        active_gateway = gateway or AccountPaperOrdersGateway(
+            platform_account_id,
+            order.connected_financial_account_id,
+        )
         source_record, source_fetch_metadata = active_gateway.fetch_order(
             order.client_order_id,
             mode="paper",

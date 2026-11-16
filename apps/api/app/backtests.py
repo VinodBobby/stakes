@@ -12,12 +12,12 @@ from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 from stakes_runtime.database import PostgresConnectionPool
 
+from app.account_alpaca_gateways import resolve_account_historical_bars_gateway
 from app.alpaca import (
     AlpacaBarRecord,
     AlpacaPaperTradingGateway,
     StaticAlpacaAssetGateway,
     StaticAlpacaHistoricalBarsGateway,
-    default_alpaca_historical_bars_gateway,
     is_static_alpaca_data_enabled,
     normalize_alpaca_symbol,
     validate_tradable_alpaca_asset,
@@ -1095,7 +1095,7 @@ def run_single_stock_backtest(
         if asset_gateway is not None
         else normalize_alpaca_symbol(request.benchmark_symbol)
     )
-    adapter = gateway or default_alpaca_historical_bars_gateway()
+    adapter = gateway or resolve_account_historical_bars_gateway(platform_account_id)
     bars, request_metadata = adapter.fetch_bars(
         symbol=symbol,
         start_date=request.start_date,
