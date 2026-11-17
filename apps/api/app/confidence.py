@@ -92,7 +92,9 @@ def strategy_evidence_history(
     history = store.list_assessments(platform_account_id, strategy_id)
     results = []
     for assessment in history:
-        reference_id = assessment.evidence[0].reference_id
+        reference_id = (
+            assessment.evidence[0].reference_id if assessment.evidence else None
+        )
         result = store.get(platform_account_id, reference_id) if reference_id else None
         if result is None or not market_data_snapshot_is_valid(result):
             assessment = assessment.model_copy(

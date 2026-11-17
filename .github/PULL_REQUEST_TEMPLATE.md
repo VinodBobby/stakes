@@ -16,6 +16,6 @@
 
 1.
 
-## Related issue
+## Related ticket
 
-<!-- Link the related issue, or write N/A. -->
+<!-- Add the ticket key and direct URL when available; write N/A if no ticket applies. -->

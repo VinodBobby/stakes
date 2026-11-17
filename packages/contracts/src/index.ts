@@ -6,7 +6,7 @@ import contractVersion from "./api-contract-version.json" with { type: "json" };
  * may add a compatible field without changing this value; incompatible shape
  * changes require a new version and a rolling-deployment plan.
  */
-export const API_CONTRACT_VERSION = contractVersion.version as 1;
+export const API_CONTRACT_VERSION = contractVersion.version as 2;
 export const WORKER_JOB_SCHEMA_VERSION = 1 as const;
 
 export const ErrorCategorySchema = z.enum([

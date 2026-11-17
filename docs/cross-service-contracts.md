@@ -19,9 +19,17 @@ deployment, job, and health boundaries. Additive changes require a matching
 shared schema update and compatibility test. A breaking change requires a new
 contract version and a rolling deployment plan.
 
+The confidence-history response changed incompatibly in contract version 2.
+Deploy the API and web client as one coordinated release. Do not route version 2
+web requests to version 1 API instances or version 1 web requests to version 2
+API instances; both combinations fail with a contract-version error. Use an
+atomic cutover or a maintenance window if the deployment platform cannot keep
+the paired versions together.
+
 Requests may omit `x-stakes-contract-version` during a rolling deployment for
 legacy-client compatibility. Responses always include the current version, and
-the web client rejects missing or unsupported response versions.
+the web client rejects missing or unsupported response versions. Omitting the
+request header does not make a breaking response safe for an old client.
 
 ## Worker compatibility
 

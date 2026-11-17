@@ -9,6 +9,7 @@ type HistoryState = {
   accountId: string;
   strategyId: string;
   token: string | null | undefined;
+  refreshKey: string;
   status: "loading" | "ready" | "error";
   assessments: StrategyEvidenceAssessment[];
 };
@@ -18,12 +19,14 @@ export function ConfidenceHistory({
   strategyId,
   strategyVersionId,
   token,
+  refreshKey,
   compact = false,
 }: {
   accountId: string;
   strategyId: string;
   strategyVersionId: string;
   token?: string | null;
+  refreshKey: string;
   compact?: boolean;
 }) {
   const [state, setState] = useState<HistoryState>();
@@ -35,6 +38,7 @@ export function ConfidenceHistory({
       accountId,
       strategyId,
       token,
+      refreshKey,
       status: "loading",
       assessments: [],
     });
@@ -50,6 +54,7 @@ export function ConfidenceHistory({
             accountId,
             strategyId,
             token,
+            refreshKey,
             status: matchesScope ? "ready" : "error",
             assessments: matchesScope ? assessments : [],
           });
@@ -61,6 +66,7 @@ export function ConfidenceHistory({
             accountId,
             strategyId,
             token,
+            refreshKey,
             status: "error",
             assessments: [],
           });
@@ -70,13 +76,14 @@ export function ConfidenceHistory({
     return () => {
       cancelled = true;
     };
-  }, [accountId, strategyId, token, attempt]);
+  }, [accountId, strategyId, token, refreshKey, attempt]);
 
   if (
     !state ||
     state.accountId !== accountId ||
     state.strategyId !== strategyId ||
     state.token !== token ||
+    state.refreshKey !== refreshKey ||
     state.status === "loading"
   ) {
     return (

@@ -165,3 +165,20 @@ class ConfidenceTests(unittest.TestCase):
             )
         self.assertEqual(unavailable.json()[0]["status"], "expired")
         self.assertIn("EVIDENCE_UNAVAILABLE", unavailable.json()[0]["reason_codes"])
+
+        empty_evidence = store.list_assessments(account_id, strategy_id)[0].model_copy(
+            update={"evidence": []}
+        )
+        with (
+            patch.dict(os.environ, {"STAKES_DEMO_MODE": "false"}),
+            patch("app.rbac.resolve_account_context", return_value=object()),
+            patch.object(store, "list_assessments", return_value=[empty_evidence]),
+        ):
+            missing_reference = client.get(
+                f"/accounts/{account_id}/strategies/{strategy_id}/confidence-history"
+            )
+        self.assertEqual(missing_reference.status_code, 200)
+        self.assertEqual(missing_reference.json()[0]["status"], "expired")
+        self.assertIn(
+            "EVIDENCE_UNAVAILABLE", missing_reference.json()[0]["reason_codes"]
+        )

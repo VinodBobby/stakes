@@ -477,6 +477,12 @@ type StrategyComparison = {
   warnings: string[];
 };
 
+const backtestHistoryRefreshKey = (backtests: Backtest[]) =>
+  backtests
+    .map(({ id, status }) => `${id}:${status}`)
+    .sort()
+    .join("|");
+
 type PaperOrderRow = {
   clientOrderId: string;
   symbol: string;
@@ -5900,6 +5906,7 @@ export default function Home() {
               )}
               {activeScreenId === "confidence-center" && (
                 <ConfidenceCenterScreen
+                  backtests={accountBacktests}
                   strategy={accountStrategies[0]}
                   token={sessionToken}
                 />
@@ -18906,6 +18913,7 @@ function ResearchManagementScreen({
             strategyId={selectedStrategy.strategyId}
             strategyVersionId={selectedStrategy.strategyVersionId}
             token={token}
+            refreshKey={backtestHistoryRefreshKey(backtests)}
             compact
           />
         </div>
@@ -19229,7 +19237,7 @@ function ResearchManagementScreen({
                 <span>Version</span>
                 <span>Lifecycle</span>
                 <span>Cash</span>
-                <span>Confidence</span>
+                <span>Investment confidence</span>
                 <span>Validation</span>
               </div>
               {strategies.map((strategy) => (
@@ -19251,10 +19259,7 @@ function ResearchManagementScreen({
                   <span>{strategy.version}</span>
                   <span>{strategy.lifecycle}</span>
                   <span>{formatPercent(strategy.targetCashAllocationPct)}</span>
-                  <span>
-                    {strategy.latestConfidence.label}{" "}
-                    {strategy.latestConfidence.score}/100
-                  </span>
+                  <span>Unavailable</span>
                   <span>
                     <StatusChip
                       label={getStrategyValidationStatus(strategy)}
@@ -19360,7 +19365,6 @@ function ResearchManagementScreen({
                     <option value="maxDrawdownPct">Max drawdown</option>
                     <option value="turnoverPct">Turnover</option>
                     <option value="timeInCashPct">Time in cash</option>
-                    <option value="confidenceScore">Confidence</option>
                   </select>
                 </label>
                 <label>
@@ -19385,7 +19389,7 @@ function ResearchManagementScreen({
                   <span>Drawdown</span>
                   <span>Turnover</span>
                   <span>Cash</span>
-                  <span>Confidence</span>
+                  <span>Investment confidence</span>
                   <span>Warning</span>
                 </div>
                 {comparisons.map((comparison) => (
@@ -19396,10 +19400,7 @@ function ResearchManagementScreen({
                     <span>{comparison.backtest.maxDrawdown}</span>
                     <span>{comparison.backtest.turnover}</span>
                     <span>{comparison.backtest.timeInCash}</span>
-                    <span>
-                      {comparison.confidenceLabel} {comparison.confidenceScore}
-                      /100
-                    </span>
+                    <span>Unavailable</span>
                     <span>{comparison.warnings[0]}</span>
                   </div>
                 ))}
@@ -21434,9 +21435,11 @@ function TradeCallDashboardScreen({ tradeCalls }: { tradeCalls: TradeCall[] }) {
 
 // Confidence Center Screen
 function ConfidenceCenterScreen({
+  backtests,
   strategy,
   token,
 }: {
+  backtests: Backtest[];
   strategy?: Strategy;
   token?: string | null;
 }) {
@@ -21452,6 +21455,7 @@ function ConfidenceCenterScreen({
         strategyId={strategy.strategyId}
         strategyVersionId={strategy.strategyVersionId}
         token={token}
+        refreshKey={backtestHistoryRefreshKey(backtests)}
       />
     </section>
   );
