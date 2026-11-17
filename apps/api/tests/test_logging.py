@@ -57,3 +57,17 @@ class ApiLoggingTests(unittest.TestCase):
             response.headers["x-stakes-contract-version"],
             str(API_CONTRACT_VERSION),
         )
+
+    def test_rejects_previous_contract_version(self) -> None:
+        client = TestClient(app)
+
+        response = client.get(
+            "/health",
+            headers={"x-stakes-contract-version": "1"},
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.json()["error"]["code"],
+            "API_CONTRACT_VERSION_UNSUPPORTED",
+        )

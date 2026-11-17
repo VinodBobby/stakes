@@ -119,30 +119,6 @@ export function generateHistogramData(
   return data;
 }
 
-export function generateConfidenceHistory(
-  days: number = 60,
-  baseScore: number = 55,
-  volatility: number = 5,
-): Array<{ time: Time; value: number }> {
-  const data: Array<{ time: Time; value: number }> = [];
-  let score = baseScore;
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - days);
-
-  for (let i = 0; i < days; i++) {
-    const date = new Date(startDate);
-    date.setDate(date.getDate() + i);
-    const change = (Math.random() - 0.5) * volatility;
-    score = Math.min(Math.max(score + change, 0), 100);
-    data.push({
-      time: date.toISOString().split("T")[0] as Time,
-      value: Math.round(score),
-    });
-  }
-
-  return data;
-}
-
 export function generateDrawdownData(
   equityCurve: Array<{ time: Time; value: number }>,
 ): Array<{ time: Time; value: number; color?: string }> {

@@ -6,7 +6,7 @@ import contractVersion from "./api-contract-version.json" with { type: "json" };
  * may add a compatible field without changing this value; incompatible shape
  * changes require a new version and a rolling-deployment plan.
  */
-export const API_CONTRACT_VERSION = contractVersion.version as 1;
+export const API_CONTRACT_VERSION = contractVersion.version as 2;
 export const WORKER_JOB_SCHEMA_VERSION = 1 as const;
 
 export const ErrorCategorySchema = z.enum([
@@ -1964,6 +1964,35 @@ export const StrategyConfidenceAssessmentSchema = z.object({
 });
 export type StrategyConfidenceAssessment = z.infer<
   typeof StrategyConfidenceAssessmentSchema
+>;
+
+export const StrategyEvidenceAssessmentSchema = z.object({
+  confidenceId: z.string().min(1),
+  platformAccountId: z.string().min(1),
+  strategyId: z.string().min(1),
+  strategyVersionId: z.string().min(1),
+  score: z.null(),
+  label: z.null(),
+  status: z.enum(["backtested", "expired"]),
+  source: z.literal("BACKTEST"),
+  policyVersion: z.string().min(1),
+  reasonCodes: z.array(z.string()),
+  limitations: z.array(z.string()),
+  missingInputs: z.array(z.string()),
+  evidence: z.array(ConfidenceEvidenceSchema),
+  sampleSize: z.number().int().nonnegative(),
+  dataFeed: z.string().nullable(),
+  dataAdjustment: z.string(),
+  dataStartDate: z.string(),
+  dataEndDate: z.string(),
+  dataSnapshotHash: z.string().length(64),
+  feesPct: z.number(),
+  slippagePct: z.number(),
+  missingDataFlags: z.array(z.string()),
+  assessedAt: z.string().datetime(),
+});
+export type StrategyEvidenceAssessment = z.infer<
+  typeof StrategyEvidenceAssessmentSchema
 >;
 
 export const SingleStockStrategyVersionSchema = z.object({

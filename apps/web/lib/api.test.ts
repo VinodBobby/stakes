@@ -12,6 +12,76 @@ const validMe = {
   accessible_platform_account_ids: ["account-1"],
 };
 
+test("confidence history uses the scoped endpoint and accepts score-free evidence", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestedUrl = "";
+  globalThis.fetch = async (input) => {
+    requestedUrl = String(input);
+    return new Response(
+      JSON.stringify([
+        {
+          confidence_id: "assessment-1",
+          platform_account_id: "account-1",
+          strategy_id: "strategy-1",
+          strategy_version_id: "strategy-1-v1",
+          score: null,
+          label: null,
+          status: "backtested",
+          source: "BACKTEST",
+          policy_version: "backtest-evidence-v1",
+          reason_codes: ["BACKTEST_COMPLETED"],
+          limitations: ["Backtest results are hypothetical"],
+          missing_inputs: ["CALIBRATED_SCORE"],
+          evidence: [
+            {
+              evidence_id: "ev-1",
+              evidence_type: "backtest",
+              label: "Backtest",
+              reference_id: "bt-1",
+              created_at: "2026-11-16T12:00:00Z",
+            },
+          ],
+          sample_size: 250,
+          data_feed: "iex",
+          data_adjustment: "all",
+          data_start_date: "2025-01-01",
+          data_end_date: "2025-12-31",
+          data_snapshot_hash: "a".repeat(64),
+          fees_pct: 0.1,
+          slippage_pct: 0.2,
+          missing_data_flags: [],
+          assessed_at: "2026-11-16T12:01:00Z",
+        },
+      ]),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Stakes-Contract-Version": String(API_CONTRACT_VERSION),
+        },
+      },
+    );
+  };
+
+  try {
+    const history = await stakesApi.strategyConfidenceHistory(
+      "account-1",
+      "strategy-1",
+      "token",
+    );
+    assert.ok(
+      requestedUrl.endsWith(
+        "/accounts/account-1/strategies/strategy-1/confidence-history",
+      ),
+    );
+    assert.equal(history[0].score, null);
+    assert.equal(history[0].sampleSize, 250);
+    assert.equal(history[0].evidence[0].referenceId, "bt-1");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 const validPlatformAccount = {
   id: "account-1",
   name: "Paper account",
