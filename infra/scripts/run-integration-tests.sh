@@ -54,6 +54,16 @@ trap cleanup EXIT
   cd "${repo_root}"
   STAKES_RUN_INTEGRATION=1 \
   STAKES_TEST_DATABASE_URL="${database_url}" \
+  STAKES_ENVIRONMENT=local STAKES_AUTH_MODE=local STAKES_DEMO_MODE=true \
+  STAKES_LOCAL_AUTH_TOKEN=integration-test-token \
+  PYTHONPATH="${repo_root}/apps/api:${repo_root}/packages/execution-policy:${repo_root}/packages/market-signals:${repo_root}/packages/notifications:${repo_root}/packages/portfolio-rules:${repo_root}/packages/runtime-config" \
+  "${python_bin}" -m unittest apps.api.tests.test_strategy_draft_integration
+)
+
+(
+  cd "${repo_root}"
+  STAKES_RUN_INTEGRATION=1 \
+  STAKES_TEST_DATABASE_URL="${database_url}" \
   STAKES_TEST_REDIS_URL="${redis_url}" \
   PYTHONPATH="${repo_root}/apps/worker:${repo_root}/packages/execution-policy:${repo_root}/packages/market-signals:${repo_root}/packages/notifications:${repo_root}/packages/portfolio-rules:${repo_root}/packages/runtime-config" \
   "${python_bin}" -m unittest apps.worker.tests.test_integration_architecture

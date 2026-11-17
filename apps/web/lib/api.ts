@@ -5,6 +5,8 @@ import type {
   AutomationDeploymentSummary as ContractAutomationDeploymentSummary,
   AuditEvent,
   BacktestResult,
+  CreateBacktestRequest,
+  UpdateStrategyDraftRequest,
   BrokerCredential,
   BrokerIntegrationSetup,
   BrokerCredentialResolution,
@@ -179,12 +181,7 @@ const apiBaseUrl =
   "http://127.0.0.1:8000";
 
 type JsonValue =
-  | string
-  | number
-  | boolean
-  | null
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+  string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
 export type Me = MeResponse;
 
@@ -352,7 +349,8 @@ export type BacktestTrade = {
   cashBalanceAfter: number;
   stockAllocationAfterPct: number;
   cashAllocationAfterPct: number;
-  decisionAction: "BUY" | "SELL" | "HOLD_STOCK" | "HOLD_CASH" | "REBALANCE" | "PAUSE";
+  decisionAction:
+    "BUY" | "SELL" | "HOLD_STOCK" | "HOLD_CASH" | "REBALANCE" | "PAUSE";
   reasonCodes: string[];
   executedAt: string;
 };
@@ -370,14 +368,19 @@ export type BacktestEquityCurvePoint = {
 };
 
 function camelizeKey(key: string) {
-  return key.replace(/_([a-z0-9])/g, (_, letter: string) => letter.toUpperCase());
+  return key.replace(/_([a-z0-9])/g, (_, letter: string) =>
+    letter.toUpperCase(),
+  );
 }
 
 function snakifyKey(key: string) {
   return key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 }
 
-function transformKeys(value: JsonValue, keyTransform: (key: string) => string): JsonValue {
+function transformKeys(
+  value: JsonValue,
+  keyTransform: (key: string) => string,
+): JsonValue {
   if (Array.isArray(value)) {
     return value.map((item) => transformKeys(item, keyTransform));
   }
@@ -445,7 +448,10 @@ function parseApiError(detail: string, fallback: string): ApiErrorPayload {
   return parseLegacyApiError(detail, fallback);
 }
 
-function parseLegacyApiError(detail: string, fallback: string): ApiErrorPayload {
+function parseLegacyApiError(
+  detail: string,
+  fallback: string,
+): ApiErrorPayload {
   let message = detail || fallback;
   let code = "HTTP_ERROR";
   let category = "validation";
@@ -478,7 +484,11 @@ function parseLegacyApiError(detail: string, fallback: string): ApiErrorPayload 
         message = location ? `${location}: ${firstError.msg}` : firstError.msg;
       }
     }
-    if (apiDetail && typeof apiDetail === "object" && !Array.isArray(apiDetail)) {
+    if (
+      apiDetail &&
+      typeof apiDetail === "object" &&
+      !Array.isArray(apiDetail)
+    ) {
       const fields = apiDetail as {
         code?: unknown;
         message?: unknown;
@@ -491,16 +501,18 @@ function parseLegacyApiError(detail: string, fallback: string): ApiErrorPayload 
         fields.code === "ASSET_NOT_FOUND" ||
         fields.code === "ALPACA_ASSET_NOT_FOUND"
       ) {
-        message = typeof fields.symbol === "string"
-          ? `${fields.symbol} was not found as a tradable Alpaca paper equity or ETF.`
-          : "The selected symbol was not found as a tradable Alpaca paper equity or ETF.";
+        message =
+          typeof fields.symbol === "string"
+            ? `${fields.symbol} was not found as a tradable Alpaca paper equity or ETF.`
+            : "The selected symbol was not found as a tradable Alpaca paper equity or ETF.";
       } else if (typeof fields.code === "string") {
         message = fields.code;
       }
       code = typeof fields.code === "string" ? fields.code : code;
-      category = typeof (fields as { category?: unknown }).category === "string"
-        ? (fields as { category: string }).category
-        : category;
+      category =
+        typeof (fields as { category?: unknown }).category === "string"
+          ? (fields as { category: string }).category
+          : category;
       retryable = (fields as { retryable?: unknown }).retryable === true;
       details = fields;
     }
@@ -540,7 +552,11 @@ async function apiFetch<T>(
       category: "contract",
       message: "The API returned an unsupported contract version.",
       retryable: false,
-      details: { path, expected: API_CONTRACT_VERSION, received: contractVersion },
+      details: {
+        path,
+        expected: API_CONTRACT_VERSION,
+        received: contractVersion,
+      },
     });
   }
 
@@ -573,11 +589,13 @@ async function apiFetch<T>(
       retryable: false,
       details: {
         path,
-        issues: parsed.error.issues.map(({ code, message, path: issuePath }) => ({
-          code,
-          message,
-          path: issuePath,
-        })),
+        issues: parsed.error.issues.map(
+          ({ code, message, path: issuePath }) => ({
+            code,
+            message,
+            path: issuePath,
+          }),
+        ),
       },
     });
   }
@@ -1486,6 +1504,16 @@ export const stakesApi = {
       `/accounts/${accountId}/strategies/${strategyId}/policy`,
       { token, responseSchema: StrategyPolicySchema },
     ),
+  updateStrategyDraft: (
+    accountId: string,
+    strategyId: string,
+    body: UpdateStrategyDraftRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<StrategyPolicy>(
+      `/accounts/${encodeURIComponent(accountId)}/strategies/${encodeURIComponent(strategyId)}/draft`,
+      { method: "PATCH", token, body, responseSchema: StrategyPolicySchema },
+    ),
   updateStrategyPolicy: (
     accountId: string,
     strategyId: string,
@@ -1520,6 +1548,20 @@ export const stakesApi = {
       token,
       responseSchema: z.array(BacktestResultSchema),
     }),
+  createBacktest: (
+    accountId: string,
+    body: CreateBacktestRequest,
+    token?: string | null,
+  ) =>
+    apiFetch<BacktestResult>(
+      `/accounts/${encodeURIComponent(accountId)}/backtests`,
+      {
+        method: "POST",
+        token,
+        body,
+        responseSchema: BacktestResultSchema,
+      },
+    ),
   backtestTrades: (
     accountId: string,
     backtestId: string,

@@ -62,6 +62,7 @@ from app.schemas import (
     StrategyPolicyResponse,
     StrategyPolicyRevisionRequest,
     StrategyVersionResponse,
+    UpdateStrategyDraftRequest,
     ValidateAlpacaAssetsRequest,
 )
 from app.strategies import (
@@ -88,6 +89,7 @@ from app.strategy_lifecycle import (
 from app.strategy_lifecycle import (
     transition_strategy_lifecycle as _transition_strategy_lifecycle,
 )
+from app.strategy_lifecycle import update_strategy_draft as _update_strategy_draft
 
 router = APIRouter()
 
@@ -133,6 +135,7 @@ submit_paper_order = _proxy("submit_paper_order", _submit_paper_order)
 transition_strategy_lifecycle = _proxy(
     "transition_strategy_lifecycle", _transition_strategy_lifecycle
 )
+update_strategy_draft = _proxy("update_strategy_draft", _update_strategy_draft)
 validate_strategy_assets = _proxy("validate_strategy_assets", _validate_strategy_assets)
 
 
@@ -155,6 +158,10 @@ def create_strategy(
     platform_account_id: str,
     request: CreateStrategyRequest,
 ) -> StrategyVersionResponse:
+    if request.ai_generated:
+        raise HTTPException(
+            status_code=422, detail="STRATEGY_GENERATION_NOT_CONFIGURED"
+        )
     version = build_strategy_version(platform_account_id, request)
     register_strategy_policy(
         platform_account_id,
@@ -163,6 +170,25 @@ def create_strategy(
         owner_user_id=current_user_profile().user_id,
     )
     return version
+
+
+@router.patch(
+    "/accounts/{platform_account_id}/strategies/{strategy_id}/draft",
+    response_model=StrategyPolicyResponse,
+    dependencies=ACCOUNT_STRATEGY_AUTHOR_DEPENDENCIES,
+)
+def edit_strategy_draft(
+    platform_account_id: str,
+    strategy_id: str,
+    request: UpdateStrategyDraftRequest,
+) -> StrategyPolicyResponse:
+    return update_strategy_draft(
+        platform_account_id,
+        strategy_id,
+        request.strategy,
+        expected_policy_version=request.expected_policy_version,
+        actor_user_id=current_user_profile().user_id,
+    )
 
 
 @router.get(

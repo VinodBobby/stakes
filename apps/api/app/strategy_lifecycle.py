@@ -41,9 +41,7 @@ _TRANSITIONS: dict[str, frozenset[str]] = {
 
 
 def _timestamp() -> str:
-    return datetime.now(UTC).isoformat().replace(
-        "+00:00", "Z"
-    )
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 class StrategyPolicyRepository(Protocol):
@@ -73,6 +71,7 @@ class StrategyPolicyRepository(Protocol):
         policy: StrategyPolicyResponse,
         event: StrategyLifecycleEventResponse,
         audit_event: AuditEventResponse | None = None,
+        expected_previous: StrategyPolicyResponse | None = None,
     ) -> None: ...
 
 
@@ -129,12 +128,19 @@ class MemoryStrategyPolicyRepository:
         policy: StrategyPolicyResponse,
         event: StrategyLifecycleEventResponse,
         audit_event: AuditEventResponse | None = None,
+        expected_previous: StrategyPolicyResponse | None = None,
     ) -> None:
+        if expected_previous is not None:
+            current = self.get(policy.platform_account_id, policy.strategy_id)
+            if current is None or _persisted_policy_identity(
+                current
+            ) != _persisted_policy_identity(expected_previous):
+                raise HTTPException(status_code=409, detail="STRATEGY_DRAFT_CONFLICT")
         existing_event = self._events.get(event.event_id)
         if existing_event is not None:
-            if _event_payload_identity(
-                existing_event
-            ) != _event_payload_identity(event):
+            if _event_payload_identity(existing_event) != _event_payload_identity(
+                event
+            ):
                 raise HTTPException(
                     status_code=409,
                     detail="STRATEGY_EVENT_CONFLICT",
@@ -283,6 +289,7 @@ class PostgresStrategyPolicyRepository:
         policy: StrategyPolicyResponse,
         event: StrategyLifecycleEventResponse,
         audit_event: AuditEventResponse | None = None,
+        expected_previous: StrategyPolicyResponse | None = None,
     ) -> None:
         with self._connect() as connection:
             with connection.cursor() as cursor:
@@ -297,6 +304,25 @@ class PostgresStrategyPolicyRepository:
                         f"{policy.strategy_id}",
                     ),
                 )
+                if expected_previous is not None:
+                    cursor.execute(
+                        """
+                        select policy from strategy_policy_versions
+                        where platform_account_id = %s and strategy_id = %s
+                        order by policy_version desc limit 1
+                        """,
+                        (policy.platform_account_id, policy.strategy_id),
+                    )
+                    row = cursor.fetchone()
+                    current = (
+                        StrategyPolicyResponse.model_validate(row[0]) if row else None
+                    )
+                    if current is None or _persisted_policy_identity(
+                        current
+                    ) != _persisted_policy_identity(expected_previous):
+                        raise HTTPException(
+                            status_code=409, detail="STRATEGY_DRAFT_CONFLICT"
+                        )
                 cursor.execute(
                     """
                     insert into strategy_policy_versions (
@@ -654,6 +680,7 @@ def _save_event(
     repository: StrategyPolicyRepository,
     policy: StrategyPolicyResponse,
     event: StrategyLifecycleEventResponse,
+    expected_previous: StrategyPolicyResponse | None = None,
 ) -> None:
     action_by_event = {
         "created": "strategy.created",
@@ -677,9 +704,14 @@ def _save_event(
         occurred_at=event.created_at,
     )
     if isinstance(repository, PostgresStrategyPolicyRepository):
-        repository.save(policy, event, audit_event=audit_event)
+        repository.save(
+            policy, event, audit_event=audit_event, expected_previous=expected_previous
+        )
         return
-    repository.save(policy, event)
+    if expected_previous is None:
+        repository.save(policy, event)
+    else:
+        repository.save(policy, event, expected_previous=expected_previous)
     record_audit_event(
         platform_account_id=policy.platform_account_id,
         actor_type=audit_event.actor_type,
@@ -810,6 +842,9 @@ def register_strategy_policy(
         owner_user_id=owner_user_id,
         lifecycle="draft",
     )
+    policy = policy.model_copy(
+        update={"draft_request": request.model_copy(update={"owner_user_id": None})}
+    )
     policy = (
         _cap_legacy_policy_to_risk_limits(policy)
         if request.position_size_pct is None
@@ -839,6 +874,91 @@ def register_strategy_policy(
     policy = policy.model_copy(update={"approval_history": [event]})
     _save_event(repository=active_repository, policy=policy, event=event)
     return policy
+
+
+def update_strategy_draft(
+    platform_account_id: str,
+    strategy_id: str,
+    request: CreateStrategyRequest,
+    *,
+    expected_policy_version: int,
+    actor_user_id: str,
+    repository: StrategyPolicyRepository | None = None,
+) -> StrategyPolicyResponse:
+    from app.strategies import build_strategy_version
+
+    active_repository = repository or default_strategy_policy_repository()
+    current = get_strategy_policy(
+        platform_account_id, strategy_id, repository=active_repository
+    )
+    if current.lifecycle != "draft":
+        raise HTTPException(status_code=409, detail="STRATEGY_NOT_DRAFT")
+    if current.policy_version != expected_policy_version:
+        raise HTTPException(status_code=409, detail="STRATEGY_DRAFT_CONFLICT")
+    if request.ai_generated:
+        raise HTTPException(
+            status_code=422, detail="STRATEGY_GENERATION_NOT_CONFIGURED"
+        )
+    version = build_strategy_version(platform_account_id, request)
+    if version.strategy_type != current.strategy_type:
+        raise HTTPException(status_code=422, detail="STRATEGY_DRAFT_TYPE_IMMUTABLE")
+    updated = _policy_from_version(
+        version,
+        platform_account_id=platform_account_id,
+        thesis=request.thesis,
+        cadence=request.cadence,
+        review_date=request.review_date,
+        target_unit=request.target_unit,
+        target_value=request.target_value,
+        target_range_min=request.target_range_min,
+        target_range_max=request.target_range_max,
+        sentiment_triggers=request.sentiment_triggers,
+        condition_triggers=request.condition_triggers,
+        position_size_pct=request.position_size_pct,
+        exit_plan=request.exit_plan,
+        owner_user_id=current.owner_user_id,
+        lifecycle="draft",
+    )
+    if (
+        request.position_size_pct is None
+        or version.strategy_type == "two_stock_relative_strength_vs_cash"
+    ):
+        updated = _cap_legacy_policy_to_risk_limits(updated)
+    _enforce_policy_risk_limits(updated)
+    next_version = current.policy_version + 1
+    updated = updated.model_copy(
+        update={
+            "strategy_id": current.strategy_id,
+            "strategy_version_id": current.strategy_version_id,
+            "execution_version_id": (
+                f"{current.strategy_version_id}-policy-v{next_version}"
+            ),
+            "policy_version": next_version,
+            "approval_history": current.approval_history,
+            "draft_request": request.model_copy(update={"owner_user_id": None}),
+        }
+    )
+    event = _record_event(
+        policy=updated,
+        event_type="policy_revised",
+        from_lifecycle="draft",
+        to_lifecycle="draft",
+        policy_version=next_version,
+        changed_fields=["draft"],
+        reason="STRATEGY_DRAFT_UPDATED",
+        evidence=[],
+        actor_user_id=actor_user_id,
+    )
+    updated = updated.model_copy(
+        update={"approval_history": [*current.approval_history, event]}
+    )
+    _save_event(
+        repository=active_repository,
+        policy=updated,
+        event=event,
+        expected_previous=current,
+    )
+    return updated
 
 
 def _sample_policy(
@@ -1017,9 +1137,7 @@ def strategy_for_execution(
                 exit_moving_average_days=(
                     exit_rule.moving_average_days if exit_rule else 50
                 ),
-                rebalance_drift_threshold_pct=(
-                    rebalance_rule.drift_threshold_pct or 5
-                ),
+                rebalance_drift_threshold_pct=(rebalance_rule.drift_threshold_pct or 5),
             ),
             use_configured_symbols=use_configured_symbols,
             lifecycle=policy.lifecycle,
@@ -1066,9 +1184,7 @@ def strategy_for_execution(
                 switch_rule.lookback_days if switch_rule else 63
             ),
             cash_defense_moving_average_days=(
-                cash_defense_rule.moving_average_days
-                if cash_defense_rule
-                else 100
+                cash_defense_rule.moving_average_days if cash_defense_rule else 100
             ),
             rebalance_drift_threshold_pct=rebalance_rule.drift_threshold_pct or 5,
         ),
@@ -1397,6 +1513,24 @@ def revise_strategy_policy(
     next_exit_plan = _canonical_exit_plan(
         policy.strategy_type, requested_exit_plan, default_exit_plan
     )
+    draft_request = policy.draft_request
+    if draft_request is not None:
+        draft_changes: dict[str, object] = {
+            "target_unit": target_unit,
+            "target_value": target_value,
+            "target_range_min": target_range_min,
+            "target_range_max": target_range_max,
+            "exit_plan": next_exit_plan
+            if "exit_plan" in request.model_fields_set
+            else policy.exit_plan,
+        }
+        if request.exit_moving_average_days is not None:
+            draft_changes["exit_moving_average_days"] = request.exit_moving_average_days
+        if request.cash_defense_moving_average_days is not None:
+            draft_changes["cash_defense_moving_average_days"] = (
+                request.cash_defense_moving_average_days
+            )
+        draft_request = draft_request.model_copy(update=draft_changes)
     updated_base = policy.model_copy(
         update={
             "lifecycle": new_lifecycle,
@@ -1410,6 +1544,7 @@ def revise_strategy_policy(
             "exit_plan": next_exit_plan
             if "exit_plan" in request.model_fields_set
             else policy.exit_plan,
+            "draft_request": draft_request,
             "execution_version_id": (
                 f"{policy.strategy_version_id}-policy-v{next_version}"
             ),

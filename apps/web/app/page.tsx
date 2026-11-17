@@ -15,6 +15,7 @@ import type {
   PilotEnrollment as ApiPilotEnrollment,
   AutomationCycle,
   BacktestResult,
+  CreateBacktestRequest,
   BrokerCapability,
   BrokerCredential,
   BrokerCredentialValidation,
@@ -86,9 +87,11 @@ import type {
   TradeCallRoleRecord,
   UpdateBrokerCredentialRequest,
   UpdatePredictionMarketWatchlistItemRequest,
+  UpdateStrategyDraftRequest,
 } from "@stakes/contracts";
 import { LoginScreen } from "../components/screens/LoginScreen";
 import { ConfidenceHistory } from "../features/research/ConfidenceHistory";
+import { StrategyDraftEditor } from "../features/research/StrategyDraftEditor";
 import { DailyScanFeature } from "../features/recommendations/DailyScanFeature";
 import { PlanDetailFeature } from "../features/recommendations/PlanDetailFeature";
 import { HoldingsReviewFeature } from "../features/recommendations/HoldingsReviewFeature";
@@ -3133,6 +3136,8 @@ export default function Home() {
   const [accountBacktestsState, setAccountBacktestsState] = useState<
     Backtest[]
   >([]);
+  const [selectedBacktestId, setSelectedBacktestId] = useState("");
+  const backtestMutationRef = useRef(0);
   const [accountTradeCallsState, setAccountTradeCallsState] = useState<
     TradeCall[]
   >([]);
@@ -4071,6 +4076,7 @@ export default function Home() {
 
     async function pollProgress() {
       setIsPollingProgress(true);
+      const backtestMutation = backtestMutationRef.current;
       try {
         const token = authSessionTokenRef.current;
         const [jobRows, backtestRows] = await Promise.all([
@@ -4081,7 +4087,9 @@ export default function Home() {
           return;
         }
         setAccountJobsState(jobRows as Job[]);
-        setAccountBacktestsState(backtestRows.map(backtestFromApi));
+        if (backtestMutation === backtestMutationRef.current) {
+          setAccountBacktestsState(backtestRows.map(backtestFromApi));
+        }
         setProgressLastUpdatedAt(new Date().toISOString());
         setProgressPollError("");
       } catch (error) {
@@ -4788,10 +4796,32 @@ export default function Home() {
           .catch(() => null),
       ),
     );
+    if (loadedAccountRef.current?.id !== accountId) return;
     setStrategies(strategyRows as Strategy[]);
     setStrategyPolicies(
       policyRows.filter((policy): policy is StrategyPolicy => policy !== null),
     );
+  }
+
+  async function createBacktest(input: CreateBacktestRequest) {
+    const account = getActiveAccountForMutation();
+    if (!account)
+      throw new Error("Select an account before running a backtest.");
+    const result = await stakesApi.createBacktest(
+      account.id,
+      input,
+      sessionToken,
+    );
+    if (loadedAccountRef.current?.id === account.id) {
+      backtestMutationRef.current += 1;
+      const backtest = backtestFromApi(result);
+      setAccountBacktestsState((current) => [
+        backtest,
+        ...current.filter((item) => item.id !== backtest.id),
+      ]);
+      setSelectedBacktestId(backtest.id);
+    }
+    return result;
   }
 
   function strategyMutationError(error: unknown, fallback: string) {
@@ -4803,14 +4833,14 @@ export default function Home() {
 
   async function createSingleStockStrategy(input: SingleStockBuilderInput) {
     const mutationAccount = getActiveAccountForMutation();
-    if (!mutationAccount) return;
+    if (!mutationAccount) return false;
     try {
       await stakesApi.createStrategy(
         mutationAccount.id,
         {
           name: input.name,
           symbol: input.symbol.trim().toUpperCase(),
-          aiGenerated: input.source === "AI_GENERATED",
+          aiGenerated: false,
           cashBufferPct: input.cashBufferPct,
           maxStockAllocationPct: input.maxStockAllocationPct,
           entryMovingAverageDays: input.entryMovingAverageDays,
@@ -4828,15 +4858,23 @@ export default function Home() {
         },
         sessionToken,
       );
-      await refreshStrategyState(mutationAccount.id);
+      try {
+        await refreshStrategyState(mutationAccount.id);
+      } catch {
+        setDataError(
+          "Draft saved, but the strategy list could not be refreshed.",
+        );
+      }
+      return true;
     } catch (error) {
       setDataError(strategyMutationError(error, "Unable to create strategy."));
+      return false;
     }
   }
 
   async function createTwoStockStrategy(input: TwoStockBuilderInput) {
     const mutationAccount = getActiveAccountForMutation();
-    if (!mutationAccount) return;
+    if (!mutationAccount) return false;
     try {
       await stakesApi.createStrategy(
         mutationAccount.id,
@@ -4846,7 +4884,7 @@ export default function Home() {
             input.primarySymbol.trim().toUpperCase(),
             input.secondarySymbol.trim().toUpperCase(),
           ],
-          aiGenerated: input.source === "AI_GENERATED",
+          aiGenerated: false,
           cashBufferPct: input.cashBufferPct,
           targetStockAllocationsPct: [
             input.primaryStockAllocationPct,
@@ -4868,9 +4906,17 @@ export default function Home() {
         },
         sessionToken,
       );
-      await refreshStrategyState(mutationAccount.id);
+      try {
+        await refreshStrategyState(mutationAccount.id);
+      } catch {
+        setDataError(
+          "Draft saved, but the strategy list could not be refreshed.",
+        );
+      }
+      return true;
     } catch (error) {
       setDataError(strategyMutationError(error, "Unable to create strategy."));
+      return false;
     }
   }
 
@@ -4932,6 +4978,32 @@ export default function Home() {
         error instanceof Error ? error.message : "Unable to update strategy.",
       );
       return false;
+    }
+  }
+
+  async function updateStrategyDraft(
+    strategyId: string,
+    accountId: string,
+    request: UpdateStrategyDraftRequest,
+  ) {
+    const account = getActiveAccountForMutation();
+    if (!account || account.id !== accountId) {
+      throw new Error(
+        "The active account changed. Reopen the draft before saving.",
+      );
+    }
+    await stakesApi.updateStrategyDraft(
+      accountId,
+      strategyId,
+      request,
+      sessionToken,
+    );
+    try {
+      await refreshStrategyState(accountId);
+    } catch {
+      setDataError(
+        "Draft saved, but the strategy list could not be refreshed.",
+      );
     }
   }
 
@@ -5768,6 +5840,7 @@ export default function Home() {
                   onCreateTwoStockStrategy={createTwoStockStrategy}
                   onNavigate={handleNavigate}
                   onUpdateStrategyPolicy={updateStrategyPolicy}
+                  onUpdateStrategyDraft={updateStrategyDraft}
                   onUpdateStrategyLifecycle={updateStrategyLifecycle}
                   policies={accountStrategyPolicies}
                   strategies={accountStrategies}
@@ -5775,10 +5848,13 @@ export default function Home() {
               )}
               {activeScreenId === "backtest-lab" && (
                 <BacktestLabScreen
+                  key={activeAccountId ?? "no-account"}
                   backtests={accountBacktests}
                   isPollingProgress={isPollingProgress}
                   jobs={accountJobs}
                   onNavigate={handleNavigate}
+                  onCreateBacktest={createBacktest}
+                  onSelectBacktest={setSelectedBacktestId}
                   progressLastUpdatedAt={progressLastUpdatedAt}
                   progressPollError={progressPollError}
                   strategies={accountStrategies}
@@ -5913,7 +5989,11 @@ export default function Home() {
               )}
               {activeScreenId === "backtest-detail" && (
                 <BacktestDetailScreen
-                  backtest={accountBacktests[0]}
+                  backtest={
+                    accountBacktests.find(
+                      (item) => item.id === selectedBacktestId,
+                    ) ?? accountBacktests[0]
+                  }
                   onNavigate={handleNavigate}
                   token={sessionToken}
                 />
@@ -11515,36 +11595,32 @@ function AiFoundryScreen({
       <section className="surface">
         <h3>Strategy Prompt</h3>
         <div className="prompt-box">
-          Build a daily-bar ETF strategy that reduces exposure when volatility
-          rises, keeps at least 5% cash, and explains the risk controls.
+          Proposal generation is unavailable. Use the strategy builder to create
+          a manual draft.
         </div>
         <div className="action-row">
-          <button type="button">Generate proposal</button>
-          <button type="button">Save draft</button>
-          <button type="button">Reject</button>
+          <button type="button" disabled>
+            Generate proposal
+          </button>
         </div>
+        <p className="body-copy">
+          Strategy proposal generation is not configured.
+        </p>
       </section>
       <div className="two-column">
         <section className="surface">
           <h3>Generated Proposal</h3>
           <p className="body-copy">
-            AI artifact linked to {account?.name ?? "selected account"} by{" "}
-            {profile.displayName}. The strategy candidate is labeled
-            AI-generated until validation and deterministic backtesting pass.
+            No proposal has been generated for{" "}
+            {account?.name ?? "selected account"} by {profile.displayName}.
           </p>
         </section>
         <section className="surface">
           <h3>Risk Memo</h3>
-          <dl className="definition-list">
-            <div>
-              <dt>Primary risk</dt>
-              <dd>Lagging volatility signal during fast market reversals</dd>
-            </div>
-            <div>
-              <dt>Required validation</dt>
-              <dd>Universe coverage, turnover threshold, max drawdown check</dd>
-            </div>
-          </dl>
+          <p className="body-copy">
+            A risk memo will be available when proposal generation is
+            configured.
+          </p>
         </section>
       </div>
     </div>
@@ -11557,6 +11633,7 @@ function StrategyRegistryScreen({
   onCreateTwoStockStrategy,
   onNavigate,
   onUpdateStrategyPolicy,
+  onUpdateStrategyDraft,
   onUpdateStrategyLifecycle,
   policies,
   strategies,
@@ -11569,6 +11646,11 @@ function StrategyRegistryScreen({
     strategyId: string,
     request: StrategyPolicyRevisionRequest,
   ) => Promise<boolean>;
+  onUpdateStrategyDraft: (
+    strategyId: string,
+    accountId: string,
+    request: UpdateStrategyDraftRequest,
+  ) => Promise<void>;
   onUpdateStrategyLifecycle: (
     strategyId: string,
     lifecycle: StrategyLifecycleStatus,
@@ -11579,7 +11661,7 @@ function StrategyRegistryScreen({
   const [singleBuilder, setSingleBuilder] = useState({
     name: "AAPL vs Cash Momentum",
     symbol: "AAPL",
-    source: "AI_GENERATED" as Strategy["source"],
+    source: "MANUAL" as Strategy["source"],
     cashBufferPct: "5",
     maxStockAllocationPct: "95",
     entryMovingAverageDays: "50",
@@ -11627,6 +11709,8 @@ function StrategyRegistryScreen({
   const [editingStrategyId, setEditingStrategyId] = useState<string | null>(
     null,
   );
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [draftUpdateMessage, setDraftUpdateMessage] = useState("");
   const [deleteConfirmationId, setDeleteConfirmationId] = useState<
     string | null
   >(null);
@@ -11977,6 +12061,7 @@ function StrategyRegistryScreen({
       return;
     }
     setSelectedStrategyId(strategy.strategyId);
+    setEditingDraftId(null);
     setDeleteConfirmationId(null);
     setEditingStrategyId(strategy.strategyId);
     setPolicyEditorError("");
@@ -12272,18 +12357,6 @@ function StrategyRegistryScreen({
             />
           </label>
           <label>
-            <span>Source</span>
-            <select
-              onChange={(event) =>
-                updateSingleBuilder("source", event.target.value)
-              }
-              value={singleBuilder.source}
-            >
-              <option value="AI_GENERATED">AI generated</option>
-              <option value="MANUAL">Manual</option>
-            </select>
-          </label>
-          <label>
             <span>Cash buffer</span>
             <input
               onChange={(event) =>
@@ -12377,18 +12450,6 @@ function StrategyRegistryScreen({
               }
               value={twoBuilder.secondarySymbol}
             />
-          </label>
-          <label>
-            <span>Source</span>
-            <select
-              onChange={(event) =>
-                updateTwoBuilder("source", event.target.value)
-              }
-              value={twoBuilder.source}
-            >
-              <option value="AI_GENERATED">AI generated</option>
-              <option value="MANUAL">Manual</option>
-            </select>
           </label>
           <label>
             <span>Cash buffer</span>
@@ -12539,12 +12600,30 @@ function StrategyRegistryScreen({
                 >
                   Edit policy
                 </button>
+                {strategy.lifecycle === "draft" &&
+                  policies.some(
+                    (item) => item.strategyId === strategy.strategyId,
+                  ) && (
+                    <button
+                      className="secondary-action"
+                      onClick={() => {
+                        setEditingStrategyId(null);
+                        setDeleteConfirmationId(null);
+                        setDraftUpdateMessage("");
+                        setEditingDraftId(strategy.strategyId);
+                      }}
+                      type="button"
+                    >
+                      Edit draft
+                    </button>
+                  )}
                 <button
                   className="danger-action"
                   disabled={strategy.deployments > 0}
                   onClick={() => {
                     setSelectedStrategyId(strategy.strategyId);
                     setEditingStrategyId(null);
+                    setEditingDraftId(null);
                     setDeleteConfirmationId(strategy.strategyId);
                   }}
                   title={
@@ -12743,6 +12822,28 @@ function StrategyRegistryScreen({
             </div>
           </div>
         )}
+        {editingDraftId &&
+          (() => {
+            const policy = policies.find(
+              (item) => item.strategyId === editingDraftId,
+            );
+            const strategy = strategies.find(
+              (item) => item.strategyId === editingDraftId,
+            );
+            return policy && strategy && policy.lifecycle === "draft" ? (
+              <StrategyDraftEditor
+                key={`${policy.platformAccountId}:${policy.strategyId}`}
+                policy={policy}
+                strategy={strategy}
+                onSave={async (id, accountId, request) => {
+                  await onUpdateStrategyDraft(id, accountId, request);
+                  setDraftUpdateMessage("Draft saved.");
+                }}
+                onClose={() => setEditingDraftId(null)}
+              />
+            ) : null;
+          })()}
+        {draftUpdateMessage && <p role="status">{draftUpdateMessage}</p>}
       </section>
 
       {selectedStrategy && (
@@ -12923,7 +13024,9 @@ function BacktestLabScreen({
   backtests,
   isPollingProgress,
   jobs,
+  onCreateBacktest,
   onNavigate,
+  onSelectBacktest,
   progressLastUpdatedAt,
   progressPollError,
   strategies,
@@ -12931,11 +13034,68 @@ function BacktestLabScreen({
   backtests: Backtest[];
   isPollingProgress: boolean;
   jobs: Job[];
+  onCreateBacktest: (input: CreateBacktestRequest) => Promise<BacktestResult>;
   onNavigate: (screen: ScreenId) => void;
+  onSelectBacktest: (id: string) => void;
   progressLastUpdatedAt: string;
   progressPollError: string;
   strategies: Strategy[];
 }) {
+  const [strategyVersionId, setStrategyVersionId] = useState("");
+  const [startDate, setStartDate] = useState("2021-01-01");
+  const [endDate, setEndDate] = useState("2025-12-31");
+  const [capital, setCapital] = useState("100000");
+  const [benchmark, setBenchmark] = useState("SPY");
+  const [adjustment, setAdjustment] =
+    useState<CreateBacktestRequest["adjustment"]>("all");
+  const [fees, setFees] = useState("0");
+  const [slippage, setSlippage] = useState("0");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submissionError, setSubmissionError] = useState("");
+  const [submittedResult, setSubmittedResult] = useState<BacktestResult | null>(
+    null,
+  );
+  const selectedStrategy = strategies.find(
+    (item) => item.strategyVersionId === strategyVersionId,
+  );
+
+  async function submitBacktest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (
+      isSubmitting ||
+      !selectedStrategy ||
+      selectedStrategy.strategyType !== "single_stock_vs_cash"
+    )
+      return;
+    if (startDate >= endDate) {
+      setSubmissionError("The end date must be after the start date.");
+      return;
+    }
+    setIsSubmitting(true);
+    setSubmissionError("");
+    setSubmittedResult(null);
+    try {
+      const result = await onCreateBacktest({
+        strategyVersionId: selectedStrategy.strategyVersionId,
+        symbol: selectedStrategy.universeSymbols[0],
+        startDate,
+        endDate,
+        initialCapital: Number(capital),
+        benchmarkSymbol: benchmark.trim().toUpperCase(),
+        timeframe: "1Day",
+        adjustment,
+        feesPct: Number(fees),
+        slippagePct: Number(slippage),
+      });
+      setSubmittedResult(result);
+    } catch (error) {
+      setSubmissionError(
+        error instanceof Error ? error.message : "Unable to run backtest.",
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
   const progressJobs = jobs.filter((job) =>
     /backtest|confidence|optimization/i.test(job.name),
   );
@@ -13123,30 +13283,148 @@ function BacktestLabScreen({
 
       <section className="surface">
         <h3>Backtest Configuration</h3>
-        <div className="form-grid">
-          <label>
-            <span>Strategy version</span>
-            <select>
-              {strategies.map((strategy) => (
-                <option key={strategy.strategyVersionId}>
-                  {strategy.name} {strategy.version}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span>Initial capital</span>
-            <input readOnly value="$100,000" />
-          </label>
-          <label>
-            <span>Date range</span>
-            <input readOnly value="2021-01-01 to 2025-12-31" />
-          </label>
-          <label>
-            <span>Benchmark</span>
-            <input readOnly value="SPY" />
-          </label>
-        </div>
+        <p className="body-copy">
+          Daily single-stock strategies are supported. The current simulation
+          models one entry and one exit; hourly and two-stock runs are
+          unavailable.
+        </p>
+        {strategies.length === 0 && (
+          <p className="body-copy">
+            Create a strategy before running a backtest.{" "}
+            <button
+              type="button"
+              onClick={() => onNavigate("strategy-builder")}
+            >
+              Create strategy
+            </button>
+          </p>
+        )}
+        <form onSubmit={submitBacktest}>
+          <div className="form-grid">
+            <label>
+              <span>Strategy version</span>
+              <select
+                required
+                value={strategyVersionId}
+                onChange={(event) => setStrategyVersionId(event.target.value)}
+              >
+                <option value="">Select a strategy</option>
+                {strategies.map((strategy) => (
+                  <option
+                    key={strategy.strategyVersionId}
+                    value={strategy.strategyVersionId}
+                    disabled={strategy.strategyType !== "single_stock_vs_cash"}
+                  >
+                    {strategy.name} {strategy.version}
+                    {strategy.strategyType !== "single_stock_vs_cash"
+                      ? " — unsupported"
+                      : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span>Initial capital</span>
+              <input
+                type="number"
+                required
+                min="0.01"
+                step="any"
+                value={capital}
+                onChange={(event) => setCapital(event.target.value)}
+              />
+            </label>
+            <label>
+              <span>Start date</span>
+              <input
+                type="date"
+                required
+                value={startDate}
+                onChange={(event) => setStartDate(event.target.value)}
+              />
+            </label>
+            <label>
+              <span>End date</span>
+              <input
+                type="date"
+                required
+                value={endDate}
+                onChange={(event) => setEndDate(event.target.value)}
+              />
+            </label>
+            <label>
+              <span>Benchmark</span>
+              <input
+                required
+                maxLength={10}
+                value={benchmark}
+                onChange={(event) => setBenchmark(event.target.value)}
+              />
+            </label>
+            <label>
+              <span>Timeframe</span>
+              <input readOnly value="Daily" />
+            </label>
+            <label>
+              <span>Adjustment</span>
+              <select
+                value={adjustment}
+                onChange={(event) =>
+                  setAdjustment(
+                    event.target.value as CreateBacktestRequest["adjustment"],
+                  )
+                }
+              >
+                <option value="all">All</option>
+                <option value="raw">Raw</option>
+                <option value="split">Split</option>
+                <option value="dividend">Dividend</option>
+              </select>
+            </label>
+            <label>
+              <span>Fees %</span>
+              <input
+                type="number"
+                required
+                min="0"
+                max="100"
+                step="any"
+                value={fees}
+                onChange={(event) => setFees(event.target.value)}
+              />
+            </label>
+            <label>
+              <span>Slippage %</span>
+              <input
+                type="number"
+                required
+                min="0"
+                max="100"
+                step="any"
+                value={slippage}
+                onChange={(event) => setSlippage(event.target.value)}
+              />
+            </label>
+          </div>
+          <button type="submit" disabled={isSubmitting || !selectedStrategy}>
+            {isSubmitting ? "Running backtest…" : "Run backtest"}
+          </button>
+          {submissionError && <p role="alert">{submissionError}</p>}
+          {submittedResult && (
+            <p role="status">
+              Backtest {submittedResult.backtestId}: {submittedResult.status}.{" "}
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectBacktest(submittedResult.backtestId);
+                  onNavigate("backtest-detail");
+                }}
+              >
+                View result
+              </button>
+            </p>
+          )}
+        </form>
       </section>
       <JobProgressSection
         backtests={backtests}
@@ -13171,7 +13449,17 @@ function BacktestLabScreen({
           </div>
           {backtests.map((backtest) => (
             <div className="table-row" key={backtest.id}>
-              <span>{backtest.strategyName}</span>
+              <span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectBacktest(backtest.id);
+                    onNavigate("backtest-detail");
+                  }}
+                >
+                  {backtest.strategyName}
+                </button>
+              </span>
               <span>{backtest.status}</span>
               <span>{backtest.totalReturn}</span>
               <span>{backtest.benchmarkDelta}</span>
@@ -18428,8 +18716,10 @@ function ResearchManagementScreen({
   connectedAccount?: ConnectedAccount;
   isPollingProgress: boolean;
   jobs: Job[];
-  onCreateSingleStockStrategy: (input: SingleStockBuilderInput) => void;
-  onCreateTwoStockStrategy: (input: TwoStockBuilderInput) => void;
+  onCreateSingleStockStrategy: (
+    input: SingleStockBuilderInput,
+  ) => Promise<boolean>;
+  onCreateTwoStockStrategy: (input: TwoStockBuilderInput) => Promise<boolean>;
   onNavigate: (screen: ScreenId) => void;
   profile: UserProfile;
   progressLastUpdatedAt: string;
@@ -18446,7 +18736,7 @@ function ResearchManagementScreen({
   const [singleBuilder, setSingleBuilder] = useState({
     name: "AAPL vs Cash Momentum",
     symbol: "AAPL",
-    source: "AI_GENERATED" as Strategy["source"],
+    source: "MANUAL" as Strategy["source"],
     cashBufferPct: "5",
     maxStockAllocationPct: "95",
     entryMovingAverageDays: "50",
@@ -18487,6 +18777,8 @@ function ResearchManagementScreen({
     exitPlan: "cash_defense_price_below_moving_average",
   });
   const [builderError, setBuilderError] = useState("");
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
+  const [draftSaved, setDraftSaved] = useState(false);
   const [activeResearchView, setActiveResearchView] = useState<
     "review" | "create" | "analyze" | "jobs"
   >("review");
@@ -18567,6 +18859,9 @@ function ResearchManagementScreen({
           <p className="body-copy">
             No strategies are loaded for {account?.name ?? "this account"}.
           </p>
+          <button type="button" onClick={() => onNavigate("strategy-builder")}>
+            Create strategy
+          </button>
         </section>
       </div>
     );
@@ -18696,14 +18991,17 @@ function ResearchManagementScreen({
   function updateSingleBuilder(key: keyof typeof singleBuilder, value: string) {
     setSingleBuilder((current) => ({ ...current, [key]: value }));
     setBuilderError("");
+    setDraftSaved(false);
   }
 
   function updateTwoBuilder(key: keyof typeof twoBuilder, value: string) {
     setTwoBuilder((current) => ({ ...current, [key]: value }));
     setBuilderError("");
+    setDraftSaved(false);
   }
 
-  function submitSingleBuilder() {
+  async function submitSingleBuilder() {
+    if (isSavingDraft) return;
     const symbol = singleBuilder.symbol.trim().toUpperCase();
     const cashBufferPct = Number(singleBuilder.cashBufferPct);
     const maxStockAllocationPct = Number(singleBuilder.maxStockAllocationPct);
@@ -18717,7 +19015,9 @@ function ResearchManagementScreen({
       return;
     }
 
-    onCreateSingleStockStrategy({
+    setIsSavingDraft(true);
+    setDraftSaved(false);
+    const saved = await onCreateSingleStockStrategy({
       name: singleBuilder.name,
       symbol,
       source: singleBuilder.source,
@@ -18748,9 +19048,14 @@ function ResearchManagementScreen({
         .map((value) => value.trim())
         .filter(Boolean),
     });
+    setIsSavingDraft(false);
+    setDraftSaved(saved);
+    if (!saved)
+      setBuilderError("Could not save the draft. Check the error above.");
   }
 
-  function submitTwoBuilder() {
+  async function submitTwoBuilder() {
+    if (isSavingDraft) return;
     const primarySymbol = twoBuilder.primarySymbol.trim().toUpperCase();
     const secondarySymbol = twoBuilder.secondarySymbol.trim().toUpperCase();
     const primaryStockAllocationPct = Number(
@@ -18789,7 +19094,9 @@ function ResearchManagementScreen({
       return;
     }
 
-    onCreateTwoStockStrategy({
+    setIsSavingDraft(true);
+    setDraftSaved(false);
+    const saved = await onCreateTwoStockStrategy({
       name: twoBuilder.name,
       primarySymbol,
       secondarySymbol,
@@ -18824,6 +19131,10 @@ function ResearchManagementScreen({
         .map((value) => value.trim())
         .filter(Boolean),
     });
+    setIsSavingDraft(false);
+    setDraftSaved(saved);
+    if (!saved)
+      setBuilderError("Could not save the draft. Check the error above.");
   }
 
   return (
@@ -18958,9 +19269,7 @@ function ResearchManagementScreen({
               <span className="step-indicator">AI + manual</span>
             </div>
             <div className="prompt-box">
-              Build a daily-bar ETF strategy that reduces exposure when
-              volatility rises, keeps at least 5% cash, and explains the risk
-              controls.
+              Create a manual strategy draft, then validate and backtest it.
             </div>
             <div className="data-list">
               <span>Account: {account?.name ?? "selected account"}</span>
@@ -18969,8 +19278,15 @@ function ResearchManagementScreen({
               <span>Required: deterministic backtest</span>
             </div>
             <div className="action-row">
-              <button type="button">Generate proposal</button>
-              <button type="button">Save draft</button>
+              <button type="button" disabled>
+                Generate proposal
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveResearchView("create")}
+              >
+                Create draft
+              </button>
               <button
                 className="secondary-action"
                 onClick={() => onNavigate("strategy-builder")}
@@ -18979,6 +19295,10 @@ function ResearchManagementScreen({
                 Open builder
               </button>
             </div>
+            <p className="body-copy">
+              Strategy proposal generation is not configured. Create a manual
+              draft in the builder.
+            </p>
           </section>
 
           <section className="surface">
@@ -19131,8 +19451,12 @@ function ResearchManagementScreen({
                   />
                 </label>
               </div>
-              <button onClick={submitSingleBuilder} type="button">
-                Create single-stock version
+              <button
+                onClick={() => void submitSingleBuilder()}
+                type="button"
+                disabled={isSavingDraft}
+              >
+                {isSavingDraft ? "Saving draft…" : "Save single-stock draft"}
               </button>
             </div>
             <div className="research-builder-panel">
@@ -19212,12 +19536,22 @@ function ResearchManagementScreen({
                   />
                 </label>
               </div>
-              <button onClick={submitTwoBuilder} type="button">
-                Create two-stock version
+              <button
+                onClick={() => void submitTwoBuilder()}
+                type="button"
+                disabled={isSavingDraft}
+              >
+                {isSavingDraft ? "Saving draft…" : "Save two-stock draft"}
               </button>
             </div>
           </div>
           {builderError && <StatusChip label={builderError} tone="warn" />}
+          {draftSaved && (
+            <p role="status">
+              Draft saved. Open the strategy registry to review and edit its
+              policy.
+            </p>
+          )}
         </section>
       )}
 
@@ -19479,7 +19813,7 @@ function StrategyBuilderScreen({
   const [singleBuilder, setSingleBuilder] = useState({
     name: "AAPL vs Cash Momentum",
     symbol: "AAPL",
-    source: "AI_GENERATED" as Strategy["source"],
+    source: "MANUAL" as Strategy["source"],
     cashBufferPct: "5",
     maxStockAllocationPct: "95",
     entryMovingAverageDays: "50",
@@ -19834,16 +20168,6 @@ function StrategyBuilderScreen({
             />
           </label>
           <label>
-            <span>Source</span>
-            <select
-              onChange={(e) => updateSingleBuilder("source", e.target.value)}
-              value={singleBuilder.source}
-            >
-              <option value="AI_GENERATED">AI generated</option>
-              <option value="MANUAL">Manual</option>
-            </select>
-          </label>
-          <label>
             <span>Cash buffer %</span>
             <input
               type="number"
@@ -19955,16 +20279,6 @@ function StrategyBuilderScreen({
               }
               value={twoBuilder.secondarySymbol}
             />
-          </label>
-          <label>
-            <span>Source</span>
-            <select
-              onChange={(e) => updateTwoBuilder("source", e.target.value)}
-              value={twoBuilder.source}
-            >
-              <option value="AI_GENERATED">AI generated</option>
-              <option value="MANUAL">Manual</option>
-            </select>
           </label>
           <label>
             <span>Cash buffer %</span>

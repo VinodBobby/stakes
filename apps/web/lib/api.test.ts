@@ -12,6 +12,97 @@ const validMe = {
   accessible_platform_account_ids: ["account-1"],
 };
 
+test("backtest equity curve accepts signed drawdown from the API", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify([
+        {
+          backtest_id: "bt-1",
+          platform_account_id: "account-1",
+          timestamp: "2025-01-02T21:00:00Z",
+          equity: 99000,
+          stock_market_value: 9000,
+          cash_balance: 90000,
+          stock_allocation_pct: 9.09,
+          cash_allocation_pct: 90.91,
+          drawdown_pct: -1,
+        },
+      ]),
+      {
+        status: 200,
+        headers: { "X-Stakes-Contract-Version": String(API_CONTRACT_VERSION) },
+      },
+    );
+  try {
+    const points = await stakesApi.backtestEquityCurve(
+      "account-1",
+      "bt-1",
+      "test-token",
+    );
+    assert.equal(points[0].drawdownPct, -1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("backtest submission sends the scoped configuration and reports validation errors", async () => {
+  const originalFetch = globalThis.fetch;
+  let captured: { input: RequestInfo | URL; init?: RequestInit } | undefined;
+  globalThis.fetch = async (input, init) => {
+    captured = { input, init };
+    return new Response(
+      JSON.stringify({ detail: "BACKTEST_DATE_RANGE_INVALID" }),
+      {
+        status: 422,
+        headers: { "X-Stakes-Contract-Version": String(API_CONTRACT_VERSION) },
+      },
+    );
+  };
+  try {
+    await assert.rejects(
+      stakesApi.createBacktest(
+        "account-1",
+        {
+          strategyVersionId: "strategy-1-v1",
+          symbol: "AAPL",
+          startDate: "2025-01-01",
+          endDate: "2025-12-31",
+          initialCapital: 100000,
+          benchmarkSymbol: "SPY",
+          timeframe: "1Day",
+          adjustment: "split",
+          feesPct: 0.1,
+          slippagePct: 0.2,
+        },
+        "test-token",
+      ),
+      /BACKTEST_DATE_RANGE_INVALID/,
+    );
+    assert.ok(captured);
+    assert.ok(String(captured.input).endsWith("/accounts/account-1/backtests"));
+    assert.equal(captured.init?.method, "POST");
+    assert.equal(
+      new Headers(captured.init?.headers).get("authorization"),
+      "Bearer test-token",
+    );
+    assert.deepEqual(JSON.parse(String(captured.init?.body)), {
+      strategy_version_id: "strategy-1-v1",
+      symbol: "AAPL",
+      start_date: "2025-01-01",
+      end_date: "2025-12-31",
+      initial_capital: 100000,
+      benchmark_symbol: "SPY",
+      timeframe: "1Day",
+      adjustment: "split",
+      fees_pct: 0.1,
+      slippage_pct: 0.2,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("confidence history uses the scoped endpoint and accepts score-free evidence", async () => {
   const originalFetch = globalThis.fetch;
   let requestedUrl = "";
@@ -446,7 +537,8 @@ const serializedTradeCall = {
       missing_inputs: ["risk_cohort_insufficient", "earnings_calendar"],
       open_questions: [],
       reason_codes: ["LIQUIDITY_FEED_IEX", "EVENT_CHECK_NOT_RUN"],
-      summary: "Checked spread and dollar volume; no risk label (4 cohort rows).",
+      summary:
+        "Checked spread and dollar volume; no risk label (4 cohort rows).",
     },
   ],
   as_of: "2026-11-10T14:00:00Z",
