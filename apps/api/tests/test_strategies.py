@@ -13,7 +13,7 @@ class StrategyTests(unittest.TestCase):
             json={
                 "name": "AAPL vs Cash Momentum",
                 "symbol": "aapl",
-                "ai_generated": True,
+                "ai_generated": False,
                 "cash_buffer_pct": 5,
                 "max_stock_allocation_pct": 95,
                 "entry_moving_average_days": 50,
@@ -28,6 +28,7 @@ class StrategyTests(unittest.TestCase):
             body["platform_account_id"], "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
         )
         self.assertEqual(body["strategy_type"], "single_stock_vs_cash")
+        self.assertEqual(body["source"], "MANUAL")
         self.assertEqual(body["universe_symbols"], ["AAPL", "CASH"])
         self.assertEqual(body["cash_buffer_pct"], 5)
         self.assertEqual(body["max_stock_allocation_pct"], 95)
@@ -37,6 +38,23 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(body["asset_validation"]["provider"], "ALPACA")
         self.assertEqual(body["asset_validation"]["status"], "validated")
         self.assertTrue(body["version_immutable"])
+
+    def test_manual_request_cannot_claim_ai_generation(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        response = client.post(
+            "/accounts/6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1/strategies",
+            json={
+                "name": "Claimed AI strategy",
+                "symbol": "AAPL",
+                "ai_generated": True,
+                "cash_buffer_pct": 5,
+                "max_stock_allocation_pct": 95,
+            },
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"], "STRATEGY_GENERATION_NOT_CONFIGURED"
+        )
 
     def test_rejects_unsupported_symbol(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})

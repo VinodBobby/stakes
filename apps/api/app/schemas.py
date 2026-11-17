@@ -2032,6 +2032,16 @@ class CreateTwoStockStrategyRequest(StrategyPolicyFields):
     rebalance_drift_threshold_pct: float = Field(default=5, gt=0, le=50)
 
 
+CreateStrategyRequest = CreateSingleStockStrategyRequest | CreateTwoStockStrategyRequest
+
+
+class UpdateStrategyDraftRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_policy_version: int = Field(ge=1)
+    strategy: CreateStrategyRequest
+
+
 class ValidateAlpacaAssetsRequest(BaseModel):
     symbols: list[str] = Field(min_length=1, max_length=2)
 
@@ -2133,6 +2143,7 @@ class StrategyPolicyResponse(BaseModel):
     position_size_by_symbol: dict[str, float]
     exit_plan: list[str]
     owner_user_id: str
+    draft_request: CreateStrategyRequest | None = None
     policy_version: int
     approval_history: list[StrategyLifecycleEventResponse]
     version_immutable: bool
@@ -2280,7 +2291,6 @@ class TwoStockStrategyVersionResponse(BaseModel):
     created_at: str
 
 
-CreateStrategyRequest = CreateSingleStockStrategyRequest | CreateTwoStockStrategyRequest
 StrategyVersionResponse = (
     SingleStockStrategyVersionResponse | TwoStockStrategyVersionResponse
 )

@@ -194,6 +194,7 @@ EXPECTED_ROUTES = frozenset(
         ("POST", "/accounts/{platform_account_id}/strategies"),
         ("GET", "/accounts/{platform_account_id}/strategies/{strategy_id}/policy"),
         ("PATCH", "/accounts/{platform_account_id}/strategies/{strategy_id}/policy"),
+        ("PATCH", "/accounts/{platform_account_id}/strategies/{strategy_id}/draft"),
         ("PATCH", "/accounts/{platform_account_id}/strategies/{strategy_id}/lifecycle"),
         (
             "GET",
@@ -618,6 +619,10 @@ EXPECTED_ROUTE_MODULES = {
     (
         "PATCH",
         "/accounts/{platform_account_id}/strategies/{strategy_id}/policy",
+    ): "strategies",
+    (
+        "PATCH",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/draft",
     ): "strategies",
     (
         "PATCH",
@@ -1050,6 +1055,10 @@ EXPECTED_AUTH_POLICY = {
     (
         "PATCH",
         "/accounts/{platform_account_id}/strategies/{strategy_id}/policy",
+    ): "strategy_author",
+    (
+        "PATCH",
+        "/accounts/{platform_account_id}/strategies/{strategy_id}/draft",
     ): "strategy_author",
     (
         "PATCH",

@@ -2128,6 +2128,7 @@ export const StrategyPolicySchema = z.object({
   positionSizeBySymbol: z.record(z.string().min(1), z.number().gt(0).max(100)),
   exitPlan: z.array(z.string()),
   ownerUserId: z.string().min(1),
+  draftRequest: CreateStrategyRequestSchema.nullable().optional(),
   policyVersion: z.number().int().positive(),
   approvalHistory: z.array(
     z.object({
@@ -2150,6 +2151,14 @@ export const StrategyPolicySchema = z.object({
   updatedAt: z.string().datetime(),
 });
 export type StrategyPolicy = z.infer<typeof StrategyPolicySchema>;
+
+export const UpdateStrategyDraftRequestSchema = z.object({
+  expectedPolicyVersion: z.number().int().positive(),
+  strategy: CreateStrategyRequestSchema,
+});
+export type UpdateStrategyDraftRequest = z.infer<
+  typeof UpdateStrategyDraftRequestSchema
+>;
 
 export const StrategyPolicyRevisionRequestSchema = z.object({
   targetUnit: z.enum(["price", "portfolio_value"]).nullable().optional(),
@@ -4233,7 +4242,7 @@ export const BacktestEquityCurvePointSchema = z
     cashBalance: z.number(),
     stockAllocationPct: z.number().min(0).max(100),
     cashAllocationPct: z.number().min(0).max(100),
-    drawdownPct: z.number().min(0).max(100),
+    drawdownPct: z.number().max(0),
   })
   .strict();
 export type BacktestEquityCurvePoint = z.infer<

@@ -85,6 +85,127 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         return str(response.json()["backtest_id"])
 
+    def test_manual_draft_keeps_author_and_source_after_revision(self) -> None:
+        strategy = self._create_strategy()
+        strategy_id = strategy["strategy_id"]
+        policy_url = f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/policy"
+        original = self.client.get(policy_url).json()
+        revised = self.client.patch(
+            policy_url,
+            json={"exit_moving_average_days": 42, "reason": "Update draft exit rule"},
+        )
+        self.assertEqual(revised.status_code, 200)
+        reloaded = self.client.get(policy_url).json()
+        self.assertEqual(reloaded["owner_user_id"], original["owner_user_id"])
+        self.assertEqual(reloaded["execution_rules"]["exit"]["moving_average_days"], 42)
+        self.assertEqual(reloaded["draft_request"]["exit_moving_average_days"], 42)
+        versions = self.client.get(f"/accounts/{ACCOUNT_ID}/strategies").json()
+        stored = next(item for item in versions if item["strategy_id"] == strategy_id)
+        self.assertEqual(stored["source"], "MANUAL")
+
+    def test_draft_revision_preserves_author_and_rejects_stale_or_non_draft_edits(
+        self,
+    ) -> None:
+        strategy = self._create_strategy()
+        strategy_id = strategy["strategy_id"]
+        policy_url = f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/policy"
+        draft_url = f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/draft"
+        original = self.client.get(policy_url).json()
+        request = original["draft_request"]
+        request.update(
+            {
+                "name": "Revised thesis",
+                "thesis": "New thesis",
+                "entry_moving_average_days": 35,
+                "owner_user_id": "spoofed",
+            }
+        )
+        body = {
+            "expected_policy_version": original["policy_version"],
+            "strategy": request,
+        }
+        response = self.client.patch(draft_url, json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        updated = response.json()
+        self.assertEqual(updated["name"], "Revised thesis")
+        self.assertEqual(updated["owner_user_id"], original["owner_user_id"])
+        self.assertIsNone(updated["draft_request"]["owner_user_id"])
+        self.assertEqual(updated["execution_rules"]["entry"]["moving_average_days"], 35)
+        self.assertNotEqual(
+            updated["execution_version_id"], original["execution_version_id"]
+        )
+        self.assertEqual(
+            self.client.get(policy_url).json()["draft_request"]["thesis"], "New thesis"
+        )
+        spoofed_ai = {**request, "ai_generated": True}
+        rejected_ai = self.client.patch(
+            draft_url,
+            json={
+                "expected_policy_version": updated["policy_version"],
+                "strategy": spoofed_ai,
+            },
+        )
+        self.assertEqual(rejected_ai.status_code, 422)
+        self.assertEqual(
+            rejected_ai.json()["detail"], "STRATEGY_GENERATION_NOT_CONFIGURED"
+        )
+        other_account = "7e15af42-8e5c-471f-bb25-8ef38cdd6887"
+        foreign = self.client.patch(
+            f"/accounts/{other_account}/strategies/{strategy_id}/draft",
+            json={
+                "expected_policy_version": updated["policy_version"],
+                "strategy": request,
+            },
+        )
+        self.assertEqual(foreign.status_code, 404)
+        stale = self.client.patch(draft_url, json=body)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["detail"], "STRATEGY_DRAFT_CONFLICT")
+        self.assertEqual(
+            self.client.patch(
+                f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle",
+                json={"lifecycle": "review", "reason": "Ready for review"},
+            ).status_code,
+            200,
+        )
+        body["expected_policy_version"] = updated["policy_version"]
+        blocked = self.client.patch(draft_url, json=body)
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(blocked.json()["detail"], "STRATEGY_NOT_DRAFT")
+
+    def test_two_stock_draft_revision_preserves_strategy_type(self) -> None:
+        created = self.client.post(
+            f"/accounts/{ACCOUNT_ID}/strategies",
+            json={
+                "name": "Two-stock draft",
+                "symbols": ["AAPL", "MSFT"],
+                "cash_buffer_pct": 5,
+                "target_stock_allocations_pct": [50, 45],
+                "target_cash_allocation_pct": 5,
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        strategy_id = created.json()["strategy_id"]
+        policy = self.client.get(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/policy"
+        ).json()
+        request = policy["draft_request"]
+        request["relative_strength_lookback_days"] = 42
+        result = self.client.patch(
+            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/draft",
+            json={
+                "expected_policy_version": policy["policy_version"],
+                "strategy": request,
+            },
+        )
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(
+            result.json()["strategy_type"], "two_stock_relative_strength_vs_cash"
+        )
+        self.assertEqual(
+            result.json()["execution_rules"]["switch"]["lookback_days"], 42
+        )
+
     def test_strategy_policy_has_explicit_lifecycle_and_scope(self) -> None:
         strategy = self._create_strategy()
 
@@ -105,9 +226,7 @@ class StrategyLifecycleTests(unittest.TestCase):
         )
         self.assertEqual(body["execution_rules"]["entry"]["moving_average_days"], 21)
         self.assertEqual(body["execution_rules"]["exit"]["moving_average_days"], 34)
-        self.assertEqual(
-            body["execution_rules"]["rebalance"]["drift_threshold_pct"], 7
-        )
+        self.assertEqual(body["execution_rules"]["rebalance"]["drift_threshold_pct"], 7)
         self.assertEqual(body["approval_history"][0]["event_type"], "created")
         audit = self.client.get(
             f"/accounts/{ACCOUNT_ID}/audit-events",
@@ -346,15 +465,8 @@ class StrategyLifecycleTests(unittest.TestCase):
         self.assertEqual(body["lifecycle"], "review")
         self.assertEqual(body["target"]["range_min"], 190)
         self.assertEqual(body["exit_plan"], ["price_below_moving_average"])
-        self.assertEqual(
-            body["execution_rules"]["exit"]["moving_average_days"], 55
-        )
-        self.assertTrue(
-            all(
-                event["event_id"]
-                for event in body["approval_history"]
-            )
-        )
+        self.assertEqual(body["execution_rules"]["exit"]["moving_average_days"], 55)
+        self.assertTrue(all(event["event_id"] for event in body["approval_history"]))
 
         history = self.client.get(
             f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/policy/history"
@@ -528,9 +640,7 @@ class StrategyLifecycleTests(unittest.TestCase):
         strategy = self._create_strategy()
         strategy_id = strategy["strategy_id"]
         backtest_id = self._create_backtest(strategy)
-        lifecycle_url = (
-            f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle"
-        )
+        lifecycle_url = f"/accounts/{ACCOUNT_ID}/strategies/{strategy_id}/lifecycle"
         self.client.patch(
             lifecycle_url,
             json={"lifecycle": "review", "reason": "Submit for review"},
