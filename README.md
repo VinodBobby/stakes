@@ -159,6 +159,9 @@ local development.
 
 ## API Documentation
 
+See [API Architecture](docs/api-architecture.md) for a diagram of the API
+components, route groups, data stores, background work, and external services.
+
 Start the API, then open [Swagger UI](http://localhost:8000/docs) to inspect
 the live request and response schemas. The OpenAPI document is available at
 `http://localhost:8000/openapi.json`.
