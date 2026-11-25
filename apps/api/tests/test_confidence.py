@@ -8,14 +8,9 @@ from app.backtests import (
     reset_backtest_store,
     run_single_stock_backtest,
 )
-from app.confidence import (
-    append_confidence_assessment,
-    assess_backtest_evidence,
-    build_ai_initial_confidence,
-    build_strategy_confidence_history,
-)
+from app.confidence import assess_backtest_evidence
 from app.main import app
-from app.schemas import CreateBacktestRequest, StrategyConfidenceAssessmentResponse
+from app.schemas import CreateBacktestRequest
 from app.strategy_lifecycle import (
     default_strategy_policy_repository,
     get_strategy_policy,
@@ -24,55 +19,7 @@ from fastapi.testclient import TestClient
 
 
 class ConfidenceTests(unittest.TestCase):
-    def test_caps_ai_initial_confidence_until_validation_evidence_exists(self) -> None:
-        confidence = build_ai_initial_confidence(
-            platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
-            strategy_id="strat-aapl-cash",
-            strategy_version_id="strat-aapl-cash-v1",
-            proposed_score=95,
-        )
-
-        self.assertEqual(confidence.score, 40)
-        self.assertEqual(confidence.label, "MEDIUM")
-        self.assertEqual(confidence.status, "draft")
-        self.assertEqual(confidence.source, "AI_INITIAL")
-        self.assertIn("VALIDATION_EVIDENCE_PENDING", confidence.reason_codes)
-        self.assertIn("No completed validation run", confidence.limitations)
-        self.assertEqual(confidence.evidence, [])
-
-    def test_confidence_history_is_append_only(self) -> None:
-        history = build_strategy_confidence_history(
-            platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
-            strategy_id="strat-aapl-cash",
-            strategy_version_id="strat-aapl-cash-v1",
-            source="AI_GENERATED",
-        )
-
-        appended = append_confidence_assessment(
-            history,
-            StrategyConfidenceAssessmentResponse(
-                confidence_id="conf-strat-aapl-cash-v1-backtest",
-                platform_account_id="6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1",
-                strategy_id="strat-aapl-cash",
-                strategy_version_id="strat-aapl-cash-v1",
-                score=68,
-                label="MEDIUM",
-                status="backtested",
-                source="BACKTEST",
-                reason_codes=["BACKTEST_COMPLETED"],
-                limitations=["Paper-trading evidence pending"],
-                evidence=[],
-                assessed_at="2026-05-13T15:10:00Z",
-            ),
-        )
-
-        self.assertEqual(len(history), 2)
-        self.assertEqual(len(appended), 3)
-        self.assertEqual(history[0].source, "AI_INITIAL")
-        self.assertEqual(history[1].source, "SYSTEM_VALIDATION")
-        self.assertEqual(appended[2].source, "BACKTEST")
-
-    def test_strategy_list_includes_latest_confidence(self) -> None:
+    def test_strategy_list_has_no_unearned_confidence_score(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
 
         response = client.get(
@@ -81,15 +28,7 @@ class ConfidenceTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
-        latest_confidence = body[0]["latest_confidence"]
-        self.assertEqual(latest_confidence["source"], "SYSTEM_VALIDATION")
-        self.assertEqual(latest_confidence["score"], 55)
-        self.assertEqual(latest_confidence["status"], "validated")
-        self.assertIn("Backtest evidence pending", latest_confidence["limitations"])
-        self.assertEqual(
-            latest_confidence["evidence"][0]["evidence_type"],
-            "validation_run",
-        )
+        self.assertIsNone(body[0]["latest_confidence"])
 
     def test_confidence_history_excludes_demo_assessments(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})

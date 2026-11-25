@@ -407,6 +407,10 @@ def build_single_stock_decision(
             "DRIFT_WITHIN_THRESHOLD",
         ]
 
+    if order_intent_allowed and strategy.latest_confidence is None:
+        order_intent_allowed = False
+        reason_codes.append("INVESTMENT_CONFIDENCE_UNAVAILABLE")
+
     return SingleStockDecisionResponse(
         decision_id=f"dec-{strategy.strategy_version_id}",
         platform_account_id=platform_account_id,
@@ -643,7 +647,7 @@ def build_reposition_decision(
     portfolio: PortfolioSnapshotResponse,
     proposed_action: Literal["buy", "sell"],
     full_exit: bool,
-    confidence: StrategyConfidenceAssessmentResponse,
+    confidence: StrategyConfidenceAssessmentResponse | None,
 ) -> SingleStockDecisionResponse:
     """Decision for converting a reposition proposal into a paper preview.
 
@@ -675,6 +679,9 @@ def build_reposition_decision(
     else:
         action = "REBALANCE"
         reason_codes = ["REPOSITION_PROPOSAL_TO_BAND_EDGE"]
+    order_intent_allowed = not risk_reason_codes and confidence is not None
+    if not risk_reason_codes and confidence is None:
+        reason_codes.append("INVESTMENT_CONFIDENCE_UNAVAILABLE")
     return SingleStockDecisionResponse(
         decision_id=f"dec-{proposal_id}",
         platform_account_id=platform_account_id,
@@ -703,7 +710,7 @@ def build_reposition_decision(
         ],
         data_freshness_status=portfolio.freshness_status,
         risk_check_status="blocked" if risk_reason_codes else "passed",
-        order_intent_allowed=not risk_reason_codes,
+        order_intent_allowed=order_intent_allowed,
         reason_codes=reason_codes,
         risk_reason_codes=risk_reason_codes,
         confidence_snapshot=confidence,
