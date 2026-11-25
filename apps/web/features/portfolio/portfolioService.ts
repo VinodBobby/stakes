@@ -6,7 +6,6 @@ import type {
   UpdateBrokerCredentialRequest,
 } from "@stakes/contracts";
 import {
-  ApiRequestError,
   stakesApi,
   type ConnectedAccountSummary,
 } from "../../lib/api.ts";
@@ -15,7 +14,6 @@ export type PortfolioApiClient = Pick<
   typeof stakesApi,
   | "connectedAccounts"
   | "brokerCredentials"
-  | "currentPortfolio"
   | "portfolioSnapshots"
   | "portfolioSnapshotHistory"
   | "validateBrokerCredential"
@@ -32,13 +30,6 @@ export function canManageBrokerCredentialLifecycle(
 
 export function getBrokerCredentialEditorKey(credentialId: string): string {
   return `broker-credential-editor-${credentialId}`;
-}
-
-function isPortfolioNotFoundError(error: unknown): boolean {
-  return (
-    error instanceof ApiRequestError &&
-    error.code === "CONNECTED_ACCOUNT_NOT_FOUND"
-  );
 }
 
 function isEligibleDefault(credential: BrokerCredential): boolean {
@@ -132,7 +123,6 @@ export function createPortfolioService(apiClient: PortfolioApiClient = stakesApi
 
     loadPortfolioResources: async (
       accountId: string,
-      connectedFinancialAccountId: string | null,
       token?: string | null,
       connectedFinancialAccountIds: string[] = [],
     ) => {
@@ -148,27 +138,16 @@ export function createPortfolioService(apiClient: PortfolioApiClient = stakesApi
         .then((pages) => pages.flatMap((page) => page.items))
         .catch(() => [] as PortfolioSnapshot[]);
 
-      const [
-        brokerCredentials,
-        currentPortfolio,
-        snapshots,
-        snapshotHistory,
-      ] = await Promise.all([
-        apiClient.brokerCredentials(accountId, token).catch(() => [] as BrokerCredential[]),
-        apiClient
-          .currentPortfolio(accountId, token, connectedFinancialAccountId)
-          .catch((error: unknown): PortfolioSnapshot | undefined => {
-            // A new account has no portfolio until a broker route is synced.
-            if (isPortfolioNotFoundError(error)) {
-              return undefined;
-            }
-            throw error;
-          }),
-        apiClient.portfolioSnapshots(accountId, token),
-        snapshotHistoryRequest,
-      ]);
+      const [brokerCredentials, snapshots, snapshotHistory] =
+        await Promise.all([
+          apiClient
+            .brokerCredentials(accountId, token)
+            .catch(() => [] as BrokerCredential[]),
+          apiClient.portfolioSnapshots(accountId, token),
+          snapshotHistoryRequest,
+        ]);
 
-      return { brokerCredentials, currentPortfolio, snapshots, snapshotHistory };
+      return { brokerCredentials, snapshots, snapshotHistory };
     },
 
     refreshBrokerCredentials: (

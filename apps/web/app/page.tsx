@@ -2854,7 +2854,6 @@ function buildDecisionPreviewReadinessItems(
 
 function connectedAccountsFromApi(
   accountSummaries: ConnectedAccountSummary[],
-  currentPortfolio?: PortfolioSnapshot,
   portfolioSnapshots: PortfolioSnapshot[] = [],
 ): ConnectedAccount[] {
   return accountSummaries.map((account) => {
@@ -2862,10 +2861,7 @@ function connectedAccountsFromApi(
       portfolioSnapshots.find(
         (portfolioSnapshot) =>
           portfolioSnapshot.connectedFinancialAccountId === account.id,
-      ) ??
-      (currentPortfolio?.connectedFinancialAccountId === account.id
-        ? currentPortfolio
-        : undefined);
+      );
     const holdings = snapshot?.holdings ?? [];
     return {
       id: account.id,
@@ -3249,22 +3245,34 @@ export default function Home() {
         accountId,
         token,
       );
-      const selectedConnectedAccountId = connectedAccountRows[0]?.id ?? null;
+      if (!isCurrentRequest()) {
+        return;
+      }
       const portfolioResourcesRequest = optional(
         "portfolio",
         portfolioService.loadPortfolioResources(
           accountId,
-          selectedConnectedAccountId,
           token,
           connectedAccountRows.map((connectedAccount) => connectedAccount.id),
         ),
         {
           brokerCredentials: [] as BrokerCredential[],
-          currentPortfolio: undefined,
           snapshots: [] as PortfolioSnapshot[],
           snapshotHistory: [] as PortfolioSnapshot[],
         },
       );
+      void portfolioResourcesRequest.then((portfolioResources) => {
+        if (!isCurrentRequest()) {
+          return;
+        }
+        setAccountBrokerCredentialsState(
+          portfolioResources.brokerCredentials,
+        );
+        setAccountPortfolioSnapshotsState(portfolioResources.snapshots);
+        setAccountPortfolioSnapshotHistoryState(
+          portfolioResources.snapshotHistory,
+        );
+      });
       const riskChecksRequest = Promise.all([
         stakesApi.riskChecks(accountId, token),
         ...connectedAccountRows.map((connectedAccount) =>
@@ -3432,7 +3440,6 @@ export default function Home() {
       setAccountConnectedAccountsState(
         connectedAccountsFromApi(
           connectedAccountRows,
-          portfolioResources.currentPortfolio,
           portfolioResources.snapshots,
         ),
       );
@@ -3459,11 +3466,6 @@ export default function Home() {
       setPredictionMarketPositionsState(predictionMarketPositionRows);
       setPredictionMarketSimulationState(predictionMarketSimulationRows);
       setPredictionMarketWatchlistState(predictionMarketWatchlistRows);
-      setAccountBrokerCredentialsState(portfolioResources.brokerCredentials);
-      setAccountPortfolioSnapshotsState(portfolioResources.snapshots);
-      setAccountPortfolioSnapshotHistoryState(
-        portfolioResources.snapshotHistory,
-      );
       setStrategies(strategyRows as Strategy[]);
       const policyRows = await Promise.all(
         strategyRows.map((strategy) =>

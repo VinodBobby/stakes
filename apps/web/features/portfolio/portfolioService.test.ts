@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { BrokerCredential } from "@stakes/contracts";
 
-import { ApiRequestError } from "../../lib/api.ts";
 import {
   canManageBrokerCredentialLifecycle,
   clearRemovedBrokerCredentialEditor,
@@ -40,10 +39,6 @@ test("portfolio service loads account resources behind one feature boundary", as
       calls.push("brokerCredentials");
       return [];
     },
-    currentPortfolio: async (_accountId, _token, connectedAccountId) => {
-      calls.push(`currentPortfolio:${connectedAccountId}`);
-      return snapshot;
-    },
     portfolioSnapshots: async () => {
       calls.push("portfolioSnapshots");
       return [snapshot];
@@ -70,38 +65,25 @@ test("portfolio service loads account resources behind one feature boundary", as
   const connectedAccounts = await service.loadConnectedAccounts("account-1");
   const resources = await service.loadPortfolioResources(
     "account-1",
-    connectedAccounts[0]?.id ?? null,
     undefined,
     [connectedAccounts[0].id],
   );
 
   assert.deepEqual(connectedAccounts, [{ id: "connected-1" }]);
-  assert.equal(resources.currentPortfolio, snapshot);
   assert.deepEqual(resources.snapshots, [snapshot]);
   assert.deepEqual(resources.snapshotHistory, [snapshot]);
   assert.deepEqual(calls, [
     "connectedAccounts",
     "portfolioSnapshotHistory:connected-1",
     "brokerCredentials",
-    "currentPortfolio:connected-1",
     "portfolioSnapshots",
   ]);
 });
 
-test("a new account without a portfolio still loads its resources", async () => {
-  const notFound = (code: string) =>
-    new ApiRequestError({
-      code,
-      category: "tenancy",
-      message: code,
-      retryable: false,
-    });
-  const apiClient = (currentPortfolioError: Error): PortfolioApiClient => ({
+test("a new account without snapshots still loads its resources", async () => {
+  const apiClient: PortfolioApiClient = {
     connectedAccounts: async () => [],
     brokerCredentials: async () => [],
-    currentPortfolio: async () => {
-      throw currentPortfolioError;
-    },
     portfolioSnapshots: async () => [],
     portfolioSnapshotHistory: async () => ({
       items: [],
@@ -112,19 +94,12 @@ test("a new account without a portfolio still loads its resources", async () => 
     syncBrokerCredential: async () => snapshot,
     updateBrokerCredential: async () => ({}) as never,
     removeBrokerCredential: async () => ({}) as never,
-  });
+  };
 
   const resources = await createPortfolioService(
-    apiClient(notFound("CONNECTED_ACCOUNT_NOT_FOUND")),
-  ).loadPortfolioResources("account-1", null);
-  assert.equal(resources.currentPortfolio, undefined);
+    apiClient,
+  ).loadPortfolioResources("account-1");
   assert.deepEqual(resources.snapshots, []);
-
-  await assert.rejects(
-    createPortfolioService(
-      apiClient(notFound("PLATFORM_ACCOUNT_NOT_ALLOWED")),
-    ).loadPortfolioResources("account-1", null),
-  );
 });
 
 test("portfolio service keeps broker mutations typed and feature-scoped", async () => {
@@ -132,7 +107,6 @@ test("portfolio service keeps broker mutations typed and feature-scoped", async 
   const apiClient: PortfolioApiClient = {
     connectedAccounts: async () => [],
     brokerCredentials: async () => [],
-    currentPortfolio: async () => snapshot,
     portfolioSnapshots: async () => [],
     portfolioSnapshotHistory: async () => ({
       items: [],
@@ -176,7 +150,6 @@ test("portfolio service refreshes broker credentials after a mutation", async ()
   const apiClient: PortfolioApiClient = {
     connectedAccounts: async () => [],
     brokerCredentials: async () => credentials,
-    currentPortfolio: async () => snapshot,
     portfolioSnapshots: async () => [],
     portfolioSnapshotHistory: async () => ({
       items: [],
@@ -203,7 +176,6 @@ test("portfolio service leaves refresh failures available to UI recovery", async
     brokerCredentials: async () => {
       throw new Error("refresh failed");
     },
-    currentPortfolio: async () => snapshot,
     portfolioSnapshots: async () => [],
     portfolioSnapshotHistory: async () => ({
       items: [],
@@ -227,7 +199,6 @@ test("portfolio service surfaces mutation failures for UI recovery", async () =>
   const apiClient: PortfolioApiClient = {
     connectedAccounts: async () => [],
     brokerCredentials: async () => [],
-    currentPortfolio: async () => snapshot,
     portfolioSnapshots: async () => [],
     portfolioSnapshotHistory: async () => ({
       items: [],
