@@ -3050,7 +3050,7 @@ class EvaluationMetricSnapshotRequest(BaseModel):
     bar_count: int = Field(ge=0)
     trade_count: int = Field(ge=0)
     benchmark_return_pct: float | None = None
-    confidence_score: int = Field(ge=0, le=100)
+    confidence_score: None = None
     missing_data_flags: list[str] = Field(default_factory=list)
 
 

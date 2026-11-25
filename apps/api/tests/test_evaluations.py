@@ -94,10 +94,21 @@ class EvaluationScorecardTests(unittest.TestCase):
             reviewer=current_user_profile(),
         )
 
-        self.assertEqual(scorecard.verdict, "pass")
-        self.assertEqual(scorecard.score, 100)
+        self.assertEqual(scorecard.verdict, "watch")
+        self.assertLess(scorecard.score, 100)
         self.assertEqual(scorecard.reviewer_decision.decision, "approved")
-        self.assertTrue(all(gate.status == "pass" for gate in scorecard.gates))
+        confidence_gate = next(
+            gate for gate in scorecard.gates if gate.section == "ai_confidence"
+        )
+        self.assertEqual(confidence_gate.status, "watch")
+        self.assertIn("OUTCOME_CALIBRATION_UNAVAILABLE", confidence_gate.reason_codes)
+        self.assertTrue(
+            all(
+                gate.status == "pass"
+                for gate in scorecard.gates
+                if gate.section != "ai_confidence"
+            )
+        )
         self.assertEqual(
             scorecard.scorecard["thresholds"]["max_drawdown_pct"],
             -20.0,
@@ -503,7 +514,6 @@ class EvaluationScorecardTests(unittest.TestCase):
             bar_count=252,
             trade_count=8,
             benchmark_return_pct=7.0,
-            confidence_score=72,
         )
 
 

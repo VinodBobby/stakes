@@ -3251,7 +3251,7 @@ export const EvaluationMetricSnapshotSchema = z.object({
   barCount: z.number().int().nonnegative(),
   tradeCount: z.number().int().nonnegative(),
   benchmarkReturnPct: z.number().nullable().default(null),
-  confidenceScore: z.number().int().min(0).max(100),
+  confidenceScore: z.null().default(null),
   missingDataFlags: z.array(z.string()).default([]),
 });
 export type EvaluationMetricSnapshot = z.infer<

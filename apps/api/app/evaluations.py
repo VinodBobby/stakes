@@ -25,7 +25,6 @@ MAX_DRAWDOWN_PCT = -20.0
 MAX_TURNOVER_PCT = 100.0
 MIN_BAR_COUNT = 2
 MIN_TRADE_COUNT = 2
-MIN_CONFIDENCE_SCORE = 55
 EvaluationSection = Literal[
     "backtest_evidence",
     "backtest_quality",
@@ -592,16 +591,14 @@ def _benchmark_gate(
 def _confidence_gate(
     request: CreateEvaluationScorecardRequest,
 ) -> EvaluationGateResponse:
-    confidence_score = request.metrics.confidence_score
+    del request
     return _gate(
         "ai_confidence",
-        "pass" if confidence_score >= MIN_CONFIDENCE_SCORE else "watch",
-        []
-        if confidence_score >= MIN_CONFIDENCE_SCORE
-        else ["CONFIDENCE_SCORE_BELOW_EVALUATION_THRESHOLD"],
+        "watch",
+        ["OUTCOME_CALIBRATION_UNAVAILABLE"],
         metric="confidence_score",
-        actual_value=confidence_score,
-        threshold=f"confidence_score >= {MIN_CONFIDENCE_SCORE}",
+        actual_value=None,
+        threshold="available only after strategy-outcome calibration",
     )
 
 
@@ -691,7 +688,6 @@ def _scorecard_payload(
             "max_turnover_pct": MAX_TURNOVER_PCT,
             "min_bar_count": MIN_BAR_COUNT,
             "min_trade_count": MIN_TRADE_COUNT,
-            "min_confidence_score": MIN_CONFIDENCE_SCORE,
         },
         "paper_mode_required": request.paper_mode_required,
     }
