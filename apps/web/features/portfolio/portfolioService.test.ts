@@ -28,7 +28,7 @@ const snapshot = {
   id: "snapshot-1",
 } as never;
 
-test("portfolio service loads account resources behind one feature boundary", async () => {
+test("portfolio overview loads before account snapshot history", async () => {
   const calls: string[] = [];
   const apiClient: PortfolioApiClient = {
     connectedAccounts: async () => {
@@ -63,20 +63,23 @@ test("portfolio service loads account resources behind one feature boundary", as
   const service = createPortfolioService(apiClient);
 
   const connectedAccounts = await service.loadConnectedAccounts("account-1");
-  const resources = await service.loadPortfolioResources(
-    "account-1",
-    undefined,
-    [connectedAccounts[0].id],
-  );
+  const resources = await service.loadPortfolioResources("account-1");
 
   assert.deepEqual(connectedAccounts, [{ id: "connected-1" }]);
+  assert.deepEqual(resources.brokerCredentials, []);
   assert.deepEqual(resources.snapshots, [snapshot]);
-  assert.deepEqual(resources.snapshotHistory, [snapshot]);
+  assert.deepEqual(
+    await service.loadPortfolioSnapshotHistory(
+      "account-1",
+      connectedAccounts.map((account) => account.id),
+    ),
+    [snapshot],
+  );
   assert.deepEqual(calls, [
     "connectedAccounts",
-    "portfolioSnapshotHistory:connected-1",
     "brokerCredentials",
     "portfolioSnapshots",
+    "portfolioSnapshotHistory:connected-1",
   ]);
 });
 

@@ -3241,6 +3241,14 @@ export default function Home() {
       });
     }
     try {
+      const portfolioResourcesRequest = optional(
+        "portfolio",
+        portfolioService.loadPortfolioResources(accountId, token),
+        {
+          brokerCredentials: [] as BrokerCredential[],
+          snapshots: [] as PortfolioSnapshot[],
+        },
+      );
       const connectedAccountRows = await portfolioService.loadConnectedAccounts(
         accountId,
         token,
@@ -3248,18 +3256,8 @@ export default function Home() {
       if (!isCurrentRequest()) {
         return;
       }
-      const portfolioResourcesRequest = optional(
-        "portfolio",
-        portfolioService.loadPortfolioResources(
-          accountId,
-          token,
-          connectedAccountRows.map((connectedAccount) => connectedAccount.id),
-        ),
-        {
-          brokerCredentials: [] as BrokerCredential[],
-          snapshots: [] as PortfolioSnapshot[],
-          snapshotHistory: [] as PortfolioSnapshot[],
-        },
+      setAccountConnectedAccountsState(
+        connectedAccountsFromApi(connectedAccountRows),
       );
       void portfolioResourcesRequest.then((portfolioResources) => {
         if (!isCurrentRequest()) {
@@ -3269,9 +3267,28 @@ export default function Home() {
           portfolioResources.brokerCredentials,
         );
         setAccountPortfolioSnapshotsState(portfolioResources.snapshots);
-        setAccountPortfolioSnapshotHistoryState(
-          portfolioResources.snapshotHistory,
+        setAccountConnectedAccountsState(
+          connectedAccountsFromApi(
+            connectedAccountRows,
+            portfolioResources.snapshots,
+          ),
         );
+      });
+      const portfolioSnapshotHistoryRequest = portfolioResourcesRequest.then(
+        () =>
+          portfolioService.loadPortfolioSnapshotHistory(
+            accountId,
+            connectedAccountRows.map(
+              (connectedAccount) => connectedAccount.id,
+            ),
+            token,
+          ),
+      );
+      void portfolioSnapshotHistoryRequest.then((snapshotHistory) => {
+        if (!isCurrentRequest()) {
+          return;
+        }
+        setAccountPortfolioSnapshotHistoryState(snapshotHistory);
       });
       const riskChecksRequest = Promise.all([
         stakesApi.riskChecks(accountId, token),

@@ -124,30 +124,32 @@ export function createPortfolioService(apiClient: PortfolioApiClient = stakesApi
     loadPortfolioResources: async (
       accountId: string,
       token?: string | null,
-      connectedFinancialAccountIds: string[] = [],
     ) => {
-      const snapshotHistoryRequest = Promise.all(
-        connectedFinancialAccountIds.map((historyAccountId) =>
+      const [brokerCredentials, snapshots] = await Promise.all([
+        apiClient
+          .brokerCredentials(accountId, token)
+          .catch(() => [] as BrokerCredential[]),
+        apiClient.portfolioSnapshots(accountId, token),
+      ]);
+
+      return { brokerCredentials, snapshots };
+    },
+
+    loadPortfolioSnapshotHistory: async (
+      accountId: string,
+      connectedFinancialAccountIds: string[],
+      token?: string | null,
+    ): Promise<PortfolioSnapshot[]> => {
+      const pages = await Promise.all(
+        connectedFinancialAccountIds.map((connectedFinancialAccountId) =>
           apiClient.portfolioSnapshotHistory(
             accountId,
-            { connectedFinancialAccountId: historyAccountId, limit: 500 },
+            { connectedFinancialAccountId, limit: 500 },
             token,
           ),
         ),
-      )
-        .then((pages) => pages.flatMap((page) => page.items))
-        .catch(() => [] as PortfolioSnapshot[]);
-
-      const [brokerCredentials, snapshots, snapshotHistory] =
-        await Promise.all([
-          apiClient
-            .brokerCredentials(accountId, token)
-            .catch(() => [] as BrokerCredential[]),
-          apiClient.portfolioSnapshots(accountId, token),
-          snapshotHistoryRequest,
-        ]);
-
-      return { brokerCredentials, snapshots, snapshotHistory };
+      ).catch(() => []);
+      return pages.flatMap((page) => page.items);
     },
 
     refreshBrokerCredentials: (
