@@ -7738,6 +7738,9 @@ function UnifiedStockTradeDesk({
                       {connectedAccount.provider} ·{" "}
                       {getTradeDeskEnvironmentLabel(connectedAccount.kind)}
                     </span>
+                    <span title={connectedAccount.id}>
+                      Account ID: {connectedAccount.id}
+                    </span>
                   </div>
                   <div className="status-stack">
                     <StatusChip
