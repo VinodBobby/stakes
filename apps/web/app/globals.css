@@ -2112,6 +2112,23 @@ code {
   grid-column: auto;
 }
 
+.portfolio-evidence-summary {
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.portfolio-evidence-summary summary {
+  cursor: pointer;
+  font-size: var(--theme-font-size-control);
+  font-weight: var(--theme-font-weight-semibold);
+  min-height: 44px;
+  padding: 12px 0;
+}
+
+.portfolio-evidence-summary[open] {
+  padding-bottom: 12px;
+}
+
 .portfolio-position-list {
   display: grid;
   gap: 8px;
