@@ -5740,8 +5740,36 @@ code {
     padding: 12px 18px;
   }
 
-  .nav-group {
-    flex-basis: min(248px, calc(100vw - 48px));
+  .nav-list {
+    align-items: start;
+    display: grid;
+    gap: 6px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: visible;
+    padding-bottom: 0;
+    scroll-padding-inline: 0;
+    scroll-snap-type: none;
+  }
+
+  .nav-group-summary {
+    gap: 6px;
+    grid-template-columns: 24px minmax(0, 1fr) 8px;
+    min-height: 48px;
+    padding: 6px;
+  }
+
+  .nav-group-step {
+    height: 24px;
+    width: 24px;
+  }
+
+  .nav-group-current,
+  .nav-group-count {
+    display: none;
+  }
+
+  .nav-submenu {
+    padding-left: 12px;
   }
 }
 
