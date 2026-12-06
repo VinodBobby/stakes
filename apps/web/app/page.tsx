@@ -8550,7 +8550,10 @@ function PortfolioManagementScreen({
                 {snapshots.length} snapshots
               </span>
             </div>
-            <HoldingAllocationList holdings={snapshotHoldings} />
+            <details className="portfolio-evidence-summary">
+              <summary>Show allocation overview</summary>
+              <HoldingAllocationList holdings={snapshotHoldings} />
+            </details>
             <div className="table snapshot-table responsive-portfolio-table">
               <div className="table-row table-head">
                 <span>Account</span>
@@ -8607,6 +8610,8 @@ function PortfolioManagementScreen({
                 {snapshotHoldings.length} rows
               </span>
             </div>
+            <details className="portfolio-evidence-summary">
+              <summary>Show top holdings overview</summary>
             <div className="portfolio-position-list">
               {getTopHoldings(snapshotHoldings, 6).map((holding, index) => (
                 <div
@@ -8628,6 +8633,7 @@ function PortfolioManagementScreen({
                 </div>
               ))}
             </div>
+            </details>
             <div className="table positions portfolio-table responsive-portfolio-table">
               <div className="table-row table-head">
                 <span>Account</span>
