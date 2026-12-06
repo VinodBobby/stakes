@@ -3184,6 +3184,11 @@ export default function Home() {
   const [accountExecutionControlsState, setAccountExecutionControlsState] =
     useState<ExecutionControls | null>(null);
   const [isAccountDataLoading, setIsAccountDataLoading] = useState(true);
+  const [isPortfolioDataLoading, setIsPortfolioDataLoading] =
+    useState(true);
+  const [isWorkflowReadinessLoading, setIsWorkflowReadinessLoading] =
+    useState(true);
+  const [isRiskChecksLoading, setIsRiskChecksLoading] = useState(true);
   const [dataError, setDataError] = useState("");
   const [authError, setAuthError] = useState("");
   const [profileType, setProfileType] = useState<ProfileType>("admin");
@@ -3224,6 +3229,9 @@ export default function Home() {
       );
     setIsActiveAccountContextReady(false);
     setIsAccountDataLoading(true);
+    setIsPortfolioDataLoading(loadedAccountRef.current?.id !== accountId);
+    setIsWorkflowReadinessLoading(true);
+    setIsRiskChecksLoading(true);
     setDataError("");
     // Only the platform account itself is required; one failing panel request
     // must not block the account context (and with it every mutation).
@@ -3241,6 +3249,43 @@ export default function Home() {
       });
     }
     try {
+      const connectedAccountRows =
+        await portfolioService.loadConnectedAccounts(accountId, token);
+      if (!isCurrentRequest()) {
+        return;
+      }
+      setAccountConnectedAccountsState(
+        connectedAccountsFromApi(connectedAccountRows),
+      );
+      setIsPortfolioDataLoading(false);
+
+      const accountRequest = stakesApi.platformAccount(accountId, token).catch(
+        (error: unknown) => {
+          const message =
+            error instanceof Error ? error.message : "request failed";
+          partialFailures.push(`account details: ${message}`);
+          if (isCurrentRequest()) {
+            accountLoadErrorRef.current = message;
+            setDataError(`Account details could not be loaded: ${message}`);
+          }
+          return null;
+        },
+      );
+      void accountRequest.then((account) => {
+        if (!isCurrentRequest()) {
+          return;
+        }
+        if (account) {
+          setActiveAccountState(account);
+          loadedAccountRef.current = account;
+          setIsActiveAccountContextReady(
+            isResolvedActiveAccountContext(account.id, account.id, false),
+          );
+        } else if (loadedAccountRef.current?.id === accountId) {
+          setIsActiveAccountContextReady(true);
+        }
+      });
+
       const portfolioResourcesRequest = optional(
         "portfolio",
         portfolioService.loadPortfolioResources(accountId, token),
@@ -3249,23 +3294,11 @@ export default function Home() {
           snapshots: [] as PortfolioSnapshot[],
         },
       );
-      const connectedAccountRows = await portfolioService.loadConnectedAccounts(
-        accountId,
-        token,
-      );
-      if (!isCurrentRequest()) {
-        return;
-      }
-      setAccountConnectedAccountsState(
-        connectedAccountsFromApi(connectedAccountRows),
-      );
       void portfolioResourcesRequest.then((portfolioResources) => {
         if (!isCurrentRequest()) {
           return;
         }
-        setAccountBrokerCredentialsState(
-          portfolioResources.brokerCredentials,
-        );
+        setAccountBrokerCredentialsState(portfolioResources.brokerCredentials);
         setAccountPortfolioSnapshotsState(portfolioResources.snapshots);
         setAccountConnectedAccountsState(
           connectedAccountsFromApi(
@@ -3274,22 +3307,51 @@ export default function Home() {
           ),
         );
       });
-      const portfolioSnapshotHistoryRequest = portfolioResourcesRequest.then(
-        () =>
-          portfolioService.loadPortfolioSnapshotHistory(
-            accountId,
-            connectedAccountRows.map(
-              (connectedAccount) => connectedAccount.id,
-            ),
-            token,
-          ),
+      const strategiesRequest = optional(
+        "strategies",
+        stakesApi.strategies(accountId, token),
+        [],
       );
-      void portfolioSnapshotHistoryRequest.then((snapshotHistory) => {
-        if (!isCurrentRequest()) {
-          return;
-        }
-        setAccountPortfolioSnapshotHistoryState(snapshotHistory);
-      });
+      const backtestsRequest = optional(
+        "backtests",
+        stakesApi.backtests(accountId, token),
+        [],
+      );
+      const deploymentsRequest = optional(
+        "deployments",
+        stakesApi.deployments(accountId, token),
+        [],
+      );
+      const paperOrdersRequest = optional(
+        "paper orders",
+        stakesApi.paperOrders(accountId, token),
+        [],
+      );
+      const [
+        ,
+        strategyRows,
+        backtestRows,
+        deploymentRows,
+        paperOrderRows,
+      ] = await Promise.all([
+        portfolioResourcesRequest,
+        strategiesRequest,
+        backtestsRequest,
+        deploymentsRequest,
+        paperOrdersRequest,
+      ]);
+      if (!isCurrentRequest()) {
+        return;
+      }
+      setStrategies(strategyRows as Strategy[]);
+      setAccountBacktestsState(backtestRows.map(backtestFromApi));
+      setAccountDeploymentsState(
+        deploymentRows.length > 0
+          ? (deploymentRows as Deployment[])
+          : deploymentsFromPaperOrders(paperOrderRows),
+      );
+      setIsWorkflowReadinessLoading(false);
+
       const riskChecksRequest = Promise.all([
         stakesApi.riskChecks(accountId, token),
         ...connectedAccountRows.map((connectedAccount) =>
@@ -3298,6 +3360,28 @@ export default function Home() {
       ])
         .then((riskCheckRows) => riskCheckRows.flat())
         .catch(() => [] as RiskCheck[]);
+      void riskChecksRequest.then((riskCheckRows) => {
+        if (!isCurrentRequest()) {
+          return;
+        }
+        setAccountRiskChecksState(riskCheckRows);
+        setIsRiskChecksLoading(false);
+      });
+
+      const portfolioSnapshotHistoryRequest =
+        portfolioService.loadPortfolioSnapshotHistory(
+          accountId,
+          connectedAccountRows.map(
+            (connectedAccount) => connectedAccount.id,
+          ),
+          token,
+        );
+      void portfolioSnapshotHistoryRequest.then((snapshotHistory) => {
+        if (!isCurrentRequest()) {
+          return;
+        }
+        setAccountPortfolioSnapshotHistoryState(snapshotHistory);
+      });
       const brokerIntegrationsRequest = stakesApi
         .brokerIntegrations(token)
         .catch(() => defaultBrokerIntegrationSetups);
@@ -3354,7 +3438,6 @@ export default function Home() {
         .then(pilotEnrollmentLoadSucceeded)
         .catch(pilotEnrollmentLoadFailed);
       const [
-        account,
         users,
         brokerIntegrationRows,
         predictionMarketIntegrationRows,
@@ -3369,28 +3452,21 @@ export default function Home() {
         predictionMarketPositionRows,
         predictionMarketSimulationRows,
         predictionMarketWatchlistRows,
-        portfolioResources,
-        strategyRows,
-        backtestRows,
         tradeCallRows,
-        deploymentRows,
         automationCyclePage,
         jobRows,
         alertRows,
         riskPolicy,
-        riskCheckRows,
         providerRequestRows,
         settings,
         supportedStrategySymbols,
         retentionPolicy,
-        paperOrderRows,
         auditRows,
         pilotEnrollmentResult,
         executionControls,
         performanceAttribution,
         releaseGateReadiness,
       ] = await Promise.all([
-        stakesApi.platformAccount(accountId, token),
         optional(
           "account users",
           stakesApi.platformAccountUsers(accountId, token),
@@ -3409,11 +3485,7 @@ export default function Home() {
         predictionMarketPositionsRequest,
         predictionMarketSimulationRequest,
         predictionMarketWatchlistRequest,
-        portfolioResourcesRequest,
-        optional("strategies", stakesApi.strategies(accountId, token), []),
-        optional("backtests", stakesApi.backtests(accountId, token), []),
         tradeCallsRequest,
-        optional("deployments", stakesApi.deployments(accountId, token), []),
         optional(
           "automation cycles",
           stakesApi.automationCycles(accountId, {}, token),
@@ -3422,7 +3494,6 @@ export default function Home() {
         optional("jobs", stakesApi.jobs(accountId, token), []),
         optional("alerts", stakesApi.alerts(accountId, token), []),
         optional("risk policy", stakesApi.riskPolicy(accountId, token), null),
-        riskChecksRequest,
         optional(
           "provider requests",
           stakesApi.providerRequests(accountId, token),
@@ -3439,7 +3510,6 @@ export default function Home() {
           stakesApi.retentionPolicy(accountId, token),
           null,
         ),
-        optional("paper orders", stakesApi.paperOrders(accountId, token), []),
         optional("audit events", stakesApi.auditEvents(accountId, token), []),
         pilotEnrollmentRequest,
         executionControlsRequest,
@@ -3451,15 +3521,12 @@ export default function Home() {
         return;
       }
 
-      setActiveAccountState(account);
-      loadedAccountRef.current = account;
+      await accountRequest;
+      if (!isCurrentRequest()) {
+        return;
+      }
+
       setAccountUsers(users);
-      setAccountConnectedAccountsState(
-        connectedAccountsFromApi(
-          connectedAccountRows,
-          portfolioResources.snapshots,
-        ),
-      );
       setBrokerIntegrationSetups(brokerIntegrationRows);
       setPredictionMarketIntegrationSetups(predictionMarketIntegrationRows);
       setPredictionMarketSearchState(predictionMarketSearchRows);
@@ -3483,7 +3550,6 @@ export default function Home() {
       setPredictionMarketPositionsState(predictionMarketPositionRows);
       setPredictionMarketSimulationState(predictionMarketSimulationRows);
       setPredictionMarketWatchlistState(predictionMarketWatchlistRows);
-      setStrategies(strategyRows as Strategy[]);
       const policyRows = await Promise.all(
         strategyRows.map((strategy) =>
           stakesApi
@@ -3499,13 +3565,7 @@ export default function Home() {
           (policy): policy is StrategyPolicy => policy !== null,
         ),
       );
-      setAccountBacktestsState(backtestRows.map(backtestFromApi));
       setAccountTradeCallsState(tradeCallRows);
-      setAccountDeploymentsState(
-        deploymentRows.length > 0
-          ? (deploymentRows as Deployment[])
-          : deploymentsFromPaperOrders(paperOrderRows),
-      );
       setAccountAutomationCyclesState(automationCyclePage.items);
       setAccountAutomationCycleCursorState(automationCyclePage.nextCursor);
       setAccountAutomationCyclesHasMore(automationCyclePage.hasMore);
@@ -3514,7 +3574,6 @@ export default function Home() {
       setProgressPollError("");
       setAccountAlertsState(alertRows);
       setAccountRiskPolicyState(riskPolicy);
-      setAccountRiskChecksState(riskCheckRows);
       setAccountProviderRequestsState(providerRequestRows);
       setAccountSettingsState(settings);
       setAccountSupportedStrategySymbolsState(supportedStrategySymbols);
@@ -3530,9 +3589,6 @@ export default function Home() {
           `Some account data could not be loaded. ${partialFailures.join("; ")}`,
         );
       }
-      setIsActiveAccountContextReady(
-        isResolvedActiveAccountContext(account.id, account.id, false),
-      );
     } catch (error) {
       if (!isCurrentRequest()) {
         return;
@@ -3541,6 +3597,7 @@ export default function Home() {
         error instanceof Error ? error.message : "Unable to load account data.";
       accountLoadErrorRef.current = message;
       setDataError(message);
+      setIsRiskChecksLoading(false);
       if (
         shouldKeepLoadedAccountOnRefreshFailure(
           accountId,
@@ -3603,6 +3660,8 @@ export default function Home() {
     } finally {
       if (isCurrentRequest()) {
         setIsAccountDataLoading(false);
+        setIsPortfolioDataLoading(false);
+        setIsWorkflowReadinessLoading(false);
       }
     }
   }
@@ -3831,6 +3890,9 @@ export default function Home() {
       setProfileType(nextProfile.profileType);
       setAccountRows(nextAccounts);
       setIsAccountDataLoading(true);
+      setIsPortfolioDataLoading(true);
+      setIsWorkflowReadinessLoading(true);
+      setIsRiskChecksLoading(true);
       setActiveAccountState(null);
       loadedAccountRef.current = null;
       setIsLoggedIn(true);
@@ -3995,6 +4057,9 @@ export default function Home() {
         setSessionToken(null);
         setProfile(null);
         setIsAccountDataLoading(false);
+        setIsPortfolioDataLoading(false);
+        setIsWorkflowReadinessLoading(false);
+        setIsRiskChecksLoading(false);
         setIsActiveAccountContextReady(false);
         setStrategies([]);
         setAccountBrokerCredentialsState([]);
@@ -4060,6 +4125,9 @@ export default function Home() {
   useEffect(() => {
     if (!isLoggedIn || !profile) {
       setIsAccountDataLoading(false);
+      setIsPortfolioDataLoading(false);
+      setIsWorkflowReadinessLoading(false);
+      setIsRiskChecksLoading(false);
       setIsPollingProgress(false);
       return;
     }
@@ -4075,6 +4143,9 @@ export default function Home() {
       loadedAccountRef.current = null;
       setIsActiveAccountContextReady(false);
       setIsAccountDataLoading(false);
+      setIsPortfolioDataLoading(false);
+      setIsWorkflowReadinessLoading(false);
+      setIsRiskChecksLoading(false);
     }
   }, [isLoggedIn, profile]);
 
@@ -4171,6 +4242,9 @@ export default function Home() {
   );
   const activeAccount =
     activeAccountState?.id === activeAccountId ? activeAccountState : undefined;
+  const accountForPortfolio =
+    activeAccount ??
+    accountRows.find((account) => account.id === activeAccountId);
 
   function getActiveAccountForMutation(): PlatformAccountView | null {
     if (
@@ -4229,7 +4303,7 @@ export default function Home() {
   const contextKillSwitchTone =
     activeAccount?.killSwitch === "inactive" ? "good" : "warn";
   const accountConnectedAccounts = accountConnectedAccountsState.filter(
-    (account) => account.platformAccountId === activeAccount?.id,
+    (account) => account.platformAccountId === activeAccountId,
   );
   // Strategy, decision, and execution screens act on the paper trading account;
   // Schwab and Robinhood routes are read-only and cannot take paper orders.
@@ -4237,53 +4311,53 @@ export default function Home() {
     (account) => account.provider === "Alpaca" && account.kind === "paper",
   );
   const accountBrokerCredentials = accountBrokerCredentialsState.filter(
-    (credential) => credential.platformAccountId === activeAccount?.id,
+    (credential) => credential.platformAccountId === activeAccountId,
   );
   const accountStrategies = strategies.filter(
     (strategy) =>
-      strategy.platformAccountId === activeAccount?.id &&
+      strategy.platformAccountId === activeAccountId &&
       strategy.lifecycle !== "retired",
   );
   const accountStrategyPolicies = strategyPolicies.filter(
-    (policy) => policy.platformAccountId === activeAccount?.id,
+    (policy) => policy.platformAccountId === activeAccountId,
   );
   const accountBacktests = accountBacktestsState.filter(
-    (backtest) => backtest.platformAccountId === activeAccount?.id,
+    (backtest) => backtest.platformAccountId === activeAccountId,
   );
   const accountTradeCalls = accountTradeCallsState.filter(
-    (tradeCall) => tradeCall.platformAccountId === activeAccount?.id,
+    (tradeCall) => tradeCall.platformAccountId === activeAccountId,
   );
   const accountDeployments = accountDeploymentsState.filter(
-    (deployment) => deployment.platformAccountId === activeAccount?.id,
+    (deployment) => deployment.platformAccountId === activeAccountId,
   );
   const accountAuditEvents = accountAuditEventsState.filter(
-    (event) => event.platformAccountId === activeAccount?.id,
+    (event) => event.platformAccountId === activeAccountId,
   );
   const accountPilotEnrollments = accountPilotEnrollmentsState.filter(
-    (enrollment) => enrollment.platformAccountId === activeAccount?.id,
+    (enrollment) => enrollment.platformAccountId === activeAccountId,
   );
   const accountJobs = accountJobsState.filter(
-    (job) => job.platformAccountId === activeAccount?.id,
+    (job) => job.platformAccountId === activeAccountId,
   );
   const accountAlerts = accountAlertsState.filter(
-    (alert) => alert.platformAccountId === activeAccount?.id,
+    (alert) => alert.platformAccountId === activeAccountId,
   );
   const accountRiskChecks = accountRiskChecksState.filter(
-    (riskCheck) => riskCheck.platformAccountId === activeAccount?.id,
+    (riskCheck) => riskCheck.platformAccountId === activeAccountId,
   );
   const accountPortfolioSnapshots = accountPortfolioSnapshotsState.filter(
-    (snapshot) => snapshot.platformAccountId === activeAccount?.id,
+    (snapshot) => snapshot.platformAccountId === activeAccountId,
   );
   const accountPortfolioSnapshotHistory =
     accountPortfolioSnapshotHistoryState.filter(
-      (snapshot) => snapshot.platformAccountId === activeAccount?.id,
+      (snapshot) => snapshot.platformAccountId === activeAccountId,
     );
   const accountPerformanceAttribution =
-    accountPerformanceAttributionState?.platformAccountId === activeAccount?.id
+    accountPerformanceAttributionState?.platformAccountId === activeAccountId
       ? accountPerformanceAttributionState
       : null;
   const accountProviderRequests = accountProviderRequestsState.filter(
-    (request) => request.platformAccountId === activeAccount?.id,
+    (request) => request.platformAccountId === activeAccountId,
   );
   const activeTemplate =
     screenTemplates.find((screen) => screen.id === activeScreenId) ??
@@ -4331,9 +4405,11 @@ export default function Home() {
     {
       id: "account",
       label: "Account context",
-      description: activeAccount ? activeAccount.name : "No account selected.",
-      status: activeAccount ? "complete" : "blocked",
-      statusLabel: activeAccount ? "selected" : "missing",
+      description: accountForPortfolio
+        ? accountForPortfolio.name
+        : "No account selected.",
+      status: accountForPortfolio ? "complete" : "blocked",
+      statusLabel: accountForPortfolio ? "selected" : "missing",
       targetScreen: profileScreenId,
       actionLabel: "Review access",
     },
@@ -4416,21 +4492,27 @@ export default function Home() {
     {
       id: "risk",
       label: "Risk gates",
-      description: hasRiskGatePass
-        ? "Current evaluated risk gates are passing."
-        : hasRiskChecks
-          ? "One or more evaluated risk gates are blocked."
-          : "Risk gates have not returned evaluated checks.",
-      status: hasRiskGatePass
-        ? "complete"
-        : hasRiskChecks
-          ? "blocked"
-          : "pending",
-      statusLabel: hasRiskGatePass
-        ? "passed"
-        : hasRiskChecks
-          ? "blocked"
-          : "not evaluated",
+      description: isRiskChecksLoading
+        ? "Risk gates are being evaluated."
+        : hasRiskGatePass
+          ? "Current evaluated risk gates are passing."
+          : hasRiskChecks
+            ? "One or more evaluated risk gates are blocked."
+            : "Risk gates have not returned evaluated checks.",
+      status: isRiskChecksLoading
+        ? "pending"
+        : hasRiskGatePass
+          ? "complete"
+          : hasRiskChecks
+            ? "blocked"
+            : "pending",
+      statusLabel: isRiskChecksLoading
+        ? "evaluating"
+        : hasRiskGatePass
+          ? "passed"
+          : hasRiskChecks
+            ? "blocked"
+            : "not evaluated",
       targetScreen: "risk-guardrails",
       actionLabel: "Review risk",
     },
@@ -4545,6 +4627,9 @@ export default function Home() {
     loadedAccountRef.current = null;
     setIsActiveAccountContextReady(false);
     setIsAccountDataLoading(true);
+    setIsPortfolioDataLoading(true);
+    setIsWorkflowReadinessLoading(true);
+    setIsRiskChecksLoading(true);
     setDataError("");
     try {
       const me = await stakesApi.setActiveAccount(accountId, sessionToken);
@@ -4578,6 +4663,9 @@ export default function Home() {
       );
       if (!previousAccountId) {
         setIsAccountDataLoading(false);
+        setIsPortfolioDataLoading(false);
+        setIsWorkflowReadinessLoading(false);
+        setIsRiskChecksLoading(false);
       }
       setDataError(
         error instanceof Error
@@ -4619,6 +4707,9 @@ export default function Home() {
     setSessionToken(null);
     setProfile(null);
     setIsAccountDataLoading(false);
+    setIsPortfolioDataLoading(false);
+    setIsWorkflowReadinessLoading(false);
+    setIsRiskChecksLoading(false);
     setIsActiveAccountContextReady(false);
     setStrategies([]);
     setAccountTradeCallsState([]);
@@ -5522,7 +5613,7 @@ export default function Home() {
             <select
               disabled={profileType === "regular_user" || isAccountDataLoading}
               onChange={(event) => void changeActiveAccount(event.target.value)}
-              value={activeAccount?.id ?? ""}
+              value={activeAccountId ?? ""}
             >
               {platformAccountRows
                 .filter((account) =>
@@ -5666,7 +5757,7 @@ export default function Home() {
 
         <main className="main">
           <WorkflowReadinessPanel
-            isLoading={isAccountDataLoading}
+            isLoading={isWorkflowReadinessLoading}
             items={readinessItems}
             onNavigate={handleNavigate}
           />
@@ -5717,11 +5808,13 @@ export default function Home() {
                 />
               )}
               {activeScreenId === "account-dashboard" &&
-                (isAccountDataLoading && activeAccountId && !activeAccount ? (
+                (activeAccountId &&
+                (isPortfolioDataLoading ||
+                  (isAccountDataLoading && !accountForPortfolio)) ? (
                   <AccountDashboardLoadingState />
                 ) : (
                   <PortfolioManagementScreen
-                    account={activeAccount}
+                    account={accountForPortfolio}
                     canManageBrokerCredentials={canManageBrokerCredentialLifecycle(
                       profile.profileType,
                     )}
@@ -6038,7 +6131,7 @@ export default function Home() {
               )}
               {activeScreenId === "paper-order-detail" && (
                 <PaperOrderDetailScreen
-                  accountId={activeAccount?.id ?? ""}
+                  accountId={activeAccountId ?? ""}
                   deployment={accountDeployments[0]}
                   token={sessionToken}
                 />

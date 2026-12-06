@@ -362,7 +362,10 @@ def resolve_account_paper_order_recovery(
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def execution_controls(platform_account_id: str) -> ExecutionControlsResponse:
-    return get_execution_controls(platform_account_id)
+    return get_execution_controls(
+        platform_account_id,
+        refresh_paper_portfolios=False,
+    )
 
 
 @router.post(

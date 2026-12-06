@@ -504,6 +504,8 @@ def _refresh_reconciliation_snapshot(
 
 def _reconciliation_for_account(
     platform_account_id: str,
+    *,
+    refresh_paper_portfolios: bool = True,
 ) -> ExecutionReconciliationResponse:
     orders = list_paper_orders(platform_account_id)
     recoveries = list_paper_order_recoveries(platform_account_id)
@@ -530,11 +532,13 @@ def _reconciliation_for_account(
     missing_connected_account_ids: list[str] = []
 
     for connected_account in list_connected_accounts(platform_account_id):
+        refresh_paper_portfolio = (
+            refresh_paper_portfolios
+            and getattr(connected_account, "provider", None) == "Alpaca"
+            and getattr(connected_account, "kind", None) == "paper"
+        )
         try:
-            if (
-                getattr(connected_account, "provider", None) == "Alpaca"
-                and getattr(connected_account, "kind", None) == "paper"
-            ):
+            if refresh_paper_portfolio:
                 snapshot = _refresh_reconciliation_snapshot(
                     platform_account_id,
                     connected_account,
@@ -546,13 +550,16 @@ def _reconciliation_for_account(
                 )
             snapshots[connected_account.id] = snapshot
             reason_codes.extend(snapshot.sync_errors)
+            if snapshot.freshness_status != "fresh":
+                reason_codes.append("PORTFOLIO_SNAPSHOT_STALE")
         except HTTPException:
             try:
                 snapshots[connected_account.id] = get_current_portfolio(
                     platform_account_id,
                     connected_account.id,
                 )
-                reason_codes.append("PORTFOLIO_REFRESH_FAILED")
+                if refresh_paper_portfolio:
+                    reason_codes.append("PORTFOLIO_REFRESH_FAILED")
             except HTTPException:
                 reason_codes.append("PORTFOLIO_SNAPSHOT_MISSING")
                 missing_connected_account_ids.append(connected_account.id)
@@ -782,9 +789,16 @@ def _reconciliation_for_account(
     )
 
 
-def get_execution_controls(platform_account_id: str) -> ExecutionControlsResponse:
+def get_execution_controls(
+    platform_account_id: str,
+    *,
+    refresh_paper_portfolios: bool = True,
+) -> ExecutionControlsResponse:
     account = get_platform_account(platform_account_id)
-    reconciliation = _reconciliation_for_account(platform_account_id)
+    reconciliation = _reconciliation_for_account(
+        platform_account_id,
+        refresh_paper_portfolios=refresh_paper_portfolios,
+    )
     return ExecutionControlsResponse(
         platform_account_id=platform_account_id,
         selected_environment="paper",

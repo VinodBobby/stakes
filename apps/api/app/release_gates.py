@@ -23,6 +23,7 @@ from app.operations import (
     list_risk_checks,
 )
 from app.schemas import (
+    AuditEventResponse,
     ReleaseGateApprovalResponse,
     ReleaseGateCapitalLimitResponse,
     ReleaseGateCheckResponse,
@@ -113,15 +114,16 @@ def _current_risk_reason_codes(
 
 
 def _latest_approval(
-    platform_account_id: str,
+    events: list[AuditEventResponse],
     *,
     evidence_fingerprint: str,
 ) -> ReleaseGateApprovalResponse:
-    events = list_audit_events(
-        platform_account_id,
-        action="release.gate_signed_off",
-        object_type="release_gate",
-    )
+    events = [
+        event
+        for event in events
+        if event.action == "release.gate_signed_off"
+        and event.object_type == "release_gate"
+    ]
     if not events:
         return ReleaseGateApprovalResponse(status="not_approved")
 
@@ -158,6 +160,8 @@ def _latest_approval(
 
 def get_release_gate_readiness(
     platform_account_id: str,
+    *,
+    refresh_paper_portfolios: bool = True,
 ) -> ReleaseGateReadinessResponse:
     account = get_platform_account(platform_account_id)
     connected_accounts = list_connected_accounts(platform_account_id)
@@ -404,7 +408,10 @@ def get_release_gate_readiness(
         reason_codes=risk_reasons,
     )
 
-    execution_controls = get_execution_controls(platform_account_id)
+    execution_controls = get_execution_controls(
+        platform_account_id,
+        refresh_paper_portfolios=refresh_paper_portfolios,
+    )
     execution_reasons: list[str] = []
     if not execution_controls.live_execution_enabled:
         execution_reasons.append("LIVE_EXECUTION_DISABLED")
@@ -599,7 +606,7 @@ def get_release_gate_readiness(
         scope=scope,
         checks=checks,
         approval=_latest_approval(
-            platform_account_id,
+            audit_events,
             evidence_fingerprint=evidence_fingerprint,
         ),
         warnings=[

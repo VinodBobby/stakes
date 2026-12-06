@@ -76,7 +76,10 @@ sign_off_release_gates = _proxy("sign_off_release_gates", _sign_off_release_gate
     dependencies=ACCOUNT_READ_DEPENDENCIES,
 )
 def release_gates(platform_account_id: str) -> ReleaseGateReadinessResponse:
-    return get_release_gate_readiness(platform_account_id)
+    return get_release_gate_readiness(
+        platform_account_id,
+        refresh_paper_portfolios=False,
+    )
 
 
 @router.post(
