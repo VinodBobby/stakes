@@ -31,6 +31,18 @@ There is no FastAPI-authoritative public skill equivalent to Vercel's Next.js sk
 - Add Alembic migrations for application database schema changes under `apps/api/migrations`.
 - Use Supabase migrations only for Supabase-owned auth/profile/broker credential storage schema.
 
+## Review Checks
+
+For changed API behavior, use `code-review` for the diff and apply the relevant checks below. Treat the existing auth dependencies, schemas, tests, and persistence patterns as authoritative; do not assume SQLAlchemy-specific session behavior.
+
+- Trace each route's `Depends` chain and confirm account scope, role, and permission checks still apply to every read and write.
+- Check request validation and response serialization at the Pydantic boundary, including that responses do not expose credentials or internal fields and that status/error behavior matches callers.
+- In async routes and helpers, look for blocking I/O or sequential awaits that could be safely concurrent. Check database connection/transaction cleanup and query fan-out when a change loops over records.
+- For SQL, subprocess, deserialization, URL-fetching, and filesystem changes, trace untrusted values to the sensitive operation and confirm the boundary is safe.
+- Preserve audit events, paper/real/market-data separation, and fail-closed behavior around execution and readiness controls.
+
+Do not run tests or static-analysis tools solely because a review checklist names them. Use repository checks when requested or when a specific result is needed to validate a finding.
+
 ## Verification
 
 Run focused API checks:

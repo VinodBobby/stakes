@@ -12,16 +12,21 @@ metadata:
 
 Use this for `apps/web` and `packages/contracts` changes that affect the browser UI.
 
-This app currently uses Next.js App Router, React 19, TypeScript, Supabase browser auth helpers, Zod contracts, and `lightweight-charts`. It does not currently use Tailwind, shadcn/ui, or a separate frontend test framework.
+This app uses the Next.js App Router, React, TypeScript, Supabase browser auth helpers, Zod contracts, and `lightweight-charts`. It does not use Tailwind, shadcn/ui, or a separate frontend test framework.
+
+## Framework and Runtime Guidance
+
+- Check the installed framework's bundled documentation when it is available (for example, under `node_modules/next/dist/docs/`). Follow the APIs and behavior documented for the installed package rather than assuming a fixed major or minor version.
+- Apply optional framework features only when the installed package and active configuration support them. For caching, partial prerendering, runtime introspection, or bundle analysis, inspect the actual config and available tools first.
+- Do not make a framework upgrade a prerequisite for code review or routine preview verification. If a preferred runtime capability is unavailable, use the existing project checks and available browser tooling, then state the specific verification limit.
 
 ## Vercel Skills
 
-Vercel's public skills are the right external rule source for this solution when installed:
+Use the vendored `vercel-react-best-practices` skill for React performance review. Vercel's other public skills are useful additional references when installed:
 
 - `next-best-practices` for App Router file conventions, RSC boundaries, route handlers, data patterns, async APIs, metadata, and error/not-found boundaries.
-- `vercel-react-best-practices` for React/Next performance: waterfalls, bundle size, re-renders, serialization, and expensive client work.
 - `vercel-composition-patterns` for component API design and refactoring components with growing prop surfaces.
-- `next-cache-components` only when intentionally adopting Next.js cache components/PPR behavior. Do not apply Next.js 16 cache-component guidance unless the repo is upgraded and `next.config` enables it.
+- Cache Components and partial-prerendering guidance only when intentionally adopting those features and the installed framework/configuration supports them.
 - `deploy-to-vercel` only for Vercel deployment/env/preview work.
 - `turborepo` only if the monorepo adopts Turbo task orchestration.
 
@@ -38,7 +43,7 @@ Do not install or apply unrelated UI library skills unless that library is actua
 
 ## Verification
 
-Run focused web checks:
+Use the checks supported by the current workspace and requested scope. Prefer focused web checks:
 
 ```sh
 pnpm --filter @stakes/web lint
