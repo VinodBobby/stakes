@@ -5578,11 +5578,11 @@ export default function Home() {
       </header>
 
       <div className="workspace">
-        <aside className="sidebar" aria-label="Application navigation">
+        <aside className="sidebar" aria-label="Workspace navigation">
           <div className="sidebar-section">
-            <div className="eyebrow">Navigation</div>
+            <div className="eyebrow">Workspace</div>
           </div>
-          <nav className="nav-list" aria-label="Application navigation">
+          <nav className="nav-list" aria-label="Workspace sections">
             {groupedNavigationScreens.map((navigationGroup) => {
               const journey = navigationJourney[navigationGroup.group];
               const activeNavigationScreen =
@@ -5623,14 +5623,14 @@ export default function Home() {
                       <span className="nav-primary-label">
                         {navigationGroup.group}
                       </span>
-                      <span className="nav-group-current">
-                        {navigationGroup.isActive
-                          ? activeNavigationScreen.label
-                          : `${navigationGroup.screens.length} screens`}
-                      </span>
+                      {navigationGroup.isActive && (
+                        <span className="nav-group-current">
+                          {activeNavigationScreen.label}
+                        </span>
+                      )}
                     </span>
                     <span
-                      aria-label={`${navigationGroup.screens.length} screens`}
+                      aria-hidden="true"
                       className="nav-group-count"
                     >
                       {navigationGroup.screens.length}
@@ -5639,11 +5639,11 @@ export default function Home() {
                   </button>
                   {isExpanded && (
                     <div className="nav-submenu" id={submenuId}>
-                      <p className="nav-group-description">
-                        {journey.description}
-                      </p>
                       {navigationGroup.screens.map((screen) => (
                         <button
+                          aria-current={
+                            screen.id === activeScreenId ? "page" : undefined
+                          }
                           className={
                             screen.id === activeScreenId
                               ? "nav-item is-active"
