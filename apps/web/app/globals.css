@@ -606,6 +606,7 @@ code {
   grid-template-columns: 28px minmax(0, 1fr) auto 8px;
   min-height: 56px;
   padding: 8px;
+  border-radius: 4px;
   transition:
     background-color 140ms ease,
     transform 140ms ease;
@@ -622,15 +623,24 @@ code {
 
 .nav-group-summary:hover,
 .nav-item:hover {
-  background: var(--panel-soft);
+  background: transparent;
   box-shadow: none;
 }
 
 @media (hover: hover) {
   .nav-group-summary:hover {
-    background: var(--accent);
+    background: transparent;
     color: var(--muted);
+    transform: none;
+  }
+
+  .nav-group-summary:hover .nav-group-step {
+    background: var(--accent);
     transform: translateY(-1px);
+  }
+
+  .nav-group-summary:hover .nav-group-indicator {
+    color: var(--foreground);
   }
 
   .nav-item:hover {
@@ -670,6 +680,10 @@ code {
   height: 28px;
   justify-content: center;
   line-height: 1;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 140ms ease;
   width: 28px;
 }
 
@@ -919,7 +933,7 @@ code {
 }
 
 .workflow-step button:hover {
-  background: var(--panel-soft);
+  background: transparent;
   box-shadow: none;
 }
 
@@ -937,7 +951,22 @@ code {
   display: inline-flex;
   height: var(--workflow-icon-size);
   justify-content: center;
+  transition:
+    box-shadow 140ms ease,
+    transform 140ms ease;
   width: var(--workflow-icon-size);
+}
+
+@media (hover: hover) {
+  .workflow-step button:hover .workflow-step-icon {
+    box-shadow: 0 4px 9px rgb(42 36 32 / 18%);
+    transform: translateY(-2px);
+  }
+}
+
+.workflow-step button:active .workflow-step-icon {
+  box-shadow: 0 1px 2px rgb(42 36 32 / 12%);
+  transform: scale(0.97);
 }
 
 .workflow-step.is-selected .workflow-step-icon {
@@ -978,6 +1007,15 @@ code {
 @media (prefers-reduced-motion: reduce) {
   .workflow-step-loading-dot {
     animation: none;
+  }
+
+  .workflow-step-icon {
+    transition: none;
+  }
+
+  .workflow-step button:hover .workflow-step-icon,
+  .workflow-step button:active .workflow-step-icon {
+    transform: none;
   }
 }
 
