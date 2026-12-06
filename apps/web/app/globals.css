@@ -5567,80 +5567,44 @@ code {
   }
 
   .workflow-stepper {
-    --workflow-icon-size: clamp(
-      24px,
-      calc((100cqw - 8px) / var(--workflow-step-count) - 4px),
-      44px
-    );
-    --workflow-icon-gutter: calc(var(--workflow-icon-size) / 2);
-    container-type: inline-size;
-    overflow-x: hidden;
+    --workflow-icon-size: 36px;
+    display: grid;
+    gap: 8px 0;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    overflow: visible;
     padding: 5px 0 4px;
-    scrollbar-width: none;
-  }
-
-  .workflow-stepper::-webkit-scrollbar {
-    display: none;
   }
 
   .workflow-step {
-    flex: 1 1 0;
     min-width: 0;
   }
 
+  .workflow-step:nth-child(5n)::after {
+    display: none;
+  }
+
   .workflow-step:not(:last-child)::after {
-    left: calc(50% + var(--workflow-icon-gutter));
-    right: calc(-50% + var(--workflow-icon-gutter));
-    top: calc(5px + var(--workflow-icon-gutter) - 1.5px);
+    top: calc(var(--workflow-icon-gutter) - 1.5px);
   }
 
   .workflow-step button {
-    gap: 0;
-    min-height: calc(var(--workflow-icon-size) + 8px);
+    align-content: start;
+    gap: 6px;
+    min-height: 64px;
     padding: 0 1px;
-  }
-
-  .workflow-step-icon {
-    height: var(--workflow-icon-size);
-    width: var(--workflow-icon-size);
   }
 
   .workflow-step.is-selected .workflow-step-icon {
     outline-offset: 3px;
   }
 
-  .workflow-step-icon svg {
-    height: clamp(13px, calc(var(--workflow-icon-size) * 0.48), 21px);
-    width: clamp(13px, calc(var(--workflow-icon-size) * 0.48), 21px);
-  }
-
-  .workflow-step-copy {
-    display: none;
-  }
-
-  .main:has(.portfolio-screen) .workflow-stepper {
-    --workflow-icon-size: 36px;
-    overflow-x: auto;
-    scrollbar-width: thin;
-  }
-
-  .main:has(.portfolio-screen) .workflow-stepper::-webkit-scrollbar {
-    display: block;
-    height: 6px;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step {
-    min-width: 72px;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step button {
-    gap: 6px;
-    min-height: 76px;
-    padding: 0 4px 4px;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step-copy {
-    display: grid;
+  .workflow-step-copy strong {
+    font-size: var(--theme-font-size-xs);
+    max-width: 100%;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
   }
 
   .workflow-step-detail,
@@ -5780,72 +5744,6 @@ code {
   }
 }
 
-@media (min-width: 720px) and (max-width: 840px) {
-  .main:has(.portfolio-screen) .workflow-stepper {
-    overflow: visible;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step {
-    min-width: 0;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step:not(:last-child)::after {
-    top: calc(var(--workflow-icon-gutter) - 1.5px);
-  }
-
-  .main:has(.portfolio-screen) .workflow-step button {
-    align-content: start;
-    min-height: 64px;
-    padding: 0 1px;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step-copy strong {
-    font-size: var(--theme-font-size-xs);
-    max-width: 100%;
-    overflow: visible;
-    overflow-wrap: anywhere;
-    text-overflow: clip;
-    white-space: normal;
-  }
-}
-
-@media (max-width: 719px) {
-  .main:has(.portfolio-screen) .workflow-stepper {
-    display: grid;
-    gap: 8px 0;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    overflow: visible;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step {
-    min-width: 0;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step:nth-child(5n)::after {
-    display: none;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step:not(:last-child)::after {
-    top: calc(var(--workflow-icon-gutter) - 1.5px);
-  }
-
-  .main:has(.portfolio-screen) .workflow-step button {
-    align-content: start;
-    gap: 6px;
-    min-height: 64px;
-    padding: 0 1px;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step-copy strong {
-    font-size: var(--theme-font-size-xs);
-    max-width: 100%;
-    overflow: visible;
-    overflow-wrap: anywhere;
-    text-overflow: clip;
-    white-space: normal;
-  }
-}
-
 @media (max-width: 359px) {
   .portfolio-screen .trade-desk-account-summary,
   .portfolio-screen .trade-desk-card .trade-desk-metrics,
@@ -5864,15 +5762,15 @@ code {
 }
 
 @media (max-width: 379px) {
-  .main:has(.portfolio-screen) .workflow-stepper {
+  .workflow-stepper {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
-  .main:has(.portfolio-screen) .workflow-step:nth-child(5n)::after {
+  .workflow-step:nth-child(5n)::after {
     display: block;
   }
 
-  .main:has(.portfolio-screen) .workflow-step:nth-child(4n)::after {
+  .workflow-step:nth-child(4n)::after {
     display: none;
   }
 }
