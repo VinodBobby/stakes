@@ -4586,6 +4586,9 @@ export default function Home() {
         navigationGroup.primaryScreen !== undefined &&
         navigationGroup.screens.length > 0,
     );
+  const expandedNavigationGroupData = groupedNavigationScreens.find(
+    (navigationGroup) => navigationGroup.group === expandedNavigationGroup,
+  );
   const activeNavigationGroup =
     activeTemplate?.group !== "Access" ? activeTemplate?.group : null;
   const activeJourney = activeNavigationGroup
@@ -5626,7 +5629,11 @@ export default function Home() {
                 ))}
             </select>
           </label>
-          <div className="topbar-kill-switch" aria-label="Kill switch status">
+          <div
+            aria-label="Kill switch status"
+            className="topbar-kill-switch"
+            role="group"
+          >
             <span>Kill switch</span>
             <StatusChip
               label={contextKillSwitch}
@@ -5682,7 +5689,6 @@ export default function Home() {
                 ) ?? navigationGroup.primaryScreen;
               const isExpanded =
                 expandedNavigationGroup === navigationGroup.group;
-              const submenuId = `nav-${navigationGroup.group.toLowerCase()}-screens`;
 
               return (
                 <section
@@ -5696,7 +5702,9 @@ export default function Home() {
                   key={navigationGroup.group}
                 >
                   <button
-                    aria-controls={submenuId}
+                    aria-controls={
+                      isExpanded ? "workspace-navigation-submenu" : undefined
+                    }
                     aria-expanded={isExpanded}
                     className="nav-group-summary"
                     onClick={() =>
@@ -5728,30 +5736,46 @@ export default function Home() {
                     </span>
                     <span aria-hidden="true" className="nav-group-indicator" />
                   </button>
-                  {isExpanded && (
-                    <div className="nav-submenu" id={submenuId}>
-                      {navigationGroup.screens.map((screen) => (
-                        <button
-                          aria-current={
-                            screen.id === activeScreenId ? "page" : undefined
-                          }
-                          className={
-                            screen.id === activeScreenId
-                              ? "nav-item is-active"
-                              : "nav-item"
-                          }
-                          key={screen.id}
-                          onClick={() => handleNavigate(screen.id)}
-                          type="button"
-                        >
-                          <span>{screen.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
                 </section>
               );
             })}
+            {expandedNavigationGroupData && (
+              <div
+                aria-label={`${expandedNavigationGroupData.group} screens`}
+                className="nav-submenu-panel"
+                id="workspace-navigation-submenu"
+                role="group"
+              >
+                <div className="nav-submenu-heading">
+                  <strong>{expandedNavigationGroupData.group}</strong>
+                  <span>
+                    {expandedNavigationGroupData.screens.length}{" "}
+                    {expandedNavigationGroupData.screens.length === 1
+                      ? "screen"
+                      : "screens"}
+                  </span>
+                </div>
+                <div className="nav-submenu">
+                  {expandedNavigationGroupData.screens.map((screen) => (
+                    <button
+                      aria-current={
+                        screen.id === activeScreenId ? "page" : undefined
+                      }
+                      className={
+                        screen.id === activeScreenId
+                          ? "nav-item is-active"
+                          : "nav-item"
+                      }
+                      key={screen.id}
+                      onClick={() => handleNavigate(screen.id)}
+                      type="button"
+                    >
+                      <span>{screen.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </nav>
         </aside>
 
