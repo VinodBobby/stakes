@@ -3961,7 +3961,6 @@ export default function Home() {
       loadedAccountRef.current = null;
       setIsLoggedIn(true);
       setActiveScreenId("account-dashboard");
-      setExpandedNavigationGroup("Portfolio");
       hydratedAuthUserIdRef.current = authUserId;
     });
   }
@@ -5768,9 +5767,6 @@ export default function Home() {
           role={isWorkspaceMenuOpen ? "dialog" : "complementary"}
         >
           <div className="sidebar-header">
-            <div className="sidebar-section">
-              <div className="eyebrow">Workspace</div>
-            </div>
             <button
               aria-label="Close workspace menu"
               className="sidebar-close"
@@ -5841,6 +5837,9 @@ export default function Home() {
                   key={navigationGroup.group}
                 >
                   <button
+                    aria-current={
+                      navigationGroup.isActive ? "location" : undefined
+                    }
                     aria-controls={
                       isExpanded ? "workspace-navigation-submenu" : undefined
                     }
@@ -5873,7 +5872,6 @@ export default function Home() {
                     >
                       {navigationGroup.screens.length}
                     </span>
-                    <span aria-hidden="true" className="nav-group-indicator" />
                   </button>
                   {isExpanded && (
                     <div
