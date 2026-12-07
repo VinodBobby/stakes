@@ -3195,7 +3195,7 @@ export default function Home() {
   const [activeScreenId, setActiveScreenId] =
     useState<ScreenId>("account-dashboard");
   const [expandedNavigationGroup, setExpandedNavigationGroup] =
-    useState<NavigationGroup | null>("Portfolio");
+    useState<NavigationGroup | null>(null);
   const [isWorkspaceMenuOpen, setIsWorkspaceMenuOpen] = useState(false);
   const workspaceMenuButtonRef = useRef<HTMLButtonElement | null>(null);
   const workspaceDrawerRef = useRef<HTMLElement | null>(null);
@@ -3225,8 +3225,13 @@ export default function Home() {
         return;
       }
 
+      const activeDrawer = workspaceDrawerRef.current;
+      if (!activeDrawer) {
+        return;
+      }
+
       const focusableElements = Array.from(
-        drawer.querySelectorAll<HTMLElement>(
+        activeDrawer.querySelectorAll<HTMLElement>(
           'a[href], button:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
         ),
       );
@@ -3236,7 +3241,7 @@ export default function Home() {
         return;
       }
 
-      if (!drawer.contains(document.activeElement)) {
+      if (!activeDrawer.contains(document.activeElement)) {
         event.preventDefault();
         firstElement.focus();
       } else if (event.shiftKey && document.activeElement === firstElement) {
@@ -4645,9 +4650,6 @@ export default function Home() {
         navigationGroup.primaryScreen !== undefined &&
         navigationGroup.screens.length > 0,
     );
-  const expandedNavigationGroupData = groupedNavigationScreens.find(
-    (navigationGroup) => navigationGroup.group === expandedNavigationGroup,
-  );
   const activeNavigationGroup =
     activeTemplate?.group !== "Access" ? activeTemplate?.group : null;
   const activeJourney = activeNavigationGroup
@@ -4737,23 +4739,10 @@ export default function Home() {
     }
   }
 
-  function getNavigationGroupForScreen(
-    screenId: ScreenId,
-  ): NavigationGroup | null {
-    const template = screenTemplates.find((screen) => screen.id === screenId);
-    if (!template || template.group === "Access") {
-      return null;
-    }
-    return template.group;
-  }
-
   function handleNavigate(nextScreenId: ScreenId) {
     setActiveScreenId(nextScreenId);
     setIsWorkspaceMenuOpen(false);
-    const nextNavigationGroup = getNavigationGroupForScreen(nextScreenId);
-    if (nextNavigationGroup) {
-      setExpandedNavigationGroup(nextNavigationGroup);
-    }
+    setExpandedNavigationGroup(null);
   }
 
   async function handleSignOut() {
@@ -5653,9 +5642,13 @@ export default function Home() {
             <button
               aria-controls="workspace-navigation"
               aria-expanded={isWorkspaceMenuOpen}
-              aria-label="Open workspace menu"
+              aria-label={
+                isWorkspaceMenuOpen
+                  ? "Close workspace menu"
+                  : "Open workspace menu"
+              }
               className="workspace-menu-trigger"
-              onClick={() => setIsWorkspaceMenuOpen(true)}
+              onClick={() => setIsWorkspaceMenuOpen((isOpen) => !isOpen)}
               ref={workspaceMenuButtonRef}
               type="button"
             >
@@ -5679,92 +5672,92 @@ export default function Home() {
               <div className="brand-subtitle">Internal strategy operations</div>
             </div>
           </div>
-          <div
-            aria-label="Workspace context"
-            className="topbar-controls"
-            role="group"
-          >
-          <div className="segmented-control" aria-label="Profile type">
-            <button
-              className={profileType === "admin" ? "is-active" : ""}
-              disabled={profile.profileType !== "admin"}
-              onClick={() => changeProfile("admin")}
-              type="button"
-            >
-              Admin
-            </button>
-            <button
-              className={profileType === "regular_user" ? "is-active" : ""}
-              disabled={profile.profileType !== "regular_user"}
-              onClick={() => changeProfile("regular_user")}
-              type="button"
-            >
-              Regular
-            </button>
-          </div>
-          <label className="account-select">
-            <span>Platform Account</span>
-            <select
-              disabled={profileType === "regular_user" || isAccountDataLoading}
-              onChange={(event) => void changeActiveAccount(event.target.value)}
-              value={activeAccountId ?? ""}
-            >
-              {platformAccountRows
-                .filter((account) =>
-                  profile.accessiblePlatformAccountIds.includes(account.id),
-                )
-                .map((account) => (
-                  <option key={account.id} value={account.id}>
-                    {account.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-          <div
-            aria-label="Kill switch status"
-            className="topbar-kill-switch"
-            role="group"
-          >
-            <span>Kill switch</span>
-            <StatusChip
-              label={contextKillSwitch}
-              tone={contextKillSwitchTone}
-            />
-          </div>
-          <details className="profile-menu">
-            <summary aria-label="Profile menu">
-              <span className="profile-avatar" aria-hidden="true">
-                {profileInitial}
-              </span>
-              <span className="profile-menu-copy">
-                <span>{profileDisplayName}</span>
-                <span>{profileType === "admin" ? "Admin" : "Regular"}</span>
-              </span>
-            </summary>
-            <div className="profile-menu-panel">
+          <div className="topbar-controls">
+            <div className="segmented-control" aria-label="Profile type">
               <button
-                className={
-                  activeScreenId === profileScreenId ? "is-active" : ""
-                }
-                onClick={(event) => {
-                  setActiveScreenId(profileScreenId);
-                  event.currentTarget
-                    .closest("details")
-                    ?.removeAttribute("open");
-                }}
+                className={profileType === "admin" ? "is-active" : ""}
+                disabled={profile.profileType !== "admin"}
+                onClick={() => changeProfile("admin")}
                 type="button"
               >
-                <span>Profile</span>
-                <span>Access</span>
+                Admin
               </button>
-              <button onClick={() => void handleSignOut()} type="button">
-                <span>Sign out</span>
-                <span>Access</span>
+              <button
+                className={profileType === "regular_user" ? "is-active" : ""}
+                disabled={profile.profileType !== "regular_user"}
+                onClick={() => changeProfile("regular_user")}
+                type="button"
+              >
+                Regular
               </button>
             </div>
-          </details>
-        </div>
-      </header>
+            <label className="account-select">
+              <span>Platform Account</span>
+              <select
+                disabled={
+                  profileType === "regular_user" || isAccountDataLoading
+                }
+                onChange={(event) =>
+                  void changeActiveAccount(event.target.value)
+                }
+                value={activeAccountId ?? ""}
+              >
+                {platformAccountRows
+                  .filter((account) =>
+                    profile.accessiblePlatformAccountIds.includes(account.id),
+                  )
+                  .map((account) => (
+                    <option key={account.id} value={account.id}>
+                      {account.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <div
+              aria-label="Kill switch status"
+              className="topbar-kill-switch"
+              role="group"
+            >
+              <span>Kill switch</span>
+              <StatusChip
+                label={contextKillSwitch}
+                tone={contextKillSwitchTone}
+              />
+            </div>
+            <details className="profile-menu">
+              <summary aria-label="Profile menu">
+                <span className="profile-avatar" aria-hidden="true">
+                  {profileInitial}
+                </span>
+                <span className="profile-menu-copy">
+                  <span>{profileDisplayName}</span>
+                  <span>{profileType === "admin" ? "Admin" : "Regular"}</span>
+                </span>
+              </summary>
+              <div className="profile-menu-panel">
+                <button
+                  className={
+                    activeScreenId === profileScreenId ? "is-active" : ""
+                  }
+                  onClick={(event) => {
+                    handleNavigate(profileScreenId);
+                    event.currentTarget
+                      .closest("details")
+                      ?.removeAttribute("open");
+                  }}
+                  type="button"
+                >
+                  <span>Profile</span>
+                  <span>Access</span>
+                </button>
+                <button onClick={() => void handleSignOut()} type="button">
+                  <span>Sign out</span>
+                  <span>Access</span>
+                </button>
+              </div>
+            </details>
+          </div>
+        </header>
 
         <aside
           aria-label="Workspace navigation"
@@ -5882,46 +5875,46 @@ export default function Home() {
                     </span>
                     <span aria-hidden="true" className="nav-group-indicator" />
                   </button>
+                  {isExpanded && (
+                    <div
+                      aria-label={`${navigationGroup.group} screens`}
+                      className="nav-submenu-panel"
+                      id="workspace-navigation-submenu"
+                      role="group"
+                    >
+                      <div className="nav-submenu-heading">
+                        <strong>{navigationGroup.group}</strong>
+                        <span>
+                          {navigationGroup.screens.length}{" "}
+                          {navigationGroup.screens.length === 1
+                            ? "screen"
+                            : "screens"}
+                        </span>
+                      </div>
+                      <div className="nav-submenu">
+                        {navigationGroup.screens.map((screen) => (
+                          <button
+                            aria-current={
+                              screen.id === activeScreenId ? "page" : undefined
+                            }
+                            className={
+                              screen.id === activeScreenId
+                                ? "nav-item is-active"
+                                : "nav-item"
+                            }
+                            key={screen.id}
+                            onClick={() => handleNavigate(screen.id)}
+                            type="button"
+                          >
+                            <span>{screen.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </section>
               );
             })}
-            {expandedNavigationGroupData && (
-              <div
-                aria-label={`${expandedNavigationGroupData.group} screens`}
-                className="nav-submenu-panel"
-                id="workspace-navigation-submenu"
-                role="group"
-              >
-                <div className="nav-submenu-heading">
-                  <strong>{expandedNavigationGroupData.group}</strong>
-                  <span>
-                    {expandedNavigationGroupData.screens.length}{" "}
-                    {expandedNavigationGroupData.screens.length === 1
-                      ? "screen"
-                      : "screens"}
-                  </span>
-                </div>
-                <div className="nav-submenu">
-                  {expandedNavigationGroupData.screens.map((screen) => (
-                    <button
-                      aria-current={
-                        screen.id === activeScreenId ? "page" : undefined
-                      }
-                      className={
-                        screen.id === activeScreenId
-                          ? "nav-item is-active"
-                          : "nav-item"
-                      }
-                      key={screen.id}
-                      onClick={() => handleNavigate(screen.id)}
-                      type="button"
-                    >
-                      <span>{screen.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
           </nav>
         </aside>
         {isWorkspaceMenuOpen && (
