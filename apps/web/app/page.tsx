@@ -3196,6 +3196,65 @@ export default function Home() {
     useState<ScreenId>("account-dashboard");
   const [expandedNavigationGroup, setExpandedNavigationGroup] =
     useState<NavigationGroup | null>("Portfolio");
+  const [isWorkspaceMenuOpen, setIsWorkspaceMenuOpen] = useState(false);
+  const workspaceMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const workspaceDrawerRef = useRef<HTMLElement | null>(null);
+  const workspaceDrawerCloseRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!isWorkspaceMenuOpen) {
+      return;
+    }
+
+    const drawer = workspaceDrawerRef.current;
+    if (!drawer) {
+      return;
+    }
+
+    const previousBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    workspaceDrawerCloseRef.current?.focus();
+
+    function handleWorkspaceMenuKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setIsWorkspaceMenuOpen(false);
+        return;
+      }
+
+      if (event.key !== "Tab") {
+        return;
+      }
+
+      const focusableElements = Array.from(
+        drawer.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      const firstElement = focusableElements[0];
+      const lastElement = focusableElements[focusableElements.length - 1];
+      if (!firstElement || !lastElement) {
+        return;
+      }
+
+      if (!drawer.contains(document.activeElement)) {
+        event.preventDefault();
+        firstElement.focus();
+      } else if (event.shiftKey && document.activeElement === firstElement) {
+        event.preventDefault();
+        lastElement.focus();
+      } else if (!event.shiftKey && document.activeElement === lastElement) {
+        event.preventDefault();
+        firstElement.focus();
+      }
+    }
+
+    document.addEventListener("keydown", handleWorkspaceMenuKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleWorkspaceMenuKeyDown);
+      document.body.style.overflow = previousBodyOverflow;
+      workspaceMenuButtonRef.current?.focus();
+    };
+  }, [isWorkspaceMenuOpen]);
   const [strategies, setStrategies] = useState<Strategy[]>([]);
   const [strategyPolicies, setStrategyPolicies] = useState<StrategyPolicy[]>(
     [],
@@ -4690,6 +4749,7 @@ export default function Home() {
 
   function handleNavigate(nextScreenId: ScreenId) {
     setActiveScreenId(nextScreenId);
+    setIsWorkspaceMenuOpen(false);
     const nextNavigationGroup = getNavigationGroupForScreen(nextScreenId);
     if (nextNavigationGroup) {
       setExpandedNavigationGroup(nextNavigationGroup);
@@ -5587,12 +5647,43 @@ export default function Home() {
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="brand-block">
-          <div className="brand">Stakes</div>
-          <div className="brand-subtitle">Internal strategy operations</div>
-        </div>
-        <div className="topbar-controls" aria-label="Workspace context">
+      <div className="app-header">
+        <header className="topbar">
+          <div className="topbar-brand">
+            <button
+              aria-controls="workspace-navigation"
+              aria-expanded={isWorkspaceMenuOpen}
+              aria-label="Open workspace menu"
+              className="workspace-menu-trigger"
+              onClick={() => setIsWorkspaceMenuOpen(true)}
+              ref={workspaceMenuButtonRef}
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                fill="none"
+                height="20"
+                viewBox="0 0 20 20"
+                width="20"
+              >
+                <path
+                  d="M3 5.5h14M3 10h14M3 14.5h14"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeWidth="1.7"
+                />
+              </svg>
+            </button>
+            <div className="brand-block">
+              <div className="brand">Stakes</div>
+              <div className="brand-subtitle">Internal strategy operations</div>
+            </div>
+          </div>
+          <div
+            aria-label="Workspace context"
+            className="topbar-controls"
+            role="group"
+          >
           <div className="segmented-control" aria-label="Profile type">
             <button
               className={profileType === "admin" ? "is-active" : ""}
@@ -5675,10 +5766,65 @@ export default function Home() {
         </div>
       </header>
 
-      <div className="workspace">
-        <aside className="sidebar" aria-label="Workspace navigation">
-          <div className="sidebar-section">
-            <div className="eyebrow">Workspace</div>
+        <aside
+          aria-label="Workspace navigation"
+          aria-modal={isWorkspaceMenuOpen ? true : undefined}
+          className={`sidebar${isWorkspaceMenuOpen ? " is-open" : ""}`}
+          id="workspace-navigation"
+          ref={workspaceDrawerRef}
+          role={isWorkspaceMenuOpen ? "dialog" : "complementary"}
+        >
+          <div className="sidebar-header">
+            <div className="sidebar-section">
+              <div className="eyebrow">Workspace</div>
+            </div>
+            <button
+              aria-label="Close workspace menu"
+              className="sidebar-close"
+              onClick={() => setIsWorkspaceMenuOpen(false)}
+              ref={workspaceDrawerCloseRef}
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                fill="none"
+                height="20"
+                viewBox="0 0 20 20"
+                width="20"
+              >
+                <path
+                  d="m5 5 10 10M15 5 5 15"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeWidth="1.7"
+                />
+              </svg>
+            </button>
+          </div>
+          <div
+            aria-label="Profile type"
+            className="mobile-profile-control"
+            role="group"
+          >
+            <div className="eyebrow">Profile type</div>
+            <div className="segmented-control">
+              <button
+                className={profileType === "admin" ? "is-active" : ""}
+                disabled={profile.profileType !== "admin"}
+                onClick={() => changeProfile("admin")}
+                type="button"
+              >
+                Admin
+              </button>
+              <button
+                className={profileType === "regular_user" ? "is-active" : ""}
+                disabled={profile.profileType !== "regular_user"}
+                onClick={() => changeProfile("regular_user")}
+                type="button"
+              >
+                Regular
+              </button>
+            </div>
           </div>
           <nav className="nav-list" aria-label="Workspace sections">
             {groupedNavigationScreens.map((navigationGroup) => {
@@ -5778,7 +5924,17 @@ export default function Home() {
             )}
           </nav>
         </aside>
+        {isWorkspaceMenuOpen && (
+          <button
+            aria-label="Close workspace menu"
+            className="workspace-nav-backdrop"
+            onClick={() => setIsWorkspaceMenuOpen(false)}
+            type="button"
+          />
+        )}
+      </div>
 
+      <div className="workspace">
         <main className="main">
           <WorkflowReadinessPanel
             isLoading={isWorkflowReadinessLoading}
