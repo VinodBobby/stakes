@@ -9,6 +9,10 @@ export {
   ChartSymbolSelector,
   type ChartSymbolSelectorProps,
 } from "./ChartSymbolSelector";
+export {
+  PriceHistoryPeriodSelector,
+  type PriceHistoryPeriodSelectorProps,
+} from "./PriceHistoryPeriodSelector";
 export { HistogramChart, type HistogramChartProps } from "./HistogramChart";
 export { MultiLineChart, type MultiLineChartProps } from "./MultiLineChart";
 export {

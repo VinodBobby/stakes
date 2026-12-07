@@ -14,8 +14,8 @@ export function ChartSymbolSelector({
   if (symbols.length < 2) return null;
 
   return (
-    <div className="chart-symbol-control">
-      <span className="chart-symbol-control-label">View symbol</span>
+    <div className="chart-control">
+      <span className="chart-control-label">View symbol</span>
       <div
         className="segmented-control"
         role="group"

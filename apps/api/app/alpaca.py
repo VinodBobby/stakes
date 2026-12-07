@@ -904,7 +904,7 @@ def _easter_sunday(year: int) -> date:
     return date(year, month, day)
 
 
-def _validate_historical_bar_coverage(
+def historical_bars_have_complete_coverage(
     bars: list[AlpacaBarRecord],
     *,
     symbol: str,
@@ -912,14 +912,9 @@ def _validate_historical_bar_coverage(
     start: date,
     end: date,
     request_id: str | None = None,
-) -> None:
+) -> bool:
     if len(bars) < 2:
-        raise _response_error(
-            "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
-            request_id,
-            symbol=symbol,
-            timeframe=timeframe,
-        )
+        return False
 
     timestamps = [
         datetime.fromisoformat(bar.timestamp.replace("Z", "+00:00"))
@@ -928,13 +923,6 @@ def _validate_historical_bar_coverage(
     if timeframe == "1Day":
         bar_dates = [timestamp.date() for timestamp in timestamps]
         expected_business_dates = _us_equity_trading_dates(start, end)
-        if set(bar_dates) != expected_business_dates:
-            raise _response_error(
-                "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
-                request_id,
-                symbol=symbol,
-                timeframe=timeframe,
-            )
         if len(bar_dates) != len(set(bar_dates)) or any(
             current - previous < timedelta(hours=20)
             for previous, current in zip(timestamps, timestamps[1:], strict=False)
@@ -945,17 +933,10 @@ def _validate_historical_bar_coverage(
                 symbol=symbol,
                 timeframe=timeframe,
             )
-        if any(
+        return set(bar_dates) == expected_business_dates and not any(
             current - previous > timedelta(days=5)
             for previous, current in zip(bar_dates, bar_dates[1:], strict=False)
-        ):
-            raise _response_error(
-                "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
-                request_id,
-                symbol=symbol,
-                timeframe=timeframe,
-            )
-        return
+        )
 
     if timeframe != "1Hour":
         raise HTTPException(
@@ -967,18 +948,14 @@ def _validate_historical_bar_coverage(
     for timestamp in timestamps:
         bars_by_date.setdefault(timestamp.date(), []).append(timestamp)
     expected_business_dates = _us_equity_trading_dates(start, end)
-    if set(bars_by_date) != expected_business_dates or any(
-        len(day_bars) < 6 for day_bars in bars_by_date.values()
-    ) or any(
-        day_bars[-1] - day_bars[0] < timedelta(hours=5)
-        for day_bars in bars_by_date.values()
-    ):
-        raise _response_error(
-            "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
-            request_id,
-            symbol=symbol,
-            timeframe=timeframe,
+    coverage_complete = (
+        set(bars_by_date) == expected_business_dates
+        and all(len(day_bars) >= 6 for day_bars in bars_by_date.values())
+        and all(
+            day_bars[-1] - day_bars[0] >= timedelta(hours=5)
+            for day_bars in bars_by_date.values()
         )
+    )
     if any(
         current - previous < timedelta(minutes=45)
         or current - previous > timedelta(hours=2)
@@ -991,6 +968,7 @@ def _validate_historical_bar_coverage(
             symbol=symbol,
             timeframe=timeframe,
         )
+    return coverage_complete
 
 
 def _quote_from_payload(
@@ -1441,6 +1419,7 @@ class AlpacaPaperTradingGateway:
         end_date: str,
         timeframe: str = "1Day",
         adjustment: str = "all",
+        require_complete_coverage: bool = True,
         mode: AlpacaMode = "paper",
     ) -> tuple[list[AlpacaBarRecord], AlpacaRequestMetadataResponse]:
         if mode != "paper":
@@ -1573,7 +1552,7 @@ class AlpacaPaperTradingGateway:
                 request_metadata.request_id,
                 symbol=normalized_symbol,
             )
-        _validate_historical_bar_coverage(
+        coverage_complete = historical_bars_have_complete_coverage(
             bars,
             symbol=normalized_symbol,
             timeframe=timeframe,
@@ -1581,6 +1560,13 @@ class AlpacaPaperTradingGateway:
             end=end,
             request_id=request_metadata.request_id,
         )
+        if require_complete_coverage and not coverage_complete:
+            raise _response_error(
+                "ALPACA_MARKET_DATA_COVERAGE_INCOMPLETE",
+                request_metadata.request_id,
+                symbol=normalized_symbol,
+                timeframe=timeframe,
+            )
 
         return (
             bars,

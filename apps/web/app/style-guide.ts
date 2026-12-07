@@ -49,6 +49,7 @@ export const optimusStyleGuide = {
   },
   sizing: {
     topbarControl: "40px",
+    chartControl: "44px",
     metric: "76px",
     metricCompact: "64px",
     metricDense: "60px",
@@ -117,6 +118,7 @@ export const optimusThemeCssVariables = {
   "--theme-space-screen": optimusStyleGuide.spacing.screen,
   "--theme-space-page": optimusStyleGuide.spacing.page,
   "--theme-size-topbar-control": optimusStyleGuide.sizing.topbarControl,
+  "--theme-size-chart-control": optimusStyleGuide.sizing.chartControl,
   "--theme-size-metric": optimusStyleGuide.sizing.metric,
   "--theme-size-metric-compact": optimusStyleGuide.sizing.metricCompact,
   "--theme-size-metric-dense": optimusStyleGuide.sizing.metricDense,

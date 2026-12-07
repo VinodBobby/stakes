@@ -180,8 +180,16 @@ import {
   type RiskPolicy,
   type SupportedStrategySymbols,
   type UserProfile,
+  ApiRequestError,
   stakesApi,
 } from "../lib/api";
+import {
+  decisionPriceHistoryRange,
+  marketDateOnly,
+  paperOrderPriceHistoryRange,
+  type PriceHistoryPeriod,
+  type PriceHistoryRange,
+} from "../lib/priceHistory";
 import { getAuthRedirectUrl, getSupabaseClient } from "../lib/supabase";
 import {
   LineChart,
@@ -189,6 +197,7 @@ import {
   CandlestickChart,
   ChartSymbolSelector,
   HistogramChart,
+  PriceHistoryPeriodSelector,
   type Time,
 } from "../components/charts";
 
@@ -21382,22 +21391,28 @@ function StrategyPriceChart({
       ),
     [decision.allocationDrift],
   );
-  const chartSymbols = chartAllocations.map((allocation) => allocation.symbol);
+  const chartSymbols = useMemo(
+    () => chartAllocations.map((allocation) => allocation.symbol),
+    [chartAllocations],
+  );
   const [selectedChartSymbol, setSelectedChartSymbol] = useState(
     chartSymbols[0] ?? "",
   );
+  const [selectedPriceHistoryPeriod, setSelectedPriceHistoryPeriod] =
+    useState<PriceHistoryPeriod>("2Y");
+  const [priceHistoryRequestAttempt, setPriceHistoryRequestAttempt] =
+    useState(0);
   const activeChartSymbol = chartSymbols.includes(selectedChartSymbol)
     ? selectedChartSymbol
     : (chartSymbols[0] ?? "");
-  const priceHistoryRange = useMemo(() => {
-    const endDate = new Date();
-    const startDate = new Date(endDate);
-    startDate.setFullYear(startDate.getFullYear() - 2);
-    return {
-      startDate: startDate.toISOString().slice(0, 10),
-      endDate: endDate.toISOString().slice(0, 10),
-    };
-  }, []);
+  const priceHistoryRange = useMemo(
+    () =>
+      decisionPriceHistoryRange(
+        decision.evaluatedAt,
+        selectedPriceHistoryPeriod,
+      ),
+    [decision.evaluatedAt, selectedPriceHistoryPeriod],
+  );
   const [priceHistory, setPriceHistory] = useState<PriceHistory | null>(null);
   const [priceHistoryError, setPriceHistoryError] = useState<string | null>(
     null,
@@ -21429,7 +21444,18 @@ function StrategyPriceChart({
   }, [chartSymbols, selectedChartSymbol]);
 
   useEffect(() => {
-    if (!activeChartSymbol) return;
+    if (!activeChartSymbol) {
+      setPriceHistory(null);
+      setPriceHistoryError(null);
+      setPriceHistoryLoading(false);
+      return;
+    }
+    if (!priceHistoryRange) {
+      setPriceHistory(null);
+      setPriceHistoryError("The decision date is unavailable.");
+      setPriceHistoryLoading(false);
+      return;
+    }
 
     let cancelled = false;
     setPriceHistory(null);
@@ -21447,9 +21473,21 @@ function StrategyPriceChart({
       .then((history) => {
         if (!cancelled) setPriceHistory(history);
       })
-      .catch(() => {
+      .catch((error) => {
         if (!cancelled) {
-          setPriceHistoryError("Price history is unavailable for this symbol.");
+          if (error instanceof ApiRequestError) {
+            setPriceHistoryError(
+              error.code === "HTTP_ERROR"
+                ? "The market data request failed (HTTP_ERROR)."
+                : `${error.code}: ${error.message}`,
+            );
+          } else {
+            setPriceHistoryError(
+              error instanceof Error
+                ? error.message
+                : "Price history could not be loaded.",
+            );
+          }
         }
       })
       .finally(() => {
@@ -21459,19 +21497,46 @@ function StrategyPriceChart({
     return () => {
       cancelled = true;
     };
-  }, [activeChartSymbol, priceHistoryRange, strategy.platformAccountId, token]);
+  }, [
+    activeChartSymbol,
+    priceHistoryRange,
+    priceHistoryRequestAttempt,
+    strategy.platformAccountId,
+    token,
+  ]);
 
   return (
     <section className="surface">
-      <h3>Price Chart</h3>
-      <p className="body-copy">
-        Decision-time price action for the selected strategy symbol.
-      </p>
-      <ChartSymbolSelector
-        symbols={chartSymbols}
-        selectedSymbol={activeChartSymbol}
-        onSelect={setSelectedChartSymbol}
-      />
+      <div className="panel-heading">
+        <div>
+          <h3>Price Chart</h3>
+          <p className="body-copy">
+            Daily price history before this decision.
+          </p>
+        </div>
+        {priceHistoryError && priceHistoryRange && (
+          <button
+            disabled={priceHistoryLoading}
+            onClick={() =>
+              setPriceHistoryRequestAttempt((attempt) => attempt + 1)
+            }
+            type="button"
+          >
+            Retry price history
+          </button>
+        )}
+      </div>
+      <div className="chart-controls">
+        <ChartSymbolSelector
+          symbols={chartSymbols}
+          selectedSymbol={activeChartSymbol}
+          onSelect={setSelectedChartSymbol}
+        />
+        <PriceHistoryPeriodSelector
+          period={selectedPriceHistoryPeriod}
+          onSelect={setSelectedPriceHistoryPeriod}
+        />
+      </div>
       {selectedAllocation && (
         <div
           className="chart-allocation-context"
@@ -21503,6 +21568,12 @@ function StrategyPriceChart({
       >
         <span>Decision {decision.decisionId}</span>
         <span>Evaluated {formatDate(decision.evaluatedAt)}</span>
+        {priceHistoryRange && (
+          <span>
+            Requested period {priceHistoryRange.startDate} through{" "}
+            {priceHistoryRange.endDate}
+          </span>
+        )}
         <span>
           Price data{" "}
           {priceHistory?.dataStatus ??
@@ -21512,6 +21583,11 @@ function StrategyPriceChart({
           <span>Request {priceHistory.requestMetadata.requestId}</span>
         )}
       </div>
+      {priceHistory?.warnings.length ? (
+        <p className="body-copy">
+          Data note: {priceHistory.warnings.join(" · ")}
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -23126,16 +23202,6 @@ type PaperPerformanceCandle = {
   close: number;
 };
 
-function marketDateOnly(value: string) {
-  return value.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? "";
-}
-
-function shiftMarketDate(value: string, days: number) {
-  const date = new Date(`${value}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-}
-
 function priceHistoryToCandles(
   priceHistory: PriceHistory,
 ): PaperPerformanceCandle[] {
@@ -23162,6 +23228,12 @@ function PaperOrderDetailScreen({
   const [priceHistory, setPriceHistory] = useState<PriceHistory | null>(null);
   const [isPriceHistoryLoading, setIsPriceHistoryLoading] = useState(false);
   const [priceHistoryError, setPriceHistoryError] = useState("");
+  const [selectedPriceHistoryPeriod, setSelectedPriceHistoryPeriod] =
+    useState<PriceHistoryPeriod>("1Y");
+  const [requestedPriceHistoryRange, setRequestedPriceHistoryRange] =
+    useState<PriceHistoryRange | null>(null);
+  const [priceHistoryRequestAttempt, setPriceHistoryRequestAttempt] =
+    useState(0);
 
   useEffect(() => {
     const symbol = order?.symbol;
@@ -23169,15 +23241,19 @@ function PaperOrderDetailScreen({
     if (!accountId || !symbol || symbol === "UNKNOWN" || !orderDate) {
       setPriceHistory(null);
       setPriceHistoryError("");
+      setRequestedPriceHistoryRange(null);
       setIsPriceHistoryLoading(false);
       return;
     }
 
     let isCurrent = true;
-    const today = new Date().toISOString().slice(0, 10);
-    const endDate = orderDate > today ? orderDate : today;
-    const startDate = shiftMarketDate(endDate, -365);
+    const requestedRange = paperOrderPriceHistoryRange(
+      selectedPriceHistoryPeriod,
+    );
+    const { startDate, endDate } = requestedRange;
 
+    setRequestedPriceHistoryRange(requestedRange);
+    setPriceHistory(null);
     setIsPriceHistoryLoading(true);
     setPriceHistoryError("");
     void stakesApi
@@ -23211,6 +23287,8 @@ function PaperOrderDetailScreen({
     order?.paperOrderId,
     order?.submittedAt,
     order?.symbol,
+    priceHistoryRequestAttempt,
+    selectedPriceHistoryPeriod,
     token,
   ]);
 
@@ -23238,7 +23316,8 @@ function PaperOrderDetailScreen({
   const marketDataTone = priceHistory
     ? priceHistory.dataStatus === "fresh"
       ? "good"
-      : priceHistory.dataStatus === "stale"
+      : priceHistory.dataStatus === "stale" ||
+          priceHistory.dataStatus === "incomplete"
         ? "warn"
         : "neutral"
     : priceHistoryError
@@ -23460,8 +23539,37 @@ function PaperOrderDetailScreen({
             {usesStaticMarketData && (
               <StatusChip label="static fallback" tone="warn" />
             )}
+            {priceHistoryError && (
+              <button
+                disabled={isPriceHistoryLoading}
+                onClick={() =>
+                  setPriceHistoryRequestAttempt((attempt) => attempt + 1)
+                }
+                type="button"
+              >
+                Retry price history
+              </button>
+            )}
           </div>
         </div>
+        <div className="chart-controls">
+          <PriceHistoryPeriodSelector
+            period={selectedPriceHistoryPeriod}
+            onSelect={setSelectedPriceHistoryPeriod}
+          />
+        </div>
+        {requestedPriceHistoryRange && (
+          <div
+            aria-label="Price chart period"
+            className="chart-lineage-context"
+            role="group"
+          >
+            <span>
+              Requested period {requestedPriceHistoryRange.startDate} through{" "}
+              {requestedPriceHistoryRange.endDate}
+            </span>
+          </div>
+        )}
         <CandlestickChart
           data={performanceData}
           emptyMessage="No market data is available for this symbol and period."

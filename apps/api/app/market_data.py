@@ -9,6 +9,7 @@ from app.account_alpaca_gateways import resolve_account_historical_bars_gateway
 from app.alpaca import (
     AlpacaBarRecord,
     StaticAlpacaHistoricalBarsGateway,
+    historical_bars_have_complete_coverage,
     normalize_alpaca_symbol,
 )
 from app.schemas import PriceHistoryBarResponse, PriceHistoryResponse
@@ -54,12 +55,31 @@ def get_price_history(
         raise HTTPException(status_code=422, detail="MARKET_DATA_DATE_RANGE_INVALID")
 
     gateway = resolve_account_historical_bars_gateway(platform_account_id)
-    bars, request_metadata = gateway.fetch_bars(
+    if isinstance(gateway, StaticAlpacaHistoricalBarsGateway):
+        bars, request_metadata = gateway.fetch_bars(
+            symbol=normalized_symbol,
+            start_date=start_date,
+            end_date=end_date,
+            timeframe=timeframe,
+            adjustment=adjustment,
+        )
+    else:
+        bars, request_metadata = gateway.fetch_bars(
+            symbol=normalized_symbol,
+            start_date=start_date,
+            end_date=end_date,
+            timeframe=timeframe,
+            adjustment=adjustment,
+            require_complete_coverage=False,
+        )
+    bars.sort(key=lambda bar: bar.timestamp)
+    coverage_complete = historical_bars_have_complete_coverage(
+        bars,
         symbol=normalized_symbol,
-        start_date=start_date,
-        end_date=end_date,
         timeframe=timeframe,
-        adjustment=adjustment,
+        start=start,
+        end=end,
+        request_id=request_metadata.request_id,
     )
     response_bars: list[PriceHistoryBarResponse] = []
     previous_close: float | None = None
@@ -72,6 +92,17 @@ def get_price_history(
         warnings.append("STATIC_MARKET_DATA_FALLBACK")
     if not response_bars:
         warnings.append("MARKET_DATA_NOT_AVAILABLE")
+    elif not coverage_complete:
+        warnings.append("MARKET_DATA_COVERAGE_INCOMPLETE")
+
+    if not response_bars:
+        data_status: Literal[
+            "fresh", "stale", "incomplete", "missing"
+        ] = "missing"
+    elif isinstance(gateway, StaticAlpacaHistoricalBarsGateway):
+        data_status = "stale"
+    else:
+        data_status = "fresh" if coverage_complete else "incomplete"
 
     return PriceHistoryResponse(
         platform_account_id=platform_account_id,
@@ -80,13 +111,7 @@ def get_price_history(
         end_date=end_date,
         timeframe=timeframe,
         adjustment=adjustment,
-        data_status=(
-            "missing"
-            if not response_bars
-            else "stale"
-            if isinstance(gateway, StaticAlpacaHistoricalBarsGateway)
-            else "fresh"
-        ),
+        data_status=data_status,
         bars=response_bars,
         request_metadata=request_metadata,
         warnings=warnings,

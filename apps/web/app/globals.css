@@ -6425,15 +6425,37 @@ code {
   width: 100%;
 }
 
-.chart-symbol-control {
+.chart-controls {
   align-items: center;
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: var(--theme-space-compact) var(--theme-space-standard);
+  justify-content: space-between;
+  margin-bottom: var(--theme-space-compact);
 }
 
-.chart-symbol-control-label {
+.chart-control,
+.chart-period-control {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--theme-space-compact);
+}
+
+.chart-control .segmented-control {
+  display: flex;
+}
+
+.chart-control .segmented-control button,
+.chart-period-control select {
+  min-height: var(--theme-size-chart-control);
+}
+
+.chart-period-control select {
+  width: auto;
+}
+
+.chart-control-label {
   color: var(--muted);
   font-size: var(--theme-font-size-xs);
   font-weight: var(--theme-font-weight-semibold);

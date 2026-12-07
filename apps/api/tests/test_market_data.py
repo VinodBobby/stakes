@@ -1,5 +1,10 @@
 import unittest
+from unittest.mock import patch
 
+from app.alpaca import (
+    ALPACA_MARKET_DATA_API_URL_DEFAULT,
+    AlpacaPaperTradingGateway,
+)
 from app.main import app
 from fastapi.testclient import TestClient
 
@@ -65,3 +70,55 @@ class MarketDataTests(unittest.TestCase):
         self.assertEqual(body["data_status"], "missing")
         self.assertEqual(body["bars"], [])
         self.assertIn("MARKET_DATA_NOT_AVAILABLE", body["warnings"])
+
+    def test_price_history_returns_available_bars_with_incomplete_status(self) -> None:
+        gateway = AlpacaPaperTradingGateway()
+        with patch.dict(
+            "os.environ",
+            {
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
+                "ALPACA_MARKET_DATA_API_URL": ALPACA_MARKET_DATA_API_URL_DEFAULT,
+            },
+        ), patch(
+            "app.market_data.resolve_account_historical_bars_gateway",
+            return_value=gateway,
+        ), patch(
+            "app.alpaca._alpaca_http_json",
+            return_value={
+                "bars": {
+                    "AAPL": [
+                        {
+                            "t": "2024-06-03T00:00:00Z",
+                            "o": "190",
+                            "h": "195",
+                            "l": "188",
+                            "c": "193",
+                            "v": 100,
+                        },
+                        {
+                            "t": "2024-06-05T00:00:00Z",
+                            "o": "193",
+                            "h": "197",
+                            "l": "191",
+                            "c": "196",
+                            "v": 120,
+                        },
+                    ]
+                }
+            },
+        ):
+            response = self.client.get(
+                f"/accounts/{ACCOUNT_ID}/market-data/price-history",
+                params={
+                    "symbol": "AAPL",
+                    "start_date": "2024-06-03",
+                    "end_date": "2024-06-05",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["data_status"], "incomplete")
+        self.assertEqual(len(body["bars"]), 2)
+        self.assertIn("MARKET_DATA_COVERAGE_INCOMPLETE", body["warnings"])
