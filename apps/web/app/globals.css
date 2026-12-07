@@ -2198,6 +2198,23 @@ code {
   grid-column: auto;
 }
 
+.portfolio-evidence-summary {
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.portfolio-evidence-summary summary {
+  cursor: pointer;
+  font-size: var(--theme-font-size-control);
+  font-weight: var(--theme-font-weight-semibold);
+  min-height: 44px;
+  padding: 12px 0;
+}
+
+.portfolio-evidence-summary[open] {
+  padding-bottom: 12px;
+}
+
 .portfolio-position-list {
   display: grid;
   gap: 8px;
@@ -5358,7 +5375,11 @@ code {
 
 @media (max-width: 1180px) {
   .workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sidebar {
+    min-width: 0;
   }
 
   .trade-desk-grid,
@@ -5479,8 +5500,23 @@ code {
     align-items: center;
     display: grid;
     gap: 8px;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     width: 100%;
+  }
+
+  .topbar-controls .account-select {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .topbar-controls .topbar-kill-switch {
+    grid-column: 1 / -1;
+  }
+
+  .topbar-controls .profile-menu {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
   }
 
   .segmented-control {
@@ -5536,6 +5572,20 @@ code {
   .portfolio-screen .account-card,
   .portfolio-screen .portfolio-position-card {
     padding: 12px;
+  }
+
+  .trade-desk-attribution-card .trade-desk-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .trade-desk-attribution-card .trade-desk-metrics .metric {
+    min-height: 0;
+    padding: 8px 10px;
+  }
+
+  .trade-desk-route > div:first-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .portfolio-screen .trade-desk-freshness,
@@ -5701,80 +5751,44 @@ code {
   }
 
   .workflow-stepper {
-    --workflow-icon-size: clamp(
-      24px,
-      calc((100cqw - 8px) / var(--workflow-step-count) - 4px),
-      44px
-    );
-    --workflow-icon-gutter: calc(var(--workflow-icon-size) / 2);
-    container-type: inline-size;
-    overflow-x: hidden;
+    --workflow-icon-size: 36px;
+    display: grid;
+    gap: 8px 0;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    overflow: visible;
     padding: 5px 0 4px;
-    scrollbar-width: none;
-  }
-
-  .workflow-stepper::-webkit-scrollbar {
-    display: none;
   }
 
   .workflow-step {
-    flex: 1 1 0;
     min-width: 0;
   }
 
+  .workflow-step:nth-child(5n)::after {
+    display: none;
+  }
+
   .workflow-step:not(:last-child)::after {
-    left: calc(50% + var(--workflow-icon-gutter));
-    right: calc(-50% + var(--workflow-icon-gutter));
-    top: calc(5px + var(--workflow-icon-gutter) - 1.5px);
+    top: calc(var(--workflow-icon-gutter) - 1.5px);
   }
 
   .workflow-step button {
-    gap: 0;
-    min-height: calc(var(--workflow-icon-size) + 8px);
+    align-content: start;
+    gap: 6px;
+    min-height: 64px;
     padding: 0 1px;
-  }
-
-  .workflow-step-icon {
-    height: var(--workflow-icon-size);
-    width: var(--workflow-icon-size);
   }
 
   .workflow-step.is-selected .workflow-step-icon {
     outline-offset: 3px;
   }
 
-  .workflow-step-icon svg {
-    height: clamp(13px, calc(var(--workflow-icon-size) * 0.48), 21px);
-    width: clamp(13px, calc(var(--workflow-icon-size) * 0.48), 21px);
-  }
-
-  .workflow-step-copy {
-    display: none;
-  }
-
-  .main:has(.portfolio-screen) .workflow-stepper {
-    --workflow-icon-size: 36px;
-    overflow-x: auto;
-    scrollbar-width: thin;
-  }
-
-  .main:has(.portfolio-screen) .workflow-stepper::-webkit-scrollbar {
-    display: block;
-    height: 6px;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step {
-    min-width: 72px;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step button {
-    gap: 6px;
-    min-height: 76px;
-    padding: 0 4px 4px;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step-copy {
-    display: grid;
+  .workflow-step-copy strong {
+    font-size: var(--theme-font-size-xs);
+    max-width: 100%;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
   }
 
   .workflow-step-detail,
@@ -5892,13 +5906,51 @@ code {
   }
 }
 
+@media (min-width: 601px) and (max-width: 840px) {
+  .portfolio-screen .trade-desk-performance-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .portfolio-screen > .task-view-tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 640px) {
   .sidebar {
     padding: 12px 18px;
   }
 
-  .nav-group {
-    flex-basis: min(248px, calc(100vw - 48px));
+  .nav-list {
+    align-items: start;
+    display: grid;
+    gap: 6px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: visible;
+    padding-bottom: 0;
+    scroll-padding-inline: 0;
+    scroll-snap-type: none;
+  }
+
+  .nav-group-summary {
+    gap: 6px;
+    grid-template-columns: 24px minmax(0, 1fr) 8px;
+    min-height: 48px;
+    padding: 6px;
+  }
+
+  .nav-group-step {
+    height: 24px;
+    width: 24px;
+  }
+
+  .nav-group-current,
+  .nav-group-count {
+    display: none;
+  }
+
+  .nav-submenu {
+    padding-left: 12px;
   }
 }
 
@@ -5906,72 +5958,6 @@ code {
   .account-dashboard-loading-metrics,
   .trade-desk-card .trade-desk-metrics {
     grid-template-columns: 1fr;
-  }
-}
-
-@media (min-width: 720px) and (max-width: 840px) {
-  .main:has(.portfolio-screen) .workflow-stepper {
-    overflow: visible;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step {
-    min-width: 0;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step:not(:last-child)::after {
-    top: calc(var(--workflow-icon-gutter) - 1.5px);
-  }
-
-  .main:has(.portfolio-screen) .workflow-step button {
-    align-content: start;
-    min-height: 64px;
-    padding: 0 1px;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step-copy strong {
-    font-size: var(--theme-font-size-xs);
-    max-width: 100%;
-    overflow: visible;
-    overflow-wrap: anywhere;
-    text-overflow: clip;
-    white-space: normal;
-  }
-}
-
-@media (max-width: 719px) {
-  .main:has(.portfolio-screen) .workflow-stepper {
-    display: grid;
-    gap: 8px 0;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    overflow: visible;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step {
-    min-width: 0;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step:nth-child(5n)::after {
-    display: none;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step:not(:last-child)::after {
-    top: calc(var(--workflow-icon-gutter) - 1.5px);
-  }
-
-  .main:has(.portfolio-screen) .workflow-step button {
-    align-content: start;
-    gap: 6px;
-    min-height: 64px;
-    padding: 0 1px;
-  }
-
-  .main:has(.portfolio-screen) .workflow-step-copy strong {
-    font-size: var(--theme-font-size-xs);
-    max-width: 100%;
-    overflow: visible;
-    overflow-wrap: anywhere;
-    text-overflow: clip;
-    white-space: normal;
   }
 }
 
@@ -5993,15 +5979,15 @@ code {
 }
 
 @media (max-width: 379px) {
-  .main:has(.portfolio-screen) .workflow-stepper {
+  .workflow-stepper {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
-  .main:has(.portfolio-screen) .workflow-step:nth-child(5n)::after {
+  .workflow-step:nth-child(5n)::after {
     display: block;
   }
 
-  .main:has(.portfolio-screen) .workflow-step:nth-child(4n)::after {
+  .workflow-step:nth-child(4n)::after {
     display: none;
   }
 }
