@@ -408,12 +408,12 @@ code {
 
   .topbar-kill-switch {
     gap: 6px;
-    min-height: 36px;
+    min-height: var(--theme-size-topbar-control);
     padding: 3px 4px 3px 8px;
   }
 
   .profile-menu summary {
-    min-height: 38px;
+    min-height: var(--theme-size-topbar-control);
     padding: 3px 8px 3px 3px;
   }
 
@@ -446,6 +446,11 @@ code {
   white-space: nowrap;
 }
 
+.topbar-controls > .segmented-control {
+  height: var(--theme-size-topbar-control);
+  min-height: var(--theme-size-topbar-control);
+}
+
 .segmented-control button {
   background: transparent;
   border: 0;
@@ -468,6 +473,7 @@ code {
   align-items: center;
   display: flex;
   gap: 8px;
+  height: var(--theme-size-topbar-control);
   min-width: 0;
 }
 
@@ -479,6 +485,8 @@ code {
 }
 
 .account-select select {
+  height: var(--theme-size-topbar-control);
+  min-height: var(--theme-size-topbar-control);
   min-width: 0;
 }
 
@@ -490,7 +498,8 @@ code {
   display: inline-flex;
   flex-shrink: 0;
   gap: 8px;
-  min-height: 38px;
+  height: var(--theme-size-topbar-control);
+  min-height: var(--theme-size-topbar-control);
   min-width: max-content;
   padding: 4px 6px 4px 12px;
   white-space: nowrap;
@@ -527,7 +536,8 @@ code {
   cursor: pointer;
   display: flex;
   gap: 8px;
-  min-height: 42px;
+  height: var(--theme-size-topbar-control);
+  min-height: var(--theme-size-topbar-control);
   padding: 3px 12px 3px 4px;
   transition:
     background 180ms ease,
@@ -1040,7 +1050,13 @@ code {
 
 .main {
   min-width: 0;
-  padding: 28px;
+  padding: var(--theme-space-page);
+}
+
+.main > .readiness-panel,
+.main > .screen-layout {
+  margin-inline: auto;
+  max-width: var(--theme-layout-content-max-width);
 }
 
 .screen-header h2,
@@ -1053,7 +1069,7 @@ code {
 
 .summary-grid {
   display: grid;
-  gap: 10px;
+  gap: var(--theme-space-dense);
 }
 
 .readiness-panel {
@@ -1061,15 +1077,15 @@ code {
   border: 1px solid var(--border);
   border-radius: 4px;
   display: grid;
-  gap: 10px;
-  margin-bottom: 14px;
-  padding: 12px 14px;
+  gap: var(--theme-space-dense);
+  margin-bottom: var(--theme-space-surface);
+  padding: var(--theme-space-standard) var(--theme-space-surface);
 }
 
 .readiness-panel-header {
   align-items: center;
   display: flex;
-  gap: 16px;
+  gap: var(--theme-space-component);
   justify-content: space-between;
 }
 
@@ -1081,7 +1097,7 @@ code {
 }
 
 .workflow-stepper {
-  --workflow-icon-size: 44px;
+  --workflow-icon-size: var(--theme-size-workflow-icon);
   --workflow-icon-gutter: calc(var(--workflow-icon-size) / 2);
   display: flex;
   flex-wrap: nowrap;
@@ -1090,7 +1106,7 @@ code {
   margin: 0;
   min-width: 0;
   overflow-x: auto;
-  padding: 8px 0 6px;
+  padding: var(--theme-space-compact) 0 var(--theme-space-micro);
   scrollbar-width: thin;
 }
 
@@ -1173,10 +1189,10 @@ code {
   box-shadow: none;
   color: var(--foreground);
   display: grid;
-  gap: 10px;
+  gap: var(--theme-space-dense);
   justify-items: center;
-  min-height: 92px;
-  padding: 0 8px;
+  min-height: var(--theme-size-workflow-step);
+  padding: 0 var(--theme-space-compact);
   position: relative;
   text-align: center;
   width: 100%;
@@ -1368,8 +1384,8 @@ code {
   gap: 8px;
   grid-template-columns: auto minmax(0, 1fr) minmax(0, auto);
   list-style: none;
-  min-height: 64px;
-  padding: 10px;
+  min-height: var(--theme-size-readiness-summary);
+  padding: var(--theme-space-dense);
 }
 
 .compact-readiness-card summary::-webkit-details-marker {
@@ -1430,9 +1446,9 @@ code {
   border: 1px solid var(--border);
   border-radius: 4px;
   display: grid;
-  gap: 6px;
-  min-height: 76px;
-  padding: 12px;
+  gap: var(--theme-space-micro);
+  min-height: var(--theme-size-metric);
+  padding: var(--theme-space-standard);
 }
 
 .metric span {
@@ -1619,7 +1635,7 @@ code {
 
 .portfolio-mode-summary {
   display: grid;
-  gap: 10px;
+  gap: var(--theme-space-dense);
 }
 
 .portfolio-mode-caption {
@@ -1630,7 +1646,7 @@ code {
 
 .portfolio-mode-grid {
   display: grid;
-  gap: 16px;
+  gap: var(--theme-space-component);
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
 }
 
@@ -1640,9 +1656,9 @@ code {
   border-radius: 4px;
   border-top-width: 4px;
   display: grid;
-  gap: 16px;
+  gap: var(--theme-space-component);
   min-width: 0;
-  padding: 16px;
+  padding: var(--theme-space-component);
 }
 
 .portfolio-mode-paper {
@@ -1667,7 +1683,7 @@ code {
 
 .portfolio-mode-value {
   display: grid;
-  gap: 6px;
+  gap: var(--theme-space-micro);
   min-width: 0;
 }
 
@@ -1741,7 +1757,7 @@ code {
 .portfolio-dashboard-grid {
   align-items: stretch;
   display: grid;
-  gap: 16px;
+  gap: var(--theme-space-component);
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
@@ -1763,11 +1779,11 @@ code {
 }
 
 .trade-desk-panel {
-  gap: 16px;
+  gap: var(--theme-space-component);
 }
 
 .portfolio-screen .surface {
-  gap: 16px;
+  gap: var(--theme-space-component);
 }
 
 .portfolio-screen .trade-desk-card,
@@ -1788,7 +1804,7 @@ code {
 .trade-desk-grid {
   align-items: start;
   display: grid;
-  gap: 16px;
+  gap: var(--theme-space-component);
   grid-template-columns: minmax(0, 1fr);
 }
 
@@ -1798,9 +1814,9 @@ code {
   border: 1px solid var(--border);
   border-radius: 4px;
   display: grid;
-  gap: 16px;
+  gap: var(--theme-space-component);
   min-width: 0;
-  padding: 16px;
+  padding: var(--theme-space-component);
 }
 
 .trade-desk-card h4 {
@@ -1814,7 +1830,7 @@ code {
 }
 
 .trade-desk-metrics .metric {
-  min-height: 68px;
+  min-height: var(--theme-size-trade-desk-metric);
 }
 
 .trade-desk-performance-grid {
@@ -2256,7 +2272,7 @@ code {
 .portfolio-stat-list,
 .guardrail-list {
   display: grid;
-  gap: 10px;
+  gap: var(--theme-space-dense);
 }
 
 .holding-row {
@@ -2325,7 +2341,7 @@ code {
 
 .account-card-grid {
   display: grid;
-  gap: 12px;
+  gap: var(--theme-space-standard);
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
@@ -2333,9 +2349,9 @@ code {
   border: 1px solid var(--border);
   border-radius: 4px;
   display: grid;
-  gap: 16px;
-  min-height: 178px;
-  padding: 16px;
+  gap: var(--theme-space-component);
+  min-height: var(--theme-size-account-card);
+  padding: var(--theme-space-component);
 }
 
 .account-card-header {
@@ -3681,7 +3697,7 @@ code {
 
 .screen-content {
   min-width: 0;
-  padding: 20px;
+  padding: var(--theme-space-screen);
 }
 
 .screen-header,
@@ -3689,7 +3705,7 @@ code {
   align-items: flex-start;
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: var(--theme-space-standard);
   justify-content: space-between;
   min-width: 0;
 }
@@ -3701,8 +3717,8 @@ code {
 
 .screen-header {
   border-bottom: 1px solid var(--border);
-  margin-bottom: 18px;
-  padding-bottom: 16px;
+  margin-bottom: var(--theme-layout-section-gap);
+  padding-bottom: var(--theme-space-component);
 }
 
 .screen-header h2 {
@@ -3776,9 +3792,9 @@ code {
   border: 1px solid var(--border);
   border-radius: 4px;
   display: grid;
-  gap: 4px;
+  gap: var(--theme-space-control);
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: 4px;
+  padding: var(--theme-space-control);
 }
 
 .portfolio-screen > .task-view-tabs {
@@ -3807,10 +3823,10 @@ code {
   border-radius: 4px;
   color: var(--foreground);
   display: grid;
-  gap: 3px;
+  gap: var(--theme-space-control);
   justify-items: start;
-  min-height: 62px;
-  padding: 9px 10px;
+  min-height: var(--theme-size-task-tab);
+  padding: var(--theme-space-compact) var(--theme-space-standard);
   text-align: left;
 }
 
@@ -3846,12 +3862,12 @@ code {
 
 .stack {
   display: grid;
-  gap: 16px;
+  gap: var(--theme-space-component);
 }
 
 .two-column {
   display: grid;
-  gap: 16px;
+  gap: var(--theme-space-component);
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
@@ -3859,9 +3875,9 @@ code {
   border: 1px solid var(--border);
   border-radius: 4px;
   display: grid;
-  gap: 14px;
+  gap: var(--theme-space-surface);
   min-width: 0;
-  padding: 16px;
+  padding: var(--theme-space-component);
 }
 
 .surface h3 {
@@ -5916,7 +5932,7 @@ code {
   }
 
   .workflow-stepper {
-    --workflow-icon-size: 36px;
+    --workflow-icon-size: var(--theme-size-workflow-icon-mobile);
     display: grid;
     gap: 8px 0;
     grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -6713,11 +6729,11 @@ code {
     color: var(--foreground);
     cursor: pointer;
     display: inline-flex;
-    flex: 0 0 40px;
-    height: 40px;
+    flex: 0 0 var(--theme-size-topbar-control);
+    height: var(--theme-size-topbar-control);
     justify-content: center;
     padding: 0;
-    width: 40px;
+    width: var(--theme-size-topbar-control);
   }
 
   .workspace-menu-trigger:hover {
@@ -6774,7 +6790,8 @@ code {
 
   .profile-menu summary {
     justify-content: flex-start;
-    min-height: 42px;
+    height: var(--theme-size-topbar-control);
+    min-height: var(--theme-size-topbar-control);
     width: auto;
   }
 
@@ -7098,6 +7115,189 @@ code {
 
   .topbar-kill-switch {
     padding-left: 6px;
+  }
+}
+
+/* Scale shared page spacing with the space left below the compact header. */
+@media (max-width: 1360px) {
+  .screen-header {
+    margin-bottom: var(--theme-space-standard);
+    padding-bottom: var(--theme-space-standard);
+  }
+
+  .screen-header,
+  .panel-heading {
+    gap: var(--theme-space-compact) var(--theme-space-standard);
+  }
+
+  .readiness-panel {
+    gap: var(--theme-space-compact);
+    margin-bottom: var(--theme-space-standard);
+    padding: var(--theme-space-compact) var(--theme-space-standard);
+  }
+
+  .readiness-panel-header {
+    gap: var(--theme-space-standard);
+  }
+
+  .surface,
+  .portfolio-mode-panel,
+  .trade-desk-card {
+    gap: var(--theme-space-standard);
+    padding: var(--theme-space-standard);
+  }
+
+  .portfolio-screen .surface {
+    gap: var(--theme-space-standard);
+  }
+
+  .portfolio-dashboard-grid,
+  .portfolio-mode-grid,
+  .trade-desk-grid,
+  .stack,
+  .two-column {
+    gap: var(--theme-space-standard);
+  }
+
+  .account-card {
+    gap: var(--theme-space-standard);
+    min-height: 0;
+    padding: var(--theme-space-standard);
+  }
+
+  .summary-grid {
+    gap: var(--theme-space-compact);
+  }
+
+  .metric {
+    gap: var(--theme-space-control);
+    min-height: var(--theme-size-metric-compact);
+    padding: var(--theme-space-dense);
+  }
+
+  .trade-desk-metrics .metric {
+    min-height: var(--theme-size-metric-dense);
+  }
+
+  .task-view-tabs {
+    gap: var(--theme-space-control);
+    padding: var(--theme-space-control);
+  }
+
+  .task-view-tabs button {
+    min-height: var(--theme-size-task-tab-compact);
+    padding: var(--theme-space-compact);
+  }
+}
+
+@media (min-width: 841px) and (max-width: 1360px) {
+  .main {
+    padding: var(--theme-space-component);
+  }
+
+  .screen-content {
+    padding: var(--theme-space-component);
+  }
+
+  .screen-title-copy {
+    gap: var(--theme-space-control);
+  }
+
+  .portfolio-mode-value strong,
+  .research-hero-copy strong,
+  .workspace-hero-copy strong {
+    font-size: var(--theme-font-size-hero);
+  }
+
+  .portfolio-hero-value {
+    font-size: clamp(
+      var(--theme-font-size-hero-compact),
+      3vw,
+      var(--theme-font-size-hero)
+    );
+  }
+
+  .workflow-stepper {
+    --workflow-icon-size: var(--theme-size-workflow-icon-compact);
+  }
+
+  .workflow-step button {
+    gap: var(--theme-space-compact);
+    min-height: var(--theme-size-workflow-step-compact);
+    padding-inline: var(--theme-space-compact);
+  }
+}
+
+@media (max-width: 840px) {
+  .main {
+    padding: var(--theme-space-standard);
+  }
+
+  .screen-content {
+    padding: var(--theme-space-standard);
+  }
+
+  .surface {
+    padding: var(--theme-space-standard);
+  }
+
+  .account-card {
+    padding: var(--theme-space-standard);
+  }
+
+  .task-view-tabs button {
+    padding: var(--theme-space-compact);
+  }
+
+  .compact-readiness-card summary {
+    min-height: var(--theme-size-readiness-summary-compact);
+    padding: var(--theme-space-compact);
+  }
+}
+
+@media (max-width: 640px) {
+  .main {
+    padding: var(--theme-space-standard);
+  }
+
+  .screen-content {
+    padding: var(--theme-space-standard);
+  }
+
+  .screen-header {
+    margin-bottom: var(--theme-space-dense);
+    padding-bottom: var(--theme-space-dense);
+  }
+
+  .screen-header,
+  .panel-heading {
+    gap: var(--theme-space-compact);
+  }
+
+  .readiness-panel {
+    margin-bottom: var(--theme-space-dense);
+    padding: var(--theme-space-compact);
+  }
+
+  .surface {
+    gap: var(--theme-space-dense);
+  }
+
+  .portfolio-screen .surface {
+    gap: var(--theme-space-dense);
+  }
+
+  .portfolio-dashboard-grid,
+  .portfolio-mode-grid,
+  .trade-desk-grid,
+  .stack,
+  .two-column {
+    gap: var(--theme-space-dense);
+  }
+
+  .task-view-tabs button {
+    min-height: var(--theme-size-task-tab-mobile);
+    padding: var(--theme-space-compact);
   }
 }
 
