@@ -1661,11 +1661,16 @@ const jobProgressPct = (job: Job) =>
     100,
   );
 
-const jobStatusTone = (status: JobStatus): "neutral" | "good" | "warn" => {
+const jobStatusTone = (
+  status: JobStatus,
+): "neutral" | "good" | "warn" | "danger" => {
   if (status === "completed") {
     return "good";
   }
-  if (status === "failed" || status === "cancelled") {
+  if (status === "failed") {
+    return "danger";
+  }
+  if (status === "cancelled") {
     return "warn";
   }
   return "neutral";
@@ -2501,7 +2506,7 @@ const getTradeCallTone = (
 
 const getVerificationTone = (
   status: TradeCall["verification"]["status"],
-): "neutral" | "good" | "warn" => (status === "PASS" ? "good" : "warn");
+): "good" | "danger" => (status === "PASS" ? "good" : "danger");
 
 const getTradeCallConfidenceTone = (
   label: TradeCall["confidenceLabel"],
@@ -6393,7 +6398,7 @@ function getReadinessTone(status: WorkflowReadinessItem["status"]) {
     return "good";
   }
   if (status === "blocked") {
-    return "warn";
+    return "danger";
   }
   return "neutral";
 }
@@ -6489,7 +6494,7 @@ function WorkflowReadinessPanel({
               />
               <StatusChip
                 label={blockerLabel}
-                tone={blockedCount > 0 ? "warn" : "good"}
+                tone={blockedCount > 0 ? "danger" : "good"}
               />
             </>
           )}
@@ -6883,11 +6888,14 @@ type TradeDeskOrderRow = {
 
 function getTradeDeskOrderTone(
   status: TradeDeskOrderRow["status"],
-): "neutral" | "good" | "warn" {
+): "neutral" | "good" | "warn" | "danger" {
   if (status === "filled") {
     return "good";
   }
-  if (status === "rejected" || status === "cancelled") {
+  if (status === "rejected") {
+    return "danger";
+  }
+  if (status === "cancelled") {
     return "warn";
   }
   return "neutral";
@@ -8414,14 +8422,14 @@ function PortfolioManagementScreen({
                     portfolioDecision?.orderIntentAllowed
                       ? "good"
                       : portfolioDecisionBlockedCount > 0
-                        ? "warn"
+                        ? "danger"
                         : "neutral"
                   }
                 />
                 {portfolioDecision && (
                   <StatusChip
                     label={`${portfolioDecisionBlockedCount} blockers`}
-                    tone={portfolioDecisionBlockedCount > 0 ? "warn" : "good"}
+                    tone={portfolioDecisionBlockedCount > 0 ? "danger" : "good"}
                   />
                 )}
               </div>
@@ -12511,7 +12519,7 @@ function StrategyRegistryScreen({
             />
             <StatusChip
               label={`${registryBlockerCount} blockers`}
-              tone={registryBlockerCount > 0 ? "warn" : "good"}
+              tone={registryBlockerCount > 0 ? "danger" : "good"}
             />
           </div>
         </div>
@@ -12721,7 +12729,7 @@ function StrategyRegistryScreen({
             Create strategy version
           </button>
           {singleBuilderError && (
-            <StatusChip label={singleBuilderError} tone="warn" />
+            <StatusChip label={singleBuilderError} tone="danger" />
           )}
         </div>
       </section>
@@ -12845,7 +12853,7 @@ function StrategyRegistryScreen({
             Create two-stock version
           </button>
           {twoBuilderError && (
-            <StatusChip label={twoBuilderError} tone="warn" />
+            <StatusChip label={twoBuilderError} tone="danger" />
           )}
         </div>
       </section>
@@ -13560,7 +13568,7 @@ function BacktestLabScreen({
             />
             <StatusChip
               label={`${backtestRunBlockerCount} blockers`}
-              tone={backtestRunBlockerCount > 0 ? "warn" : "good"}
+              tone={backtestRunBlockerCount > 0 ? "danger" : "good"}
             />
           </div>
         </div>
@@ -13745,7 +13753,11 @@ function BacktestLabScreen({
               {endDate}. The result opens automatically when ready.
             </p>
           )}
-          {submissionError && <p role="alert">{submissionError}</p>}
+          {submissionError && (
+            <p className="error-message" role="alert">
+              {submissionError}
+            </p>
+          )}
         </form>
       </section>
       <section className="surface">
@@ -14357,7 +14369,7 @@ function ExecutionPreflightPanel({
           />
           <StatusChip
             label={`${blockerCount} blockers`}
-            tone={blockerCount > 0 ? "warn" : "good"}
+            tone={blockerCount > 0 ? "danger" : "good"}
           />
         </div>
       </div>
@@ -15182,8 +15194,9 @@ function ExecutionManagementScreen({
                       tone={
                         order.status === "filled"
                           ? "good"
-                          : order.status === "rejected" ||
-                              order.status === "cancelled"
+                          : order.status === "rejected"
+                            ? "danger"
+                            : order.status === "cancelled"
                             ? "warn"
                             : "neutral"
                       }
@@ -15486,8 +15499,9 @@ function PaperDeploymentsScreen({
                       tone={
                         cycle.status === "completed"
                           ? "good"
-                          : cycle.status === "failed" ||
-                              cycle.status === "skipped"
+                          : cycle.status === "failed"
+                            ? "danger"
+                            : cycle.status === "skipped"
                             ? "warn"
                             : "neutral"
                       }
@@ -15626,8 +15640,9 @@ function PaperDeploymentsScreen({
                       tone={
                         order.status === "filled"
                           ? "good"
-                          : order.status === "rejected" ||
-                              order.status === "cancelled"
+                          : order.status === "rejected"
+                            ? "danger"
+                            : order.status === "cancelled"
                             ? "warn"
                             : "neutral"
                       }
@@ -15792,7 +15807,7 @@ function AuditHealthScreen({
               <span>
                 <StatusChip
                   label={event.outcome}
-                  tone={event.outcome === "succeeded" ? "good" : "warn"}
+                  tone={event.outcome === "succeeded" ? "good" : "danger"}
                 />
               </span>
               <span>
@@ -19514,7 +19529,7 @@ function ResearchManagementScreen({
             />
             <StatusChip
               label={`${researchPriorityBlockerCount} blockers`}
-              tone={researchPriorityBlockerCount > 0 ? "warn" : "good"}
+              tone={researchPriorityBlockerCount > 0 ? "danger" : "good"}
             />
           </div>
         </div>
@@ -19887,7 +19902,7 @@ function ResearchManagementScreen({
               </button>
             </div>
           </div>
-          {builderError && <StatusChip label={builderError} tone="warn" />}
+          {builderError && <StatusChip label={builderError} tone="danger" />}
           {draftSaved && (
             <p role="status">
               Draft saved. Open the strategy registry to review and edit its
@@ -20586,7 +20601,7 @@ function StrategyBuilderScreen({
             Create strategy version
           </button>
           {singleBuilderError && (
-            <StatusChip label={singleBuilderError} tone="warn" />
+            <StatusChip label={singleBuilderError} tone="danger" />
           )}
         </div>
       </section>
@@ -20687,7 +20702,7 @@ function StrategyBuilderScreen({
             Create two-stock version
           </button>
           {twoBuilderError && (
-            <StatusChip label={twoBuilderError} tone="warn" />
+            <StatusChip label={twoBuilderError} tone="danger" />
           )}
         </div>
       </section>
@@ -20823,7 +20838,7 @@ function StrategyDetailScreen({
             />
             <StatusChip
               label={`${detailBlockerCount} blockers`}
-              tone={detailBlockerCount > 0 ? "warn" : "good"}
+              tone={detailBlockerCount > 0 ? "danger" : "good"}
             />
           </div>
         </div>
@@ -21048,7 +21063,7 @@ function DecisionWorkspaceScreen({
                 />
                 <StatusChip
                   label={`${previewBlockedCount} blockers`}
-                  tone={previewBlockedCount > 0 ? "warn" : "good"}
+                  tone={previewBlockedCount > 0 ? "danger" : "good"}
                 />
               </div>
             </div>
@@ -21323,7 +21338,7 @@ function DecisionDetailScreen({
             />
             <StatusChip
               label={`${decisionActionBlockerCount} blockers`}
-              tone={decisionActionBlockerCount > 0 ? "warn" : "good"}
+              tone={decisionActionBlockerCount > 0 ? "danger" : "good"}
             />
           </div>
         </div>
@@ -22561,7 +22576,7 @@ function BacktestDetailScreen({
             />
             <StatusChip
               label={`${backtestHealthBlockerCount} blockers`}
-              tone={backtestHealthBlockerCount > 0 ? "warn" : "good"}
+              tone={backtestHealthBlockerCount > 0 ? "danger" : "good"}
             />
           </div>
         </div>
@@ -22916,7 +22931,7 @@ function OrderPreviewScreen({
             />
             <StatusChip
               label={`${previewBlockedCount} blockers`}
-              tone={previewBlockedCount > 0 ? "warn" : "good"}
+              tone={previewBlockedCount > 0 ? "danger" : "good"}
             />
           </div>
         </div>
@@ -23314,7 +23329,7 @@ function PaperOrdersScreen({
             />
             <StatusChip
               label={`${exceptionOrders.length} exceptions`}
-              tone={exceptionOrders.length > 0 ? "warn" : "good"}
+              tone={exceptionOrders.length > 0 ? "danger" : "good"}
             />
           </div>
         </div>
@@ -23367,7 +23382,7 @@ function PaperOrdersScreen({
                     order.status === "filled"
                       ? "good"
                       : order.status === "rejected"
-                        ? "warn"
+                        ? "danger"
                         : "neutral"
                   }
                 />
@@ -23825,7 +23840,7 @@ function OperationsAttentionQueue({
           />
           <StatusChip
             label={`${blockerCount} blockers`}
-            tone={blockerCount > 0 ? "warn" : "good"}
+            tone={blockerCount > 0 ? "danger" : "good"}
           />
         </div>
       </div>
@@ -24324,7 +24339,7 @@ function OperationsManagementScreen({
           </span>
         </div>
         {pilotEnrollmentError ? (
-          <p className="body-copy" role="alert">
+          <p className="body-copy error-message" role="alert">
             Pilot enrollment state unavailable: {pilotEnrollmentError}
           </p>
         ) : pilotEnrollments.length > 0 ? (
@@ -24431,7 +24446,7 @@ function OperationsManagementScreen({
                   <span>
                     <StatusChip
                       label={riskCheck.status}
-                      tone={riskCheck.status === "passed" ? "good" : "warn"}
+                      tone={riskCheck.status === "passed" ? "good" : "danger"}
                     />
                   </span>
                   <span>
@@ -24656,7 +24671,7 @@ function OperationsManagementScreen({
                   <StatusChip label={supportedSymbolsSaved} tone="good" />
                 )}
                 {supportedSymbolsError && (
-                  <StatusChip label={supportedSymbolsError} tone="warn" />
+                  <StatusChip label={supportedSymbolsError} tone="danger" />
                 )}
               </div>
             </div>
@@ -24809,7 +24824,7 @@ function RiskGuardrailsScreen({
                 ? `${blockedRiskChecks.length} blockers`
                 : "ready"
             }
-            tone={blockedRiskChecks.length > 0 ? "warn" : "good"}
+            tone={blockedRiskChecks.length > 0 ? "danger" : "good"}
           />
         </div>
         <CompactReadinessGrid
@@ -24903,7 +24918,7 @@ function RiskGuardrailsScreen({
               <span>
                 <StatusChip
                   label={riskCheck.status}
-                  tone={riskCheck.status === "passed" ? "good" : "warn"}
+                  tone={riskCheck.status === "passed" ? "good" : "danger"}
                 />
               </span>
               <span>

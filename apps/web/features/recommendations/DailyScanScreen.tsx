@@ -84,7 +84,7 @@ export function DailyScanScreen({ scan }: { scan: ScanRun }) {
           </div>
           <StatusChip
             label={scan.status}
-            tone={scan.status === "completed" ? "good" : scan.status === "failed" ? "warn" : "neutral"}
+            tone={scan.status === "completed" ? "good" : scan.status === "failed" ? "danger" : "neutral"}
           />
         </div>
         <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>

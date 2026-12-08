@@ -94,7 +94,7 @@ export function ConfidenceHistory({
   }
   if (state.status === "error") {
     return (
-      <div className="empty-state" role="alert">
+      <div className="empty-state error-message" role="alert">
         <p>Unable to load confidence history.</p>
         <button type="button" onClick={() => setAttempt((value) => value + 1)}>
           Retry

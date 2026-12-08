@@ -58,7 +58,7 @@ export function RequestError({
 }) {
   return (
     <div
-      className="surface"
+      className="surface error-message"
       role="alert"
       style={{
         borderLeft: "3px solid var(--danger)",

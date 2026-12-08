@@ -26,7 +26,11 @@ import {
 } from "./recommendationPresentation";
 
 const stateTone = (state: TradePlanState): Tone =>
-  state === "ARMED" ? "good" : state === "WAITING" ? "neutral" : "warn";
+  state === "ARMED"
+    ? "good"
+    : state === "WAITING" || state === "CONVERTED"
+      ? "neutral"
+      : "danger";
 
 export function PlanList({
   plans,
@@ -264,7 +268,7 @@ export function PlanDetailScreen({ plan, detail }: { plan: TradePlan; detail: Pl
                 <span>
                   <StatusChip
                     label={record.status}
-                    tone={record.status === "complete" ? "good" : record.status === "blocked" ? "warn" : "neutral"}
+                    tone={record.status === "complete" ? "good" : record.status === "blocked" ? "danger" : "neutral"}
                   />
                 </span>
                 <span>{record.confidence}</span>

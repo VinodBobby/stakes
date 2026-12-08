@@ -40,7 +40,7 @@ function PaperPreviewResult({ preview }: { preview: RepositionPaperPreview }) {
         <h4>Paper preview {result.previewId}</h4>
         <StatusChip
           label={`policy ${result.status}`}
-          tone={result.status === "approved" ? "good" : "warn"}
+          tone={result.status === "approved" ? "good" : "danger"}
         />
       </div>
       <div className="summary-grid">

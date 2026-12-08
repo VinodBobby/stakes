@@ -124,12 +124,25 @@ See [docs/mvp-architecture.md](/Users/vinod.valluri/Projects/stakes/docs/mvp-arc
 
 ## Local Setup
 
+Backtests and other API-backed screens require the API service on port 8000;
+`pnpm dev` starts only the web app. For local demo data, set
+`apps/web/.env.local` to:
+
+```dotenv
+NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000
+NEXT_PUBLIC_LOCAL_API_AUTH_TOKEN=local-dev-token
+```
+
 ```sh
 pnpm install
 make setup-python
-docker compose -f infra/docker-compose.yml up -d postgres redis
+docker compose --env-file .env.example \
+  -f infra/docker-compose.yml up -d postgres redis api
 pnpm dev
 ```
+
+Before submitting a backtest, verify that
+[`http://127.0.0.1:8000/health`](http://127.0.0.1:8000/health) responds.
 
 For notification development, start the local SMTP sink in the optional `dev`
 profile. It is not part of the normal stack and does not deliver mail.

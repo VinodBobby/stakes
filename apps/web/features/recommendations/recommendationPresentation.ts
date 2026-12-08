@@ -10,7 +10,7 @@ import type {
 
 export const EMPTY_VALUE = "—";
 
-export type Tone = "neutral" | "good" | "warn";
+export type Tone = "neutral" | "good" | "warn" | "danger";
 
 export type DataLabel = { text: string; tone: Tone };
 

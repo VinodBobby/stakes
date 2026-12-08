@@ -111,7 +111,7 @@ function StatusChip({
   tone = "neutral",
 }: {
   label: string;
-  tone?: "neutral" | "good" | "warn";
+  tone?: "neutral" | "good" | "warn" | "danger";
 }) {
   return (
     <span className={`status-chip ${tone}`}>
@@ -145,7 +145,7 @@ function ReadinessGrid({ items }: { items: ReadinessItem[] }) {
             </span>
             <StatusChip
               label={item.statusLabel}
-              tone={item.status === "complete" ? "good" : item.status === "blocked" ? "warn" : "neutral"}
+              tone={item.status === "complete" ? "good" : item.status === "blocked" ? "danger" : "neutral"}
             />
           </summary>
           <p>{item.description}</p>
@@ -370,7 +370,7 @@ export function PortfolioSnapshotsScreen({
           </div>
           <div className="status-stack">
             <StatusChip label={`${readyCount}/${readinessItems.length} ready`} tone={readyCount === readinessItems.length ? "good" : "neutral"} />
-            <StatusChip label={`${blockerCount} blockers`} tone={blockerCount > 0 ? "warn" : "good"} />
+            <StatusChip label={`${blockerCount} blockers`} tone={blockerCount > 0 ? "danger" : "good"} />
           </div>
         </div>
         <ReadinessGrid items={readinessItems} />
