@@ -808,6 +808,50 @@ class AlpacaSettingsTests(unittest.TestCase):
 
         self.assertEqual(len(bars), 2)
 
+    def test_live_gateway_accepts_national_day_of_mourning_gap(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
+            },
+            clear=True,
+        ), patch(
+            "app.alpaca._alpaca_http_json",
+            return_value={
+                "bars": {
+                    "AAPL": [
+                        {
+                            "t": "2025-01-08T00:00:00Z",
+                            "o": "190",
+                            "h": "195",
+                            "l": "188",
+                            "c": "193",
+                            "v": 100,
+                        },
+                        {
+                            "t": "2025-01-10T00:00:00Z",
+                            "o": "191",
+                            "h": "196",
+                            "l": "189",
+                            "c": "194",
+                            "v": 110,
+                        },
+                    ]
+                }
+            },
+        ):
+            bars, _metadata = AlpacaPaperTradingGateway().fetch_bars(
+                symbol="AAPL",
+                start_date="2025-01-08",
+                end_date="2025-01-10",
+            )
+
+        self.assertEqual(
+            [bar.timestamp[:10] for bar in bars],
+            ["2025-01-08", "2025-01-10"],
+        )
+
     def test_live_gateway_rejects_incomplete_historical_bar(self) -> None:
         with patch.dict(
             os.environ,

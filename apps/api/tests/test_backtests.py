@@ -4,7 +4,9 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from app.alpaca import (
+    ALPACA_MARKET_DATA_API_URL_DEFAULT,
     AlpacaBarRecord,
+    AlpacaPaperTradingGateway,
     StaticAlpacaAssetGateway,
     StaticAlpacaHistoricalBarsGateway,
 )
@@ -26,6 +28,70 @@ from fastapi.testclient import TestClient
 
 class BacktestTests(unittest.TestCase):
     platform_account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
+
+    def test_live_backtest_accepts_national_day_of_mourning_gap(self) -> None:
+        closes_by_symbol = {"AAPL": (100, 110), "SPY": (100, 105)}
+
+        def fake_request_json(
+            credentials,
+            *,
+            method,
+            path,
+            body=None,
+            query=None,
+        ):
+            symbol = query["symbols"]
+            bars = []
+            for day, close in zip(
+                ("2025-01-08", "2025-01-10"),
+                closes_by_symbol[symbol],
+                strict=True,
+            ):
+                bars.append(
+                    {
+                        "t": f"{day}T00:00:00Z",
+                        "o": str(close - 1),
+                        "h": str(close + 1),
+                        "l": str(close - 2),
+                        "c": str(close),
+                        "v": 100,
+                    }
+                )
+            return {"bars": {symbol: bars}}
+
+        with patch.dict(
+            os.environ,
+            {
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
+                "ALPACA_MARKET_DATA_API_URL": ALPACA_MARKET_DATA_API_URL_DEFAULT,
+            },
+            clear=True,
+        ), patch(
+            "app.alpaca._alpaca_http_json",
+            side_effect=fake_request_json,
+        ):
+            result = run_single_stock_backtest(
+                self.platform_account_id,
+                CreateBacktestRequest(
+                    strategy_version_id="strat-aapl-cash-v1",
+                    symbol="AAPL",
+                    start_date="2025-01-08",
+                    end_date="2025-01-10",
+                    initial_capital=100000,
+                    benchmark_symbol="SPY",
+                ),
+                gateway=AlpacaPaperTradingGateway(),
+            )
+
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.bar_count, 2)
+        self.assertEqual(result.request_metadata.source, "provider")
+        assert result.market_data_snapshot is not None
+        self.assertEqual(
+            [series.symbol for series in result.market_data_snapshot.series],
+            ["AAPL", "SPY"],
+        )
 
     def test_run_single_stock_backtest_returns_summary_only(self) -> None:
         result = run_single_stock_backtest(

@@ -842,6 +842,8 @@ def _bar_from_payload(
 
 def _us_equity_trading_dates(start: date, end: date) -> set[date]:
     holidays: set[date] = set()
+    # One-off NYSE and Nasdaq closure for the Carter National Day of Mourning.
+    exceptional_closures = {date(2025, 1, 9)}
     for year in range(start.year - 1, end.year + 2):
         for month, day in ((1, 1), (7, 4), (12, 25)):
             observed = date(year, month, day)
@@ -872,6 +874,7 @@ def _us_equity_trading_dates(start: date, end: date) -> set[date]:
         for offset in range((end - start).days + 1)
         if (start + timedelta(days=offset)).weekday() < 5
         and (start + timedelta(days=offset)) not in holidays
+        and (start + timedelta(days=offset)) not in exceptional_closures
     }
 
 

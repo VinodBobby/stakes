@@ -122,3 +122,55 @@ class MarketDataTests(unittest.TestCase):
         self.assertEqual(body["data_status"], "incomplete")
         self.assertEqual(len(body["bars"]), 2)
         self.assertIn("MARKET_DATA_COVERAGE_INCOMPLETE", body["warnings"])
+
+    def test_price_history_accepts_national_day_of_mourning_gap(self) -> None:
+        gateway = AlpacaPaperTradingGateway()
+        with patch.dict(
+            "os.environ",
+            {
+                "ALPACA_MARKET_DATA_API_KEY": "market-key",
+                "ALPACA_MARKET_DATA_API_SECRET": "market-secret",
+                "ALPACA_MARKET_DATA_API_URL": ALPACA_MARKET_DATA_API_URL_DEFAULT,
+            },
+        ), patch(
+            "app.market_data.resolve_account_historical_bars_gateway",
+            return_value=gateway,
+        ), patch(
+            "app.alpaca._alpaca_http_json",
+            return_value={
+                "bars": {
+                    "AAPL": [
+                        {
+                            "t": "2025-01-08T00:00:00Z",
+                            "o": "190",
+                            "h": "195",
+                            "l": "188",
+                            "c": "193",
+                            "v": 100,
+                        },
+                        {
+                            "t": "2025-01-10T00:00:00Z",
+                            "o": "191",
+                            "h": "196",
+                            "l": "189",
+                            "c": "194",
+                            "v": 110,
+                        },
+                    ]
+                }
+            },
+        ):
+            response = self.client.get(
+                f"/accounts/{ACCOUNT_ID}/market-data/price-history",
+                params={
+                    "symbol": "AAPL",
+                    "start_date": "2025-01-08",
+                    "end_date": "2025-01-10",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["data_status"], "fresh")
+        self.assertEqual(len(body["bars"]), 2)
+        self.assertEqual(body["warnings"], [])
