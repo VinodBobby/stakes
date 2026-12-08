@@ -1163,6 +1163,13 @@ code {
 }
 
 .workflow-step.blocked {
+  --workflow-step-main: var(--warning);
+  --workflow-step-bg: var(--warning);
+  --workflow-step-border: var(--warning);
+  --workflow-step-line: var(--border);
+}
+
+.workflow-step.error {
   --workflow-step-main: var(--danger);
   --workflow-step-bg: var(--danger);
   --workflow-step-border: var(--danger);
@@ -1345,6 +1352,10 @@ code {
 }
 
 .workflow-step-detail.blocked .workflow-step-detail-status span {
+  color: var(--warning);
+}
+
+.workflow-step-detail.error .workflow-step-detail-status span {
   color: var(--danger);
 }
 
@@ -1375,6 +1386,10 @@ code {
 .compact-readiness-card.blocked,
 .compact-readiness-card.pending {
   border-color: var(--warning-border);
+}
+
+.compact-readiness-card.error {
+  border-color: var(--danger-border);
 }
 
 .compact-readiness-card summary {
@@ -2814,7 +2829,7 @@ code {
   align-items: center;
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: var(--theme-space-dense);
   justify-content: space-between;
   margin-top: 12px;
 }
@@ -2823,6 +2838,28 @@ code {
   color: var(--muted);
   font-size: var(--theme-font-size-control);
   line-height: 1.4;
+}
+
+.backtest-run-form {
+  display: grid;
+  gap: var(--theme-space-compact);
+}
+
+.backtest-run-form > .body-copy {
+  margin: 0;
+}
+
+.backtest-run-form > .action-row {
+  margin-top: 0;
+}
+
+.backtest-run-feedback {
+  display: grid;
+  gap: var(--theme-space-compact);
+}
+
+.backtest-run-feedback > * {
+  margin: 0;
 }
 
 .backtest-result-health-grid {
@@ -3273,7 +3310,7 @@ code {
   align-items: center;
   border-top: 1px solid var(--panel-soft);
   display: flex;
-  gap: 10px;
+  gap: var(--theme-space-dense);
   justify-content: space-between;
   padding-top: 12px;
 }
@@ -4129,16 +4166,8 @@ code {
   align-items: center;
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--theme-space-micro);
   min-width: 0;
-}
-
-.status-stack button {
-  margin-left: 6px;
-}
-
-.status-stack button:only-child {
-  margin-left: 0;
 }
 
 .status-chip {
@@ -4273,8 +4302,8 @@ code {
   align-items: center;
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 4px;
+  gap: var(--theme-space-dense);
+  margin-top: var(--theme-space-control);
 }
 
 .action-row button:nth-child(n + 2) {
@@ -7361,7 +7390,7 @@ code {
   }
 }
 
-/* Blocked cards use the destructive theme color; pending cards remain amber. */
-[class*="-card"].blocked {
+/* Reserve destructive card styling for states that represent actual errors. */
+[class*="-card"].error {
   border-color: var(--danger-border);
 }

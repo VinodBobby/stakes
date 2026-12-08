@@ -1,4 +1,8 @@
-export type WorkflowReadinessStatus = "complete" | "blocked" | "pending";
+export type WorkflowReadinessStatus =
+  | "complete"
+  | "blocked"
+  | "error"
+  | "pending";
 
 export function getWorkflowReadinessSummary(
   items: ReadonlyArray<{ status: WorkflowReadinessStatus }>,
@@ -8,13 +12,17 @@ export function getWorkflowReadinessSummary(
     return {
       completedCount: 0,
       blockedCount: 0,
+      errorCount: 0,
       isLoading: true,
     };
   }
 
   return {
     completedCount: items.filter((item) => item.status === "complete").length,
-    blockedCount: items.filter((item) => item.status === "blocked").length,
+    blockedCount: items.filter(
+      (item) => item.status === "blocked" || item.status === "error",
+    ).length,
+    errorCount: items.filter((item) => item.status === "error").length,
     isLoading: false,
   };
 }

@@ -6397,10 +6397,41 @@ function getReadinessTone(status: WorkflowReadinessItem["status"]) {
   if (status === "complete") {
     return "good";
   }
-  if (status === "blocked") {
+  if (status === "error") {
     return "danger";
   }
+  if (status === "blocked") {
+    return "warn";
+  }
   return "neutral";
+}
+
+function getReadinessSummaryTone(
+  items: ReadonlyArray<{ status: WorkflowReadinessItem["status"] }>,
+): "good" | "warn" | "danger" {
+  if (items.some((item) => item.status === "error")) {
+    return "danger";
+  }
+  if (items.some((item) => item.status === "blocked")) {
+    return "warn";
+  }
+  return "good";
+}
+
+function getReadinessSummaryLabel(
+  items: ReadonlyArray<{ status: WorkflowReadinessItem["status"] }>,
+) {
+  const errorCount = items.filter((item) => item.status === "error").length;
+  const blockerCount = items.filter((item) => item.status === "blocked").length;
+  const parts = [
+    ...(errorCount > 0
+      ? [`${errorCount} error${errorCount === 1 ? "" : "s"}`]
+      : []),
+    ...(blockerCount > 0
+      ? [`${blockerCount} blocker${blockerCount === 1 ? "" : "s"}`]
+      : []),
+  ];
+  return parts.length > 0 ? parts.join(" · ") : "0 blockers";
 }
 
 type CompactReadinessCardItem = {
@@ -6464,13 +6495,9 @@ function WorkflowReadinessPanel({
   items: WorkflowReadinessItem[];
   onNavigate: (screen: ScreenId) => void;
 }) {
-  const { completedCount, blockedCount } = getWorkflowReadinessSummary(
-    items,
-    isLoading,
-  );
-  const blockerLabel = `${blockedCount} ${
-    blockedCount === 1 ? "blocker" : "blockers"
-  }`;
+  const { completedCount, blockedCount, errorCount } =
+    getWorkflowReadinessSummary(items, isLoading);
+  const blockerLabel = getReadinessSummaryLabel(items);
 
   return (
     <section
@@ -6494,7 +6521,13 @@ function WorkflowReadinessPanel({
               />
               <StatusChip
                 label={blockerLabel}
-                tone={blockedCount > 0 ? "danger" : "good"}
+                tone={
+                  errorCount > 0
+                    ? "danger"
+                    : blockedCount > 0
+                      ? "warn"
+                      : "good"
+                }
               />
             </>
           )}
@@ -8422,14 +8455,20 @@ function PortfolioManagementScreen({
                     portfolioDecision?.orderIntentAllowed
                       ? "good"
                       : portfolioDecisionBlockedCount > 0
-                        ? "danger"
+                        ? getReadinessSummaryTone(
+                            portfolioDecisionReadinessItems,
+                          )
                         : "neutral"
                   }
                 />
                 {portfolioDecision && (
                   <StatusChip
-                    label={`${portfolioDecisionBlockedCount} blockers`}
-                    tone={portfolioDecisionBlockedCount > 0 ? "danger" : "good"}
+                    label={getReadinessSummaryLabel(
+                      portfolioDecisionReadinessItems,
+                    )}
+                    tone={getReadinessSummaryTone(
+                      portfolioDecisionReadinessItems,
+                    )}
                   />
                 )}
               </div>
@@ -12182,9 +12221,6 @@ function StrategyRegistryScreen({
   const registryReadyCount = registryPriorityItems.filter(
     (item) => item.status === "complete",
   ).length;
-  const registryBlockerCount = registryPriorityItems.filter(
-    (item) => item.status === "blocked",
-  ).length;
   const nextRegistryPriorityItem = registryPriorityItems.find(
     (item) => item.status !== "complete",
   );
@@ -12518,8 +12554,8 @@ function StrategyRegistryScreen({
               }
             />
             <StatusChip
-              label={`${registryBlockerCount} blockers`}
-              tone={registryBlockerCount > 0 ? "danger" : "good"}
+              label={getReadinessSummaryLabel(registryPriorityItems)}
+              tone={getReadinessSummaryTone(registryPriorityItems)}
             />
           </div>
         </div>
@@ -13454,7 +13490,11 @@ function BacktestLabScreen({
             ? `${activeJobs.length} separate research job${activeJobs.length === 1 ? " is" : "s are"} still running.`
             : "No failed background research jobs need review.",
       status:
-        failedJobs.length > 0 || activeJobs.length > 0 ? "pending" : "complete",
+        failedJobs.length > 0
+          ? "error"
+          : activeJobs.length > 0
+            ? "pending"
+            : "complete",
       statusLabel:
         failedJobs.length > 0
           ? `${failedJobs.length} failed`
@@ -13534,9 +13574,6 @@ function BacktestLabScreen({
   const backtestRunReadyCount = backtestRunReadinessItems.filter(
     (item) => item.status === "complete",
   ).length;
-  const backtestRunBlockerCount = backtestRunReadinessItems.filter(
-    (item) => item.status === "blocked",
-  ).length;
   const nextBacktestRunItem = backtestRunReadinessItems.find(
     (item) => item.status !== "complete",
   );
@@ -13567,8 +13604,8 @@ function BacktestLabScreen({
               }
             />
             <StatusChip
-              label={`${backtestRunBlockerCount} blockers`}
-              tone={backtestRunBlockerCount > 0 ? "danger" : "good"}
+              label={getReadinessSummaryLabel(backtestRunReadinessItems)}
+              tone={getReadinessSummaryTone(backtestRunReadinessItems)}
             />
           </div>
         </div>
@@ -13618,7 +13655,7 @@ function BacktestLabScreen({
             </button>
           </p>
         )}
-        <form onSubmit={submitBacktest}>
+        <form className="backtest-run-form" onSubmit={submitBacktest}>
           <div className="form-grid">
             <label>
               <span>Strategy version</span>
@@ -13735,28 +13772,36 @@ function BacktestLabScreen({
               versions use the supported daily single-stock format.
             </p>
           )}
-          <button
-            type="submit"
-            disabled={isSubmitting || !selectedStrategy}
-            aria-describedby={
-              supportedStrategies.length === 0
-                ? "backtest-run-disabled-reason"
-                : undefined
-            }
-          >
-            {isSubmitting ? "Pulling prices and calculating…" : "Run backtest"}
-          </button>
-          {isSubmitting && selectedStrategy && (
-            <p className="body-copy" role="status" aria-live="polite">
-              Fetching daily prices for {selectedStrategy.universeSymbols[0]}{" "}
-              and {benchmark.trim().toUpperCase()} from {startDate} through{" "}
-              {endDate}. The result opens automatically when ready.
-            </p>
-          )}
-          {submissionError && (
-            <p className="error-message" role="alert">
-              {submissionError}
-            </p>
+          <div className="action-row">
+            <button
+              type="submit"
+              disabled={isSubmitting || !selectedStrategy}
+              aria-describedby={
+                supportedStrategies.length === 0
+                  ? "backtest-run-disabled-reason"
+                  : undefined
+              }
+            >
+              {isSubmitting
+                ? "Pulling prices and calculating…"
+                : "Run backtest"}
+            </button>
+          </div>
+          {(isSubmitting || submissionError) && (
+            <div className="backtest-run-feedback">
+              {isSubmitting && selectedStrategy && (
+                <p className="body-copy" role="status" aria-live="polite">
+                  Fetching daily prices for {selectedStrategy.universeSymbols[0]}{" "}
+                  and {benchmark.trim().toUpperCase()} from {startDate} through{" "}
+                  {endDate}. The result opens automatically when ready.
+                </p>
+              )}
+              {submissionError && (
+                <p className="error-message" role="alert">
+                  {submissionError}
+                </p>
+              )}
+            </div>
           )}
         </form>
       </section>
@@ -14345,7 +14390,6 @@ function ExecutionPreflightPanel({
   onNavigate: (screen: ScreenId) => void;
 }) {
   const readyCount = gates.filter((gate) => gate.status === "complete").length;
-  const blockerCount = gates.filter((gate) => gate.status === "blocked").length;
   const nextGate = gates.find((gate) => gate.status !== "complete");
 
   return (
@@ -14368,8 +14412,8 @@ function ExecutionPreflightPanel({
             tone={readyCount === gates.length ? "good" : "neutral"}
           />
           <StatusChip
-            label={`${blockerCount} blockers`}
-            tone={blockerCount > 0 ? "danger" : "good"}
+            label={getReadinessSummaryLabel(gates)}
+            tone={getReadinessSummaryTone(gates)}
           />
         </div>
       </div>
@@ -15742,7 +15786,7 @@ function AuditHealthScreen({
         failedJobs.length > 0
           ? `${failedJobs.length} failed job${failedJobs.length === 1 ? "" : "s"} require follow-up.`
           : "No failed jobs are visible for this account.",
-      status: failedJobs.length > 0 ? "blocked" : "complete",
+      status: failedJobs.length > 0 ? "error" : "complete",
       statusLabel:
         failedJobs.length > 0 ? `${failedJobs.length} failed` : "healthy",
     },
@@ -19309,7 +19353,7 @@ function ResearchManagementScreen({
             : "No failed or active research jobs are blocking review.",
       status:
         failedResearchJobs.length > 0
-          ? "blocked"
+          ? "error"
           : activeResearchJobs.length > 0
             ? "pending"
             : "complete",
@@ -19326,11 +19370,10 @@ function ResearchManagementScreen({
   const researchPriorityReadyCount = researchPriorityItems.filter(
     (item) => item.status === "complete",
   ).length;
-  const researchPriorityBlockerCount = researchPriorityItems.filter(
-    (item) => item.status === "blocked",
-  ).length;
   const nextResearchPriorityItem =
-    researchPriorityItems.find((item) => item.status === "blocked") ??
+    researchPriorityItems.find(
+      (item) => item.status === "blocked" || item.status === "error",
+    ) ??
     researchPriorityItems.find((item) => item.status === "pending");
 
   function openResearchPriorityItem(
@@ -19528,8 +19571,8 @@ function ResearchManagementScreen({
               }
             />
             <StatusChip
-              label={`${researchPriorityBlockerCount} blockers`}
-              tone={researchPriorityBlockerCount > 0 ? "danger" : "good"}
+              label={getReadinessSummaryLabel(researchPriorityItems)}
+              tone={getReadinessSummaryTone(researchPriorityItems)}
             />
           </div>
         </div>
@@ -20802,9 +20845,6 @@ function StrategyDetailScreen({
   const detailReadyCount = detailReadinessItems.filter(
     (item) => item.status === "complete",
   ).length;
-  const detailBlockerCount = detailReadinessItems.filter(
-    (item) => item.status === "blocked",
-  ).length;
   const nextDetailReadinessItem = detailReadinessItems.find(
     (item) => item.status !== "complete",
   );
@@ -20837,8 +20877,8 @@ function StrategyDetailScreen({
               }
             />
             <StatusChip
-              label={`${detailBlockerCount} blockers`}
-              tone={detailBlockerCount > 0 ? "danger" : "good"}
+              label={getReadinessSummaryLabel(detailReadinessItems)}
+              tone={getReadinessSummaryTone(detailReadinessItems)}
             />
           </div>
         </div>
@@ -20973,9 +21013,6 @@ function DecisionWorkspaceScreen({
   const previewReadinessItems = decision
     ? buildDecisionPreviewReadinessItems(decision)
     : [];
-  const previewBlockedCount = previewReadinessItems.filter(
-    (item) => item.status === "blocked",
-  ).length;
   const previewReadyCount = previewReadinessItems.filter(
     (item) => item.status === "complete",
   ).length;
@@ -21062,8 +21099,8 @@ function DecisionWorkspaceScreen({
                   }
                 />
                 <StatusChip
-                  label={`${previewBlockedCount} blockers`}
-                  tone={previewBlockedCount > 0 ? "danger" : "good"}
+                  label={getReadinessSummaryLabel(previewReadinessItems)}
+                  tone={getReadinessSummaryTone(previewReadinessItems)}
                 />
               </div>
             </div>
@@ -21274,9 +21311,6 @@ function DecisionDetailScreen({
   const decisionActionReadyCount = decisionActionItems.filter(
     (item) => item.status === "complete",
   ).length;
-  const decisionActionBlockerCount = decisionActionItems.filter(
-    (item) => item.status === "blocked",
-  ).length;
   const nextDecisionActionItem = decisionActionItems.find(
     (item) => item.status !== "complete",
   );
@@ -21337,8 +21371,8 @@ function DecisionDetailScreen({
               }
             />
             <StatusChip
-              label={`${decisionActionBlockerCount} blockers`}
-              tone={decisionActionBlockerCount > 0 ? "danger" : "good"}
+              label={getReadinessSummaryLabel(decisionActionItems)}
+              tone={getReadinessSummaryTone(decisionActionItems)}
             />
           </div>
         </div>
@@ -22337,9 +22371,11 @@ function BacktestDetailScreen({
           : `${backtest.id} is still ${backtest.status}.`,
       status: backtestIsCompleted
         ? "complete"
-        : backtestIsTerminalBlocked
-          ? "blocked"
-          : "pending",
+        : backtest.status === "failed"
+          ? "error"
+          : backtestIsTerminalBlocked
+            ? "blocked"
+            : "pending",
       statusLabel: backtest.status,
       targetScreen: "backtest-lab",
       actionLabel: "Open lab",
@@ -22355,7 +22391,7 @@ function BacktestDetailScreen({
             ? "Trade ledger and equity curve are loading from the API."
             : "Trade ledger and equity curve are not loaded yet.",
       status: detailError
-        ? "blocked"
+        ? "error"
         : detailDataLoaded
           ? "complete"
           : "pending",
@@ -22409,7 +22445,10 @@ function BacktestDetailScreen({
     (item) => item.status === "complete",
   ).length;
   const backtestHealthBlockerCount = backtestHealthItems.filter(
-    (item) => item.status === "blocked",
+    (item) => item.status === "blocked" || item.status === "error",
+  ).length;
+  const backtestHealthErrorCount = backtestHealthItems.filter(
+    (item) => item.status === "error",
   ).length;
   const nextBacktestHealthItem = backtestHealthItems.find(
     (item) => item.status !== "complete",
@@ -22575,8 +22614,14 @@ function BacktestDetailScreen({
               }
             />
             <StatusChip
-              label={`${backtestHealthBlockerCount} blockers`}
-              tone={backtestHealthBlockerCount > 0 ? "danger" : "good"}
+              label={getReadinessSummaryLabel(backtestHealthItems)}
+              tone={
+                backtestHealthErrorCount > 0
+                  ? "danger"
+                  : backtestHealthBlockerCount > 0
+                    ? "warn"
+                    : "good"
+              }
             />
           </div>
         </div>
@@ -22888,9 +22933,6 @@ function OrderPreviewScreen({
   const previewReadyCount = previewActionItems.filter(
     (item) => item.status === "complete",
   ).length;
-  const previewBlockedCount = previewActionItems.filter(
-    (item) => item.status === "blocked",
-  ).length;
   const nextPreviewItem = previewActionItems.find(
     (item) => item.status !== "complete",
   );
@@ -22930,8 +22972,8 @@ function OrderPreviewScreen({
               }
             />
             <StatusChip
-              label={`${previewBlockedCount} blockers`}
-              tone={previewBlockedCount > 0 ? "danger" : "good"}
+              label={getReadinessSummaryLabel(previewActionItems)}
+              tone={getReadinessSummaryTone(previewActionItems)}
             />
           </div>
         </div>
@@ -23231,6 +23273,12 @@ function PaperOrdersScreen({
   const exceptionOrders = allOrders.filter(
     (order) => order.status === "rejected" || order.status === "cancelled",
   );
+  const rejectedOrders = exceptionOrders.filter(
+    (order) => order.status === "rejected",
+  );
+  const cancelledOrders = exceptionOrders.filter(
+    (order) => order.status === "cancelled",
+  );
   const filledOrders = allOrders.filter((order) => order.status === "filled");
   const unreconciledOrders = allOrders.filter((order) => !order.reconciledAt);
   const missingApprovalOrders = allOrders.filter(
@@ -23271,7 +23319,12 @@ function PaperOrdersScreen({
         exceptionOrders.length === 0
           ? "No rejected or cancelled paper orders are in the current queue."
           : `${exceptionOrders.length} rejected or cancelled order${exceptionOrders.length === 1 ? "" : "s"} need review.`,
-      status: exceptionOrders.length === 0 ? "complete" : "blocked",
+      status:
+        rejectedOrders.length > 0
+          ? "error"
+          : cancelledOrders.length > 0
+            ? "blocked"
+            : "complete",
       statusLabel:
         exceptionOrders.length === 0
           ? "none"
@@ -23329,7 +23382,13 @@ function PaperOrdersScreen({
             />
             <StatusChip
               label={`${exceptionOrders.length} exceptions`}
-              tone={exceptionOrders.length > 0 ? "danger" : "good"}
+              tone={
+                rejectedOrders.length > 0
+                  ? "danger"
+                  : cancelledOrders.length > 0
+                    ? "warn"
+                    : "good"
+              }
             />
           </div>
         </div>
@@ -23513,6 +23572,12 @@ function PaperOrderDetailScreen({
 
   const isTerminalBlocked =
     order.status === "rejected" || order.status === "cancelled";
+  const terminalWorkflowStatus =
+    order.status === "rejected"
+      ? ("error" as const)
+      : order.status === "cancelled"
+        ? ("blocked" as const)
+        : null;
   const hasFill =
     order.status === "filled" || order.status === "partially_filled";
   const isReconciled = Boolean(order.reconciledAt);
@@ -23550,7 +23615,7 @@ function PaperOrderDetailScreen({
       description: isTerminalBlocked
         ? "Broker returned a terminal blocked status for this paper order."
         : "Broker accepted the order for paper execution tracking.",
-      status: isTerminalBlocked ? ("blocked" as const) : ("complete" as const),
+      status: terminalWorkflowStatus ?? "complete",
       timestamp: order.status,
     },
     {
@@ -23561,9 +23626,7 @@ function PaperOrderDetailScreen({
         : "Fill details are still pending from the broker.",
       status: hasFill
         ? ("complete" as const)
-        : isTerminalBlocked
-          ? ("blocked" as const)
-          : ("pending" as const),
+        : terminalWorkflowStatus ?? "pending",
       timestamp: hasFill ? order.averageFillPrice : "pending",
     },
     {
@@ -23574,12 +23637,10 @@ function PaperOrderDetailScreen({
         : "Reconcile the fill before treating portfolio state as final.",
       status: isReconciled
         ? ("complete" as const)
-        : isTerminalBlocked
-          ? ("blocked" as const)
-          : ("pending" as const),
+        : terminalWorkflowStatus ?? "pending",
       timestamp: order.reconciledAt ?? "pending",
     },
-  ];
+  ] as const;
 
   return (
     <div className="stack">
@@ -23816,7 +23877,10 @@ function OperationsAttentionQueue({
   onNavigate: (screen: ScreenId) => void;
 }) {
   const readyCount = items.filter((item) => item.status === "complete").length;
-  const blockerCount = items.filter((item) => item.status === "blocked").length;
+  const blockerCount = items.filter(
+    (item) => item.status === "blocked" || item.status === "error",
+  ).length;
+  const errorCount = items.filter((item) => item.status === "error").length;
   const nextItem = items.find((item) => item.status !== "complete");
 
   return (
@@ -23839,8 +23903,14 @@ function OperationsAttentionQueue({
             tone={readyCount === items.length ? "good" : "neutral"}
           />
           <StatusChip
-            label={`${blockerCount} blockers`}
-            tone={blockerCount > 0 ? "danger" : "good"}
+            label={getReadinessSummaryLabel(items)}
+            tone={
+              errorCount > 0
+                ? "danger"
+                : blockerCount > 0
+                  ? "warn"
+                  : "good"
+            }
           />
         </div>
       </div>
@@ -24068,7 +24138,7 @@ function OperationsManagementScreen({
         failedJobs.length === 0
           ? "No failed jobs are currently visible for this account."
           : `${failedJobs.length} failed job${failedJobs.length === 1 ? "" : "s"} require follow-up.`,
-      status: failedJobs.length === 0 ? "complete" : "blocked",
+      status: failedJobs.length === 0 ? "complete" : "error",
       statusLabel:
         failedJobs.length === 0 ? "healthy" : `${failedJobs.length} failed`,
       targetScreen: "audit-health",
@@ -24097,7 +24167,7 @@ function OperationsManagementScreen({
             : "Provider requests are metadata-only or have no retained raw payloads.",
       status:
         providerRequestErrors.length > 0
-          ? "blocked"
+          ? "error"
           : rawPayloadRequests.length > 0
             ? "pending"
             : "complete",
@@ -25058,7 +25128,7 @@ function ProviderRequestsScreen({
         providerErrorRequests.length > 0
           ? `${providerErrorRequests.length} request${providerErrorRequests.length === 1 ? "" : "s"} returned provider errors.`
           : "No provider errors are visible in request metadata.",
-      status: providerErrorRequests.length > 0 ? "blocked" : "complete",
+      status: providerErrorRequests.length > 0 ? "error" : "complete",
       statusLabel:
         providerErrorRequests.length > 0
           ? `${providerErrorRequests.length} errors`
