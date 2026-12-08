@@ -465,6 +465,7 @@ type Backtest = {
   barCount: number;
   inputHash: string;
   requestId: string;
+  marketDataSnapshot?: BacktestResult["marketDataSnapshot"];
   marketDataSnapshotId?: string | null;
   marketDataContentHash?: string | null;
   marketDataRetentionDays?: number | null;
@@ -2937,6 +2938,7 @@ function backtestFromApi(backtest: BacktestResult): Backtest {
     barCount: backtest.barCount,
     inputHash: backtest.inputHash,
     requestId: backtest.requestMetadata.requestId,
+    marketDataSnapshot: backtest.marketDataSnapshot,
     marketDataSnapshotId: backtest.marketDataSnapshot?.snapshotId ?? null,
     marketDataContentHash: backtest.marketDataSnapshot?.contentHash ?? null,
     marketDataRetentionDays: backtest.marketDataSnapshot?.retentionDays ?? null,
@@ -13356,9 +13358,13 @@ function BacktestLabScreen({
   const [submittedResult, setSubmittedResult] = useState<BacktestResult | null>(
     null,
   );
-  const selectedStrategy = strategies.find(
-    (item) => item.strategyVersionId === strategyVersionId,
+  const supportedStrategies = strategies.filter(
+    (item) => item.strategyType === "single_stock_vs_cash",
   );
+  const selectedStrategy =
+    supportedStrategies.find(
+      (item) => item.strategyVersionId === strategyVersionId,
+    ) ?? supportedStrategies[0];
 
   async function submitBacktest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -13590,8 +13596,13 @@ function BacktestLabScreen({
           unavailable.
         </p>
         {strategies.length === 0 && (
-          <p className="body-copy">
-            Create a strategy before running a backtest.{" "}
+          <p
+            id="backtest-run-disabled-reason"
+            className="body-copy"
+            role="status"
+          >
+            Run backtest is disabled until a supported daily single-stock
+            strategy is available. Create one here:{" "}
             <button
               type="button"
               onClick={() => onNavigate("strategy-builder")}
@@ -13606,7 +13617,7 @@ function BacktestLabScreen({
               <span>Strategy version</span>
               <select
                 required
-                value={strategyVersionId}
+                value={selectedStrategy?.strategyVersionId ?? ""}
                 onChange={(event) => setStrategyVersionId(event.target.value)}
               >
                 <option value="">Select a strategy</option>
@@ -13707,7 +13718,25 @@ function BacktestLabScreen({
               />
             </label>
           </div>
-          <button type="submit" disabled={isSubmitting || !selectedStrategy}>
+          {strategies.length > 0 && supportedStrategies.length === 0 && (
+            <p
+              id="backtest-run-disabled-reason"
+              className="body-copy"
+              role="status"
+            >
+              Run backtest is disabled because none of the available strategy
+              versions use the supported daily single-stock format.
+            </p>
+          )}
+          <button
+            type="submit"
+            disabled={isSubmitting || !selectedStrategy}
+            aria-describedby={
+              supportedStrategies.length === 0
+                ? "backtest-run-disabled-reason"
+                : undefined
+            }
+          >
             {isSubmitting ? "Running backtest…" : "Run backtest"}
           </button>
           {submissionError && <p role="alert">{submissionError}</p>}
@@ -22144,6 +22173,7 @@ function ConfidenceCenterScreen({
 }
 
 const chartTime = (timestamp: string) => timestamp.slice(0, 10) as Time;
+const formatMarketDataPrice = (value: number) => `$${value}`;
 
 // Backtest Detail Screen
 function BacktestDetailScreen({
@@ -22159,6 +22189,7 @@ function BacktestDetailScreen({
   const [equityCurve, setEquityCurve] = useState<BacktestEquityCurvePoint[]>(
     [],
   );
+  const [selectedMarketDataSymbol, setSelectedMarketDataSymbol] = useState("");
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState("");
 
@@ -22226,6 +22257,30 @@ function BacktestDetailScreen({
     time: chartTime(point.timestamp),
     value: point.cashAllocationPct,
   }));
+  const marketDataSnapshot = backtest?.marketDataSnapshot ?? null;
+  const marketDataSeries = marketDataSnapshot?.series ?? [];
+  const selectedMarketDataSeries =
+    marketDataSeries.find(
+      (series) => series.symbol === selectedMarketDataSymbol,
+    ) ?? marketDataSeries[0];
+  const marketDataChartData =
+    selectedMarketDataSeries?.bars.flatMap((bar) => {
+      if (bar.open === null || bar.high === null || bar.low === null) {
+        return [];
+      }
+      return [
+        {
+          time:
+            marketDataSnapshot?.timeframe === "1Hour"
+              ? (Math.floor(new Date(bar.timestamp).getTime() / 1000) as Time)
+              : chartTime(bar.timestamp),
+          open: bar.open,
+          high: bar.high,
+          low: bar.low,
+          close: bar.close,
+        },
+      ];
+    }) ?? [];
 
   if (!backtest) {
     return <EmptyState label="Select a backtest to view details." />;
@@ -22462,6 +22517,122 @@ function BacktestDetailScreen({
           </dl>
         </section>
       </div>
+
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Underlying Stock Prices</h3>
+            <p className="body-copy">
+              {marketDataSnapshot && selectedMarketDataSeries
+                ? `${selectedMarketDataSeries.symbol} candles from the market-data snapshot captured for this run.`
+                : "This run has no stored stock-price snapshot to chart."}
+            </p>
+          </div>
+        </div>
+        {marketDataSnapshot && (
+          <div className="chart-controls">
+            <ChartSymbolSelector
+              symbols={marketDataSeries.map((series) => series.symbol)}
+              selectedSymbol={selectedMarketDataSeries?.symbol ?? ""}
+              onSelect={setSelectedMarketDataSymbol}
+            />
+          </div>
+        )}
+        <CandlestickChart
+          data={marketDataChartData}
+          height={260}
+          emptyMessage={
+            marketDataSnapshot
+              ? "No complete OHLC bars are available for this symbol."
+              : "No captured market-data snapshot is available for this run."
+          }
+          contextLabel={
+            marketDataSnapshot && selectedMarketDataSeries
+              ? `${selectedMarketDataSeries.symbol} ${marketDataSnapshot.timeframe} prices from ${marketDataSnapshot.startDate} through ${marketDataSnapshot.endDate}`
+              : "Captured stock prices for this backtest"
+          }
+        />
+        {marketDataSnapshot && selectedMarketDataSeries && (
+          <>
+            <div
+              className="chart-lineage-context"
+              role="group"
+              aria-label="Backtest market data source"
+            >
+              <span>
+                Snapshot period {marketDataSnapshot.startDate} through{" "}
+                {marketDataSnapshot.endDate}
+              </span>
+              <span>
+                {marketDataSnapshot.timeframe} · {marketDataSnapshot.adjustment} adjusted
+              </span>
+              <span>
+                ALPACA {marketDataSnapshot.providerEnvironment} · captured{" "}
+                {new Date(marketDataSnapshot.capturedAt).toLocaleString()}
+              </span>
+              <span>
+                {marketDataChartData.length} of {selectedMarketDataSeries.bars.length} bars charted
+              </span>
+              <span>Snapshot {marketDataSnapshot.snapshotId}</span>
+            </div>
+            {marketDataChartData.length < selectedMarketDataSeries.bars.length && (
+              <p className="body-copy">
+                Bars missing open, high, or low values are omitted from the
+                candlestick chart; the raw snapshot rows remain available below.
+              </p>
+            )}
+            <details className="portfolio-evidence-summary">
+              <summary>
+                View raw OHLCV rows ({selectedMarketDataSeries.bars.length})
+              </summary>
+              <div
+                className="table backtest-market-data-table"
+                role="table"
+                aria-label={`${selectedMarketDataSeries.symbol} captured OHLCV data`}
+              >
+                <div className="table-row table-head" role="row">
+                  <span role="columnheader">Date</span>
+                  <span role="columnheader">Open</span>
+                  <span role="columnheader">High</span>
+                  <span role="columnheader">Low</span>
+                  <span role="columnheader">Close</span>
+                  <span role="columnheader">Volume</span>
+                </div>
+                {selectedMarketDataSeries.bars.map((bar) => (
+                  <div className="table-row" key={bar.timestamp} role="row">
+                    <span role="cell">
+                      <time dateTime={bar.timestamp}>
+                        {marketDataSnapshot.timeframe === "1Day"
+                          ? formatDate(bar.timestamp)
+                          : new Date(bar.timestamp).toLocaleString()}
+                      </time>
+                    </span>
+                    <span role="cell">
+                      {bar.open === null
+                        ? "—"
+                        : formatMarketDataPrice(bar.open)}
+                    </span>
+                    <span role="cell">
+                      {bar.high === null
+                        ? "—"
+                        : formatMarketDataPrice(bar.high)}
+                    </span>
+                    <span role="cell">
+                      {bar.low === null
+                        ? "—"
+                        : formatMarketDataPrice(bar.low)}
+                    </span>
+                    <span role="cell">
+                      {formatMarketDataPrice(bar.close)}
+                    </span>
+                    <span role="cell">{bar.volume.toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          </>
+        )}
+      </section>
 
       <section className="surface">
         <h3>Trade Ledger</h3>

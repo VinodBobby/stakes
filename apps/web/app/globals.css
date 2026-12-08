@@ -3921,6 +3921,11 @@ code {
   scrollbar-gutter: stable;
 }
 
+.backtest-market-data-table {
+  max-height: 28rem;
+  overflow: auto;
+}
+
 .table-row {
   align-items: center;
   border-top: 1px solid var(--panel-soft);
