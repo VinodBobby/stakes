@@ -13355,9 +13355,6 @@ function BacktestLabScreen({
   const [slippage, setSlippage] = useState("0");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submissionError, setSubmissionError] = useState("");
-  const [submittedResult, setSubmittedResult] = useState<BacktestResult | null>(
-    null,
-  );
   const supportedStrategies = strategies.filter(
     (item) => item.strategyType === "single_stock_vs_cash",
   );
@@ -13380,7 +13377,6 @@ function BacktestLabScreen({
     }
     setIsSubmitting(true);
     setSubmissionError("");
-    setSubmittedResult(null);
     try {
       const result = await onCreateBacktest({
         strategyVersionId: selectedStrategy.strategyVersionId,
@@ -13394,7 +13390,8 @@ function BacktestLabScreen({
         feesPct: Number(fees),
         slippagePct: Number(slippage),
       });
-      setSubmittedResult(result);
+      onSelectBacktest(result.backtestId);
+      onNavigate("backtest-detail");
     } catch (error) {
       setSubmissionError(
         error instanceof Error ? error.message : "Unable to run backtest.",
@@ -13444,16 +13441,12 @@ function BacktestLabScreen({
       label: "Job health",
       description:
         failedJobs.length > 0
-          ? `${failedJobs.length} failed research job${failedJobs.length === 1 ? "" : "s"} need review.`
+          ? `${failedJobs.length} failed research job${failedJobs.length === 1 ? "" : "s"} need review; they do not block this request.`
           : activeJobs.length > 0
-            ? `${activeJobs.length} research job${activeJobs.length === 1 ? "" : "s"} are still running.`
-            : "No active or failed research jobs are blocking a new run.",
+            ? `${activeJobs.length} separate research job${activeJobs.length === 1 ? " is" : "s are"} still running.`
+            : "No failed background research jobs need review.",
       status:
-        failedJobs.length > 0
-          ? "blocked"
-          : activeJobs.length > 0
-            ? "pending"
-            : "complete",
+        failedJobs.length > 0 || activeJobs.length > 0 ? "pending" : "complete",
       statusLabel:
         failedJobs.length > 0
           ? `${failedJobs.length} failed`
@@ -13542,6 +13535,11 @@ function BacktestLabScreen({
 
   return (
     <div className="stack">
+      <details className="portfolio-evidence-summary">
+        <summary>
+          Run readiness ({backtestRunReadyCount}/
+          {backtestRunReadinessItems.length} checks clear)
+        </summary>
       <section className="surface">
         <div className="panel-heading">
           <div>
@@ -13587,13 +13585,14 @@ function BacktestLabScreen({
           </button>
         </div>
       </section>
+      </details>
 
       <section className="surface">
-        <h3>Backtest Configuration</h3>
+        <h3>Run a backtest</h3>
         <p className="body-copy">
-          Daily single-stock strategies are supported. The current simulation
-          models one entry and one exit; hourly and two-stock runs are
-          unavailable.
+          Choose a daily single-stock strategy and period. The app pulls stock
+          and benchmark prices, calculates the result, and opens its chart when
+          the run completes. Hourly and two-stock runs are unavailable.
         </p>
         {strategies.length === 0 && (
           <p
@@ -13737,45 +13736,37 @@ function BacktestLabScreen({
                 : undefined
             }
           >
-            {isSubmitting ? "Running backtest…" : "Run backtest"}
+            {isSubmitting ? "Pulling prices and calculating…" : "Run backtest"}
           </button>
-          {submissionError && <p role="alert">{submissionError}</p>}
-          {submittedResult && (
-            <p role="status">
-              Backtest {submittedResult.backtestId}: {submittedResult.status}.{" "}
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectBacktest(submittedResult.backtestId);
-                  onNavigate("backtest-detail");
-                }}
-              >
-                View result
-              </button>
+          {isSubmitting && selectedStrategy && (
+            <p className="body-copy" role="status" aria-live="polite">
+              Fetching daily prices for {selectedStrategy.universeSymbols[0]}{" "}
+              and {benchmark.trim().toUpperCase()} from {startDate} through{" "}
+              {endDate}. The result opens automatically when ready.
             </p>
           )}
+          {submissionError && <p role="alert">{submissionError}</p>}
         </form>
       </section>
-      <JobProgressSection
-        backtests={backtests}
-        isPollingProgress={isPollingProgress}
-        jobs={jobs}
-        progressLastUpdatedAt={progressLastUpdatedAt}
-        progressPollError={progressPollError}
-      />
       <section className="surface">
-        <h3>Recent Results</h3>
+        <h3>Recent backtests</h3>
+        <p className="body-copy">
+          Choose a run to open its price chart, raw market data, and metrics.
+        </p>
+        {backtests.length === 0 ? (
+          <p className="body-copy">
+            No backtests yet. Run one above to pull historical prices and view
+            the result.
+          </p>
+        ) : (
         <div className="table">
           <div className="table-row table-head">
             <span>Run</span>
             <span>Status</span>
+            <span>Period</span>
             <span>Total return</span>
             <span>Benchmark delta</span>
-            <span>Drawdown</span>
-            <span>Turnover</span>
-            <span>Volatility</span>
-            <span>Cash time</span>
-            <span>Warning</span>
+            <span>Price bars</span>
           </div>
           {backtests.map((backtest) => (
             <div className="table-row" key={backtest.id}>
@@ -13787,21 +13778,41 @@ function BacktestLabScreen({
                     onNavigate("backtest-detail");
                   }}
                 >
-                  {backtest.strategyName}
+                  View chart · {backtest.strategyName}
                 </button>
               </span>
               <span>{backtest.status}</span>
+              <span>
+                {formatDate(backtest.startDate)} – {formatDate(backtest.endDate)}
+              </span>
               <span>{backtest.totalReturn}</span>
               <span>{backtest.benchmarkDelta}</span>
-              <span>{backtest.maxDrawdown}</span>
-              <span>{backtest.turnover}</span>
-              <span>{backtest.volatility}</span>
-              <span>{backtest.timeInCash}</span>
-              <span>{backtest.warning}</span>
+              <span>
+                {backtest.marketDataSnapshotId
+                  ? `${backtest.barCount} captured`
+                  : "No snapshot"}
+              </span>
             </div>
           ))}
         </div>
+        )}
       </section>
+      <details className="portfolio-evidence-summary">
+        <summary>Background job status</summary>
+        <p className="body-copy">
+          Backtest runs in this screen complete in the current request; this
+          monitor shows separate queued research jobs.
+        </p>
+        <JobProgressSection
+          backtests={backtests}
+          isPollingProgress={isPollingProgress}
+          jobs={jobs}
+          progressLastUpdatedAt={progressLastUpdatedAt}
+          progressPollError={progressPollError}
+        />
+      </details>
+      <details className="portfolio-evidence-summary">
+        <summary>Market-data and approval evidence</summary>
       <section className="surface">
         <h3>Alpaca Backtest Evidence</h3>
         <div className="table">
@@ -13876,6 +13887,7 @@ function BacktestLabScreen({
           })}
         </div>
       </section>
+      </details>
     </div>
   );
 }
@@ -13912,7 +13924,7 @@ function JobProgressSection({
   return (
     <section className="surface">
       <div className="panel-heading">
-        <h3>Job Progress</h3>
+        <h3>Background research jobs</h3>
         <span className="step-indicator">
           {isPollingProgress ? "Polling" : "Updated"}{" "}
           {progressLastUpdatedAt
@@ -13943,7 +13955,7 @@ function JobProgressSection({
         </div>
         {progressJobs.length === 0 ? (
           <div className="table-row">
-            <span>No backtest jobs returned by the API</span>
+            <span>No background research jobs returned by the API</span>
             <span />
             <span />
             <span />
@@ -22402,132 +22414,22 @@ function BacktestDetailScreen({
         <Metric label="Sharpe" value={backtest.sharpe} />
       </div>
 
-      <section className="surface">
-        <div className="panel-heading">
-          <div>
-            <h3>Backtest Result Health</h3>
-            <p className="body-copy">
-              Confirm completion, loaded detail data, provider evidence, data
-              quality, and warnings before comparison review.
-            </p>
-          </div>
-          <div className="status-stack">
-            <StatusChip
-              label={`${backtestHealthReadyCount}/${backtestHealthItems.length} ready`}
-              tone={
-                backtestHealthReadyCount === backtestHealthItems.length
-                  ? "good"
-                  : "neutral"
-              }
-            />
-            <StatusChip
-              label={`${backtestHealthBlockerCount} blockers`}
-              tone={backtestHealthBlockerCount > 0 ? "warn" : "good"}
-            />
-          </div>
-        </div>
-        <CompactReadinessGrid
-          className="backtest-result-health-grid"
-          items={backtestHealthItems}
-          onNavigate={onNavigate}
-        />
-        <div className="backtest-result-health-footer">
-          <span>
-            {nextBacktestHealthItem
-              ? `Next: ${nextBacktestHealthItem.label} - ${nextBacktestHealthItem.statusLabel}`
-              : "Backtest result is ready for comparison review."}
-          </span>
-          <button
-            onClick={() =>
-              onNavigate(nextBacktestHealthItem?.targetScreen ?? "leaderboard")
-            }
-            type="button"
-          >
-            {nextBacktestHealthItem?.actionLabel ?? "Open leaderboard"}
-          </button>
-        </div>
-      </section>
-
-      <div className="two-column">
-        <section className="surface">
-          <h3>Performance Metrics</h3>
-          <dl className="definition-list">
-            <div>
-              <dt>Total return</dt>
-              <dd>{backtest.totalReturn}</dd>
-            </div>
-            <div>
-              <dt>Annualized return</dt>
-              <dd>{backtest.annualizedReturn}</dd>
-            </div>
-            <div>
-              <dt>Sharpe ratio</dt>
-              <dd>{backtest.sharpe}</dd>
-            </div>
-            <div>
-              <dt>Max drawdown</dt>
-              <dd>{backtest.maxDrawdown}</dd>
-            </div>
-            <div>
-              <dt>Turnover</dt>
-              <dd>{backtest.turnover}</dd>
-            </div>
-            <div>
-              <dt>Benchmark delta</dt>
-              <dd>{backtest.benchmarkDelta}</dd>
-            </div>
-            <div>
-              <dt>Benchmark return</dt>
-              <dd>
-                {backtest.benchmarkReturnPct == null
-                  ? "n/a"
-                  : formatPercent(backtest.benchmarkReturnPct)}
-              </dd>
-            </div>
-          </dl>
-        </section>
-
-        <section className="surface">
-          <h3>Cash Exposure</h3>
-          <dl className="definition-list">
-            <div>
-              <dt>Time in cash</dt>
-              <dd>{backtest.timeInCash}</dd>
-            </div>
-            <div>
-              <dt>Decision counts</dt>
-              <dd>{backtest.decisionCounts}</dd>
-            </div>
-            <div>
-              <dt>Bar count</dt>
-              <dd>{backtest.barCount}</dd>
-            </div>
-            <div>
-              <dt>Target stock allocation</dt>
-              <dd>
-                {backtest.targetStockAllocationPct == null
-                  ? "n/a"
-                  : formatPercent(backtest.targetStockAllocationPct)}
-              </dd>
-            </div>
-            <div>
-              <dt>Warning</dt>
-              <dd>{backtest.warning}</dd>
-            </div>
-          </dl>
-        </section>
-      </div>
-
-      <section className="surface">
+      <section id="backtest-stock-chart" className="surface">
         <div className="panel-heading">
           <div>
             <h3>Underlying Stock Prices</h3>
             <p className="body-copy">
               {marketDataSnapshot && selectedMarketDataSeries
                 ? `${selectedMarketDataSeries.symbol} candles from the market-data snapshot captured for this run.`
-                : "This run has no stored stock-price snapshot to chart."}
+                : "No price data was saved with this run. Start a new backtest to fetch and chart historical prices."}
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => onNavigate("backtest-lab")}
+          >
+            {marketDataSnapshot ? "Back to backtests" : "Start a new run"}
+          </button>
         </div>
         {marketDataSnapshot && (
           <div className="chart-controls">
@@ -22633,6 +22535,128 @@ function BacktestDetailScreen({
           </>
         )}
       </section>
+
+      <details className="portfolio-evidence-summary">
+        <summary>
+          Result checks · {backtestHealthReadyCount}/
+          {backtestHealthItems.length} ready
+        </summary>
+      <section className="surface">
+        <div className="panel-heading">
+          <div>
+            <h3>Backtest Result Health</h3>
+            <p className="body-copy">
+              Confirm completion, loaded detail data, provider evidence, data
+              quality, and warnings before comparison review.
+            </p>
+          </div>
+          <div className="status-stack">
+            <StatusChip
+              label={`${backtestHealthReadyCount}/${backtestHealthItems.length} ready`}
+              tone={
+                backtestHealthReadyCount === backtestHealthItems.length
+                  ? "good"
+                  : "neutral"
+              }
+            />
+            <StatusChip
+              label={`${backtestHealthBlockerCount} blockers`}
+              tone={backtestHealthBlockerCount > 0 ? "warn" : "good"}
+            />
+          </div>
+        </div>
+        <CompactReadinessGrid
+          className="backtest-result-health-grid"
+          items={backtestHealthItems}
+          onNavigate={onNavigate}
+        />
+        <div className="backtest-result-health-footer">
+          <span>
+            {nextBacktestHealthItem
+              ? `Next: ${nextBacktestHealthItem.label} - ${nextBacktestHealthItem.statusLabel}`
+              : "Backtest result is ready for comparison review."}
+          </span>
+          <button
+            onClick={() =>
+              onNavigate(nextBacktestHealthItem?.targetScreen ?? "leaderboard")
+            }
+            type="button"
+          >
+            {nextBacktestHealthItem?.actionLabel ?? "Open leaderboard"}
+          </button>
+        </div>
+      </section>
+      </details>
+
+      <div className="two-column">
+        <section className="surface">
+          <h3>Performance Metrics</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Total return</dt>
+              <dd>{backtest.totalReturn}</dd>
+            </div>
+            <div>
+              <dt>Annualized return</dt>
+              <dd>{backtest.annualizedReturn}</dd>
+            </div>
+            <div>
+              <dt>Sharpe ratio</dt>
+              <dd>{backtest.sharpe}</dd>
+            </div>
+            <div>
+              <dt>Max drawdown</dt>
+              <dd>{backtest.maxDrawdown}</dd>
+            </div>
+            <div>
+              <dt>Turnover</dt>
+              <dd>{backtest.turnover}</dd>
+            </div>
+            <div>
+              <dt>Benchmark delta</dt>
+              <dd>{backtest.benchmarkDelta}</dd>
+            </div>
+            <div>
+              <dt>Benchmark return</dt>
+              <dd>
+                {backtest.benchmarkReturnPct == null
+                  ? "n/a"
+                  : formatPercent(backtest.benchmarkReturnPct)}
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        <section className="surface">
+          <h3>Cash Exposure</h3>
+          <dl className="definition-list">
+            <div>
+              <dt>Time in cash</dt>
+              <dd>{backtest.timeInCash}</dd>
+            </div>
+            <div>
+              <dt>Decision counts</dt>
+              <dd>{backtest.decisionCounts}</dd>
+            </div>
+            <div>
+              <dt>Bar count</dt>
+              <dd>{backtest.barCount}</dd>
+            </div>
+            <div>
+              <dt>Target stock allocation</dt>
+              <dd>
+                {backtest.targetStockAllocationPct == null
+                  ? "n/a"
+                  : formatPercent(backtest.targetStockAllocationPct)}
+              </dd>
+            </div>
+            <div>
+              <dt>Warning</dt>
+              <dd>{backtest.warning}</dd>
+            </div>
+          </dl>
+        </section>
+      </div>
 
       <section className="surface">
         <h3>Trade Ledger</h3>
