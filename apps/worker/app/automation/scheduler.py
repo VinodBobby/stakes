@@ -446,17 +446,17 @@ class PostgresAutomationDeploymentRepository:
                       select
                         d.*,
                         case
-                          when d.normalized_schedule like 'daily%' then
+                          when d.normalized_schedule like 'daily%%' then
                             d.schedule_slug || ':' || to_char(
                               runtime.now at time zone 'UTC',
                               'YYYY-MM-DD'
                             )
-                          when d.normalized_schedule like 'hourly%' then
+                          when d.normalized_schedule like 'hourly%%' then
                             d.schedule_slug || ':' || to_char(
                               runtime.now at time zone 'UTC',
                               'YYYY-MM-DD"T"HH24'
                             )
-                          when d.normalized_schedule like 'weekly%' then
+                          when d.normalized_schedule like 'weekly%%' then
                             d.schedule_slug || ':' || to_char(
                               runtime.now at time zone 'UTC',
                               'IYYY-"W"IW'
@@ -464,9 +464,9 @@ class PostgresAutomationDeploymentRepository:
                         end as tick_window
                       from normalized_deployments d
                       cross join runtime
-                      where d.normalized_schedule like 'daily%'
-                         or d.normalized_schedule like 'hourly%'
-                         or d.normalized_schedule like 'weekly%'
+                      where d.normalized_schedule like 'daily%%'
+                         or d.normalized_schedule like 'hourly%%'
+                         or d.normalized_schedule like 'weekly%%'
                     )
                     select
                       id,
