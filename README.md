@@ -136,8 +136,7 @@ NEXT_PUBLIC_LOCAL_API_AUTH_TOKEN=local-dev-token
 ```sh
 pnpm install
 make setup-python
-docker compose --env-file .env.example \
-  -f infra/docker-compose.yml up -d postgres redis api
+docker compose --env-file .env.example up -d postgres redis api worker
 pnpm dev
 ```
 
@@ -159,8 +158,16 @@ For development with real integrations, run commands through Doppler:
 ```sh
 doppler setup
 doppler run -- pnpm dev
-doppler run -- docker compose -f infra/docker-compose.yml up api worker
+doppler run -- docker compose up -d --force-recreate api worker
 ```
+
+Compose cannot fetch Doppler secrets from `DOPPLER_TOKEN` by itself. Wrap the
+Compose command with `doppler run` so Doppler injects the configured values for
+Compose interpolation. For Supabase-backed API and worker containers, the
+selected Doppler config must set `STAKES_AUTH_MODE=supabase`,
+`STAKES_ENVIRONMENT=shared`, and `STAKES_DEMO_MODE=false`. The local demo
+command above loads `.env.example`, which enables demo data and local
+authentication.
 
 Application API routes require `Authorization: Bearer <token>`. In shared and
 production environments, set `STAKES_AUTH_MODE=supabase`,
