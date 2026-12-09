@@ -8,8 +8,7 @@ database_pool = PostgresConnectionPool(settings.database_url, settings.database_
 
 
 def open_database_pool() -> None:
-    if not settings.demo_mode:
-        database_pool.open()
+    database_pool.open()
 
 
 def close_database_pool() -> None:
