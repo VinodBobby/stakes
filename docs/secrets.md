@@ -46,7 +46,7 @@ Server-only values:
 | `POSTGRES_BACKUP_RETENTION_DAYS` | Backup scripts | Local backup cleanup window. |
 | `REDIS_BACKUP_DIR` | Deploy, backup scripts | Server-local Redis RDB backup directory. Sync it off-box with the Postgres backups. |
 | `REDIS_BACKUP_RETENTION_DAYS` | Redis backup script | Local Redis backup cleanup window. |
-| `REDIS_URL` | API, worker | Use local default only for local Docker Redis. |
+| `REDIS_URL` | API, worker | Container-reachable Redis URL for Compose, usually with host `redis`; host-run local processes should use `localhost`. |
 | `STAKES_AUTH_MODE` | API | Use `supabase` in shared/prod environments. `local` is only for local tests and demos. |
 | `STAKES_LOCAL_AUTH_TOKEN` | API | Local-only bearer token when `STAKES_AUTH_MODE=local`. Do not use in production. |
 | `SUPABASE_URL` | API | Supabase project URL used to validate bearer tokens server-side. |
