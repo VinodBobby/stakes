@@ -42,7 +42,8 @@ class LeanRuntimeTests(unittest.TestCase):
 
         self.assertIn("ARG LEAN_ENGINE_IMAGE=quantconnect/lean:17748", dockerfile_text)
         self.assertIn("ARG LEAN_ENGINE_VERSION=17748", dockerfile_text)
-        self.assertIn("FROM python:3.12-slim AS runtime", dockerfile_text)
+        self.assertIn("FROM python:3.12-slim AS os-packages", dockerfile_text)
+        self.assertIn("FROM os-packages AS runtime", dockerfile_text)
         self.assertNotIn("FROM ${LEAN_ENGINE_IMAGE}", dockerfile_text)
         self.assertIn("LEAN_WORKSPACE_ROOT=/var/lib/stakes/lean", dockerfile_text)
         self.assertIn('"${LEAN_WORKSPACE_ROOT}/projects"', dockerfile_text)
