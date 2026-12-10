@@ -464,6 +464,7 @@ class BacktestTests(unittest.TestCase):
 
         self.assertTrue(result.strategy_definition["execution_rules_applied"])
         self.assertEqual(trades[1].executed_at, "2024-01-03T21:00:00Z")
+        self.assertEqual(trades[1].reason_codes[0], "EXIT_SIGNAL_ACTIVE")
 
     def test_list_prefers_persisted_result_over_matching_demo_fixture(self) -> None:
         store = MemoryBacktestStore()
@@ -803,10 +804,17 @@ class BacktestTests(unittest.TestCase):
         self.assertEqual([trade.side for trade in trades], ["buy", "sell"])
         self.assertEqual(trades[0].decision_action, "BUY")
         self.assertEqual(trades[1].decision_action, "SELL")
+        self.assertEqual(trades[1].reason_codes[0], "BACKTEST_PERIOD_CLOSED")
         self.assertEqual(len(equity_curve), result.bar_count)
         self.assertEqual(equity_curve[0].cash_allocation_pct, 5)
         self.assertEqual(equity_curve[-1].cash_allocation_pct, 100)
-        self.assertLessEqual(min(point.drawdown_pct for point in equity_curve), 0)
+        self.assertEqual(
+            min(point.drawdown_pct for point in equity_curve), result.max_drawdown_pct
+        )
+        self.assertEqual(
+            round((equity_curve[-1].equity / result.initial_capital - 1) * 100, 2),
+            result.total_return_pct,
+        )
 
     def test_backtest_detail_series_uses_result_date_range(self) -> None:
         gateway = StaticAlpacaHistoricalBarsGateway()
