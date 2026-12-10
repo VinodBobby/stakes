@@ -1,6 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatBenchmarkDelta } from "./backtestPresentation.ts";
+import {
+  backtestMovingAverageWindows,
+  formatBenchmarkDelta,
+} from "./backtestPresentation.ts";
+
+test("backtest charts use the saved entry and exit windows", () => {
+  assert.deepEqual(
+    backtestMovingAverageWindows({
+      entryMovingAverageDays: 50,
+      exitMovingAverageDays: 20,
+    }),
+    { entryDays: 50, exitDays: 20 },
+  );
+  assert.deepEqual(
+    backtestMovingAverageWindows({ entry_moving_average_days: 50 }),
+    { entryDays: 50, exitDays: 1 },
+  );
+  assert.equal(backtestMovingAverageWindows({}), null);
+});
 
 test("benchmark delta presentation distinguishes pending and unavailable", () => {
   assert.equal(formatBenchmarkDelta("queued", null), "Pending");

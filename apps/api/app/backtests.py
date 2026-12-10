@@ -1032,6 +1032,9 @@ def build_backtest_trades(
     starting_cash = round(result.initial_capital - stock_notional - entry_cost, 2)
     exit_cost = round(exit_notional * cost_rate, 2)
     ending_cash = round(starting_cash + exit_notional - exit_cost, 2)
+    exit_reason = (
+        "EXIT_SIGNAL_ACTIVE" if exit_index < len(bars) - 1 else "BACKTEST_PERIOD_CLOSED"
+    )
 
     return [
         BacktestTradeResponse(
@@ -1070,7 +1073,7 @@ def build_backtest_trades(
             stock_allocation_after_pct=0,
             cash_allocation_after_pct=100,
             decision_action="SELL",
-            reason_codes=["BACKTEST_PERIOD_CLOSED", "MOVE_STOCK_TO_CASH"],
+            reason_codes=[exit_reason, "MOVE_STOCK_TO_CASH"],
             executed_at=last_bar.timestamp,
         ),
     ]

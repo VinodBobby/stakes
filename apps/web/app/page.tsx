@@ -138,7 +138,10 @@ import {
   getTradeDeskOrderSource,
   getTradeDeskSnapshotCoverage,
 } from "../lib/tradeDesk";
-import { formatBenchmarkDelta } from "../lib/backtestPresentation";
+import {
+  backtestMovingAverageWindows,
+  formatBenchmarkDelta,
+} from "../lib/backtestPresentation";
 import {
   pilotEnrollmentLoadFailed,
   pilotEnrollmentLoadSucceeded,
@@ -1624,10 +1627,10 @@ const formatCurrency = (value: number) =>
 const formatNullableCurrency = (value: number | null) =>
   value === null ? "Unavailable" : formatCurrency(value);
 
-const formatPercent = (value: number) =>
+const formatPercent = (value: number, fractionDigits = 1) =>
   `${new Intl.NumberFormat("en-US", {
-    maximumFractionDigits: 1,
-    minimumFractionDigits: 1,
+    maximumFractionDigits: fractionDigits,
+    minimumFractionDigits: fractionDigits,
   }).format(value)}%`;
 
 const formatDate = (value: string) => {
@@ -2921,7 +2924,7 @@ function backtestFromApi(backtest: BacktestResult): Backtest {
     startDate: backtest.startDate,
     endDate: backtest.endDate,
     totalReturn: formatPercent(backtest.totalReturnPct),
-    annualizedReturn: formatPercent(backtest.annualizedReturnPct),
+    annualizedReturn: formatPercent(backtest.annualizedReturnPct, 2),
     sharpe: "n/a",
     maxDrawdown: formatPercent(backtest.maxDrawdownPct),
     turnover: formatPercent(backtest.turnoverPct),
@@ -22322,8 +22325,8 @@ function BacktestDetailScreen({
   onNavigate: (screen: ScreenId) => void;
   token?: string | null;
 }) {
-  const [trades, setTrades] = useState<BacktestTrade[]>([]);
-  const [equityCurve, setEquityCurve] = useState<BacktestEquityCurvePoint[]>(
+  const [loadedTrades, setTrades] = useState<BacktestTrade[]>([]);
+  const [loadedEquityCurve, setEquityCurve] = useState<BacktestEquityCurvePoint[]>(
     [],
   );
   const [selectedMarketDataSymbol, setSelectedMarketDataSymbol] = useState("");
@@ -22380,8 +22383,11 @@ function BacktestDetailScreen({
     };
     // Progress polling recreates backtest objects every tick; refetch detail
     // only when the selected backtest or its status changes.
-  }, [backtest?.platformAccountId, backtest?.id, backtest?.status]);
+  }, [backtest?.platformAccountId, backtest?.id, backtest?.status, token]);
 
+  const trades = loadedTrades[0]?.backtestId === backtest?.id ? loadedTrades : [];
+  const equityCurve =
+    loadedEquityCurve[0]?.backtestId === backtest?.id ? loadedEquityCurve : [];
   const equityChartData = equityCurve.map((point) => ({
     time: chartTime(point.timestamp),
     value: point.equity,
@@ -22396,11 +22402,13 @@ function BacktestDetailScreen({
   }));
   const marketDataSnapshot = backtest?.marketDataSnapshot ?? null;
   const marketDataSeries = marketDataSnapshot?.series ?? [];
+  const strategySymbol = marketDataSeries[0]?.symbol;
   const selectedMarketDataSeries =
     marketDataSeries.find(
       (series) => series.symbol === selectedMarketDataSymbol,
     ) ?? marketDataSeries[0];
   const marketDataChart = useMemo(() => {
+    const symbol = selectedMarketDataSeries?.symbol;
     const bars = selectedMarketDataSeries?.bars ?? [];
     const timeframe = marketDataSnapshot?.timeframe ?? "1Day";
     const closeData = bars.map((bar) => ({
@@ -22410,61 +22418,52 @@ function BacktestDetailScreen({
     const completeCandleCount = bars.filter(
       (bar) => bar.open !== null && bar.high !== null && bar.low !== null,
     ).length;
-    const definition = backtest?.strategyDefinition ?? {};
-    const hasBoundPattern = Object.keys(definition).length > 0;
-    const readMovingAverageDays = (value: unknown) =>
-      typeof value === "number" && Number.isInteger(value) && value > 0
-        ? value
-        : 1;
-    const entryDays = readMovingAverageDays(
-      definition.entry_moving_average_days,
-    );
-    const exitDays = readMovingAverageDays(
-      definition.exit_moving_average_days,
-    );
     const closeSeries = {
-      name: `${selectedMarketDataSeries?.symbol ?? "Price"} close`,
+      name: `${symbol ?? "Price"} close`,
       data: closeData,
       color: getThemeColor("--theme-chart-price", "#308902"),
       showPoints: true,
     };
+    const chart = {
+      series: [closeSeries],
+      closePointCount: closeData.length,
+      completeCandleCount,
+    };
 
-    if (bars.length === 0) {
+    if (bars.length === 0 || symbol !== strategySymbol) {
       return {
-        series: [closeSeries],
+        ...chart,
         markers: [],
-        closePointCount: closeData.length,
-        completeCandleCount,
-        patternDescription: "No captured price points are available.",
+        patternDescription: "",
       };
     }
 
-    if (!hasBoundPattern) {
+    const markers = loadedTrades
+      .filter(
+        (trade) => trade.backtestId === backtest?.id && trade.symbol === symbol,
+      )
+      .map((trade) => {
+        const isBuy = trade.side === "buy";
+        return {
+          time: marketDataTime(trade.executedAt, timeframe),
+          position: isBuy ? ("belowBar" as const) : ("aboveBar" as const),
+          shape: isBuy ? ("arrowUp" as const) : ("arrowDown" as const),
+          color: isBuy
+            ? getThemeColor("--theme-chart-entry-signal", "#308902")
+            : getThemeColor("--theme-chart-exit-signal", "#e40014"),
+          text: trade.side.toUpperCase(),
+        };
+      });
+    const windows = backtestMovingAverageWindows(backtest?.strategyDefinition);
+    if (!windows) {
       return {
-        series: [closeSeries],
-        markers: [
-          {
-            time: closeData[0].time,
-            position: "belowBar" as const,
-            shape: "arrowUp" as const,
-            color: getThemeColor("--theme-chart-entry-signal", "#308902"),
-            text: "BUY · PERIOD START",
-          },
-          {
-            time: closeData[closeData.length - 1].time,
-            position: "aboveBar" as const,
-            shape: "arrowDown" as const,
-            color: getThemeColor("--theme-chart-exit-signal", "#e40014"),
-            text: "SELL · PERIOD CLOSE",
-          },
-        ],
-        closePointCount: closeData.length,
-        completeCandleCount,
-        patternDescription:
-          "This run has no saved moving-average definition; its backtest pattern used the first and last points.",
+        ...chart,
+        markers,
+        patternDescription: "This run has no saved moving-average definition.",
       };
     }
 
+    const { entryDays, exitDays } = windows;
     const closes = bars.map((bar) => bar.close);
     const movingAverageAt = (index: number, days: number) => {
       const windowStart = Math.max(0, index - Math.max(days, 1) + 1);
@@ -22479,23 +22478,6 @@ function BacktestDetailScreen({
       time: closeData[index].time,
       value: movingAverageAt(index, exitDays),
     }));
-    const entryIndex = Math.max(
-      0,
-      bars.findIndex(
-        (bar, index) => bar.close >= movingAverageAt(index, entryDays),
-      ),
-    );
-    const foundExitIndex = bars.findIndex(
-      (bar, index) =>
-        index > entryIndex && bar.close < movingAverageAt(index, exitDays),
-    );
-    const exitIndex = Math.min(
-      Math.max(
-        foundExitIndex >= 0 ? foundExitIndex : bars.length - 1,
-        entryIndex + 1,
-      ),
-      bars.length - 1,
-    );
     const movingAverageLabel = (days: number) => `${days}-bar average`;
     const entryLimitName = `Entry limit (${movingAverageLabel(entryDays)})`;
     const exitLimitName = `Exit limit (${movingAverageLabel(exitDays)})`;
@@ -22521,35 +22503,19 @@ function BacktestDetailScreen({
             },
           ]),
     ];
-    const markers = [
-      {
-        time: closeData[entryIndex].time,
-        position: "belowBar" as const,
-        shape: "arrowUp" as const,
-        color: getThemeColor("--theme-chart-entry-signal", "#308902"),
-        text: "BUY · ENTRY LIMIT",
-      },
-      {
-        time: closeData[exitIndex].time,
-        position: "aboveBar" as const,
-        shape: "arrowDown" as const,
-        color: getThemeColor("--theme-chart-exit-signal", "#e40014"),
-        text:
-          foundExitIndex >= 0 ? "SELL · EXIT LIMIT" : "SELL · PERIOD CLOSE",
-      },
-    ];
-
     return {
+      ...chart,
       series,
       markers,
-      closePointCount: closeData.length,
-      completeCandleCount,
       patternDescription: `Entry when close reaches or exceeds its ${entryDays}-bar average; exit when close falls below its ${exitDays}-bar average.`,
     };
   }, [
+    backtest?.id,
     backtest?.strategyDefinition,
     marketDataSnapshot?.timeframe,
+    loadedTrades,
     selectedMarketDataSeries,
+    strategySymbol,
   ]);
 
   if (!backtest) {
@@ -22718,7 +22684,9 @@ function BacktestDetailScreen({
               : "Captured stock prices for this backtest"
           }
         />
-        <p className="body-copy">{marketDataChart.patternDescription}</p>
+        {marketDataChart.patternDescription && (
+          <p className="body-copy">{marketDataChart.patternDescription}</p>
+        )}
         {marketDataSnapshot && selectedMarketDataSeries && (
           <>
             <div
@@ -22779,7 +22747,7 @@ function BacktestDetailScreen({
                     <span role="cell">
                       <time dateTime={bar.timestamp}>
                         {marketDataSnapshot.timeframe === "1Day"
-                          ? formatDate(bar.timestamp)
+                          ? formatDate(bar.timestamp.slice(0, 10))
                           : new Date(bar.timestamp).toLocaleString()}
                       </time>
                     </span>
@@ -22965,7 +22933,13 @@ function BacktestDetailScreen({
           {!isLoadingDetail &&
             trades.map((trade) => (
               <div className="table-row" key={trade.tradeId}>
-                <span>{formatDate(trade.executedAt)}</span>
+                <span>
+                  {formatDate(
+                    marketDataSnapshot?.timeframe === "1Hour"
+                      ? trade.executedAt
+                      : trade.executedAt.slice(0, 10),
+                  )}
+                </span>
                 <span>
                   <StatusChip
                     label={trade.side}
