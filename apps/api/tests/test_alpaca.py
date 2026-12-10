@@ -9,6 +9,7 @@ from app.alpaca import (
     ALPACA_PAPER_API_URL_DEFAULT,
     ALPACA_REAL_API_URL_DEFAULT,
     AlpacaAssetRecord,
+    AlpacaBarRecord,
     AlpacaPaperTradingGateway,
     AlpacaRequestError,
     StaticAlpacaAssetGateway,
