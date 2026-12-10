@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+from datetime import date
 from unittest.mock import patch
 
 from app.alpaca import (
@@ -8,11 +9,13 @@ from app.alpaca import (
     ALPACA_PAPER_API_URL_DEFAULT,
     ALPACA_REAL_API_URL_DEFAULT,
     AlpacaAssetRecord,
+    AlpacaBarRecord,
     AlpacaPaperTradingGateway,
     AlpacaRequestError,
     StaticAlpacaAssetGateway,
     StaticAlpacaHistoricalBarsGateway,
     default_alpaca_historical_bars_gateway,
+    historical_bars_have_complete_coverage,
     load_alpaca_settings,
     validate_alpaca_account_credentials,
     validate_alpaca_assets,
@@ -807,6 +810,24 @@ class AlpacaSettingsTests(unittest.TestCase):
             )
 
         self.assertEqual(len(bars), 2)
+
+    def test_daily_coverage_requires_year_end_before_saturday_new_year(self) -> None:
+        bars = [
+            AlpacaBarRecord("QQQ", f"{session}T05:00:00Z", close=400)
+            for session in ("2021-12-30", "2021-12-31", "2022-01-03")
+        ]
+        for candidate, complete in ((bars, True), ([bars[0], bars[2]], False)):
+            with self.subTest(complete=complete):
+                self.assertEqual(
+                    historical_bars_have_complete_coverage(
+                        candidate,
+                        symbol="QQQ",
+                        timeframe="1Day",
+                        start=date(2021, 12, 30),
+                        end=date(2022, 1, 3),
+                    ),
+                    complete,
+                )
 
     def test_live_gateway_accepts_national_day_of_mourning_gap(self) -> None:
         with patch.dict(
