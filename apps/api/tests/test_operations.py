@@ -309,7 +309,7 @@ class OperationsTests(unittest.TestCase):
             updated_at="2026-12-09T12:30:00Z",
             progress_pct=100,
             result_summary={"symbol": "AAPL"},
-            result={"backtestId": "bt-aapl-1", "totalReturnPct": 12.5},
+            result={"backtest_id": "bt-aapl-1", "total_return_pct": 12.5},
         )
 
         with patch("app.routes.operations.get_job", return_value=detail):
@@ -320,8 +320,8 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertEqual(body["status"], "completed")
-        self.assertEqual(body["result"]["backtestId"], "bt-aapl-1")
-        self.assertEqual(body["result"]["totalReturnPct"], 12.5)
+        self.assertEqual(body["result"]["backtest_id"], "bt-aapl-1")
+        self.assertEqual(body["result"]["total_return_pct"], 12.5)
 
     def test_jobs_include_completed_backtest_status_and_summary(self) -> None:
         result = run_single_stock_backtest(
@@ -380,8 +380,8 @@ class OperationsTests(unittest.TestCase):
             )
 
         self.assertEqual(detail.status, "completed")
-        self.assertEqual(detail.result["backtestId"], result.backtest_id)
-        self.assertEqual(detail.result["marketDataSnapshot"]["timeframe"], "1Day")
+        self.assertEqual(detail.result["backtest_id"], result.backtest_id)
+        self.assertEqual(detail.result["market_data_snapshot"]["timeframe"], "1Day")
 
     def test_non_demo_operations_do_not_return_fixture_jobs_or_deployments(
         self,
@@ -1138,6 +1138,9 @@ class _WorkerJobsCursor:
     def execute(self, query: str, params: object = None) -> None:
         self.query = query
         self.params = params
+
+    def fetchone(self) -> tuple[object, ...] | None:
+        return self.rows[0] if self.rows else None
 
     def fetchall(self) -> list[tuple[object, ...]]:
         return self.rows
