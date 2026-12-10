@@ -1,7 +1,13 @@
 ARG LEAN_ENGINE_IMAGE=quantconnect/lean:17748
 ARG LEAN_ENGINE_VERSION=17748
 
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim AS os-packages
+
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM os-packages AS runtime
 
 ARG LEAN_ENGINE_IMAGE
 ARG LEAN_ENGINE_VERSION
@@ -13,10 +19,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     LEAN_WORKSPACE_ROOT=/var/lib/stakes/lean
 
 WORKDIR /app
-
-RUN apt-get update \
-    && apt-get upgrade -y --no-install-recommends \
-    && rm -rf /var/lib/apt/lists/*
 
 COPY apps/worker/requirements.txt ./requirements.txt
 RUN python -m pip install --no-cache-dir -r requirements.txt \

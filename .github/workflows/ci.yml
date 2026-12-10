@@ -251,6 +251,8 @@ jobs:
           context: .
           file: ${{ matrix.app.dockerfile }}
           push: true
+          pull: true
+          no-cache-filters: os-packages
           tags: ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:${{ github.sha }}
           cache-from: type=registry,ref=ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:buildcache
           cache-to: type=registry,ref=ghcr.io/vinodbobby/stakes/${{ matrix.app.name }}:buildcache,mode=max

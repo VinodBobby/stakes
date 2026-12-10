@@ -1,14 +1,16 @@
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim AS os-packages
+
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM os-packages AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     LEAN_WORKSPACE_ROOT=/var/lib/stakes/lean
 
 WORKDIR /app
-
-RUN apt-get update \
-    && apt-get upgrade -y --no-install-recommends \
-    && rm -rf /var/lib/apt/lists/*
 
 COPY apps/api/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt \
