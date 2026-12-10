@@ -15,6 +15,7 @@ from stakes_market_signals.trade_call_enqueue import (
     effective_policy_limits,
 )
 from stakes_runtime.database import PostgresConnectionPool
+from stakes_runtime.errors import sanitize_details
 
 from app.account_context import AccountContext
 from app.alpaca import (
@@ -25,7 +26,7 @@ from app.alpaca import (
     validate_tradable_alpaca_asset,
 )
 from app.audit_events import list_audit_events, record_audit_event
-from app.backtests import list_backtest_results
+from app.backtests import get_backtest_result, list_persisted_backtest_results
 from app.config import settings
 from app.demo import is_demo_mode_enabled
 from app.identity import get_platform_account
@@ -55,6 +56,8 @@ from app.schemas import (
     DeploymentCapsResponse,
     DeploymentPaperOrderResponse,
     DeploymentResponse,
+    BacktestResultResponse,
+    JobDetailResponse,
     JobResponse,
     PaperOrderResponse,
     PortfolioSnapshotResponse,
@@ -217,6 +220,12 @@ def _normalize_supported_strategy_symbols(symbols: list[str]) -> list[str]:
 
 
 class OperationsRepository(Protocol):
+    def list_worker_jobs(self, platform_account_id: str) -> list[JobResponse]: ...
+
+    def get_worker_job(
+        self, platform_account_id: str, job_id: str
+    ) -> JobDetailResponse | None: ...
+
     def list_automation_cycles(
         self,
         platform_account_id: str,
@@ -269,6 +278,16 @@ class MemoryOperationsStore:
         self.risk_policies: dict[str, RiskPolicyResponse] = {}
         self.retention_policies: dict[str, RetentionPolicyResponse] = {}
         self.risk_overrides: dict[str, RiskOverrideResponse] = {}
+
+    def list_worker_jobs(self, platform_account_id: str) -> list[JobResponse]:
+        del platform_account_id
+        return []
+
+    def get_worker_job(
+        self, platform_account_id: str, job_id: str
+    ) -> JobDetailResponse | None:
+        del platform_account_id, job_id
+        return None
 
     def list_deployments(self, platform_account_id: str) -> list[DeploymentResponse]:
         return sorted(
@@ -356,6 +375,41 @@ class PostgresOperationsStore:
     ) -> None:
         self.database_url = database_url
         self.pool = pool
+
+    def list_worker_jobs(self, platform_account_id: str) -> list[JobResponse]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select id, platform_account_id, job_type, status, updated_at, result
+                    from worker_jobs
+                    where platform_account_id = %s
+                    order by updated_at desc, id desc
+                    limit 100
+                    """,
+                    (platform_account_id,),
+                )
+                rows = cursor.fetchall()
+        return [
+            JobResponse(**_worker_job_detail_from_row(row).model_dump(exclude={"result"}))
+            for row in rows
+        ]
+
+    def get_worker_job(
+        self, platform_account_id: str, job_id: str
+    ) -> JobDetailResponse | None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select id, platform_account_id, job_type, status, updated_at, result
+                    from worker_jobs
+                    where platform_account_id = %s and id = %s
+                    """,
+                    (platform_account_id, job_id),
+                )
+                row = cursor.fetchone()
+        return _worker_job_detail_from_row(row) if row is not None else None
 
     def list_deployments(self, platform_account_id: str) -> list[DeploymentResponse]:
         with self._connect() as connection:
@@ -784,87 +838,214 @@ def _active_store(store: OperationsRepository | None) -> OperationsRepository:
     return store or default_operations_store()
 
 
-def list_jobs(platform_account_id: str) -> list[JobResponse]:
+def _worker_job_detail_from_row(row: tuple[object, ...]) -> JobDetailResponse:
+    job_id, platform_account_id, job_type, raw_status, updated_at, raw_result = row
+    status = {
+        "queued": "queued",
+        "running": "running",
+        "succeeded": "completed",
+        "failed": "failed",
+        "canceled": "cancelled",
+    }[str(raw_status)]
+    sanitized_result = sanitize_details(raw_result if isinstance(raw_result, dict) else {})
+    result = sanitized_result if isinstance(sanitized_result, dict) else {}
+    is_terminal = status in {"completed", "failed", "cancelled"}
+    progress = result.get("progress_pct")
+    if not isinstance(progress, int) or not 0 <= progress <= 100:
+        progress = 100 if is_terminal else 0
+    summary = {
+        str(key): str(value)[:500]
+        for key, value in result.items()
+        if isinstance(value, (str, int, float, bool))
+    }
+    log_lines = result.get("log_lines")
+
+    return JobDetailResponse(
+        id=str(job_id),
+        platform_account_id=str(platform_account_id),
+        name=str(job_type).replace("_", " ").title(),
+        status=status,
+        updated_at=_timestamp_value(updated_at),
+        progress_pct=progress,
+        log_lines=(
+            [line for line in log_lines if isinstance(line, str)]
+            if isinstance(log_lines, list)
+            else []
+        ),
+        result_summary=summary,
+        result=result,
+    )
+
+
+def _backtest_job_summary(result: BacktestResultResponse) -> JobResponse:
+    result_summary = {
+        "symbol": result.symbol,
+        "start_date": result.start_date,
+        "end_date": result.end_date,
+        "bar_count": str(result.bar_count),
+        "total_return_pct": str(result.total_return_pct),
+    }
+    if result.benchmark_delta_pct is not None:
+        result_summary["benchmark_delta_pct"] = str(result.benchmark_delta_pct)
+    if result.failure_cases:
+        result_summary["failure_cases"] = ", ".join(result.failure_cases)
+
+    return JobResponse(
+        id=result.backtest_id,
+        platform_account_id=result.platform_account_id,
+        name=f"{result.strategy_name} backtest · {result.symbol}",
+        status=result.status,
+        updated_at=result.completed_at or result.started_at,
+        progress_pct=(
+            100 if result.status in {"completed", "failed", "cancelled"} else 0
+        ),
+        result_summary=result_summary,
+    )
+
+
+def list_jobs(
+    platform_account_id: str,
+    *,
+    store: OperationsRepository | None = None,
+) -> list[JobResponse]:
     get_platform_account(platform_account_id)
-    if not is_demo_mode_enabled():
-        return []
-    return [
-        JobResponse(
-            id=f"job-sync-{platform_account_id[:8]}",
-            platform_account_id=platform_account_id,
-            name="Alpaca account sync",
-            status="completed",
-            updated_at="2026-05-13T15:20:00Z",
-            progress_pct=100,
-            log_lines=[
-                "Resolved account-scoped Alpaca credential reference",
-                "Fetched account cash, equity, and positions",
-                "Stored normalized portfolio snapshot",
-            ],
-            result_summary={
-                "freshness": "fresh",
-                "positions": "2",
-                "raw_payload_stored": "false",
-            },
-        ),
-        JobResponse(
-            id=f"job-backtest-{platform_account_id[:8]}",
-            platform_account_id=platform_account_id,
-            name="LEAN backtest result refresh",
-            status="running",
-            updated_at="2026-05-13T15:25:00Z",
-            progress_pct=72,
-            log_lines=[
-                "Queued LEAN backtest worker job",
-                "Materialized strategy project and historical data workspace",
-                "Waiting for normalized metrics and artifacts",
-            ],
-            result_summary={
-                "strategy_version": "strat-aapl-cash-v1",
-                "latest_stage": "parse_results",
-                "artifacts": "pending",
-            },
-        ),
-        JobResponse(
-            id=f"job-confidence-{platform_account_id[:8]}",
-            platform_account_id=platform_account_id,
-            name="Confidence assessment refresh",
-            status="running",
-            updated_at="2026-05-13T15:30:00Z",
-            progress_pct=55,
-            log_lines=[
-                "Loaded latest validation evidence",
-                "Waiting for backtest scorecard input",
-            ],
-            result_summary={
-                "source": "SYSTEM_VALIDATION",
-                "score": "pending",
-            },
-        ),
-        JobResponse(
-            id=f"job-polymarket-sync-{platform_account_id[:8]}",
-            platform_account_id=platform_account_id,
-            name="Polymarket metadata sync",
-            status="failed",
-            updated_at="2026-05-13T15:35:00Z",
-            progress_pct=100,
-            log_lines=[
-                "Queued selective Polymarket metadata sync",
-                "Skipped provider request because live sync is disabled",
-                "Recorded final failure reason for operations review",
-            ],
-            result_summary={
-                "provider": "POLYMARKET",
-                "worker": "prediction_market_metadata_sync",
-                "retry_count": "0",
-                "max_retries": "0",
-                "idempotency_key": (
-                    f"polymarket-metadata-sync-{platform_account_id[:8]}"
-                ),
-                "final_failure_reason": "POLYMARKET_SYNC_DISABLED",
-            },
-        ),
-    ]
+    if is_demo_mode_enabled():
+        demo_jobs = [
+            JobResponse(
+                id=f"job-sync-{platform_account_id[:8]}",
+                platform_account_id=platform_account_id,
+                name="Alpaca account sync",
+                status="completed",
+                updated_at="2026-05-13T15:20:00Z",
+                progress_pct=100,
+                log_lines=[
+                    "Resolved account-scoped Alpaca credential reference",
+                    "Fetched account cash, equity, and positions",
+                    "Stored normalized portfolio snapshot",
+                ],
+                result_summary={
+                    "freshness": "fresh",
+                    "positions": "2",
+                    "raw_payload_stored": "false",
+                },
+            ),
+            JobResponse(
+                id=f"job-backtest-{platform_account_id[:8]}",
+                platform_account_id=platform_account_id,
+                name="LEAN backtest result refresh",
+                status="running",
+                updated_at="2026-05-13T15:25:00Z",
+                progress_pct=72,
+                log_lines=[
+                    "Queued LEAN backtest worker job",
+                    "Materialized strategy project and historical data workspace",
+                    "Waiting for normalized metrics and artifacts",
+                ],
+                result_summary={
+                    "strategy_version": "strat-aapl-cash-v1",
+                    "latest_stage": "parse_results",
+                    "artifacts": "pending",
+                },
+            ),
+            JobResponse(
+                id=f"job-confidence-{platform_account_id[:8]}",
+                platform_account_id=platform_account_id,
+                name="Confidence assessment refresh",
+                status="running",
+                updated_at="2026-05-13T15:30:00Z",
+                progress_pct=55,
+                log_lines=[
+                    "Loaded latest validation evidence",
+                    "Waiting for backtest scorecard input",
+                ],
+                result_summary={
+                    "source": "SYSTEM_VALIDATION",
+                    "score": "pending",
+                },
+            ),
+            JobResponse(
+                id=f"job-polymarket-sync-{platform_account_id[:8]}",
+                platform_account_id=platform_account_id,
+                name="Polymarket metadata sync",
+                status="failed",
+                updated_at="2026-05-13T15:35:00Z",
+                progress_pct=100,
+                log_lines=[
+                    "Queued selective Polymarket metadata sync",
+                    "Skipped provider request because live sync is disabled",
+                    "Recorded final failure reason for operations review",
+                ],
+                result_summary={
+                    "provider": "POLYMARKET",
+                    "worker": "prediction_market_metadata_sync",
+                    "retry_count": "0",
+                    "max_retries": "0",
+                    "idempotency_key": (
+                        f"polymarket-metadata-sync-{platform_account_id[:8]}"
+                    ),
+                    "final_failure_reason": "POLYMARKET_SYNC_DISABLED",
+                },
+            ),
+        ]
+        return [
+            *demo_jobs,
+            *(
+                _backtest_job_summary(backtest)
+                for backtest in list_persisted_backtest_results(platform_account_id)
+            ),
+        ]
+
+    active_store = _active_store(store)
+    jobs_by_id = {
+        job.id: job for job in active_store.list_worker_jobs(platform_account_id)
+    }
+    for backtest in list_persisted_backtest_results(platform_account_id):
+        jobs_by_id.setdefault(backtest.backtest_id, _backtest_job_summary(backtest))
+
+    return sorted(
+        jobs_by_id.values(),
+        key=lambda job: (job.updated_at, job.id),
+        reverse=True,
+    )[:100]
+
+
+def get_job(
+    platform_account_id: str,
+    job_id: str,
+    *,
+    store: OperationsRepository | None = None,
+) -> JobDetailResponse:
+    get_platform_account(platform_account_id)
+    if is_demo_mode_enabled():
+        demo_job = next(
+            (
+                job
+                for job in list_jobs(platform_account_id)
+                if job.id == job_id and job.id.startswith("job-")
+            ),
+            None,
+        )
+        if demo_job is not None:
+            return JobDetailResponse(
+                **demo_job.model_dump(),
+                result=demo_job.result_summary,
+            )
+
+    worker_job = _active_store(store).get_worker_job(platform_account_id, job_id)
+    if worker_job is not None:
+        return worker_job
+
+    try:
+        backtest = get_backtest_result(platform_account_id, job_id)
+    except HTTPException as error:
+        if error.status_code != 404:
+            raise
+        raise HTTPException(status_code=404, detail="JOB_NOT_FOUND") from error
+
+    return JobDetailResponse(
+        **_backtest_job_summary(backtest).model_dump(),
+        result=backtest.model_dump(mode="json", by_alias=True),
+    )
 
 
 def list_automation_cycles(

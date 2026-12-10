@@ -2968,6 +2968,11 @@ export const JobSummarySchema = z.object({
 }).strict();
 export type JobSummary = z.infer<typeof JobSummarySchema>;
 
+export const JobDetailSchema = JobSummarySchema.extend({
+  result: z.record(z.unknown()).default({}),
+}).strict();
+export type JobDetail = z.infer<typeof JobDetailSchema>;
+
 export const AutomationDeploymentModeSchema = z.enum([
   "supervised",
   "automatic",

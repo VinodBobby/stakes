@@ -2,7 +2,13 @@
 
 import { useEffect } from "react";
 import { BaseChart, type IChartApi, type Time } from "./BaseChart";
-import { LineSeries, type LineData, type LineSeriesPartialOptions } from "lightweight-charts";
+import {
+  createSeriesMarkers,
+  LineSeries,
+  type LineData,
+  type LineSeriesPartialOptions,
+  type SeriesMarker,
+} from "lightweight-charts";
 
 export interface MultiLineChartProps {
   series: Array<{
@@ -10,12 +16,15 @@ export interface MultiLineChartProps {
     data: LineData<Time>[];
     color: string;
     lineWidth?: 1 | 2 | 3 | 4;
+    showPoints?: boolean;
   }>;
   height?: number;
   loading?: boolean;
   error?: string;
   emptyMessage?: string;
   showLegend?: boolean;
+  contextLabel?: string;
+  markers?: SeriesMarker<Time>[];
 }
 
 export function MultiLineChart({
@@ -25,6 +34,8 @@ export function MultiLineChart({
   error,
   emptyMessage,
   showLegend = true,
+  contextLabel,
+  markers,
 }: MultiLineChartProps) {
   const empty =
     !loading && !error && series.every((s) => s.data.length === 0);
@@ -46,13 +57,14 @@ export function MultiLineChart({
       )}
       <BaseChart
         height={height}
+        label={contextLabel}
         loading={loading}
         error={error}
         empty={empty}
         emptyMessage={emptyMessage}
       >
         {(chart) => (
-          <MultiLineChartSeries chart={chart} series={series} />
+          <MultiLineChartSeries chart={chart} series={series} markers={markers} />
         )}
       </BaseChart>
     </div>
@@ -62,9 +74,11 @@ export function MultiLineChart({
 function MultiLineChartSeries({
   chart,
   series,
+  markers,
 }: {
   chart: IChartApi;
   series: MultiLineChartProps["series"];
+  markers?: MultiLineChartProps["markers"];
 }) {
   useEffect(() => {
     const seriesInstances = series.map((s) => {
@@ -74,21 +88,36 @@ function MultiLineChartSeries({
         crosshairMarkerVisible: true,
         lastValueVisible: true,
         priceLineVisible: false,
+        pointMarkersVisible: s.showPoints ?? false,
+        ...(s.showPoints ? { pointMarkersRadius: 3 } : {}),
       };
 
       const lineSeries = chart.addSeries(LineSeries, options);
       lineSeries.setData(s.data);
       return lineSeries;
     });
+    const markerPlugin =
+      seriesInstances[0] && markers?.length
+        ? createSeriesMarkers(seriesInstances[0], markers)
+        : null;
 
     chart.timeScale().fitContent();
 
     return () => {
+      try {
+        markerPlugin?.detach();
+      } catch {
+        // The chart may already be disposed during fast route changes.
+      }
       seriesInstances.forEach((instance) => {
-        chart.removeSeries(instance);
+        try {
+          chart.removeSeries(instance);
+        } catch {
+          // The chart may already be disposed during fast route changes.
+        }
       });
     };
-  }, [chart, series]);
+  }, [chart, series, markers]);
 
   return null;
 }

@@ -13,6 +13,7 @@ from app.operations import (
     PostgresOperationsStore,
     _encode_automation_cycle_cursor,
     create_automation_deployment,
+    get_job,
     get_account_settings,
     get_retention_policy,
     get_risk_policy,
@@ -36,6 +37,7 @@ from app.schemas import (
     CreateDeploymentRequest,
     DeploymentCapsResponse,
     DeploymentPaperOrderResponse,
+    JobDetailResponse,
     RetentionPolicyUpdateRequest,
     SupportedStrategySymbolsUpdateRequest,
 )
@@ -297,6 +299,88 @@ class OperationsTests(unittest.TestCase):
         self.assertIn("Materialized strategy project", " ".join(job["log_lines"]))
         self.assertEqual(job["result_summary"]["latest_stage"], "parse_results")
 
+    def test_job_detail_route_returns_full_result_after_status(self) -> None:
+        client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
+        detail = JobDetailResponse(
+            id="bt-aapl-1",
+            platform_account_id=self.account_id,
+            name="AAPL backtest",
+            status="completed",
+            updated_at="2026-12-09T12:30:00Z",
+            progress_pct=100,
+            result_summary={"symbol": "AAPL"},
+            result={"backtestId": "bt-aapl-1", "totalReturnPct": 12.5},
+        )
+
+        with patch("app.routes.operations.get_job", return_value=detail):
+            response = client.get(
+                f"/accounts/{self.account_id}/jobs/bt-aapl-1"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["status"], "completed")
+        self.assertEqual(body["result"]["backtestId"], "bt-aapl-1")
+        self.assertEqual(body["result"]["totalReturnPct"], 12.5)
+
+    def test_jobs_include_completed_backtest_status_and_summary(self) -> None:
+        result = run_single_stock_backtest(
+            self.account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            asset_gateway=StaticAlpacaAssetGateway(),
+            gateway=StaticAlpacaHistoricalBarsGateway(),
+        )
+
+        with (
+            patch("app.operations.get_platform_account"),
+            patch("app.operations.is_demo_mode_enabled", return_value=False),
+            patch("app.operations.list_persisted_backtest_results", return_value=[result]),
+        ):
+            jobs = list_jobs(self.account_id, store=MemoryOperationsStore())
+
+        backtest_job = next(job for job in jobs if job.id == result.backtest_id)
+        self.assertEqual(backtest_job.status, "completed")
+        self.assertEqual(backtest_job.result_summary["symbol"], "AAPL")
+        self.assertEqual(backtest_job.result_summary["start_date"], "2021-01-01")
+        self.assertEqual(backtest_job.result_summary["end_date"], "2025-12-31")
+
+    def test_job_detail_returns_saved_backtest_result(self) -> None:
+        result = run_single_stock_backtest(
+            self.account_id,
+            CreateBacktestRequest(
+                strategy_version_id="strat-aapl-cash-v1",
+                symbol="AAPL",
+                start_date="2021-01-01",
+                end_date="2025-12-31",
+                initial_capital=100000,
+                benchmark_symbol="SPY",
+            ),
+            asset_gateway=StaticAlpacaAssetGateway(),
+            gateway=StaticAlpacaHistoricalBarsGateway(),
+        )
+
+        with (
+            patch("app.operations.get_platform_account"),
+            patch("app.operations.is_demo_mode_enabled", return_value=False),
+            patch("app.operations.get_backtest_result", return_value=result),
+        ):
+            detail = get_job(
+                self.account_id,
+                result.backtest_id,
+                store=MemoryOperationsStore(),
+            )
+
+        self.assertEqual(detail.status, "completed")
+        self.assertEqual(detail.result["backtestId"], result.backtest_id)
+        self.assertEqual(detail.result["marketDataSnapshot"]["timeframe"], "1Day")
+
     def test_non_demo_operations_do_not_return_fixture_jobs_or_deployments(
         self,
     ) -> None:
@@ -311,9 +395,77 @@ class OperationsTests(unittest.TestCase):
                 clear=True,
             ),
             patch("app.operations.get_platform_account"),
+            patch("app.operations.default_operations_store", return_value=MemoryOperationsStore()),
+            patch("app.operations.list_persisted_backtest_results", return_value=[]),
         ):
             self.assertEqual(list_jobs(self.account_id), [])
             self.assertEqual(list_deployments(self.account_id), [])
+
+    def test_postgres_job_list_maps_worker_status_and_sanitizes_result(self) -> None:
+        updated_at = datetime(2026, 12, 9, 12, 30, tzinfo=UTC)
+        cursor = _WorkerJobsCursor(
+            [
+                (
+                    "job-backtest-1",
+                    self.account_id,
+                    "backtest",
+                    "succeeded",
+                    updated_at,
+                    {
+                        "backtest_id": "bt-1",
+                        "progress_pct": 100,
+                        "api_key": "do-not-return",
+                    },
+                )
+            ]
+        )
+        store = PostgresOperationsStore("postgresql://db/stakes")
+
+        with patch.object(
+            store,
+            "_connect",
+            return_value=_WorkerJobsConnection(cursor),
+        ):
+            jobs = store.list_worker_jobs(self.account_id)
+
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].status, "completed")
+        self.assertEqual(jobs[0].name, "Backtest")
+        self.assertEqual(jobs[0].progress_pct, 100)
+        self.assertEqual(jobs[0].result_summary["backtest_id"], "bt-1")
+        self.assertNotIn("do-not-return", str(jobs[0].result_summary))
+        self.assertIn("where platform_account_id = %s", cursor.query.lower())
+        self.assertEqual(cursor.params, (self.account_id,))
+
+    def test_postgres_job_detail_returns_result_with_account_scope(self) -> None:
+        updated_at = datetime(2026, 12, 9, 12, 30, tzinfo=UTC)
+        cursor = _WorkerJobsCursor(
+            [
+                (
+                    "job-backtest-1",
+                    self.account_id,
+                    "backtest",
+                    "succeeded",
+                    updated_at,
+                    {"report": {"bars": 123}, "progress_pct": 100},
+                )
+            ]
+        )
+        store = PostgresOperationsStore("postgresql://db/stakes")
+
+        with patch.object(
+            store,
+            "_connect",
+            return_value=_WorkerJobsConnection(cursor),
+        ):
+            job = store.get_worker_job(self.account_id, "job-backtest-1")
+
+        self.assertIsNotNone(job)
+        assert job is not None
+        self.assertEqual(job.status, "completed")
+        self.assertEqual(job.result["report"], {"bars": 123})
+        self.assertIn("where platform_account_id = %s and id = %s", cursor.query.lower())
+        self.assertEqual(cursor.params, (self.account_id, "job-backtest-1"))
 
     def test_jobs_include_polymarket_worker_failure_summary(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
@@ -946,6 +1098,9 @@ class _AutomationCycleCursor:
     def fetchall(self) -> list[tuple[object, ...]]:
         return self.rows
 
+    def fetchone(self) -> tuple[object, ...] | None:
+        return self.rows[0] if self.rows else None
+
 
 class _AutomationCycleConnection:
     def __init__(self, cursor: _AutomationCycleCursor) -> None:
@@ -958,6 +1113,40 @@ class _AutomationCycleConnection:
         return None
 
     def cursor(self) -> _AutomationCycleCursor:
+        return self._cursor
+
+
+class _WorkerJobsCursor:
+    def __init__(self, rows: list[tuple[object, ...]]) -> None:
+        self.rows = rows
+        self.query = ""
+        self.params: object = None
+
+    def __enter__(self) -> "_WorkerJobsCursor":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def execute(self, query: str, params: object = None) -> None:
+        self.query = query
+        self.params = params
+
+    def fetchall(self) -> list[tuple[object, ...]]:
+        return self.rows
+
+
+class _WorkerJobsConnection:
+    def __init__(self, cursor: _WorkerJobsCursor) -> None:
+        self._cursor = cursor
+
+    def __enter__(self) -> "_WorkerJobsConnection":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def cursor(self) -> _WorkerJobsCursor:
         return self._cursor
 
 

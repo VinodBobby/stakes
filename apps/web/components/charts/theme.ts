@@ -12,6 +12,28 @@ export function getThemeForeground() {
   );
 }
 
+export function getThemeColor(variable: string, fallback: string) {
+  if (typeof window === "undefined") {
+    return fallback;
+  }
+
+  const rootStyle = getComputedStyle(document.documentElement);
+  let value = rootStyle.getPropertyValue(variable).trim();
+  const visited = new Set<string>([variable]);
+
+  while (value.startsWith("var(")) {
+    const referencedVariable = value.match(/^var\(\s*(--[\w-]+)/)?.[1];
+    if (!referencedVariable || visited.has(referencedVariable)) {
+      return fallback;
+    }
+
+    visited.add(referencedVariable);
+    value = rootStyle.getPropertyValue(referencedVariable).trim();
+  }
+
+  return value || fallback;
+}
+
 export function getThemeFontFamily() {
   if (typeof window === "undefined") {
     return "Instrument Sans";

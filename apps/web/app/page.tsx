@@ -197,9 +197,11 @@ import {
   CandlestickChart,
   ChartSymbolSelector,
   HistogramChart,
+  MultiLineChart,
   PriceHistoryPeriodSelector,
   type Time,
 } from "../components/charts";
+import { getThemeColor } from "../components/charts/theme";
 
 type ScreenId =
   | "login"
@@ -4246,34 +4248,38 @@ export default function Home() {
     async function pollProgress() {
       setIsPollingProgress(true);
       const backtestMutation = backtestMutationRef.current;
-      try {
-        const token = authSessionTokenRef.current;
-        const [jobRows, backtestRows] = await Promise.all([
-          stakesApi.jobs(resolvedAccountId, token),
-          stakesApi.backtests(resolvedAccountId, token),
-        ]);
-        if (!isCurrent) {
-          return;
-        }
-        setAccountJobsState(jobRows as Job[]);
-        if (backtestMutation === backtestMutationRef.current) {
-          setAccountBacktestsState(backtestRows.map(backtestFromApi));
-        }
-        setProgressLastUpdatedAt(new Date().toISOString());
-        setProgressPollError("");
-      } catch (error) {
-        if (!isCurrent) {
-          return;
-        }
-        setProgressPollError(
-          error instanceof Error
-            ? error.message
-            : "Unable to poll job progress.",
+      const token = authSessionTokenRef.current;
+      const [jobResult, backtestResult] = await Promise.allSettled([
+        stakesApi.jobs(resolvedAccountId, token),
+        stakesApi.backtests(resolvedAccountId, token),
+      ]);
+      if (!isCurrent) {
+        return;
+      }
+
+      const pollErrors: string[] = [];
+      if (jobResult.status === "fulfilled") {
+        setAccountJobsState(jobResult.value as Job[]);
+      } else {
+        pollErrors.push(
+          `Job status: ${jobResult.reason instanceof Error ? jobResult.reason.message : "request failed"}`,
         );
-      } finally {
-        if (isCurrent) {
-          setIsPollingProgress(false);
+      }
+      if (backtestResult.status === "fulfilled") {
+        if (backtestMutation === backtestMutationRef.current) {
+          setAccountBacktestsState(backtestResult.value.map(backtestFromApi));
         }
+      } else {
+        pollErrors.push(
+          `Backtest results: ${backtestResult.reason instanceof Error ? backtestResult.reason.message : "request failed"}`,
+        );
+      }
+      if (pollErrors.length < 2) {
+        setProgressLastUpdatedAt(new Date().toISOString());
+      }
+      setProgressPollError(pollErrors.join(" · "));
+      if (isCurrent) {
+        setIsPollingProgress(false);
       }
     }
 
@@ -6148,6 +6154,7 @@ export default function Home() {
               {activeScreenId === "backtest-lab" && (
                 <BacktestLabScreen
                   key={activeAccountId ?? "no-account"}
+                  accountId={activeAccountId ?? undefined}
                   backtests={accountBacktests}
                   isPollingProgress={isPollingProgress}
                   jobs={accountJobs}
@@ -6157,6 +6164,7 @@ export default function Home() {
                   progressLastUpdatedAt={progressLastUpdatedAt}
                   progressPollError={progressPollError}
                   strategies={accountStrategies}
+                  token={sessionToken}
                 />
               )}
               {activeScreenId === "leaderboard" && (
@@ -13368,6 +13376,7 @@ function StrategyRegistryScreen({
 }
 
 function BacktestLabScreen({
+  accountId,
   backtests,
   isPollingProgress,
   jobs,
@@ -13377,7 +13386,9 @@ function BacktestLabScreen({
   progressLastUpdatedAt,
   progressPollError,
   strategies,
+  token,
 }: {
+  accountId?: string;
   backtests: Backtest[];
   isPollingProgress: boolean;
   jobs: Job[];
@@ -13387,6 +13398,7 @@ function BacktestLabScreen({
   progressLastUpdatedAt: string;
   progressPollError: string;
   strategies: Strategy[];
+  token?: string | null;
 }) {
   const [strategyVersionId, setStrategyVersionId] = useState("");
   const [startDate, setStartDate] = useState("2021-01-01");
@@ -13858,14 +13870,17 @@ function BacktestLabScreen({
         <summary>Background job status</summary>
         <p className="body-copy">
           Backtest runs in this screen complete in the current request; this
-          monitor shows separate queued research jobs.
+          monitor shows their saved status and result summaries alongside
+          separate queued research jobs.
         </p>
         <JobProgressSection
+          accountId={accountId}
           backtests={backtests}
           isPollingProgress={isPollingProgress}
           jobs={jobs}
           progressLastUpdatedAt={progressLastUpdatedAt}
           progressPollError={progressPollError}
+          token={token}
         />
       </details>
       <details className="portfolio-evidence-summary">
@@ -13950,18 +13965,27 @@ function BacktestLabScreen({
 }
 
 function JobProgressSection({
+  accountId,
   backtests,
   isPollingProgress,
   jobs,
   progressLastUpdatedAt,
   progressPollError,
+  token,
 }: {
+  accountId?: string;
   backtests: Backtest[];
   isPollingProgress: boolean;
   jobs: Job[];
   progressLastUpdatedAt: string;
   progressPollError: string;
+  token?: string | null;
 }) {
+  const [jobDetail, setJobDetail] = useState<
+    Awaited<ReturnType<typeof stakesApi.jobDetail>> | null
+  >(null);
+  const [jobDetailLoadingId, setJobDetailLoadingId] = useState("");
+  const [jobDetailError, setJobDetailError] = useState("");
   const progressJobs = jobs.filter((job) =>
     /backtest|confidence|optimization/i.test(job.name),
   );
@@ -13977,6 +14001,27 @@ function JobProgressSection({
   const latestCompletedBacktest = backtests.find(
     (backtest) => backtest.status === "completed",
   );
+
+  async function loadJobDetail(jobId: string) {
+    if (!accountId) {
+      setJobDetailError("Select an account before loading job details.");
+      return;
+    }
+    setJobDetail(null);
+    setJobDetailError("");
+    setJobDetailLoadingId(jobId);
+    try {
+      setJobDetail(await stakesApi.jobDetail(accountId, jobId, token));
+    } catch (error) {
+      setJobDetailError(
+        error instanceof Error
+          ? error.message
+          : "Job details could not be loaded.",
+      );
+    } finally {
+      setJobDetailLoadingId("");
+    }
+  }
 
   return (
     <section className="surface">
@@ -14043,11 +14088,36 @@ function JobProgressSection({
                 {Object.entries(job.resultSummary ?? {})
                   .map(([key, value]) => `${formatJobResultKey(key)}: ${value}`)
                   .join(" | ") || "Pending"}
+                <button
+                  className="secondary-action"
+                  disabled={!accountId || jobDetailLoadingId === job.id}
+                  onClick={() => void loadJobDetail(job.id)}
+                  type="button"
+                >
+                  {jobDetailLoadingId === job.id ? "Loading result" : "View result"}
+                </button>
               </span>
             </div>
           ))
         )}
       </div>
+      {jobDetailError && <div className="login-error">{jobDetailError}</div>}
+      {jobDetail && (
+        <details className="portfolio-evidence-summary" open>
+          <summary>
+            {jobDetail.name} · {jobDetail.status} · full result
+          </summary>
+          <pre
+            style={{
+              maxHeight: 360,
+              overflow: "auto",
+              whiteSpace: "pre-wrap",
+            }}
+          >
+            {JSON.stringify(jobDetail.result, null, 2)}
+          </pre>
+        </details>
+      )}
     </section>
   );
 }
@@ -20172,11 +20242,13 @@ function ResearchManagementScreen({
 
       {activeResearchView === "jobs" && (
         <JobProgressSection
+          accountId={account?.id}
           backtests={backtests}
           isPollingProgress={isPollingProgress}
           jobs={jobs}
           progressLastUpdatedAt={progressLastUpdatedAt}
           progressPollError={progressPollError}
+          token={token}
         />
       )}
     </div>
@@ -22234,6 +22306,10 @@ function ConfidenceCenterScreen({
 }
 
 const chartTime = (timestamp: string) => timestamp.slice(0, 10) as Time;
+const marketDataTime = (timestamp: string, timeframe: "1Day" | "1Hour") =>
+  timeframe === "1Hour"
+    ? (Math.floor(new Date(timestamp).getTime() / 1000) as Time)
+    : chartTime(timestamp);
 const formatMarketDataPrice = (value: number) => `$${value}`;
 
 // Backtest Detail Screen
@@ -22324,24 +22400,157 @@ function BacktestDetailScreen({
     marketDataSeries.find(
       (series) => series.symbol === selectedMarketDataSymbol,
     ) ?? marketDataSeries[0];
-  const marketDataChartData =
-    selectedMarketDataSeries?.bars.flatMap((bar) => {
-      if (bar.open === null || bar.high === null || bar.low === null) {
-        return [];
-      }
-      return [
-        {
-          time:
-            marketDataSnapshot?.timeframe === "1Hour"
-              ? (Math.floor(new Date(bar.timestamp).getTime() / 1000) as Time)
-              : chartTime(bar.timestamp),
-          open: bar.open,
-          high: bar.high,
-          low: bar.low,
-          close: bar.close,
-        },
-      ];
-    }) ?? [];
+  const marketDataChart = useMemo(() => {
+    const bars = selectedMarketDataSeries?.bars ?? [];
+    const timeframe = marketDataSnapshot?.timeframe ?? "1Day";
+    const closeData = bars.map((bar) => ({
+      time: marketDataTime(bar.timestamp, timeframe),
+      value: bar.close,
+    }));
+    const completeCandleCount = bars.filter(
+      (bar) => bar.open !== null && bar.high !== null && bar.low !== null,
+    ).length;
+    const definition = backtest?.strategyDefinition ?? {};
+    const hasBoundPattern = Object.keys(definition).length > 0;
+    const readMovingAverageDays = (value: unknown) =>
+      typeof value === "number" && Number.isInteger(value) && value > 0
+        ? value
+        : 1;
+    const entryDays = readMovingAverageDays(
+      definition.entry_moving_average_days,
+    );
+    const exitDays = readMovingAverageDays(
+      definition.exit_moving_average_days,
+    );
+    const closeSeries = {
+      name: `${selectedMarketDataSeries?.symbol ?? "Price"} close`,
+      data: closeData,
+      color: getThemeColor("--theme-chart-price", "#308902"),
+      showPoints: true,
+    };
+
+    if (bars.length === 0) {
+      return {
+        series: [closeSeries],
+        markers: [],
+        closePointCount: closeData.length,
+        completeCandleCount,
+        patternDescription: "No captured price points are available.",
+      };
+    }
+
+    if (!hasBoundPattern) {
+      return {
+        series: [closeSeries],
+        markers: [
+          {
+            time: closeData[0].time,
+            position: "belowBar" as const,
+            shape: "arrowUp" as const,
+            color: getThemeColor("--theme-chart-entry-signal", "#308902"),
+            text: "BUY · PERIOD START",
+          },
+          {
+            time: closeData[closeData.length - 1].time,
+            position: "aboveBar" as const,
+            shape: "arrowDown" as const,
+            color: getThemeColor("--theme-chart-exit-signal", "#e40014"),
+            text: "SELL · PERIOD CLOSE",
+          },
+        ],
+        closePointCount: closeData.length,
+        completeCandleCount,
+        patternDescription:
+          "This run has no saved moving-average definition; its backtest pattern used the first and last points.",
+      };
+    }
+
+    const closes = bars.map((bar) => bar.close);
+    const movingAverageAt = (index: number, days: number) => {
+      const windowStart = Math.max(0, index - Math.max(days, 1) + 1);
+      const window = closes.slice(windowStart, index + 1);
+      return window.reduce((sum, close) => sum + close, 0) / window.length;
+    };
+    const entryLimits = bars.map((_, index) => ({
+      time: closeData[index].time,
+      value: movingAverageAt(index, entryDays),
+    }));
+    const exitLimits = bars.map((_, index) => ({
+      time: closeData[index].time,
+      value: movingAverageAt(index, exitDays),
+    }));
+    const entryIndex = Math.max(
+      0,
+      bars.findIndex(
+        (bar, index) => bar.close >= movingAverageAt(index, entryDays),
+      ),
+    );
+    const foundExitIndex = bars.findIndex(
+      (bar, index) =>
+        index > entryIndex && bar.close < movingAverageAt(index, exitDays),
+    );
+    const exitIndex = Math.min(
+      Math.max(
+        foundExitIndex >= 0 ? foundExitIndex : bars.length - 1,
+        entryIndex + 1,
+      ),
+      bars.length - 1,
+    );
+    const movingAverageLabel = (days: number) => `${days}-bar average`;
+    const entryLimitName = `Entry limit (${movingAverageLabel(entryDays)})`;
+    const exitLimitName = `Exit limit (${movingAverageLabel(exitDays)})`;
+    const sameLimit = entryDays === exitDays;
+    const series = [
+      closeSeries,
+      {
+        name: sameLimit
+          ? `Entry / exit limit (${movingAverageLabel(entryDays)})`
+          : entryLimitName,
+        data: entryLimits,
+        color: getThemeColor("--theme-chart-entry-limit", "#5e534a"),
+        lineWidth: 1 as const,
+      },
+      ...(sameLimit
+        ? []
+        : [
+            {
+              name: exitLimitName,
+              data: exitLimits,
+              color: getThemeColor("--theme-chart-exit-limit", "#8a5a00"),
+              lineWidth: 1 as const,
+            },
+          ]),
+    ];
+    const markers = [
+      {
+        time: closeData[entryIndex].time,
+        position: "belowBar" as const,
+        shape: "arrowUp" as const,
+        color: getThemeColor("--theme-chart-entry-signal", "#308902"),
+        text: "BUY · ENTRY LIMIT",
+      },
+      {
+        time: closeData[exitIndex].time,
+        position: "aboveBar" as const,
+        shape: "arrowDown" as const,
+        color: getThemeColor("--theme-chart-exit-signal", "#e40014"),
+        text:
+          foundExitIndex >= 0 ? "SELL · EXIT LIMIT" : "SELL · PERIOD CLOSE",
+      },
+    ];
+
+    return {
+      series,
+      markers,
+      closePointCount: closeData.length,
+      completeCandleCount,
+      patternDescription: `Entry when close reaches or exceeds its ${entryDays}-bar average; exit when close falls below its ${exitDays}-bar average.`,
+    };
+  }, [
+    backtest?.strategyDefinition,
+    marketDataSnapshot?.timeframe,
+    selectedMarketDataSeries,
+  ]);
 
   if (!backtest) {
     return <EmptyState label="Select a backtest to view details." />;
@@ -22474,7 +22683,7 @@ function BacktestDetailScreen({
             <h3>Underlying Stock Prices</h3>
             <p className="body-copy">
               {marketDataSnapshot && selectedMarketDataSeries
-                ? `${selectedMarketDataSeries.symbol} candles from the market-data snapshot captured for this run.`
+                ? `${selectedMarketDataSeries.symbol} price points from the market-data snapshot captured for this run.`
                 : "No price data was saved with this run. Start a new backtest to fetch and chart historical prices."}
             </p>
           </div>
@@ -22494,12 +22703,13 @@ function BacktestDetailScreen({
             />
           </div>
         )}
-        <CandlestickChart
-          data={marketDataChartData}
+        <MultiLineChart
+          series={marketDataChart.series}
+          markers={marketDataChart.markers}
           height={260}
           emptyMessage={
             marketDataSnapshot
-              ? "No complete OHLC bars are available for this symbol."
+              ? "No close points are available for this symbol."
               : "No captured market-data snapshot is available for this run."
           }
           contextLabel={
@@ -22508,6 +22718,7 @@ function BacktestDetailScreen({
               : "Captured stock prices for this backtest"
           }
         />
+        <p className="body-copy">{marketDataChart.patternDescription}</p>
         {marketDataSnapshot && selectedMarketDataSeries && (
           <>
             <div
@@ -22527,16 +22738,25 @@ function BacktestDetailScreen({
                 {new Date(marketDataSnapshot.capturedAt).toLocaleString()}
               </span>
               <span>
-                {marketDataChartData.length} of {selectedMarketDataSeries.bars.length} bars charted
+                {marketDataChart.closePointCount} close points shown ·{" "}
+                {marketDataChart.completeCandleCount} complete OHLC bars
               </span>
               <span>Snapshot {marketDataSnapshot.snapshotId}</span>
             </div>
-            {marketDataChartData.length < selectedMarketDataSeries.bars.length && (
+            {marketDataChart.closePointCount < selectedMarketDataSeries.bars.length && (
               <p className="body-copy">
-                Bars missing open, high, or low values are omitted from the
-                candlestick chart; the raw snapshot rows remain available below.
+                Some snapshot rows have no close value and are omitted from the
+                chart; all raw rows remain available below.
               </p>
             )}
+            {selectedMarketDataSeries.requestMetadata.source ===
+              "static_fixture" && (
+                <p className="body-copy" role="note">
+                  Local fixture data contains sampled closes, not the full{" "}
+                  {marketDataSnapshot.timeframe === "1Day" ? "daily" : "hourly"}{" "}
+                  history for this period.
+                </p>
+              )}
             <details className="portfolio-evidence-summary">
               <summary>
                 View raw OHLCV rows ({selectedMarketDataSeries.bars.length})

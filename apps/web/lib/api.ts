@@ -95,6 +95,7 @@ import type {
   TradeCall,
   UpdatePredictionMarketWatchlistItemRequest,
   JobSummary as ContractJobSummary,
+  JobDetail as ContractJobDetail,
   MeResponse,
   PlatformAccountView as ContractPlatformAccountView,
   UserProfileResponse,
@@ -119,6 +120,7 @@ import {
   ExecutionControlsSchema,
   ErrorEnvelopeSchema,
   JobSummarySchema,
+  JobDetailSchema,
   MeResponseSchema,
   PerformanceAttributionSchema,
   PlatformAccountViewSchema,
@@ -225,6 +227,7 @@ export type ConnectedAccountSummary = {
 export type DeploymentSummary = ContractAutomationDeploymentSummary;
 
 export type JobSummary = ContractJobSummary;
+export type JobDetail = ContractJobDetail;
 
 export type AlertSummary = {
   id: string;
@@ -1384,6 +1387,15 @@ export const stakesApi = {
       token,
       responseSchema: z.array(JobSummarySchema),
     }),
+  jobDetail: (
+    accountId: string,
+    jobId: string,
+    token?: string | null,
+  ) =>
+    apiFetch<JobDetail>(
+      `/accounts/${encodeURIComponent(accountId)}/jobs/${encodeURIComponent(jobId)}`,
+      { token, responseSchema: JobDetailSchema },
+    ),
   alerts: (accountId: string, token?: string | null) =>
     apiFetch<AlertSummary[]>(`/accounts/${accountId}/alerts`, {
       token,

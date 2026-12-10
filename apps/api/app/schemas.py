@@ -3648,6 +3648,10 @@ class JobResponse(ContractResponseModel):
     result_summary: dict[str, str] = Field(default_factory=dict)
 
 
+class JobDetailResponse(JobResponse):
+    result: dict[str, object] = Field(default_factory=dict)
+
+
 class AlertResponse(BaseModel):
     id: str
     platform_account_id: str

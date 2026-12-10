@@ -31,6 +31,9 @@ from app.operations import (
     get_retention_policy as _get_retention_policy,
 )
 from app.operations import (
+    get_job as _get_job,
+)
+from app.operations import (
     get_risk_policy as _get_risk_policy,
 )
 from app.operations import (
@@ -84,6 +87,7 @@ from app.schemas import (
     CreateRiskOverrideRequest,
     DeploymentResponse,
     EvaluationScorecardResponse,
+    JobDetailResponse,
     JobResponse,
     PerformanceAttributionResponse,
     ProviderRequestResponse,
@@ -122,6 +126,7 @@ get_performance_attribution = _proxy(
 )
 get_retention_policy = _proxy("get_retention_policy", _get_retention_policy)
 get_risk_policy = _proxy("get_risk_policy", _get_risk_policy)
+get_job = _proxy("get_job", _get_job)
 get_supported_strategy_symbols = _proxy(
     "get_supported_strategy_symbols", _get_supported_strategy_symbols
 )
@@ -149,6 +154,15 @@ persist_supported_strategy_symbols = _proxy(
 )
 def jobs(platform_account_id: str) -> list[JobResponse]:
     return list_jobs(platform_account_id)
+
+
+@router.get(
+    "/accounts/{platform_account_id}/jobs/{job_id}",
+    response_model=JobDetailResponse,
+    dependencies=ACCOUNT_READ_DEPENDENCIES,
+)
+def job_detail(platform_account_id: str, job_id: str) -> JobDetailResponse:
+    return get_job(platform_account_id, job_id)
 
 
 @router.get(

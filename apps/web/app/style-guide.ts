@@ -11,6 +11,11 @@ export const optimusStyleGuide = {
     border: "#dad7d0",
     accent: "#e7e4dd",
     destructive: "#e40014",
+    chartPrice: "var(--theme-foreground)",
+    chartEntryLimit: "var(--muted)",
+    chartExitLimit: "var(--warning)",
+    chartEntrySignal: "var(--success)",
+    chartExitSignal: "var(--danger)",
   },
   typography: {
     body: 'var(--font-sans, "Instrument Sans", Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)',
@@ -136,6 +141,11 @@ export const optimusThemeCssVariables = {
   "--theme-size-account-card": optimusStyleGuide.sizing.accountCard,
   "--theme-layout-content-max-width": optimusStyleGuide.layout.maxContentWidth,
   "--theme-layout-section-gap": optimusStyleGuide.layout.sectionGap,
+  "--theme-chart-price": optimusStyleGuide.color.chartPrice,
+  "--theme-chart-entry-limit": optimusStyleGuide.color.chartEntryLimit,
+  "--theme-chart-exit-limit": optimusStyleGuide.color.chartExitLimit,
+  "--theme-chart-entry-signal": optimusStyleGuide.color.chartEntrySignal,
+  "--theme-chart-exit-signal": optimusStyleGuide.color.chartExitSignal,
 } as const;
 
 export type OptimusStyleGuide = typeof optimusStyleGuide;
