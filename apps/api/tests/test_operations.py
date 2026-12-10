@@ -13,8 +13,8 @@ from app.operations import (
     PostgresOperationsStore,
     _encode_automation_cycle_cursor,
     create_automation_deployment,
-    get_job,
     get_account_settings,
+    get_job,
     get_retention_policy,
     get_risk_policy,
     get_supported_strategy_symbols,
@@ -341,7 +341,9 @@ class OperationsTests(unittest.TestCase):
         with (
             patch("app.operations.get_platform_account"),
             patch("app.operations.is_demo_mode_enabled", return_value=False),
-            patch("app.operations.list_persisted_backtest_results", return_value=[result]),
+            patch(
+                "app.operations.list_persisted_backtest_results", return_value=[result]
+            ),
         ):
             jobs = list_jobs(self.account_id, store=MemoryOperationsStore())
 
@@ -395,7 +397,10 @@ class OperationsTests(unittest.TestCase):
                 clear=True,
             ),
             patch("app.operations.get_platform_account"),
-            patch("app.operations.default_operations_store", return_value=MemoryOperationsStore()),
+            patch(
+                "app.operations.default_operations_store",
+                return_value=MemoryOperationsStore(),
+            ),
             patch("app.operations.list_persisted_backtest_results", return_value=[]),
         ):
             self.assertEqual(list_jobs(self.account_id), [])
@@ -464,7 +469,9 @@ class OperationsTests(unittest.TestCase):
         assert job is not None
         self.assertEqual(job.status, "completed")
         self.assertEqual(job.result["report"], {"bars": 123})
-        self.assertIn("where platform_account_id = %s and id = %s", cursor.query.lower())
+        self.assertIn(
+            "where platform_account_id = %s and id = %s", cursor.query.lower()
+        )
         self.assertEqual(cursor.params, (self.account_id, "job-backtest-1"))
 
     def test_jobs_include_polymarket_worker_failure_summary(self) -> None:

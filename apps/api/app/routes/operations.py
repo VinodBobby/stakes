@@ -28,10 +28,10 @@ from app.operations import (
     get_account_settings as _get_account_settings,
 )
 from app.operations import (
-    get_retention_policy as _get_retention_policy,
+    get_job as _get_job,
 )
 from app.operations import (
-    get_job as _get_job,
+    get_retention_policy as _get_retention_policy,
 )
 from app.operations import (
     get_risk_policy as _get_risk_policy,
@@ -121,12 +121,12 @@ create_risk_override = _proxy("create_risk_override", _create_risk_override)
 current_user_profile = _proxy("current_user_profile", _current_user_profile)
 get_account_settings = _proxy("get_account_settings", _get_account_settings)
 get_evaluation_scorecard = _proxy("get_evaluation_scorecard", _get_evaluation_scorecard)
+get_job = _proxy("get_job", _get_job)
 get_performance_attribution = _proxy(
     "get_performance_attribution", _get_performance_attribution
 )
 get_retention_policy = _proxy("get_retention_policy", _get_retention_policy)
 get_risk_policy = _proxy("get_risk_policy", _get_risk_policy)
-get_job = _proxy("get_job", _get_job)
 get_supported_strategy_symbols = _proxy(
     "get_supported_strategy_symbols", _get_supported_strategy_symbols
 )

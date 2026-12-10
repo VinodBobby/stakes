@@ -26,7 +26,11 @@ from app.alpaca import (
     validate_tradable_alpaca_asset,
 )
 from app.audit_events import list_audit_events, record_audit_event
-from app.backtests import get_backtest_result, list_persisted_backtest_results
+from app.backtests import (
+    get_backtest_result,
+    list_backtest_results,
+    list_persisted_backtest_results,
+)
 from app.config import settings
 from app.demo import is_demo_mode_enabled
 from app.identity import get_platform_account
@@ -49,6 +53,7 @@ from app.schemas import (
     AlertResponse,
     AutomationCyclePageResponse,
     AutomationCycleResponse,
+    BacktestResultResponse,
     ConnectedAccountPositionResponse,
     ConnectedAccountResponse,
     CreateDeploymentRequest,
@@ -56,7 +61,6 @@ from app.schemas import (
     DeploymentCapsResponse,
     DeploymentPaperOrderResponse,
     DeploymentResponse,
-    BacktestResultResponse,
     JobDetailResponse,
     JobResponse,
     PaperOrderResponse,
@@ -847,7 +851,9 @@ def _worker_job_detail_from_row(row: tuple[object, ...]) -> JobDetailResponse:
         "failed": "failed",
         "canceled": "cancelled",
     }[str(raw_status)]
-    sanitized_result = sanitize_details(raw_result if isinstance(raw_result, dict) else {})
+    sanitized_result = sanitize_details(
+        raw_result if isinstance(raw_result, dict) else {}
+    )
     result = sanitized_result if isinstance(sanitized_result, dict) else {}
     is_terminal = status in {"completed", "failed", "cancelled"}
     progress = result.get("progress_pct")
@@ -856,7 +862,7 @@ def _worker_job_detail_from_row(row: tuple[object, ...]) -> JobDetailResponse:
     summary = {
         str(key): str(value)[:500]
         for key, value in result.items()
-        if isinstance(value, (str, int, float, bool))
+        if isinstance(value, str | int | float)
     }
     log_lines = result.get("log_lines")
 
