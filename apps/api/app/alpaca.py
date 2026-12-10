@@ -10,6 +10,7 @@ from urllib.parse import quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 from fastapi import HTTPException
+from stakes_market_signals.sessions import us_equity_trading_dates
 from stakes_runtime.config import (
     BrokerRuntimeSettings,
     EnvReader,
@@ -841,70 +842,8 @@ def _bar_from_payload(
 
 
 def _us_equity_trading_dates(start: date, end: date) -> set[date]:
-    holidays: set[date] = set()
     # One-off NYSE and Nasdaq closure for the Carter National Day of Mourning.
-    exceptional_closures = {date(2025, 1, 9)}
-    for year in range(start.year - 1, end.year + 2):
-        for month, day in ((1, 1), (7, 4), (12, 25)):
-            observed = date(year, month, day)
-            if observed.weekday() == 5:
-                observed -= timedelta(days=1)
-            elif observed.weekday() == 6:
-                observed += timedelta(days=1)
-            holidays.add(observed)
-        if year >= 2022:
-            observed = date(year, 6, 19)
-            if observed.weekday() == 5:
-                observed -= timedelta(days=1)
-            elif observed.weekday() == 6:
-                observed += timedelta(days=1)
-            holidays.add(observed)
-        holidays.update(
-            {
-                _nth_weekday(year, 1, 0, 3),
-                _nth_weekday(year, 2, 0, 3),
-                _last_weekday(year, 5, 0),
-                _nth_weekday(year, 9, 0, 1),
-                _nth_weekday(year, 11, 3, 4),
-                _easter_sunday(year) - timedelta(days=2),
-            }
-        )
-    return {
-        start + timedelta(days=offset)
-        for offset in range((end - start).days + 1)
-        if (start + timedelta(days=offset)).weekday() < 5
-        and (start + timedelta(days=offset)) not in holidays
-        and (start + timedelta(days=offset)) not in exceptional_closures
-    }
-
-
-def _nth_weekday(year: int, month: int, weekday: int, ordinal: int) -> date:
-    first = date(year, month, 1)
-    return first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (ordinal - 1))
-
-
-def _last_weekday(year: int, month: int, weekday: int) -> date:
-    first_of_next_month = date(year + (month == 12), month % 12 + 1, 1)
-    last = first_of_next_month - timedelta(days=1)
-    return last - timedelta(days=(last.weekday() - weekday) % 7)
-
-
-def _easter_sunday(year: int) -> date:
-    a = year % 19
-    b = year // 100
-    c = year % 100
-    d = b // 4
-    e = b % 4
-    f = (b + 8) // 25
-    g = (b - f + 1) // 3
-    h = (19 * a + b - d - g + 15) % 30
-    i = c // 4
-    k = c % 4
-    easter_weekday_offset = (32 + 2 * e + 2 * i - h - k) % 7
-    m = (a + 11 * h + 22 * easter_weekday_offset) // 451
-    month = (h + easter_weekday_offset - 7 * m + 114) // 31
-    day = (h + easter_weekday_offset - 7 * m + 114) % 31 + 1
-    return date(year, month, day)
+    return us_equity_trading_dates(start, end) - {date(2025, 1, 9)}
 
 
 def historical_bars_have_complete_coverage(
