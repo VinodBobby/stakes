@@ -165,6 +165,10 @@ import {
   type AuthSessionHydrationCoordinator,
 } from "../lib/activeAccountContext";
 import {
+  createScopedRequestCache,
+  type ScopedRequestCache,
+} from "../lib/scopedRequestCache";
+import {
   WorkflowReadinessStepper,
   type WorkflowReadinessStepperItem,
 } from "../components/WorkflowReadinessStepper";
@@ -584,6 +588,8 @@ type Job = {
 };
 
 type WorkflowReadinessItem = WorkflowReadinessStepperItem<ScreenId>;
+
+const progressResourceCacheMaxAgeMs = 15_000;
 
 type ExecutionPreflightGate = {
   id: string;
@@ -3074,6 +3080,21 @@ export default function Home() {
   const authSessionGenerationRef = useRef(0);
   const authSessionTokenRef = useRef<string | null>(null);
   const hydratedAuthUserIdRef = useRef<string | null>(null);
+  const jobsRequestCacheRef = useRef<ScopedRequestCache<Job[]> | null>(null);
+  const backtestsRequestCacheRef = useRef<
+    ScopedRequestCache<BacktestResult[]> | null
+  >(null);
+  const jobsRequestCache =
+    jobsRequestCacheRef.current ??
+    (jobsRequestCacheRef.current = createScopedRequestCache<Job[]>(
+      progressResourceCacheMaxAgeMs,
+    ));
+  const backtestsRequestCache =
+    backtestsRequestCacheRef.current ??
+    (backtestsRequestCacheRef.current =
+      createScopedRequestCache<BacktestResult[]>(
+        progressResourceCacheMaxAgeMs,
+      ));
   const authHydrationRef = useRef<AuthSessionHydrationCoordinator<void> | null>(
     null,
   );
@@ -3306,6 +3327,8 @@ export default function Home() {
     accountLoadErrorRef.current = null;
     const requestId = ++accountLoadRequestRef.current;
     const sessionGeneration = authSessionGenerationRef.current;
+    const progressScope = `${sessionGeneration}:${accountId}`;
+    const backtestMutation = backtestMutationRef.current;
     const isCurrentRequest = () =>
       requestId === accountLoadRequestRef.current &&
       isCurrentAuthSessionGeneration(
@@ -3399,7 +3422,9 @@ export default function Home() {
       );
       const backtestsRequest = optional(
         "backtests",
-        stakesApi.backtests(accountId, token),
+        backtestsRequestCache.get(progressScope, () =>
+          stakesApi.backtests(accountId, token),
+        ),
         [],
       );
       const deploymentsRequest = optional(
@@ -3429,7 +3454,9 @@ export default function Home() {
         return;
       }
       setStrategies(strategyRows as Strategy[]);
-      setAccountBacktestsState(backtestRows.map(backtestFromApi));
+      if (backtestMutation === backtestMutationRef.current) {
+        setAccountBacktestsState(backtestRows.map(backtestFromApi));
+      }
       setAccountDeploymentsState(
         deploymentRows.length > 0
           ? (deploymentRows as Deployment[])
@@ -3539,7 +3566,6 @@ export default function Home() {
         predictionMarketWatchlistRows,
         tradeCallRows,
         automationCyclePage,
-        jobRows,
         alertRows,
         riskPolicy,
         providerRequestRows,
@@ -3576,7 +3602,6 @@ export default function Home() {
           stakesApi.automationCycles(accountId, {}, token),
           { items: [], nextCursor: null, hasMore: false },
         ),
-        optional("jobs", stakesApi.jobs(accountId, token), []),
         optional("alerts", stakesApi.alerts(accountId, token), []),
         optional("risk policy", stakesApi.riskPolicy(accountId, token), null),
         optional(
@@ -3654,9 +3679,6 @@ export default function Home() {
       setAccountAutomationCyclesState(automationCyclePage.items);
       setAccountAutomationCycleCursorState(automationCyclePage.nextCursor);
       setAccountAutomationCyclesHasMore(automationCyclePage.hasMore);
-      setAccountJobsState(jobRows as Job[]);
-      setProgressLastUpdatedAt(new Date().toISOString());
-      setProgressPollError("");
       setAccountAlertsState(alertRows);
       setAccountRiskPolicyState(riskPolicy);
       setAccountProviderRequestsState(providerRequestRows);
@@ -4132,6 +4154,8 @@ export default function Home() {
         authSessionTokenRef.current = null;
         hydratedAuthUserIdRef.current = null;
         loadedAccountRef.current = null;
+        jobsRequestCache.clear();
+        backtestsRequestCache.clear();
         authHydration.reset();
         setAuthError("");
         activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
@@ -4246,17 +4270,33 @@ export default function Home() {
     }
 
     const resolvedAccountId = accountId;
+    const sessionGeneration = authSessionGenerationRef.current;
+    const progressScope = `${sessionGeneration}:${resolvedAccountId}`;
     let isCurrent = true;
 
-    async function pollProgress() {
+    async function pollProgress(refresh = false) {
       setIsPollingProgress(true);
       const backtestMutation = backtestMutationRef.current;
       const token = authSessionTokenRef.current;
       const [jobResult, backtestResult] = await Promise.allSettled([
-        stakesApi.jobs(resolvedAccountId, token),
-        stakesApi.backtests(resolvedAccountId, token),
+        jobsRequestCache.get(
+          progressScope,
+          () => stakesApi.jobs(resolvedAccountId, token),
+          { refresh },
+        ),
+        backtestsRequestCache.get(
+          progressScope,
+          () => stakesApi.backtests(resolvedAccountId, token),
+          { refresh },
+        ),
       ]);
-      if (!isCurrent) {
+      if (
+        !isCurrent ||
+        !isCurrentAuthSessionGeneration(
+          sessionGeneration,
+          authSessionGenerationRef.current,
+        )
+      ) {
         return;
       }
 
@@ -4287,7 +4327,7 @@ export default function Home() {
     }
 
     void pollProgress();
-    const intervalId = window.setInterval(pollProgress, 15000);
+    const intervalId = window.setInterval(() => pollProgress(true), 15000);
 
     return () => {
       isCurrent = false;
@@ -4774,6 +4814,8 @@ export default function Home() {
     authSessionTokenRef.current = null;
     hydratedAuthUserIdRef.current = null;
     loadedAccountRef.current = null;
+    jobsRequestCache.clear();
+    backtestsRequestCache.clear();
     authHydration.reset();
     activeAccountSwitchRequestRef.current = invalidateActiveAccountSwitches(
       activeAccountSwitchRequestRef.current,
@@ -4993,12 +5035,21 @@ export default function Home() {
     const account = getActiveAccountForMutation();
     if (!account)
       throw new Error("Select an account before running a backtest.");
+    const sessionGeneration = authSessionGenerationRef.current;
+    const progressScope = `${sessionGeneration}:${account.id}`;
     const result = await stakesApi.createBacktest(
       account.id,
       input,
       sessionToken,
     );
-    if (loadedAccountRef.current?.id === account.id) {
+    backtestsRequestCache.invalidate(progressScope);
+    if (
+      isCurrentAuthSessionGeneration(
+        sessionGeneration,
+        authSessionGenerationRef.current,
+      ) &&
+      loadedAccountRef.current?.id === account.id
+    ) {
       backtestMutationRef.current += 1;
       const backtest = backtestFromApi(result);
       setAccountBacktestsState((current) => [
