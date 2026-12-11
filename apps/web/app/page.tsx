@@ -77,7 +77,6 @@ import type {
   SchwabOAuthStartResponse,
   SingleStockDecision,
   TwoStockDecision,
-  StrategyConfidenceAssessment,
   StrategyLifecycleStatus,
   StrategyPolicy,
   StrategyPolicyRevisionRequest,
@@ -483,15 +482,12 @@ type ComparisonSort =
   | "totalReturnPct"
   | "maxDrawdownPct"
   | "turnoverPct"
-  | "timeInCashPct"
-  | "confidenceScore";
+  | "timeInCashPct";
 
 type StrategyComparison = {
   rank: number;
   backtest: Backtest;
   strategy?: Strategy;
-  confidenceScore: number;
-  confidenceLabel: StrategyConfidenceAssessment["label"];
   warnings: string[];
 };
 
@@ -957,65 +953,6 @@ const connectedAccounts: ConnectedAccount[] = [
   },
 ];
 
-const getConfidenceLabel = (
-  score: number,
-): StrategyConfidenceAssessment["label"] => {
-  if (score >= 85) {
-    return "VERY_HIGH";
-  }
-  if (score >= 70) {
-    return "HIGH";
-  }
-  if (score >= 40) {
-    return "MEDIUM";
-  }
-  return "LOW";
-};
-
-const createLatestConfidence = ({
-  platformAccountId,
-  strategyId,
-  strategyVersionId,
-  source,
-}: {
-  platformAccountId: string;
-  strategyId: string;
-  strategyVersionId: string;
-  source: Strategy["source"];
-}): StrategyConfidenceAssessment => {
-  const score = source === "AI_GENERATED" ? 55 : 60;
-  return {
-    confidenceId: `conf-${strategyVersionId}-system-validation`,
-    platformAccountId,
-    strategyId,
-    strategyVersionId,
-    score,
-    label: getConfidenceLabel(score),
-    status: "validated",
-    source: "SYSTEM_VALIDATION",
-    reasonCodes: [
-      "RULE_SCHEMA_VALIDATED",
-      "ASSET_VALIDATION_PASSED",
-      "CASH_BUFFER_POLICY_PASSED",
-    ],
-    limitations: [
-      "Backtest evidence pending",
-      "Robustness evidence pending",
-      "Paper-trading evidence pending",
-    ],
-    evidence: [
-      {
-        evidenceId: `ev-${strategyVersionId}-validation`,
-        evidenceType: "validation_run",
-        label: "Strategy validation completed",
-        referenceId: `val-${strategyVersionId}`,
-        createdAt: "2026-05-13T15:01:00Z",
-      },
-    ],
-    assessedAt: "2026-05-13T15:01:00Z",
-  };
-};
-
 const initialStrategies: Strategy[] = [
   {
     strategyId: "strat-aapl-cash",
@@ -1081,12 +1018,7 @@ const initialStrategies: Strategy[] = [
       },
       warnings: [],
     },
-    latestConfidence: createLatestConfidence({
-      platformAccountId: platformAccounts[0]?.id ?? "",
-      strategyId: "strat-aapl-cash",
-      strategyVersionId: "strat-aapl-cash-v1",
-      source: "AI_GENERATED",
-    }),
+    latestConfidence: null,
     versionImmutable: true,
     createdAt: "2026-05-13T15:00:00Z",
     owner: "Strategy Analyst",
@@ -1188,12 +1120,7 @@ const initialStrategies: Strategy[] = [
         warnings: [],
       },
     ],
-    latestConfidence: createLatestConfidence({
-      platformAccountId: platformAccounts[0]?.id ?? "",
-      strategyId: "strat-aapl-msft-cash",
-      strategyVersionId: "strat-aapl-msft-cash-v1",
-      source: "MANUAL",
-    }),
+    latestConfidence: null,
     versionImmutable: true,
     createdAt: "2026-05-13T15:00:00Z",
     owner: "Admin Operator",
@@ -1264,12 +1191,7 @@ const initialStrategies: Strategy[] = [
       },
       warnings: [],
     },
-    latestConfidence: createLatestConfidence({
-      platformAccountId: platformAccounts[0]?.id ?? "",
-      strategyId: "strat-spy-cash",
-      strategyVersionId: "strat-spy-cash-v2",
-      source: "MANUAL",
-    }),
+    latestConfidence: null,
     versionImmutable: true,
     createdAt: "2026-05-13T15:00:00Z",
     owner: "Admin Operator",
@@ -1340,12 +1262,7 @@ const initialStrategies: Strategy[] = [
       },
       warnings: [],
     },
-    latestConfidence: createLatestConfidence({
-      platformAccountId: platformAccounts[1]?.id ?? "",
-      strategyId: "strat-qqq-cash",
-      strategyVersionId: "strat-qqq-cash-v1",
-      source: "AI_GENERATED",
-    }),
+    latestConfidence: null,
     versionImmutable: true,
     createdAt: "2026-05-13T15:00:00Z",
     owner: "Admin Operator",
@@ -2614,6 +2531,11 @@ const buildSingleStockDecisionSummary = (
     reasonCodes = ["POSITION_HELD", "NO_EXIT_SIGNAL", "DRIFT_WITHIN_THRESHOLD"];
   }
 
+  if (orderIntentAllowed && strategy.latestConfidence === null) {
+    orderIntentAllowed = false;
+    reasonCodes.push("INVESTMENT_CONFIDENCE_UNAVAILABLE");
+  }
+
   return {
     decisionId: `dec-${strategy.strategyVersionId}`,
     platformAccountId: strategy.platformAccountId,
@@ -2803,13 +2725,18 @@ function buildDecisionPreviewReadinessItems(
 ): DecisionPreviewReadinessItem[] {
   const dataIsFresh = decision.dataFreshnessStatus === "fresh";
   const riskPassed = decision.riskCheckStatus === "passed";
-  const confidenceStatus = decision.confidenceSnapshot.status;
+  const confidence = decision.confidenceSnapshot;
+  const confidenceStatus = confidence?.status ?? "unavailable";
   const confidenceIsReady =
-    confidenceStatus === "validated" ||
-    confidenceStatus === "backtested" ||
-    confidenceStatus === "paper_observed";
+    confidence !== null &&
+    confidence.score >= 40 &&
+    (confidenceStatus === "validated" ||
+      confidenceStatus === "backtested" ||
+      confidenceStatus === "paper_observed");
   const confidenceIsBlocked =
-    confidenceStatus === "degraded" || confidenceStatus === "expired";
+    confidence === null ||
+    confidenceStatus === "degraded" ||
+    confidenceStatus === "expired";
   const actionableDecision =
     decision.action !== "HOLD_STOCK" && decision.action !== "HOLD_CASH";
 
@@ -2837,8 +2764,10 @@ function buildDecisionPreviewReadinessItems(
       id: "confidence",
       label: "Confidence",
       description: confidenceIsReady
-        ? `${decision.confidenceSnapshot.label} confidence at ${decision.confidenceSnapshot.score}/100 is available for evidence.`
-        : "Confidence evidence needs review before preview generation.",
+        ? `${confidence?.label} confidence at ${confidence?.score}/100 is available for evidence.`
+        : confidence === null
+          ? "No calibrated investment-confidence score is available; preview generation is blocked."
+          : "Confidence evidence needs review before preview generation.",
       status: confidenceIsReady
         ? "complete"
         : confidenceIsBlocked
@@ -8411,7 +8340,7 @@ function PortfolioManagementScreen({
                 <strong>
                   {latestConfidence
                     ? `${latestConfidence.label} ${latestConfidence.score}/100`
-                    : "No snapshot"}
+                    : "Unavailable"}
                 </strong>
               </div>
               <div>
@@ -8505,7 +8434,11 @@ function PortfolioManagementScreen({
                   />
                   <Metric
                     label="Confidence"
-                    value={`${portfolioDecision.confidenceSnapshot.label} ${portfolioDecision.confidenceSnapshot.score}/100`}
+                    value={
+                      portfolioDecision.confidenceSnapshot
+                        ? `${portfolioDecision.confidenceSnapshot.label} ${portfolioDecision.confidenceSnapshot.score}/100`
+                        : "Unavailable"
+                    }
                   />
                 </div>
                 <CompactReadinessGrid
@@ -12124,8 +12057,8 @@ function StrategyRegistryScreen({
   const deployedStrategyCount = strategies.filter(
     (strategy) => strategy.deployments > 0,
   ).length;
-  const highConfidenceCount = strategies.filter(
-    (strategy) => strategy.latestConfidence.score >= 70,
+  const scoredConfidenceCount = strategies.filter(
+    (strategy) => strategy.latestConfidence !== null,
   ).length;
   const registryPriorityItems: WorkflowReadinessItem[] = [
     {
@@ -12170,19 +12103,17 @@ function StrategyRegistryScreen({
       description:
         strategyCount === 0
           ? "Create a strategy version before confidence can be assessed."
-          : highConfidenceCount === strategyCount
-            ? "Every version has a high confidence signal for ranking."
-            : `${highConfidenceCount}/${strategyCount} versions meet the high confidence threshold.`,
+          : scoredConfidenceCount === strategyCount
+            ? "Every version has a numeric investment-confidence assessment."
+            : `${scoredConfidenceCount}/${strategyCount} versions have a numeric assessment; missing assessments remain unavailable.`,
       status:
-        strategyCount === 0
+        strategyCount === 0 || scoredConfidenceCount < strategyCount
           ? "blocked"
-          : highConfidenceCount === strategyCount
-            ? "complete"
-            : "pending",
+          : "complete",
       statusLabel:
         strategyCount === 0
           ? "missing"
-          : `${highConfidenceCount}/${strategyCount} high`,
+          : `${scoredConfidenceCount}/${strategyCount} assessed`,
       targetScreen: "confidence-center",
       actionLabel: "Open confidence",
     },
@@ -12937,8 +12868,9 @@ function StrategyRegistryScreen({
               <span>{strategy.lifecycle}</span>
               <span>{formatPercent(strategy.targetCashAllocationPct)}</span>
               <span>
-                {strategy.latestConfidence.label}{" "}
-                {strategy.latestConfidence.score}/100
+                {strategy.latestConfidence
+                  ? `${strategy.latestConfidence.label} ${strategy.latestConfidence.score}/100`
+                  : "Unavailable"}
               </span>
               <span>
                 <StatusChip
@@ -13247,9 +13179,9 @@ function StrategyRegistryScreen({
             <div>
               <dt>Latest confidence</dt>
               <dd>
-                {selectedStrategy.latestConfidence.label}{" "}
-                {selectedStrategy.latestConfidence.score}/100,{" "}
-                {selectedStrategy.latestConfidence.source}
+                {selectedStrategy.latestConfidence
+                  ? `${selectedStrategy.latestConfidence.label} ${selectedStrategy.latestConfidence.score}/100, ${selectedStrategy.latestConfidence.source}`
+                  : "Unavailable"}
               </dd>
             </div>
             <div>
@@ -13275,10 +13207,12 @@ function StrategyRegistryScreen({
             <div>
               <dt>Confidence limits</dt>
               <dd className="status-stack">
-                {selectedStrategy.latestConfidence.limitations.map(
+                {selectedStrategy.latestConfidence?.limitations.map(
                   (limitation: string) => (
                     <StatusChip key={limitation} label={limitation} />
                   ),
+                ) ?? (
+                  <StatusChip label="No calibrated investment-confidence assessment" />
                 )}
               </dd>
             </div>
@@ -13359,8 +13293,9 @@ function StrategyRegistryScreen({
             <div>
               <dt>Confidence</dt>
               <dd>
-                {selectedDecision.confidenceSnapshot.label}{" "}
-                {selectedDecision.confidenceSnapshot.score}/100
+                {selectedDecision.confidenceSnapshot
+                  ? `${selectedDecision.confidenceSnapshot.label} ${selectedDecision.confidenceSnapshot.score}/100`
+                  : "Unavailable"}
               </dd>
             </div>
             <div>
@@ -14134,9 +14069,6 @@ function comparisonMetric(
   comparison: StrategyComparison,
   sortBy: ComparisonSort,
 ) {
-  if (sortBy === "confidenceScore") {
-    return comparison.confidenceScore;
-  }
   if (sortBy === "maxDrawdownPct") {
     return parsePercent(comparison.backtest.maxDrawdown);
   }
@@ -14162,7 +14094,6 @@ function LeaderboardScreen({
   const [statusFilter, setStatusFilter] = useState<JobStatus | "all">(
     "completed",
   );
-  const [minConfidenceScore, setMinConfidenceScore] = useState(40);
 
   const comparisons = useMemo(() => {
     const ranked = backtests
@@ -14170,17 +14101,16 @@ function LeaderboardScreen({
         const strategy = strategies.find(
           (candidate) => candidate.strategyId === backtest.strategyId,
         );
-        const confidenceScore = strategy?.latestConfidence.score ?? 0;
-        const confidenceLabel = strategy?.latestConfidence.label ?? "LOW";
         return {
           rank: 1,
           backtest,
           strategy,
-          confidenceScore,
-          confidenceLabel,
           warnings: [
             backtest.warning,
-            ...(strategy?.latestConfidence.limitations ?? []),
+            ...(strategy?.latestConfidence?.limitations ?? []),
+            ...(strategy?.latestConfidence
+              ? []
+              : ["Investment confidence unavailable until an assessment policy is calibrated"]),
           ],
         };
       })
@@ -14189,7 +14119,6 @@ function LeaderboardScreen({
           ? true
           : comparison.backtest.status === statusFilter,
       )
-      .filter((comparison) => comparison.confidenceScore >= minConfidenceScore)
       .sort(
         (left, right) =>
           comparisonMetric(right, sortBy) - comparisonMetric(left, sortBy),
@@ -14199,7 +14128,7 @@ function LeaderboardScreen({
       ...comparison,
       rank: index + 1,
     }));
-  }, [backtests, minConfidenceScore, sortBy, statusFilter, strategies]);
+  }, [backtests, sortBy, statusFilter, strategies]);
 
   const topComparison = comparisons[0];
   const activeWarnings = comparisons.flatMap((comparison) =>
@@ -14218,9 +14147,7 @@ function LeaderboardScreen({
         ? "drawdown"
         : sortBy === "turnoverPct"
           ? "turnover"
-          : sortBy === "timeInCashPct"
-            ? "cash time"
-            : "confidence";
+          : "cash time";
   const metricValue = topComparison
     ? sortBy === "totalReturnPct"
       ? topComparison.backtest.totalReturn
@@ -14228,9 +14155,7 @@ function LeaderboardScreen({
         ? topComparison.backtest.maxDrawdown
         : sortBy === "turnoverPct"
           ? topComparison.backtest.turnover
-          : sortBy === "timeInCashPct"
-            ? topComparison.backtest.timeInCash
-            : `${topComparison.confidenceScore}/100`
+          : topComparison.backtest.timeInCash
     : "pending";
   const leaderboardDecisionItems: WorkflowReadinessItem[] = [
     {
@@ -14241,7 +14166,7 @@ function LeaderboardScreen({
           ? `${comparisons.length} strategies match the current filters.`
           : comparisons.length === 1
             ? "Only one strategy matches the current filters."
-            : "No strategies match the status and confidence filters.",
+            : "No strategies match the status filter.",
       status:
         comparisons.length > 1
           ? "complete"
@@ -14270,20 +14195,10 @@ function LeaderboardScreen({
     },
     {
       id: "confidence-floor",
-      label: "Confidence floor",
-      description: topComparison
-        ? `Leader confidence is ${topComparison.confidenceScore}/100 against a ${minConfidenceScore} minimum.`
-        : "No confidence evidence is available for the filtered set.",
-      status: topComparison
-        ? topComparison.confidenceScore >= 60
-          ? "complete"
-          : "pending"
-        : "blocked",
-      statusLabel: topComparison
-        ? topComparison.confidenceScore >= 60
-          ? "decision ready"
-          : "needs review"
-        : "no evidence",
+      label: "Confidence availability",
+      description: "No calibrated investment-confidence score is available for this comparison set.",
+      status: "blocked",
+      statusLabel: "unavailable",
       targetScreen: "confidence-center",
       actionLabel: "Open confidence",
     },
@@ -14382,7 +14297,6 @@ function LeaderboardScreen({
               <option value="maxDrawdownPct">Max drawdown</option>
               <option value="turnoverPct">Turnover</option>
               <option value="timeInCashPct">Time in cash</option>
-              <option value="confidenceScore">Confidence</option>
             </select>
           </label>
           <label>
@@ -14398,19 +14312,6 @@ function LeaderboardScreen({
               <option value="all">All</option>
             </select>
           </label>
-          <label>
-            <span>Min confidence</span>
-            <select
-              value={minConfidenceScore}
-              onChange={(event) =>
-                setMinConfidenceScore(Number(event.target.value))
-              }
-            >
-              <option value={0}>0</option>
-              <option value={40}>40</option>
-              <option value={60}>60</option>
-            </select>
-          </label>
         </div>
       </section>
       <section className="surface">
@@ -14423,7 +14324,7 @@ function LeaderboardScreen({
             <span>Drawdown</span>
             <span>Turnover</span>
             <span>Cash time</span>
-            <span>Confidence</span>
+            <span>Investment confidence</span>
             <span>Warnings</span>
           </div>
           {comparisons.map((comparison) => (
@@ -14435,7 +14336,9 @@ function LeaderboardScreen({
               <span>{comparison.backtest.turnover}</span>
               <span>{comparison.backtest.timeInCash}</span>
               <span>
-                {comparison.confidenceLabel} {comparison.confidenceScore}/100
+                {comparison.strategy?.latestConfidence
+                  ? "Assessment available"
+                  : "Unavailable"}
               </span>
               <span>{comparison.warnings[0]}</span>
             </div>
@@ -14448,7 +14351,7 @@ function LeaderboardScreen({
             </span>
           ))}
           <span>Derived from persisted backtest summaries</span>
-          <span>Confidence evidence joined by strategy version</span>
+          <span>Investment confidence is unavailable until the assessment policy is calibrated</span>
         </div>
       </section>
     </div>
@@ -19288,16 +19191,16 @@ function ResearchManagementScreen({
         const strategy = strategies.find(
           (candidate) => candidate.strategyId === backtest.strategyId,
         );
-        const confidenceScore = strategy?.latestConfidence.score ?? 0;
         return {
           rank: 1,
           backtest,
           strategy,
-          confidenceScore,
-          confidenceLabel: strategy?.latestConfidence.label ?? "LOW",
           warnings: [
             backtest.warning,
-            ...(strategy?.latestConfidence.limitations ?? []),
+            ...(strategy?.latestConfidence?.limitations ?? []),
+            ...(strategy?.latestConfidence
+              ? []
+              : ["Investment confidence unavailable until an assessment policy is calibrated"]),
           ],
         };
       })
@@ -20860,12 +20763,13 @@ function StrategyDetailScreen({
     {
       id: "confidence",
       label: "Confidence signal",
-      description:
-        strategy.latestConfidence.score >= 70
-          ? `${strategy.latestConfidence.label} confidence at ${strategy.latestConfidence.score}/100.`
-          : `${strategy.latestConfidence.label} confidence needs review before execution.`,
-      status: strategy.latestConfidence.score >= 70 ? "complete" : "pending",
-      statusLabel: `${strategy.latestConfidence.score}/100`,
+      description: strategy.latestConfidence
+        ? `${strategy.latestConfidence.label} confidence at ${strategy.latestConfidence.score}/100.`
+        : "No calibrated investment-confidence score is available for execution.",
+      status: strategy.latestConfidence ? "pending" : "blocked",
+      statusLabel: strategy.latestConfidence
+        ? `${strategy.latestConfidence.score}/100`
+        : "unavailable",
       targetScreen: "confidence-center",
       actionLabel: "Open confidence",
     },
@@ -21016,27 +20920,42 @@ function StrategyDetailScreen({
         <div className="summary-grid">
           <Metric
             label="Score"
-            value={`${strategy.latestConfidence.score}/100`}
+            value={strategy.latestConfidence
+              ? `${strategy.latestConfidence.score}/100`
+              : "Unavailable"}
           />
-          <Metric label="Label" value={strategy.latestConfidence.label} />
-          <Metric label="Status" value={strategy.latestConfidence.status} />
-          <Metric label="Source" value={strategy.latestConfidence.source} />
+          <Metric
+            label="Label"
+            value={strategy.latestConfidence?.label ?? "Unavailable"}
+          />
+          <Metric
+            label="Status"
+            value={strategy.latestConfidence?.status ?? "pending"}
+          />
+          <Metric
+            label="Source"
+            value={strategy.latestConfidence?.source ?? "None"}
+          />
         </div>
         <dl className="definition-list">
           <div>
             <dt>Reason codes</dt>
             <dd className="status-stack">
-              {strategy.latestConfidence.reasonCodes.map((code) => (
+              {strategy.latestConfidence?.reasonCodes.map((code) => (
                 <StatusChip key={code} label={code} />
-              ))}
+              )) ?? (
+                <StatusChip label="CALIBRATED_ASSESSMENT_UNAVAILABLE" />
+              )}
             </dd>
           </div>
           <div>
             <dt>Limitations</dt>
             <dd className="status-stack">
-              {strategy.latestConfidence.limitations.map((lim) => (
+              {strategy.latestConfidence?.limitations.map((lim) => (
                 <StatusChip key={lim} label={lim} />
-              ))}
+              )) ?? (
+                <StatusChip label="No evidence-backed numeric assessment is available." />
+              )}
             </dd>
           </div>
         </dl>
@@ -21219,8 +21138,9 @@ function DecisionWorkspaceScreen({
               <div>
                 <dt>Confidence snapshot</dt>
                 <dd>
-                  {decision.confidenceSnapshot.label}{" "}
-                  {decision.confidenceSnapshot.score}/100
+                  {decision.confidenceSnapshot
+                    ? `${decision.confidenceSnapshot.label} ${decision.confidenceSnapshot.score}/100`
+                    : "Unavailable"}
                 </dd>
               </div>
               <div>
@@ -21296,20 +21216,27 @@ function DecisionDetailScreen({
 
   const dataIsFresh = decision.dataFreshnessStatus === "fresh";
   const riskPassed = decision.riskCheckStatus === "passed";
-  const confidenceStatus = decision.confidenceSnapshot.status;
+  const confidence = decision.confidenceSnapshot;
+  const confidenceStatus = confidence?.status ?? "unavailable";
   const confidenceIsReady =
-    confidenceStatus === "validated" ||
-    confidenceStatus === "backtested" ||
-    confidenceStatus === "paper_observed";
+    confidence !== null &&
+    confidence.score >= 40 &&
+    (confidenceStatus === "validated" ||
+      confidenceStatus === "backtested" ||
+      confidenceStatus === "paper_observed");
   const confidenceIsBlocked =
-    confidenceStatus === "degraded" || confidenceStatus === "expired";
+    confidence === null ||
+    confidenceStatus === "degraded" ||
+    confidenceStatus === "expired";
   const actionableDecision =
     decision.action !== "HOLD_STOCK" && decision.action !== "HOLD_CASH";
   const decisionActionItems: WorkflowReadinessItem[] = [
     {
       id: "lineage",
       label: "Lineage evidence",
-      description: `${decision.decisionId} links strategy and confidence evidence.`,
+      description: decision.confidenceSnapshot
+        ? `${decision.decisionId} links strategy and confidence evidence.`
+        : `${decision.decisionId} links the strategy; no confidence snapshot is attached.`,
       status: "complete",
       statusLabel: "linked",
       targetScreen: "strategy-detail",
@@ -21342,8 +21269,10 @@ function DecisionDetailScreen({
       id: "confidence",
       label: "Confidence evidence",
       description: confidenceIsReady
-        ? `${decision.confidenceSnapshot.label} confidence at ${decision.confidenceSnapshot.score}/100 is attached.`
-        : "Confidence evidence needs review before preview generation.",
+        ? `${confidence?.label} confidence at ${confidence?.score}/100 is attached.`
+        : confidence === null
+          ? "No calibrated investment-confidence score is available; preview generation is blocked."
+          : "Confidence evidence needs review before preview generation.",
       status: confidenceIsReady
         ? "complete"
         : confidenceIsBlocked
@@ -21511,9 +21440,9 @@ function DecisionDetailScreen({
           <div>
             <dt>Confidence snapshot</dt>
             <dd>
-              {decision.confidenceSnapshot.confidenceId} -{" "}
-              {decision.confidenceSnapshot.label}{" "}
-              {decision.confidenceSnapshot.score}/100
+              {decision.confidenceSnapshot
+                ? `${decision.confidenceSnapshot.confidenceId} - ${decision.confidenceSnapshot.label} ${decision.confidenceSnapshot.score}/100`
+                : "No calibrated confidence snapshot"}
             </dd>
           </div>
           <div>
@@ -23311,6 +23240,12 @@ function OrderApprovalScreen({
   const previewId = `prev-${strategy.strategyVersionId}`;
   const decisionRunId = `dec-${strategy.strategyVersionId}`;
   const clientOrderId = `co-${previewId}`;
+  const confidenceReady =
+    strategy.latestConfidence !== null &&
+    strategy.latestConfidence.score >= 40 &&
+    (strategy.latestConfidence.status === "validated" ||
+      strategy.latestConfidence.status === "backtested" ||
+      strategy.latestConfidence.status === "paper_observed");
   const approvalChecklist = [
     {
       id: "preview",
@@ -23321,8 +23256,10 @@ function OrderApprovalScreen({
     {
       id: "confidence",
       label: "Confidence snapshot",
-      description: `${strategy.latestConfidence.label} confidence at ${strategy.latestConfidence.score}/100.`,
-      statusLabel: strategy.latestConfidence.status,
+      description: strategy.latestConfidence
+        ? `${strategy.latestConfidence.label} confidence at ${strategy.latestConfidence.score}/100.`
+        : "No calibrated investment-confidence assessment is available.",
+      statusLabel: strategy.latestConfidence?.status ?? "unavailable",
     },
     {
       id: "risk",
@@ -23385,7 +23322,7 @@ function OrderApprovalScreen({
           </div>
           <div>
             <dt>Confidence snapshot ID</dt>
-            <dd>{strategy.latestConfidence.confidenceId}</dd>
+            <dd>{strategy.latestConfidence?.confidenceId ?? "Unavailable"}</dd>
           </div>
           <div>
             <dt>Symbol</dt>
@@ -23428,7 +23365,10 @@ function OrderApprovalScreen({
         </label>
 
         <div className="action-row">
-          <button disabled={!approvalAcknowledged} type="button">
+          <button
+            disabled={!approvalAcknowledged || !confidenceReady}
+            type="button"
+          >
             Approve and submit
           </button>
           <button className="secondary-action" type="button">

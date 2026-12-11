@@ -2262,7 +2262,7 @@ class SingleStockStrategyVersionResponse(BaseModel):
     rebalance_rule: StrategyRuleResponse
     risk_rules: list[str]
     asset_validation: AssetValidationResponse
-    latest_confidence: StrategyConfidenceAssessmentResponse
+    latest_confidence: StrategyConfidenceAssessmentResponse | None = None
     version_immutable: bool
     created_at: str
 
@@ -2286,7 +2286,7 @@ class TwoStockStrategyVersionResponse(BaseModel):
     rebalance_rule: StrategyRuleResponse
     risk_rules: list[str]
     asset_validations: list[AssetValidationResponse]
-    latest_confidence: StrategyConfidenceAssessmentResponse
+    latest_confidence: StrategyConfidenceAssessmentResponse | None = None
     version_immutable: bool
     created_at: str
 
@@ -2321,7 +2321,7 @@ class SingleStockDecisionResponse(BaseModel):
     order_intent_allowed: bool
     reason_codes: list[str]
     risk_reason_codes: list[str]
-    confidence_snapshot: StrategyConfidenceAssessmentResponse
+    confidence_snapshot: StrategyConfidenceAssessmentResponse | None = None
     evaluated_at: str
 
 
@@ -2351,7 +2351,7 @@ class TwoStockDecisionResponse(BaseModel):
     order_intent_allowed: bool
     reason_codes: list[str]
     risk_reason_codes: list[str]
-    confidence_snapshot: StrategyConfidenceAssessmentResponse
+    confidence_snapshot: StrategyConfidenceAssessmentResponse | None = None
     evaluated_at: str
 
 
@@ -3050,7 +3050,7 @@ class EvaluationMetricSnapshotRequest(BaseModel):
     bar_count: int = Field(ge=0)
     trade_count: int = Field(ge=0)
     benchmark_return_pct: float | None = None
-    confidence_score: int = Field(ge=0, le=100)
+    confidence_score: None = None
     missing_data_flags: list[str] = Field(default_factory=list)
 
 
@@ -3121,8 +3121,8 @@ class StrategyComparisonItemResponse(BaseModel):
     max_drawdown_pct: float
     turnover_pct: float
     time_in_cash_pct: float
-    confidence_score: int
-    confidence_label: Literal["LOW", "MEDIUM", "HIGH", "VERY_HIGH"]
+    confidence_score: int | None = None
+    confidence_label: Literal["LOW", "MEDIUM", "HIGH", "VERY_HIGH"] | None = None
     warnings: list[str]
     input_hash: str
 
@@ -3157,7 +3157,7 @@ class PaperOrderPreviewResponse(BaseModel):
     policy_target: StrategyTargetResponse | None = None
     policy_exit_plan: list[str] = Field(default_factory=list)
     decision_id: str
-    confidence_id: str
+    confidence_id: str | None = None
     connected_financial_account_id: str
     symbol: str
     side: Literal["buy", "sell"] | None

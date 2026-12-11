@@ -76,14 +76,10 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(body["target_stock_allocation_pct"], 10)
         self.assertEqual(body["drift_pct"], 10)
         self.assertEqual(body["risk_check_status"], "passed")
-        self.assertTrue(body["order_intent_allowed"])
+        self.assertFalse(body["order_intent_allowed"])
         self.assertIn("ENTRY_SIGNAL_ACTIVE", body["reason_codes"])
-        self.assertEqual(body["confidence_snapshot"]["source"], "SYSTEM_VALIDATION")
-        self.assertEqual(body["confidence_snapshot"]["score"], 55)
-        self.assertIn(
-            "Backtest evidence pending",
-            body["confidence_snapshot"]["limitations"],
-        )
+        self.assertIn("INVESTMENT_CONFIDENCE_UNAVAILABLE", body["reason_codes"])
+        self.assertIsNone(body["confidence_snapshot"])
 
     def test_current_two_stock_decision_endpoint_returns_each_allocation(self) -> None:
         client = TestClient(app, headers={"Authorization": "Bearer local-test-token"})
@@ -128,8 +124,9 @@ class DecisionTests(unittest.TestCase):
         )
 
         self.assertEqual(decision.action, "SELL")
-        self.assertTrue(decision.order_intent_allowed)
+        self.assertFalse(decision.order_intent_allowed)
         self.assertIn("EXIT_SIGNAL_ACTIVE", decision.reason_codes)
+        self.assertIn("INVESTMENT_CONFIDENCE_UNAVAILABLE", decision.reason_codes)
 
     def test_decision_rebalances_when_drift_exceeds_threshold(self) -> None:
         decision = build_single_stock_decision(
@@ -140,8 +137,9 @@ class DecisionTests(unittest.TestCase):
         )
 
         self.assertEqual(decision.action, "REBALANCE")
-        self.assertTrue(decision.order_intent_allowed)
+        self.assertFalse(decision.order_intent_allowed)
         self.assertIn("ALLOCATION_DRIFT_EXCEEDS_THRESHOLD", decision.reason_codes)
+        self.assertIn("INVESTMENT_CONFIDENCE_UNAVAILABLE", decision.reason_codes)
 
     def test_decision_holds_stock_when_drift_is_within_threshold(self) -> None:
         decision = build_single_stock_decision(
@@ -423,5 +421,6 @@ class RepositionDecisionTests(unittest.TestCase):
             confidence=strategy.latest_confidence,
         )
         self.assertEqual(decision.action, "SELL")
-        self.assertTrue(decision.order_intent_allowed)
+        self.assertFalse(decision.order_intent_allowed)
+        self.assertIn("INVESTMENT_CONFIDENCE_UNAVAILABLE", decision.reason_codes)
         self.assertEqual(decision.decision_id, "dec-rp-1")

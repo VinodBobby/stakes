@@ -303,19 +303,16 @@ def strategy_comparisons(
         "max_drawdown_pct",
         "turnover_pct",
         "time_in_cash_pct",
-        "confidence_score",
     ] = "total_return_pct",
     sort_direction: Literal["asc", "desc"] = "desc",
     status: Literal["queued", "running", "completed", "failed", "cancelled"]
     | None = None,
-    min_confidence_score: int | None = None,
 ) -> list[StrategyComparisonItemResponse]:
     return compare_strategies(
         platform_account_id,
         sort_by=sort_by,
         sort_direction=sort_direction,
         status=status,
-        min_confidence_score=min_confidence_score,
     )
 
 

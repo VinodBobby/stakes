@@ -1158,13 +1158,6 @@ def strategy_for_execution(
                     "POLICY_POSITION_SIZE_CAP",
                     "POLICY_EXIT_PLAN_REQUIRED",
                 ],
-                "latest_confidence": strategy.latest_confidence.model_copy(
-                    update={
-                        "strategy_id": policy.strategy_id,
-                        "strategy_version_id": policy.execution_version_id,
-                        "confidence_id": f"conf-{policy.execution_version_id}",
-                    }
-                ),
             }
         )
 
@@ -1200,13 +1193,6 @@ def strategy_for_execution(
             "switch_rule": switch_rule or strategy.switch_rule,
             "cash_defense_rule": cash_defense_rule or strategy.cash_defense_rule,
             "rebalance_rule": rebalance_rule,
-            "latest_confidence": strategy.latest_confidence.model_copy(
-                update={
-                    "strategy_id": policy.strategy_id,
-                    "strategy_version_id": policy.execution_version_id,
-                    "confidence_id": f"conf-{policy.execution_version_id}",
-                }
-            ),
         }
     )
 

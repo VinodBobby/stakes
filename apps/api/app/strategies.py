@@ -11,7 +11,6 @@ from app.alpaca import (
     normalize_alpaca_symbol,
     validate_tradable_alpaca_asset,
 )
-from app.confidence import latest_strategy_confidence
 from app.demo import is_demo_mode_enabled
 from app.schemas import (
     AlpacaRequestMetadataResponse,
@@ -205,12 +204,6 @@ def build_single_stock_strategy_version(
             platform_account_id=platform_account_id,
             use_configured_symbols=use_configured_symbols,
         ),
-        latest_confidence=latest_strategy_confidence(
-            platform_account_id=platform_account_id,
-            strategy_id=strategy_id,
-            strategy_version_id=strategy_version_id,
-            source=source,
-        ),
         version_immutable=True,
         created_at=_timestamp(),
     )
@@ -301,12 +294,6 @@ def build_two_stock_strategy_version(
                 use_configured_symbols=use_configured_symbols,
             ),
         ],
-        latest_confidence=latest_strategy_confidence(
-            platform_account_id=platform_account_id,
-            strategy_id=strategy_id,
-            strategy_version_id=strategy_version_id,
-            source=source,
-        ),
         version_immutable=True,
         created_at=_timestamp(),
     )
@@ -327,13 +314,6 @@ def build_strategy_version(
         update={
             "strategy_id": strategy_id,
             "strategy_version_id": strategy_version_id,
-            "latest_confidence": version.latest_confidence.model_copy(
-                update={
-                    "strategy_id": strategy_id,
-                    "strategy_version_id": strategy_version_id,
-                    "confidence_id": f"conf-{strategy_version_id}",
-                }
-            ),
         }
     )
 

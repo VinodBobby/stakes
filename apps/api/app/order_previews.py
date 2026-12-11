@@ -36,6 +36,7 @@ from app.strategy_lifecycle import (
     strategy_for_execution,
 )
 
+
 MIN_PREVIEW_CONFIDENCE_SCORE = 40
 
 
@@ -535,8 +536,15 @@ def build_paper_order_preview(
         _gate(
             "confidence",
             []
-            if decision.confidence_snapshot.score >= MIN_PREVIEW_CONFIDENCE_SCORE
-            else ["CONFIDENCE_BELOW_PREVIEW_THRESHOLD"],
+            if (
+                decision.confidence_snapshot is not None
+                and decision.confidence_snapshot.score >= MIN_PREVIEW_CONFIDENCE_SCORE
+            )
+            else [
+                "INVESTMENT_CONFIDENCE_UNAVAILABLE"
+                if decision.confidence_snapshot is None
+                else "CONFIDENCE_BELOW_PREVIEW_THRESHOLD"
+            ],
         ),
         _gate(
             "portfolio",
@@ -600,7 +608,11 @@ def build_paper_order_preview(
         policy_target=policy.target if policy else None,
         policy_exit_plan=policy.exit_plan if policy else [],
         decision_id=decision.decision_id,
-        confidence_id=decision.confidence_snapshot.confidence_id,
+        confidence_id=(
+            decision.confidence_snapshot.confidence_id
+            if decision.confidence_snapshot is not None
+            else None
+        ),
         connected_financial_account_id=connected_financial_account_id,
         symbol=symbol,
         side=side,

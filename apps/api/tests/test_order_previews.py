@@ -67,7 +67,7 @@ class OrderPreviewTests(unittest.TestCase):
             preview.rejection_reasons,
         )
 
-    def test_active_allocation_override_passes_risk_gate_without_rejection(
+    def test_active_allocation_override_does_not_bypass_confidence_gate(
         self,
     ) -> None:
         platform_account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
@@ -123,9 +123,10 @@ class OrderPreviewTests(unittest.TestCase):
         self.assertEqual(risk_gate.status, "passed")
         self.assertEqual(risk_gate.reason_codes, ["RISK_OVERRIDE_ACTIVE"])
         self.assertNotIn("RISK_OVERRIDE_ACTIVE", preview.rejection_reasons)
-        self.assertEqual(preview.status, "approved")
+        self.assertIn("INVESTMENT_CONFIDENCE_UNAVAILABLE", preview.rejection_reasons)
+        self.assertEqual(preview.status, "rejected")
 
-    def test_builds_approved_paper_order_preview_when_gates_pass(self) -> None:
+    def test_blocks_preview_when_confidence_assessment_is_unavailable(self) -> None:
         platform_account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
         strategy = sample_strategy_versions(platform_account_id)[0].model_copy(
             update={
@@ -159,17 +160,20 @@ class OrderPreviewTests(unittest.TestCase):
             portfolio=portfolio,
         )
 
-        self.assertEqual(preview.status, "approved")
+        self.assertEqual(preview.status, "rejected")
         self.assertEqual(preview.side, "buy")
         self.assertEqual(preview.estimated_notional, 10000)
         self.assertEqual(preview.estimated_cash_impact, 10000)
         self.assertEqual(preview.projected_cash_balance, 180000)
         self.assertEqual(preview.projected_allocation.projected_allocation_pct, 10)
-        self.assertEqual(preview.rejection_reasons, [])
+        self.assertIn("INVESTMENT_CONFIDENCE_UNAVAILABLE", preview.rejection_reasons)
         self.assertFalse(preview.submitted)
-        self.assertTrue(all(gate.status == "passed" for gate in preview.gates))
+        confidence_gate = next(
+            gate for gate in preview.gates if gate.gate == "confidence"
+        )
+        self.assertEqual(confidence_gate.status, "blocked")
 
-    def test_endpoint_caps_sample_preview_to_account_risk_limits(
+    def test_endpoint_rejects_sample_preview_without_confidence(
         self,
     ) -> None:
         platform_account_id = "6c3d1f7b-0528-4f2c-9518-4c9389a4c9f1"
@@ -181,8 +185,9 @@ class OrderPreviewTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         body = response.json()
-        self.assertEqual(body["status"], "approved")
+        self.assertEqual(body["status"], "rejected")
         self.assertEqual(body["side"], "buy")
+        self.assertIn("INVESTMENT_CONFIDENCE_UNAVAILABLE", body["rejection_reasons"])
         self.assertEqual(body["policy_version"], 1)
         self.assertTrue(body["policy_evaluated_inputs"])
         self.assertTrue(body["policy_audit_evidence"])

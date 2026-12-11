@@ -37,7 +37,6 @@ from app.backtests import (
 )
 from app.broker_integrations import list_broker_integration_setups
 from app.comparisons import compare_strategies
-from app.confidence import sample_strategy_confidence_history
 from app.config import settings
 from app.database import close_database_pool, open_database_pool
 from app.decisions import sample_strategy_decision

@@ -2023,7 +2023,7 @@ export const SingleStockStrategyVersionSchema = z.object({
   rebalanceRule: StrategyRuleSchema,
   riskRules: z.array(z.string()),
   assetValidation: AssetValidationSchema,
-  latestConfidence: StrategyConfidenceAssessmentSchema,
+  latestConfidence: StrategyConfidenceAssessmentSchema.nullable(),
   versionImmutable: z.boolean(),
   createdAt: z.string().datetime(),
 });
@@ -2065,7 +2065,7 @@ export const TwoStockStrategyVersionSchema = z.object({
   rebalanceRule: StrategyRuleSchema,
   riskRules: z.array(z.string()),
   assetValidations: z.tuple([AssetValidationSchema, AssetValidationSchema]),
-  latestConfidence: StrategyConfidenceAssessmentSchema,
+  latestConfidence: StrategyConfidenceAssessmentSchema.nullable(),
   versionImmutable: z.boolean(),
   createdAt: z.string().datetime(),
 });
@@ -2211,7 +2211,7 @@ export const DecisionAllocationSchema = z.object({
 export type DecisionAllocation = z.infer<typeof DecisionAllocationSchema>;
 
 export const DecisionConfidenceSnapshotSchema =
-  StrategyConfidenceAssessmentSchema;
+  StrategyConfidenceAssessmentSchema.nullable();
 export type DecisionConfidenceSnapshot = z.infer<
   typeof DecisionConfidenceSnapshotSchema
 >;
@@ -3256,7 +3256,7 @@ export const EvaluationMetricSnapshotSchema = z.object({
   barCount: z.number().int().nonnegative(),
   tradeCount: z.number().int().nonnegative(),
   benchmarkReturnPct: z.number().nullable().default(null),
-  confidenceScore: z.number().int().min(0).max(100),
+  confidenceScore: z.null().default(null),
   missingDataFlags: z.array(z.string()).default([]),
 });
 export type EvaluationMetricSnapshot = z.infer<
@@ -3327,7 +3327,6 @@ export const StrategyComparisonSortSchema = z.enum([
   "maxDrawdownPct",
   "turnoverPct",
   "timeInCashPct",
-  "confidenceScore",
 ]);
 export type StrategyComparisonSort = z.infer<
   typeof StrategyComparisonSortSchema
@@ -3347,8 +3346,8 @@ export const StrategyComparisonItemSchema = z.object({
   maxDrawdownPct: z.number().max(0),
   turnoverPct: z.number().nonnegative(),
   timeInCashPct: z.number().min(0).max(100),
-  confidenceScore: z.number().int().min(0).max(100),
-  confidenceLabel: ConfidenceLabelSchema,
+  confidenceScore: z.number().int().min(0).max(100).nullable(),
+  confidenceLabel: ConfidenceLabelSchema.nullable(),
   warnings: z.array(z.string()),
   inputHash: z.string().min(1),
 });
@@ -3469,7 +3468,7 @@ export const PaperOrderPreviewSchema = z.object({
     .optional(),
   policyExitPlan: z.array(z.string()).default([]),
   decisionId: z.string().min(1),
-  confidenceId: z.string().min(1),
+  confidenceId: z.string().min(1).nullable(),
   connectedFinancialAccountId: z.string().min(1),
   symbol: z.string().min(1),
   side: OrderPreviewSideSchema.nullable(),
